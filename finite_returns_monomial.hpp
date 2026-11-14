@@ -1,6 +1,7 @@
 #ifndef PID_FINITE_RETURNS_MONOMIAL_HPP
 #define PID_FINITE_RETURNS_MONOMIAL_HPP
 #include "d0.hpp"
+#include "numeric_limit.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -19,7 +20,7 @@ inline B size(std::size_t x){B z;if(x<=std::numeric_limits<unsigned long>::max()
 inline B operator+(const B&a,const B&b){B z;mpz_add(z.v,a.v,b.v);return z;}
 inline B operator-(const B&a,const B&b){B z;mpz_sub(z.v,a.v,b.v);return z;}
 inline B operator-(const B&a){B z;mpz_neg(z.v,a.v);return z;}
-inline B operator*(const B&a,const B&b){B z;mpz_mul(z.v,a.v,b.v);return z;}
+inline B operator*(const B&a,const B&b){B z;d0::numeric_limit::multiply(z.v,a.v,b.v);return z;}
 inline B operator/(const B&a,const B&b){B z;mpz_fdiv_q(z.v,a.v,b.v);return z;}
 inline B operator%(const B&a,const B&b){B z;mpz_fdiv_r(z.v,a.v,b.v);return z;}
 inline bool operator==(const B&a,const B&b){return mpz_cmp(a.v,b.v)==0;}
@@ -42,7 +43,8 @@ inline std::size_t index(const B&x){
 inline B power(const B&base,const B&exponent){
     if(sign(exponent)<0)throw std::logic_error("negative integer exponent");
     if(base==num(1))return num(1);
-    if(mpz_fits_ulong_p(exponent.v)){B out;mpz_pow_ui(out.v,base.v,mpz_get_ui(exponent.v));return out;}
+    d0::numeric_limit::check_power(base.v,exponent.v);
+    if(mpz_fits_ulong_p(exponent.v)){B out;mpz_pow_ui(out.v,base.v,mpz_get_ui(exponent.v));d0::numeric_limit::check_integer(out.v);return out;}
     B out=num(1),a=base,k=exponent;
     while(!zero(k)){if(mpz_odd_p(k.v))out=out*a;mpz_fdiv_q_2exp(k.v,k.v,1);if(!zero(k))a=a*a;}
     return out;

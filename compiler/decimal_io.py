@@ -1,7 +1,11 @@
 """Exact decimal conversion without changing Python's process-wide limit."""
 
-_CHUNK_DIGITS = 9
-_CHUNK_BASE = 10**_CHUNK_DIGITS
+def _chunk_digits():
+    # Python 3.10 patch versions that expose this limit have the same getter
+    # as 3.11. Conversions below the minimum limit keep using the builtins.
+    from sys import get_int_max_str_digits
+
+    return min(4000, get_int_max_str_digits() or 4000)
 
 
 def is_decimal(text):
@@ -14,11 +18,26 @@ def parse_decimal(text):
     try:
         return int(text)
     except ValueError:  # Python's limit on decimal conversions.
-        value = 0
-        for start in range(0, len(text), _CHUNK_DIGITS):
-            chunk = text[start:start + _CHUNK_DIGITS]
-            value = value * 10**len(chunk) + int(chunk)
-        return value
+        width = _chunk_digits()
+
+    text = text.lstrip("0")
+    if not text:
+        return 0
+    # The right half's width is preserved even when it starts with zeros.
+    powers = {}
+
+    def read(start, end):
+        size = end-start
+        if size <= width:
+            return int(text[start:end])
+        right = (size//width//2 or 1)*width
+        split = end-right
+        power = powers.get(right)
+        if power is None:
+            powers[right] = power = 10**right
+        return read(start, split)*power+read(split, end)
+
+    return read(0, len(text))
 
 
 def format_decimal(value):
@@ -27,8 +46,24 @@ def format_decimal(value):
     try:
         return str(value)
     except ValueError:
-        chunks = []
-        while value >= _CHUNK_BASE:
-            value, chunk = divmod(value, _CHUNK_BASE)
-            chunks.append(f"{chunk:0{_CHUNK_DIGITS}d}")
-        return str(value) + "".join(reversed(chunks))
+        width = _chunk_digits()
+
+    # Find a power of the chunk base slightly larger than value, then use
+    # those same powers to bisect the output. Omit the leading zero padding.
+    powers = [10**width]
+    while powers[-1] <= value:
+        powers.append(powers[-1]*powers[-1])
+    output = []
+
+    def write(part, level, padded):
+        if not level:
+            digits = str(part)
+            output.append(digits.zfill(width) if padded else digits)
+            return
+        left, right = divmod(part, powers[level-1])
+        if left or padded:
+            write(left, level-1, padded)
+        write(right, level-1, bool(left or padded))
+
+    write(value, len(powers)-1, False)
+    return "".join(output)

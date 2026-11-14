@@ -319,7 +319,7 @@ def main():
         return
     args.output = args.output.resolve()
     if min(args.samples, args.loops) < 1 or HERE not in args.output.parents:
-        parser.error("positive samples/loops and output inside 0_PID_system required")
+        parser.error("positive samples/loops and output inside the repository required")
     BUILD.mkdir(exist_ok=True)
     cases = workloads()
     report = dict(python=sys.version,numpy=np.__version__,platform=platform.platform(),source_sha256=hashes(),

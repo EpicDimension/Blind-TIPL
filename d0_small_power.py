@@ -6,6 +6,7 @@ retains a characteristic reduction, shared low powers, and a scalar ladder.
 from operator import index
 from math import comb, gcd
 from contextvars import ContextVar
+from contextlib import contextmanager
 
 
 _UNIPOTENT = {n: tuple((-1)**(n-i+1)*comb(n, i) for i in range(n))
@@ -13,7 +14,82 @@ _UNIPOTENT = {n: tuple((-1)**(n-i+1)*comb(n, i) for i in range(n))
 _MPZ = None
 _INTEGER_BITS = ContextVar('integer_bits', default=0)
 CONSOLE_BITS = 1 << 20
+MATRIX_CELLS = 1 << 20
+MATRIX_BITS = 1 << 26
 LIMIT_ERROR = 'La evaluacion supera el limite numerico de la consola.'
+
+
+@contextmanager
+def numeric_budget(bits):
+    """Bound materialized integers within this evaluation. Zero is unlimited."""
+    bits = index(bits)
+    if bits < 0:
+        raise ValueError('numeric budget must be nonnegative')
+    token = _INTEGER_BITS.set(bits)
+    try:
+        yield
+    finally:
+        _INTEGER_BITS.reset(token)
+
+
+def check_output_bits(values, bits):
+    """Enforce the aggregate bit limit before decimal formatting."""
+    if bits:
+        for value in values:
+            bits -= value.bit_length() or 1
+            if bits < 0:
+                raise RuntimeError(LIMIT_ERROR)
+
+
+def check_integer_bits(value):
+    limit = _INTEGER_BITS.get()
+    if limit and value.bit_length() > limit:
+        raise RuntimeError(LIMIT_ERROR)
+    return value
+
+
+def check_state_bits(values):
+    limit = _INTEGER_BITS.get()
+    if limit:
+        check_output_bits(values, MATRIX_BITS)
+        if any(value.bit_length() > limit for value in values):
+            raise RuntimeError(LIMIT_ERROR)
+    return values
+
+
+def check_integer_row(values):
+    limit = _INTEGER_BITS.get()
+    if limit and any(value.bit_length() > limit for value in values):
+        raise RuntimeError(LIMIT_ERROR)
+    return values
+
+
+def check_matrix_size(width):
+    if width*width > MATRIX_CELLS and _INTEGER_BITS.get():
+        raise RuntimeError(LIMIT_ERROR)
+
+
+def check_matrix_bits(rows, limit, *, maximum=None):
+    remaining = MATRIX_BITS
+    for row in rows:
+        for value in row:
+            bits = int(value).bit_length()
+            remaining -= bits or 1
+            if (maximum is None and bits > limit) or remaining < 0:
+                raise RuntimeError(LIMIT_ERROR)
+    if maximum is not None and maximum.bit_length() > limit:
+        raise RuntimeError(LIMIT_ERROR)
+
+
+def check_product_bits(left, right, limit):
+    """Reject an oversized nonzero product using its exact bit lower bound."""
+    if left and right and left.bit_length()+right.bit_length()-1 > limit:
+        raise RuntimeError(LIMIT_ERROR)
+
+
+def check_power_bits(base, count, limit):
+    if limit and abs(base) > 1 and count > (limit-1)//(base.bit_length()-1):
+        raise RuntimeError(LIMIT_ERROR)
 
 
 def optional_mpz():
@@ -70,16 +146,27 @@ def selected(owner, steps):
 def scalar_power(base, count):
     """Exact integer power, avoiding multiplications for a power-of-two base."""
     limit = _INTEGER_BITS.get()
-    if limit and abs(base) > 1 and count > (limit-1)//(base.bit_length()-1):
-        raise RuntimeError(LIMIT_ERROR)
+    if limit:
+        check_power_bits(base, count, limit)
     if base > 1:
         if not base & (base-1):
             return 1 << ((base.bit_length()-1)*count)
         if count <= 0xffffffff and base.bit_length()*count >= 4096:
             mpz = optional_mpz()
             if mpz:
-                return int(mpz(base)**count)
-    return pow(base, count)
+                value = mpz(base)**count
+                if limit and value.bit_length() > limit:
+                    raise RuntimeError(LIMIT_ERROR)
+                return int(value)
+    value = pow(base, count)
+    if limit and value.bit_length() > limit:
+        raise RuntimeError(LIMIT_ERROR)
+    return value
+
+
+def checked_power(base, count):
+    """Keep built-in pow for solvers without a numeric budget."""
+    return scalar_power(base, count) if _INTEGER_BITS.get() else pow(base, count)
 
 
 def cubic_convolution(left, right=None):
@@ -123,6 +210,8 @@ def jordan3_coefficients(root, count, ladder):
     therefore exposes the scalar power needed for one square per new bit.
     Small unseen exponents use the scalar directly without extending a bank.
     """
+    limit = _INTEGER_BITS.get()
+    check_power_bits(root, count-2, limit)
     highest = count.bit_length()-1
     root_square = root*root
     if count < 4096 and len(ladder) <= highest:
@@ -133,14 +222,18 @@ def jordan3_coefficients(root, count, ladder):
                 ladder.append((0, 0, 1))
                 continue
             exponent = 1 << (len(ladder)-1)
-            previous = ladder[-1][2]//(exponent*(exponent-1)//2)
+            row = check_integer_row(ladder[-1]) if limit else ladder[-1]
+            previous = row[2]//(exponent*(exponent-1)//2)
             factor = previous*previous*root_square
             exponent *= 2
             pairs = exponent*(exponent-1)//2
-            ladder.append(((1-exponent+pairs)*root_square*factor,
-                           (exponent-2*pairs)*root*factor, pairs*factor))
+            row = ((1-exponent+pairs)*root_square*factor,
+                   (exponent-2*pairs)*root*factor, pairs*factor)
+            if limit:
+                check_integer_row(row)
+            ladder.append(row)
         if not count & (count-1):
-            return ladder[highest]
+            return check_integer_row(ladder[highest]) if limit else ladder[highest]
         exponent = 1 << highest
         factor = ladder[highest][2]//(exponent*(exponent-1)//2)
         remaining, bit = count-exponent, 0
@@ -156,8 +249,9 @@ def jordan3_coefficients(root, count, ladder):
             remaining >>= 1
             bit += 1
     pairs = count*(count-1)//2
-    return ((1-count+pairs)*root_square*factor,
-            (count-2*pairs)*root*factor, pairs*factor)
+    result = ((1-count+pairs)*root_square*factor,
+              (count-2*pairs)*root*factor, pairs*factor)
+    return check_integer_row(result) if limit else result
 
 
 def legacy_profile(owner):
@@ -389,6 +483,11 @@ def _natural(value):
 
 def product_mod(left, right, modulus):
     """Multiply signed coefficient vectors modulo t^n=sum modulus[i]*t^i."""
+    limit = _INTEGER_BITS.get()
+    if limit:
+        check_integer_row(left)
+        check_integer_row(right)
+        check_integer_row(modulus)
     n = len(modulus)
     square = left is right
     gmp = (isinstance(left, (tuple, list)) and isinstance(right, (tuple, list)) and left and right and
@@ -415,10 +514,13 @@ def product_mod(left, right, modulus):
     for i in range(2*n-2, n-1, -1):
         value = result[i]
         if value:
+            if limit:
+                check_integer_bits(value)
             for j, coefficient in enumerate(modulus):
                 if coefficient:
                     result[i-n+j] += value*coefficient
-    return tuple(map(int, result[:n])) if gmp else tuple(result[:n])
+    coefficients = tuple(map(int, result[:n])) if gmp else tuple(result[:n])
+    return check_integer_row(coefficients) if limit else coefficients
 
 
 def functional_power(owner, steps):
@@ -753,12 +855,15 @@ def fibonacci_coefficients(modulus, steps, ladder, reverse_pair=False):
             following, previous = fib2(count)
             if n == 2:
                 pair = int(previous), int(following)
+                if limit:
+                    check_integer_row(pair)
                 return pair[::-1] if reverse_pair else pair
             power = scalar_power(c, count)
             gamma, remainder = divmod(power-previous-c*following, denominator)
             if remainder:
                 raise AssertionError('invalid Fibonacci polynomial identity')
-            return int(previous-gamma), int(following-gamma), int(gamma)
+            row = int(previous-gamma), int(following-gamma), int(gamma)
+            return check_integer_row(row) if limit else row
 
         depth = steps.bit_length()
         if all(row == exact(1 << bit) for bit, row in enumerate(ladder[:depth])):
@@ -768,6 +873,8 @@ def fibonacci_coefficients(modulus, steps, ladder, reverse_pair=False):
     result, bit = None, 0
     while steps:
         if bit == len(ladder):
+            if limit:
+                check_integer_row(ladder[-1])
             if n == 2:
                 g, f = ladder[-1]
                 if reverse_pair:
@@ -778,7 +885,7 @@ def fibonacci_coefficients(modulus, steps, ladder, reverse_pair=False):
             s, t = f*f, g*g
             previous, following = s+t, 3*s-2*t+(-2 if bit == 1 else 2)
             if n == 2:
-                ladder.append((following, previous) if reverse_pair else (previous, following))
+                row = (following, previous) if reverse_pair else (previous, following)
             else:
                 if c in (0, 1):
                     square = c
@@ -790,8 +897,11 @@ def fibonacci_coefficients(modulus, steps, ladder, reverse_pair=False):
                 gamma, remainder = divmod(square-previous-c*following, denominator)
                 if remainder:
                     raise AssertionError('invalid Fibonacci polynomial identity')
-                ladder.append((previous-gamma, following-gamma, gamma))
+                row = previous-gamma, following-gamma, gamma
+            ladder.append(check_integer_row(row) if limit else row)
         if steps & 1:
+            if limit:
+                check_integer_row(ladder[bit])
             if result is None:
                 result = ladder[bit]
             elif n == 2:
@@ -817,6 +927,8 @@ def fibonacci_coefficients(modulus, steps, ladder, reverse_pair=False):
                 if remainder:
                     raise AssertionError('invalid Fibonacci polynomial product')
                 result = previous-gamma, following-gamma, gamma
+            if limit:
+                check_integer_row(result)
         bit, steps = bit+1, steps >> 1
     return result
 
@@ -938,8 +1050,8 @@ class Plan:
             choose = [1]
             for j in range(1, n):
                 choose.append(choose[-1]*(remaining-j+1)//j)
-            return tuple(sum((-1)**(j-i)*choose[j]*comb(j, i)
-                             for j in range(i, n)) for i in range(n))
+            return check_integer_row(tuple(sum((-1)**(j-i)*choose[j]*comb(j, i)
+                                               for j in range(i, n)) for i in range(n)))
         root, remainder = divmod(self.modulus[-1], n)
         if (not remainder and root > 1 and
                 all(value == (-1)**(n-i+1)*comb(n, i)*root**(n-i)
@@ -951,15 +1063,18 @@ class Plan:
                 coefficient = factor*comb(remaining, i)*comb(remaining-i-1, n-1-i)
                 coefficients[i] = -coefficient if (n-1-i) & 1 else coefficient
                 factor *= root
-            return tuple(coefficients)
+            return check_integer_row(tuple(coefficients))
         result, bit = None, 0
+        limit = _INTEGER_BITS.get()
         while remaining:
             if bit == len(self.ladder):
                 previous = self.ladder[-1]
                 self.ladder.append(product_mod(previous, previous, self.modulus))
             if remaining & 1:
-                result = (self.ladder[bit] if result is None else
-                          product_mod(result, self.ladder[bit], self.modulus))
+                row = self.ladder[bit]
+                if limit:
+                    check_integer_row(row)
+                result = row if result is None else product_mod(result, row, self.modulus)
             remaining >>= 1
             bit += 1
         return result

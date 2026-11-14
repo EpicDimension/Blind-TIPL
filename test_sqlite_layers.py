@@ -95,7 +95,7 @@ class SQLiteLayersTests(unittest.TestCase):
 
         for learned in (False, True):
             with self.subTest(learned=learned):
-                with patch('components._events', side_effect=AssertionError('root decoded')):
+                with patch('components._materialized_events', side_effect=AssertionError('root decoded')):
                     restored = Pool().load(self.path, programs=[number, (7, L0D0), number], learned=learned)
                     plan = restored.analyze(number)
                     self.assertIsNotNone(restored.analyze(7, L0D0))

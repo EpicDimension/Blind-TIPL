@@ -65,7 +65,7 @@ def main():
         destination = (args.output if args.output.is_absolute()
                        else Path(__file__).resolve().parent / args.output).resolve()
         if destination.parent != Path(__file__).resolve().parent:
-            parser.error("output must be inside 0_PID_system")
+            parser.error("output must be inside the repository")
         destination.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
 

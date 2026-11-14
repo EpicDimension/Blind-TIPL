@@ -159,7 +159,7 @@ def sqlite_measurements(samples=7, loops=1000):
     build = HERE / "build"
     build.mkdir(exist_ok=True)
     if build.resolve().parent != HERE:
-        raise RuntimeError("temporary directory leaves 0_PID_system")
+        raise RuntimeError("temporary directory leaves the repository")
     with tempfile.TemporaryDirectory(dir=build, prefix="sqlite benchmark ") as folder:
         folder = Path(folder)
         pool = Pool()
@@ -278,7 +278,7 @@ def main():
     if arguments.output:
         target = arguments.output.resolve()
         if HERE not in target.parents:
-            parser.error("--output must stay inside 0_PID_system")
+            parser.error("--output must stay inside the repository")
         target.write_text(payload, encoding="utf-8")
     print(payload, end="")
 

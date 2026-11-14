@@ -389,7 +389,7 @@ def main():
     if args.output:
         target = args.output.resolve()
         if HERE not in target.parents:
-            parser.error("output must stay in 0_PID_system")
+            parser.error("output must stay in the repository")
         target.write_text(payload, encoding="utf-8")
     print(payload, end="")
 

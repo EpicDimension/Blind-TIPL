@@ -60,7 +60,7 @@ def main():
     here = Path(__file__).resolve().parent
     args.output = args.output.resolve()
     if here not in args.output.parents or args.samples < 1 or args.loops < 1:
-        parser.error('positive samples/loops and an output inside 0_PID_system are required')
+        parser.error('positive samples/loops and an output inside the repository are required')
     commit, baseline = baseline_sources('605401a')
     current = source_files()
     contexts = [Isolated(baseline, 'calendar_baseline'), Isolated(current, 'calendar_current')]

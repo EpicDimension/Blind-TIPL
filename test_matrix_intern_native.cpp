@@ -1,4 +1,5 @@
 #include "d0.hpp"
+#include "numeric_limit.hpp"
 #include <iostream>
 #include <stdexcept>
 
@@ -40,6 +41,17 @@ int main() {
     require(changed.matrix_id!=first.matrix_id);
     require(same(engine.apply(first.id,x,t.v),literal(original,x,9)));
     require(same(engine.apply(changed.id,x,t.v),literal(caller,x,9)));
+    // A public Matrix can carry forged metadata, while the Engine profile is
+    // safe to reuse under a smaller limit than the one used to prepare it.
+    {
+        const numeric_limit::Scope limit(4);
+        bool caller_rejected=false, compiled_rejected=false;
+        Engine separate;
+        try{separate.from_matrix(caller);}catch(const std::runtime_error&){caller_rejected=true;}
+        try{engine.describe(changed.id);}catch(const std::runtime_error&){compiled_rejected=true;}
+        require(caller_rejected&&compiled_rejected);
+        require(same(engine.describe(first.id).matrix.a,original.a));
+    }
     // Rehash the borrowed-key index and destroy all temporary inputs.
     for(unsigned long seed=20;seed<1044;++seed){auto temporary=sample(4,seed);
         const auto prepared=engine.from_matrix(temporary);

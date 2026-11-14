@@ -1,5 +1,9 @@
 #include "d0.hpp"
 #include "console.hpp"
+#include "instruction_limit.hpp"
+#include "worker_process.hpp"
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -13,8 +17,21 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <unordered_map>
 
 using d0::Z;
+
+struct RequestBudget {
+    static constexpr std::size_t max_line = 4u << 20;
+    static constexpr std::size_t max_cells = 1u << 20;
+    static constexpr std::size_t max_repetitions = 1u << 20;
+    std::size_t instructions = d0::instruction_limit::default_max_instructions;
+    unsigned long bits = d0::numeric_limit::console_bits;
+    std::size_t response_bytes = 4u << 20;
+    bool enabled = true;
+    bool supervised = true;
+};
+
 static std::size_t index(std::string_view s) {
     if (!s.empty() && s.front() == '+') s.remove_prefix(1);
     if (s.empty() || s.front() == '-')
@@ -28,21 +45,134 @@ static std::size_t index(std::string_view s) {
     return value;
 }
 static std::string token(std::istringstream& in) {std::string s;if(!(in>>s))throw std::invalid_argument("missing argument");return s;}
-static Z number(std::istringstream& in){return Z(token(in));}
+static Z input_integer(const std::string& text,bool bounded) {
+    if (bounded) {
+        const auto start=text.find_first_not_of('0',text.front()=='-'?1:0);
+        // A decimal integer with d significant digits has at least 3(d-1)+1 bits.
+        if (start!=std::string::npos && text.size()-start-1>d0::numeric_limit::console_bits/3)
+            throw std::length_error("input integer bit limit exceeded");
+    }
+    Z value(text);
+    if (bounded && mpz_sizeinbase(value.v,2) > d0::numeric_limit::console_bits)
+        throw std::length_error("input integer bit limit exceeded");
+    return value;
+}
+static Z number(std::istringstream& in,bool bounded){return input_integer(token(in),bounded);}
 static std::size_t size(std::istringstream& in){return index(token(in));}
 static void end(std::istringstream& in){std::string extra;if(in>>extra)throw std::invalid_argument("extra argument");}
-static void vector_json(std::ostream& response,const d0::Vector& v){response<<'[';for(std::size_t i=0;i<v.size();++i){if(i)response<<',';response<<v[i].str();}response<<']';}
+static std::string json_integer(const Z& value) {
+    d0::numeric_limit::check_integer(value.v);
+    return value.str();
+}
+static void vector_json(std::ostream& response,const d0::Vector& v,bool quantities=true,std::size_t count=std::numeric_limits<std::size_t>::max()){
+    count=std::min(count,v.size());
+    response<<'[';
+    for(std::size_t i=0;i<count;++i){
+        if(i)response<<',';
+        response<<(quantities?json_integer(v[i]):v[i].str());
+    }
+    response<<']';
+}
 static void indices_json(std::ostream& response,const std::vector<std::size_t>& v){response<<'[';for(std::size_t i=0;i<v.size();++i){if(i)response<<',';response<<v[i];}response<<']';}
-static void matrix_json(std::ostream& response,const d0::Matrix& m){response<<'[';for(std::size_t i=0;i<m.n;++i){if(i)response<<',';response<<'[';for(std::size_t j=0;j<m.n;++j){if(j)response<<',';response<<m.a[i*m.n+j].str();}response<<']';}response<<']';}
-static void prepared_json(std::ostream& response,const d0::Prepared& p){response<<"{\"id\":"<<p.id<<",\"guarded\":"<<(p.guarded?"true":"false")<<",\"width\":"<<p.width<<",\"active\":";indices_json(response,p.active);response<<",\"matrix_id\":"<<p.matrix_id<<",\"support_id\":"<<p.support_id<<",\"matrix\":";matrix_json(response,p.matrix);response<<",\"support\":";vector_json(response,p.support);response<<'}';}
+class PublishedIds {
+    using Id = d0::RecoveryId;
+    using Kind = d0::RecoveryKind;
+    struct Domain {
+        std::size_t expired=0;
+        std::vector<std::size_t> local;
+        std::unordered_map<std::size_t,std::size_t> published;
+    };
+    std::array<Domain,5> domains;
+    std::vector<Id> additions;
+public:
+    std::size_t lookup(Kind kind,std::size_t id)const{
+        const auto& domain=domains[static_cast<std::size_t>(kind)];
+        if(id<domain.expired)throw std::out_of_range("identifier expired when the GMP worker restarted");
+        id-=domain.expired;
+        const auto& local=domain.local;
+        if(id>=local.size()){
+            if(kind==Kind::word)throw std::out_of_range("unknown word");
+            if(kind==Kind::prepared)throw std::out_of_range("unknown handle");
+            throw std::out_of_range("unknown analysis");
+        }
+        return local[id];
+    }
+    std::size_t publish(Kind kind,std::size_t local){
+        auto& domain=domains[static_cast<std::size_t>(kind)];
+        const auto found=domain.published.find(local);
+        if(found!=domain.published.end())return found->second;
+        const auto id=domain.expired+domain.local.size();
+        additions.push_back({kind,local});
+        domain.local.push_back(local);
+        domain.published.emplace(local,id);
+        return id;
+    }
+    const std::vector<Id>& pending()const{return additions;}
+    void accept(){additions.clear();}
+    void reject(){
+        for(auto it=additions.rbegin();it!=additions.rend();++it){
+            auto& domain=domains[static_cast<std::size_t>(it->kind)];
+            domain.published.erase(it->id);domain.local.pop_back();
+        }
+        accept();
+    }
+    void import(const std::vector<Id>& ids){
+        for(const auto& id:ids){
+            const auto count=domains[static_cast<std::size_t>(id.kind)].local.size();
+            if(publish(id.kind,id.id)!=count)throw std::runtime_error("aliased recovery identifiers");
+        }
+        accept();
+    }
+    void expire(const std::array<std::size_t,5>& counts){
+        for(std::size_t i=0;i<domains.size();++i)domains[i].expired=counts[i];
+    }
+    void publish_loaded(const d0::Stats& stats){
+        const auto publish_domain=[&](Kind kind,std::size_t count){
+            for(std::size_t id=0;id<count;++id)publish(kind,id);
+        };
+        publish_domain(Kind::analysis,stats.recipes);publish_domain(Kind::word,stats.words);
+        publish_domain(Kind::prepared,stats.handles);
+        publish_domain(Kind::matrix,stats.matrices);publish_domain(Kind::support,stats.supports);
+    }
+};
+using RecoveryKind=d0::RecoveryKind;
+static std::size_t publish(PublishedIds* ids,RecoveryKind kind,std::size_t local){
+    return ids?ids->publish(kind,local):local;
+}
+static void matrix_json(std::ostream& response,const d0::Matrix& m){response<<'[';for(std::size_t i=0;i<m.n;++i){if(i)response<<',';response<<'[';for(std::size_t j=0;j<m.n;++j){if(j)response<<',';response<<json_integer(m.a[i*m.n+j]);}response<<']';}response<<']';}
+static void prepared_json(std::ostream& response,const d0::Prepared& p,PublishedIds* ids){
+    const auto id=publish(ids,RecoveryKind::prepared,p.id);
+    const auto matrix=p.guarded?p.matrix_id:publish(ids,RecoveryKind::matrix,p.matrix_id);
+    const auto support=p.guarded?p.support_id:publish(ids,RecoveryKind::support,p.support_id);
+    response<<"{\"id\":"<<id<<",\"guarded\":"<<(p.guarded?"true":"false")<<",\"width\":"<<p.width<<",\"active\":";
+    indices_json(response,p.active);
+    response<<",\"matrix_id\":"<<matrix<<",\"support_id\":"<<support<<",\"matrix\":";
+    matrix_json(response,p.matrix);
+    response<<",\"support\":";vector_json(response,p.support,false);response<<'}';
+}
 static void row_json(std::ostream& response,const pid_row& row){response<<'[';for(unsigned role=0;role<3;++role){if(role)response<<',';response<<'[';for(unsigned i=0;i<row.size[role];++i){if(i)response<<',';response<<row.variable[role][i];}response<<']';}response<<']';}
-static void analysis_json(std::ostream& response,const d0::Analysis& a,const d0::ChildAnalysis* child=nullptr){
-    response<<"{\"id\":"<<a.id<<",\"width\":"<<a.width<<",\"complete\":"<<(a.complete?"true":"false")<<",\"available\":"<<(a.available?"true":"false")<<",\"readonly\":";indices_json(response,a.readonly);response<<",\"parts\":[";
-    for(std::size_t i=0;i<a.components.size();++i){if(i)response<<',';const auto& p=a.components[i];const auto* family=p.family==d0::Family::pending_call?"call":p.family==d0::Family::pending_delta?"delta":"D0";response<<"{\"word_id\":"<<p.word_id<<",\"prepared_id\":";if(p.prepared_id==static_cast<std::size_t>(-1))response<<"null";else response<<p.prepared_id;response<<",\"family\":\""<<family<<"\",\"guarded\":"<<(p.family==d0::Family::guarded?"true":"false")<<",\"supported\":"<<(p.supported?"true":"false")<<",\"nonrenewable\":"<<(p.nonrenewable?"true":"false")<<",\"finitely_replenished\":"<<(p.finitely_replenished?"true":"false")<<",\"deltas\":"<<p.deltas<<",\"calls\":"<<p.calls<<",\"direct_calls\":"<<p.direct_calls<<",\"map\":";indices_json(response,p.map);response<<",\"owned\":";indices_json(response,p.owned);response<<",\"parameters\":";indices_json(response,p.parameters);response<<",\"owned_local\":";indices_json(response,p.owned_local);response<<",\"parameters_local\":";indices_json(response,p.parameters_local);response<<'}';}
+static void analysis_json(std::ostream& response,const d0::Analysis& a,PublishedIds* ids,const d0::ChildAnalysis* child=nullptr){
+    response<<"{\"id\":"<<publish(ids,RecoveryKind::analysis,a.id)<<",\"width\":"<<a.width<<",\"complete\":"<<(a.complete?"true":"false")<<",\"available\":"<<(a.available?"true":"false")<<",\"readonly\":";indices_json(response,a.readonly);response<<",\"parts\":[";
+    for(std::size_t i=0;i<a.components.size();++i){if(i)response<<',';const auto& p=a.components[i];const auto* family=p.family==d0::Family::pending_call?"call":p.family==d0::Family::pending_delta?"delta":"D0";response<<"{\"word_id\":"<<publish(ids,RecoveryKind::word,p.word_id)<<",\"prepared_id\":";if(p.prepared_id==static_cast<std::size_t>(-1))response<<"null";else response<<publish(ids,RecoveryKind::prepared,p.prepared_id);response<<",\"family\":\""<<family<<"\",\"guarded\":"<<(p.family==d0::Family::guarded?"true":"false")<<",\"supported\":"<<(p.supported?"true":"false")<<",\"nonrenewable\":"<<(p.nonrenewable?"true":"false")<<",\"finitely_replenished\":"<<(p.finitely_replenished?"true":"false")<<",\"deltas\":"<<p.deltas<<",\"calls\":"<<p.calls<<",\"direct_calls\":"<<p.direct_calls<<",\"map\":";indices_json(response,p.map);response<<",\"owned\":";indices_json(response,p.owned);response<<",\"parameters\":";indices_json(response,p.parameters);response<<",\"owned_local\":";indices_json(response,p.owned_local);response<<",\"parameters_local\":";indices_json(response,p.parameters_local);response<<'}';}
     response<<']';if(child){response<<",\"map\":";indices_json(response,child->map);response<<",\"header\":";row_json(response,child->header);}response<<'}';
 }
 static void projection_json(std::ostream& response,const d0::Projection& out,bool evaluated=false,const Z* first=nullptr,bool terminated=false){response<<"{\"width\":"<<out.width<<",\"steps\":"<<out.steps.str()<<",\"complete\":"<<(out.complete?"true":"false")<<",\"indices\":";indices_json(response,out.indices);response<<",\"values\":";vector_json(response,out.values);if(evaluated){response<<",\"terminated\":"<<(terminated?"true":"false")<<",\"first_zero\":";if(first)response<<first->str();else response<<"null";}response<<'}';}
-static d0::Vector values(std::istringstream& in){auto n=size(in);d0::Vector v;v.reserve(n);for(std::size_t i=0;i<n;++i)v.push_back(number(in));return v;}
+static d0::Vector read_values(std::istringstream& in,std::size_t count,bool bounded) {
+    if (bounded && count > RequestBudget::max_cells)
+        throw std::length_error("input element limit exceeded");
+    d0::Vector values;
+    values.reserve(std::min<std::size_t>(count,256));
+    for (std::size_t i=0;i<count;++i) values.push_back(number(in,bounded));
+    return values;
+}
+static d0::Vector values(std::istringstream& in,bool bounded){
+    return read_values(in,size(in),bounded);
+}
+static void check_repetitions(std::size_t repetitions,bool bounded) {
+    if (!repetitions) throw std::invalid_argument("repetitions must be positive");
+    if (bounded && repetitions > RequestBudget::max_repetitions)
+        throw std::length_error("repetition limit exceeded");
+}
 static void error_json(std::ostream& response,const std::string& message){response<<"{\"error\":\"";for(char c:message){if(c=='"'||c=='\\')response<<'\\';if(static_cast<unsigned char>(c)<32)response<<' ';else response<<c;}response<<"\"}";}
 static pid_limits limits_from(std::istringstream& in,std::string bound){
     pid_limits limits{};
@@ -56,122 +186,145 @@ static pid_limits limits_from(std::istringstream& in,std::string bound){
     }
     return limits;
 }
-static void run(d0::Engine& engine,const std::string& line,std::ostream& response){
+static void run(d0::Engine& engine,const std::string& line,std::ostream& response,bool bounded,
+                PublishedIds* ids,std::optional<d0::Engine>* staged_load){
     std::istringstream in(line);auto op=token(in);
+    const auto identifier=[&](RecoveryKind kind){
+        const auto number=size(in);
+        return ids?ids->lookup(kind,number):number;
+    };
+    const auto analysis=[&]{return identifier(RecoveryKind::analysis);};
+    const auto word_id=[&]{return identifier(RecoveryKind::word);};
+    const auto handle=[&]{return identifier(RecoveryKind::prepared);};
     if(op=="cook"||op=="analyze"){
-        auto pid=number(in);pid_limits limits{};std::string bound;
+        auto pid=number(in,bounded);pid_limits limits{};std::string bound;
         if(in>>bound)limits=limits_from(in,std::move(bound));
-        end(in);if(op=="cook")prepared_json(response,engine.cook(pid.v,&limits));else analysis_json(response,engine.analyze(pid.v,&limits));
+        end(in);if(op=="cook")prepared_json(response,engine.cook(pid.v,&limits),ids);else analysis_json(response,engine.analyze(pid.v,&limits),ids);
     }else if(op=="analysis"){
-        auto id=size(in);end(in);analysis_json(response,engine.describe_analysis(id));
+        auto id=analysis();end(in);analysis_json(response,engine.describe_analysis(id),ids);
     }else if(op=="hierarchyworkers"){
-        auto workers=size(in);end(in);engine.set_hierarchy_workers(workers);
-        response<<"{\"workers\":"<<workers<<'}';
+        auto workers=size(in);end(in);response<<"{\"workers\":"<<workers<<'}';
+        engine.set_hierarchy_workers(workers);
     }else if(op=="child"){
-        auto id=size(in),part=size(in),call=size(in);end(in);auto child=engine.child(id,part,call);analysis_json(response,child.analysis,&child);
+        auto id=analysis(),part=size(in),call=size(in);end(in);auto child=engine.child(id,part,call);analysis_json(response,child.analysis,ids,&child);
     }else if(op=="preparechildren"){
-        const auto id=size(in),max_links=size(in);end(in);
+        const auto id=analysis(),max_links=size(in);end(in);
         const auto prepared=engine.prepare_children(id,max_links);
         response<<"{\"prepared\":"<<prepared<<'}';
     }else if(op=="applyd0"||op=="applyl0"||op=="applyknown"){
-        auto id=size(in);auto t=number(in);auto v=values(in);end(in);if(op=="applyl0"){auto out=engine.apply_analyzed(id,v,t.v);response<<"{\"values\":";vector_json(response,out);response<<'}';}else projection_json(response,op=="applyd0"?engine.apply_d0(id,v,t.v):engine.apply_known(id,v,t.v));
+        auto id=analysis();auto t=number(in,bounded);auto v=values(in,bounded);end(in);if(op=="applyl0"){auto out=engine.apply_analyzed(id,v,t.v);response<<"{\"values\":";vector_json(response,out);response<<'}';}else projection_json(response,op=="applyd0"?engine.apply_d0(id,v,t.v):engine.apply_known(id,v,t.v));
     }else if(op=="deltaprofile"){
-        auto word=size(in);end(in);auto projection=engine.finite_delta_projection(word);response<<"{\"eligible\":"<<(!projection.empty()?"true":"false")<<",\"finite\":";indices_json(response,engine.finite_delta_rows(word));response<<",\"projection\":";indices_json(response,projection);response<<'}';
+        auto word=word_id();end(in);auto projection=engine.finite_delta_projection(word);response<<"{\"eligible\":"<<(!projection.empty()?"true":"false")<<",\"finite\":";indices_json(response,engine.finite_delta_rows(word));response<<",\"projection\":";indices_json(response,projection);response<<'}';
     }else if(op=="benchanalyze"){
-        auto pid=number(in);auto repetitions=size(in);end(in);if(!repetitions)throw std::invalid_argument("repetitions must be positive");pid_limits limits={{0,0,0,0},1u<<PID_DEPTH};std::chrono::nanoseconds elapsed(0);std::size_t width=0;for(std::size_t i=0;i<repetitions;++i){d0::Engine fresh;const auto start=std::chrono::steady_clock::now();auto analysis=fresh.analyze(pid.v,&limits);const auto finish=std::chrono::steady_clock::now();elapsed+=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start);width=analysis.width;}response<<"{\"width\":"<<width<<",\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed.count()<<",\"ns_per_analyze\":"<<std::setprecision(17)<<static_cast<double>(elapsed.count())/static_cast<double>(repetitions)<<'}';
+        auto pid=number(in,bounded);auto repetitions=size(in);end(in);check_repetitions(repetitions,bounded);pid_limits limits={{0,0,0,0},1u<<PID_DEPTH};std::chrono::nanoseconds elapsed(0);std::size_t width=0;for(std::size_t i=0;i<repetitions;++i){d0::Engine fresh;const auto start=std::chrono::steady_clock::now();auto result=fresh.analyze(pid.v,&limits);const auto finish=std::chrono::steady_clock::now();elapsed+=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start);width=result.width;}response<<"{\"width\":"<<width<<",\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed.count()<<",\"ns_per_analyze\":"<<std::setprecision(17)<<static_cast<double>(elapsed.count())/static_cast<double>(repetitions)<<'}';
     }else if(op=="benchfirstl0"){
-        auto pid=number(in);auto t=number(in);auto stop=size(in),repetitions=size(in);auto v=values(in);end(in);if(!repetitions)throw std::invalid_argument("repetitions must be positive");pid_limits limits={{0,0,0,0},1u<<PID_DEPTH};std::chrono::nanoseconds apply_elapsed(0),zero_elapsed(0);d0::Vector result;Z step;bool found=false;
+        auto pid=number(in,bounded);auto t=number(in,bounded);auto stop=size(in),repetitions=size(in);auto v=values(in,bounded);end(in);check_repetitions(repetitions,bounded);pid_limits limits={{0,0,0,0},1u<<PID_DEPTH};std::chrono::nanoseconds apply_elapsed(0),zero_elapsed(0);d0::Vector result;Z step;bool found=false;
         for(std::size_t i=0;i<repetitions;++i){
             {d0::Engine fresh;const auto a=fresh.analyze(pid.v,&limits);const auto start=std::chrono::steady_clock::now();result=fresh.apply_analyzed(a.id,v,t.v);const auto finish=std::chrono::steady_clock::now();apply_elapsed+=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start);}
             {d0::Engine fresh;const auto a=fresh.analyze(pid.v,&limits);const auto start=std::chrono::steady_clock::now();found=fresh.first_zero_known(a.id,v,stop,step);const auto finish=std::chrono::steady_clock::now();zero_elapsed+=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start);}
         }
         response<<"{\"values\":";vector_json(response,result);response<<",\"step\":";if(found)response<<step.str();else response<<"null";response<<",\"repetitions\":"<<repetitions<<",\"ns_per_first_apply\":"<<std::setprecision(17)<<static_cast<double>(apply_elapsed.count())/static_cast<double>(repetitions)<<",\"ns_per_first_zero\":"<<static_cast<double>(zero_elapsed.count())/static_cast<double>(repetitions)<<'}';
     }else if(op=="supplyfinite"){
-        auto word=size(in),variable=size(in);end(in);response<<"{\"finite\":"<<(engine.supply_finite(word,variable)?"true":"false")<<'}';
+        auto word=word_id(),variable=size(in);end(in);response<<"{\"finite\":"<<(engine.supply_finite(word,variable)?"true":"false")<<'}';
     }else if(op=="activitysupply"){
-        auto word=size(in);auto mask=number(in);auto variable=size(in);end(in);auto out=engine.activity_supply(word,mask.v,variable);response<<"{\"infinite\":"<<(out.infinite?"true":"false")<<",\"supply\":["<<out.pass.str()<<',';if(out.pc==static_cast<std::size_t>(-1))response<<-1;else response<<out.pc;response<<"]}";
+        auto word=word_id();auto mask=number(in,bounded);auto variable=size(in);end(in);auto out=engine.activity_supply(word,mask.v,variable);response<<"{\"infinite\":"<<(out.infinite?"true":"false")<<",\"supply\":["<<out.pass.str()<<',';if(out.pc==static_cast<std::size_t>(-1))response<<-1;else response<<out.pc;response<<"]}";
     }else if(op=="activitycycle"){
-        auto word=size(in);auto mask=number(in);end(in);auto out=engine.activity_cycle(word,mask.v);response<<"{\"activity\":"<<out.str()<<'}';
+        auto word=word_id();auto mask=number(in,bounded);end(in);auto out=engine.activity_cycle(word,mask.v);response<<"{\"activity\":"<<out.str()<<'}';
     }else if(op=="activityfinite"){
-        auto word=size(in);end(in);response<<"{\"finite\":";indices_json(response,engine.finite_activity_rows(word));response<<'}';
+        auto word=word_id();end(in);response<<"{\"finite\":";indices_json(response,engine.finite_activity_rows(word));response<<'}';
     }else if(op=="lastsupply"){
-        auto word=size(in);auto mask=number(in);auto variable=size(in);end(in);Z pass;std::size_t pc=0;auto found=engine.last_supply(word,mask.v,variable,pass,pc);response<<"{\"supply\":["<<pass.str()<<',';if(found)response<<pc;else response<<-1;response<<"]}";
+        auto word=word_id();auto mask=number(in,bounded);auto variable=size(in);end(in);Z pass;std::size_t pc=0;auto found=engine.last_supply(word,mask.v,variable,pass,pc);response<<"{\"supply\":["<<pass.str()<<',';if(found)response<<pc;else response<<-1;response<<"]}";
     }else if(op=="firstevent"||op=="finiteevent"){
-        auto word=size(in);auto mask=number(in);Z horizon,delay;std::string limit;bool bounded=static_cast<bool>(in>>limit);if(bounded)horizon=Z(limit);end(in);std::size_t pc=0;auto found=op=="firstevent"?engine.first_event(word,mask.v,delay,pc,bounded?horizon.v:nullptr):engine.finite_event(word,mask.v,delay,pc,bounded?horizon.v:nullptr);response<<"{\"event\":";if(found)response<<'['<<delay.str()<<','<<pc<<']';else response<<"null";response<<'}';
+        auto word=word_id();auto mask=number(in,bounded);Z horizon,delay;std::string limit;bool has_horizon=static_cast<bool>(in>>limit);if(has_horizon)horizon=input_integer(limit,bounded);end(in);std::size_t pc=0;auto found=op=="firstevent"?engine.first_event(word,mask.v,delay,pc,has_horizon?horizon.v:nullptr):engine.finite_event(word,mask.v,delay,pc,has_horizon?horizon.v:nullptr);response<<"{\"event\":";if(found)response<<'['<<delay.str()<<','<<pc<<']';else response<<"null";response<<'}';
     }else if(op=="firstzerountil"){
-        auto id=size(in);auto horizon=number(in);auto variable=size(in);auto v=values(in);end(in);
+        auto id=analysis();auto horizon=number(in,bounded);auto variable=size(in);auto v=values(in,bounded);end(in);
         auto result=engine.first_zero_known_until(id,v,horizon.v,variable);
         const char* status=result.status==d0::BoundedStatus::found?"FOUND":
                            result.status==d0::BoundedStatus::never?"NEVER":"UP_TO";
         response<<"{\"status\":\""<<status<<"\",\"steps\":"<<result.steps.str()<<'}';
     }else if(op=="firstzeroglobal"){
-        auto id=size(in),variable=size(in);auto v=values(in);end(in);auto result=engine.first_zero_global(id,v,variable);
+        auto id=analysis(),variable=size(in);auto v=values(in,bounded);end(in);auto result=engine.first_zero_global(id,v,variable);
         if(!result)response<<"{\"status\":\"UNAVAILABLE\"}";
         else response<<"{\"status\":\""<<(result->status==d0::BoundedStatus::found?"FOUND":"NEVER")<<"\",\"steps\":"<<result->steps.str()<<'}';
     }else if(op=="firstzeroknown"){
-        auto id=size(in),variable=size(in);auto v=values(in);end(in);Z step;auto found=engine.first_zero_known(id,v,variable,step);response<<"{\"step\":";if(found)response<<step.str();else response<<"null";response<<'}';
+        auto id=analysis(),variable=size(in);auto v=values(in,bounded);end(in);Z step;auto found=engine.first_zero_known(id,v,variable,step);response<<"{\"step\":";if(found)response<<step.str();else response<<"null";response<<'}';
     }else if(op=="firstzerol0"){
-        auto id=size(in);auto mask=number(in);auto variable=size(in);end(in);std::size_t step=0;auto exists=engine.first_zero_analyzed(id,mask.v,variable,step);response<<"{\"step\":";if(exists)response<<step;else response<<"null";response<<'}';
+        auto id=analysis();auto mask=number(in,bounded);auto variable=size(in);end(in);std::size_t step=0;auto exists=engine.first_zero_analyzed(id,mask.v,variable,step);response<<"{\"step\":";if(exists)response<<step;else response<<"null";response<<'}';
     }else if(op=="maskl0"){
-        auto id=size(in);auto mask=number(in);auto t=number(in);end(in);auto out=engine.mask_after_analyzed(id,mask.v,t.v);response<<"{\"mask\":"<<out.str()<<'}';
+        auto id=analysis();auto mask=number(in,bounded);auto t=number(in,bounded);end(in);auto out=engine.mask_after_analyzed(id,mask.v,t.v);response<<"{\"mask\":"<<out.str()<<'}';
     }else if(op=="evaluatel0"){
-        auto id=size(in);auto t=number(in);auto stop=size(in);auto v=values(in);end(in);auto out=engine.evaluate_analyzed(id,v,t.v,stop);response<<"{\"values\":";vector_json(response,out.values);response<<",\"steps\":"<<out.steps.str()<<",\"terminated\":"<<(out.terminated?"true":"false")<<",\"first_zero\":";if(out.has_first_zero)response<<out.first_zero.str();else response<<"null";response<<'}';
+        auto id=analysis();auto t=number(in,bounded);auto stop=size(in);auto v=values(in,bounded);end(in);auto out=engine.evaluate_analyzed(id,v,t.v,stop);response<<"{\"values\":";vector_json(response,out.values);response<<",\"steps\":"<<out.steps.str()<<",\"terminated\":"<<(out.terminated?"true":"false")<<",\"first_zero\":";if(out.has_first_zero)response<<out.first_zero.str();else response<<"null";response<<'}';
     }else if(op=="evaluateknown"){
-        auto id=size(in);auto t=number(in);auto stop=size(in);auto v=values(in);end(in);auto out=engine.evaluate_known(id,v,t.v,stop);projection_json(response,out.projection,true,out.has_first_zero?&out.first_zero:nullptr,out.terminated);
+        auto id=analysis();auto t=number(in,bounded);auto stop=size(in);auto v=values(in,bounded);end(in);auto out=engine.evaluate_known(id,v,t.v,stop);projection_json(response,out.projection,true,out.has_first_zero?&out.first_zero:nullptr,out.terminated);
     }else if(op=="matrix"){
-        d0::Matrix m;m.n=size(in);if(m.n && m.n>std::numeric_limits<std::size_t>::max()/m.n)throw std::length_error("matrix dimension overflow");m.a.reserve(m.n*m.n);for(std::size_t i=0;i<m.n*m.n;++i)m.a.push_back(number(in));end(in);prepared_json(response,engine.from_matrix(m));
+        d0::Matrix m;m.n=size(in);if(m.n && m.n>std::numeric_limits<std::size_t>::max()/m.n)throw std::length_error("matrix dimension overflow");m.a=read_values(in,m.n*m.n,bounded);end(in);prepared_json(response,engine.from_matrix(m),ids);
     }else if(op=="apply"){
-        auto id=size(in);auto t=number(in);auto v=values(in);end(in);auto out=engine.apply(id,v,t.v);response<<"{\"values\":";vector_json(response,out);response<<'}';
+        auto id=handle();auto t=number(in,bounded);auto v=values(in,bounded);end(in);auto out=engine.apply(id,v,t.v);response<<"{\"values\":";vector_json(response,out);response<<'}';
     }else if(op=="benchl0"||op=="benchd0"||op=="benchknown"){
-        auto id=size(in);auto t=number(in);auto repetitions=size(in);auto v=values(in);end(in);if(!repetitions)throw std::invalid_argument("repetitions must be positive");d0::Vector result;d0::Projection projection;if(op=="benchl0")result=engine.apply_analyzed(id,v,t.v);else projection=op=="benchd0"?engine.apply_d0(id,v,t.v):engine.apply_known(id,v,t.v);
+        auto id=analysis();auto t=number(in,bounded);auto repetitions=size(in);auto v=values(in,bounded);end(in);check_repetitions(repetitions,bounded);d0::Vector result;d0::Projection projection;if(op=="benchl0")result=engine.apply_analyzed(id,v,t.v);else projection=op=="benchd0"?engine.apply_d0(id,v,t.v):engine.apply_known(id,v,t.v);
         const auto start=std::chrono::steady_clock::now();for(std::size_t i=0;i<repetitions;++i){if(op=="benchl0")result=engine.apply_analyzed(id,v,t.v);else projection=op=="benchd0"?engine.apply_d0(id,v,t.v):engine.apply_known(id,v,t.v);}const auto finish=std::chrono::steady_clock::now();const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start).count();
         response<<"{\"values\":";vector_json(response,op=="benchl0"?result:projection.values);if(op!="benchl0"){response<<",\"indices\":";indices_json(response,projection.indices);}response<<",\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed<<",\"ns_per_apply\":"<<std::setprecision(17)<<static_cast<double>(elapsed)/static_cast<double>(repetitions)<<'}';
     }else if(op=="benchlastsupply"){
-        auto word=size(in);auto mask=number(in);auto variable=size(in),repetitions=size(in);end(in);if(!repetitions)throw std::invalid_argument("repetitions must be positive");Z pass;std::size_t pc=0;auto found=engine.last_supply(word,mask.v,variable,pass,pc);const auto start=std::chrono::steady_clock::now();for(std::size_t i=0;i<repetitions;++i)found=engine.last_supply(word,mask.v,variable,pass,pc);const auto finish=std::chrono::steady_clock::now();const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start).count();response<<"{\"supply\":["<<pass.str()<<',';if(found)response<<pc;else response<<-1;response<<"],\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed<<",\"ns_per_query\":"<<std::setprecision(17)<<static_cast<double>(elapsed)/static_cast<double>(repetitions)<<'}';
+        auto word=word_id();auto mask=number(in,bounded);auto variable=size(in),repetitions=size(in);end(in);check_repetitions(repetitions,bounded);Z pass;std::size_t pc=0;auto found=engine.last_supply(word,mask.v,variable,pass,pc);const auto start=std::chrono::steady_clock::now();for(std::size_t i=0;i<repetitions;++i)found=engine.last_supply(word,mask.v,variable,pass,pc);const auto finish=std::chrono::steady_clock::now();const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start).count();response<<"{\"supply\":["<<pass.str()<<',';if(found)response<<pc;else response<<-1;response<<"],\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed<<",\"ns_per_query\":"<<std::setprecision(17)<<static_cast<double>(elapsed)/static_cast<double>(repetitions)<<'}';
     }else if(op=="benchfirstevent"){
-        auto word=size(in);auto mask=number(in);auto repetitions=size(in);end(in);if(!repetitions)throw std::invalid_argument("repetitions must be positive");Z delay;std::size_t pc=0;auto found=engine.first_event(word,mask.v,delay,pc);const auto start=std::chrono::steady_clock::now();for(std::size_t i=0;i<repetitions;++i)found=engine.first_event(word,mask.v,delay,pc);const auto finish=std::chrono::steady_clock::now();const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start).count();response<<"{\"event\":";if(found)response<<'['<<delay.str()<<','<<pc<<']';else response<<"null";response<<",\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed<<",\"ns_per_query\":"<<std::setprecision(17)<<static_cast<double>(elapsed)/static_cast<double>(repetitions)<<'}';
+        auto word=word_id();auto mask=number(in,bounded);auto repetitions=size(in);end(in);check_repetitions(repetitions,bounded);Z delay;std::size_t pc=0;auto found=engine.first_event(word,mask.v,delay,pc);const auto start=std::chrono::steady_clock::now();for(std::size_t i=0;i<repetitions;++i)found=engine.first_event(word,mask.v,delay,pc);const auto finish=std::chrono::steady_clock::now();const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start).count();response<<"{\"event\":";if(found)response<<'['<<delay.str()<<','<<pc<<']';else response<<"null";response<<",\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed<<",\"ns_per_query\":"<<std::setprecision(17)<<static_cast<double>(elapsed)/static_cast<double>(repetitions)<<'}';
     }else if(op=="benchfirstzeroknown"){
-        auto id=size(in),variable=size(in),repetitions=size(in);auto v=values(in);end(in);if(!repetitions)throw std::invalid_argument("repetitions must be positive");Z step;auto found=engine.first_zero_known(id,v,variable,step);const auto start=std::chrono::steady_clock::now();for(std::size_t i=0;i<repetitions;++i)found=engine.first_zero_known(id,v,variable,step);const auto finish=std::chrono::steady_clock::now();const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start).count();response<<"{\"step\":";if(found)response<<step.str();else response<<"null";response<<",\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed<<",\"ns_per_query\":"<<std::setprecision(17)<<static_cast<double>(elapsed)/static_cast<double>(repetitions)<<'}';
+        auto id=analysis(),variable=size(in),repetitions=size(in);auto v=values(in,bounded);end(in);check_repetitions(repetitions,bounded);Z step;auto found=engine.first_zero_known(id,v,variable,step);const auto start=std::chrono::steady_clock::now();for(std::size_t i=0;i<repetitions;++i)found=engine.first_zero_known(id,v,variable,step);const auto finish=std::chrono::steady_clock::now();const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start).count();response<<"{\"step\":";if(found)response<<step.str();else response<<"null";response<<",\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed<<",\"ns_per_query\":"<<std::setprecision(17)<<static_cast<double>(elapsed)/static_cast<double>(repetitions)<<'}';
     }else if(op=="bench"){
-        auto id=size(in);auto t=number(in);auto repetitions=size(in);auto v=values(in);end(in);if(!repetitions)throw std::invalid_argument("repetitions must be positive");auto out=engine.apply(id,v,t.v);
+        auto id=handle();auto t=number(in,bounded);auto repetitions=size(in);auto v=values(in,bounded);end(in);check_repetitions(repetitions,bounded);auto out=engine.apply(id,v,t.v);
         const auto start=std::chrono::steady_clock::now();for(std::size_t i=0;i<repetitions;++i)out=engine.apply(id,v,t.v);const auto finish=std::chrono::steady_clock::now();const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start).count();
         response<<"{\"values\":";vector_json(response,out);response<<",\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed<<",\"ns_per_apply\":"<<std::setprecision(17)<<static_cast<double>(elapsed)/static_cast<double>(repetitions)<<'}';
     }else if(op=="evaluate"){
-        auto id=size(in);auto t=number(in);auto stop=size(in);auto v=values(in);end(in);auto r=engine.evaluate_exact(id,v,t.v,stop);response<<"{\"values\":";vector_json(response,r.values);response<<",\"steps\":"<<r.steps.str()<<",\"terminated\":"<<(r.terminated?"true":"false")<<",\"first_zero\":";if(r.has_first_zero)response<<r.first_zero.str();else response<<"null";response<<'}';
+        auto id=handle();auto t=number(in,bounded);auto stop=size(in);auto v=values(in,bounded);end(in);auto r=engine.evaluate_exact(id,v,t.v,stop);response<<"{\"values\":";vector_json(response,r.values);response<<",\"steps\":"<<r.steps.str()<<",\"terminated\":"<<(r.terminated?"true":"false")<<",\"first_zero\":";if(r.has_first_zero)response<<r.first_zero.str();else response<<"null";response<<'}';
     }else if(op=="matrixfor"){
-        auto id=size(in);auto mask=number(in);end(in);auto m=engine.matrix_for(id,mask.v);response<<"{\"matrix\":";matrix_json(response,m);response<<'}';
+        auto id=handle();auto mask=number(in,bounded);end(in);auto m=engine.matrix_for(id,mask.v);response<<"{\"matrix\":";matrix_json(response,m);response<<'}';
     }else if(op=="powerfor"){
-        auto id=size(in);auto mask=number(in);auto t=number(in);end(in);auto m=engine.power_for(id,mask.v,t.v);response<<"{\"matrix\":";matrix_json(response,m);response<<'}';
+        auto id=handle();auto mask=number(in,bounded);auto t=number(in,bounded);end(in);auto m=engine.power_for(id,mask.v,t.v);response<<"{\"matrix\":";matrix_json(response,m);response<<'}';
     }else if(op=="describe"){
-        auto id=size(in);end(in);prepared_json(response,engine.describe(id));
+        auto id=handle();end(in);prepared_json(response,engine.describe(id),ids);
     }else if(op=="power"){
-        auto id=size(in);auto t=number(in);end(in);auto m=engine.power(id,t.v);response<<"{\"matrix\":";matrix_json(response,m);response<<'}';
+        auto id=handle();auto t=number(in,bounded);end(in);auto m=engine.power(id,t.v);response<<"{\"matrix\":";matrix_json(response,m);response<<'}';
     }else if(op=="benchpower"){
-        auto id=size(in);auto t=number(in);auto repetitions=size(in);end(in);if(!repetitions)throw std::invalid_argument("repetitions must be positive");const auto descriptor=engine.describe(id);if(descriptor.guarded)throw std::invalid_argument("guarded power requires an input mask");const auto matrix=descriptor.matrix;d0::Matrix out;long long elapsed=0;
+        auto id=handle();auto t=number(in,bounded);auto repetitions=size(in);end(in);check_repetitions(repetitions,bounded);const auto descriptor=engine.describe(id);if(descriptor.guarded)throw std::invalid_argument("guarded power requires an input mask");const auto matrix=descriptor.matrix;d0::Matrix out;long long elapsed=0;
         for(std::size_t i=0;i<repetitions;++i){d0::Engine fresh;const auto prepared=fresh.from_matrix(matrix);const auto start=std::chrono::steady_clock::now();out=fresh.power(prepared.id,t.v);const auto finish=std::chrono::steady_clock::now();elapsed+=std::chrono::duration_cast<std::chrono::nanoseconds>(finish-start).count();}
         response<<"{\"matrix\":";matrix_json(response,out);response<<",\"repetitions\":"<<repetitions<<",\"nanoseconds\":"<<elapsed<<",\"ns_per_power\":"<<std::setprecision(17)<<static_cast<double>(elapsed)/static_cast<double>(repetitions)<<'}';
     }else if(op=="initial"||op=="cycle"){
-        auto id=size(in);auto mask=number(in);end(in);auto m=op=="initial"?engine.initial_matrix(id,mask.v):engine.cycle_matrix(id,mask.v);response<<"{\"matrix\":";matrix_json(response,m);response<<'}';
+        auto id=handle();auto mask=number(in,bounded);end(in);auto m=op=="initial"?engine.initial_matrix(id,mask.v):engine.cycle_matrix(id,mask.v);response<<"{\"matrix\":";matrix_json(response,m);response<<'}';
     }else if(op=="trajectory"){
-        auto id=size(in);auto mask=number(in);end(in);auto r=engine.trajectory(id,mask.v);response<<"{\"states\":";vector_json(response,r.states);response<<",\"prefix\":[";for(std::size_t i=0;i<r.prefix;++i){if(i)response<<',';response<<r.states[i].str();}response<<"],\"cycle\":";vector_json(response,r.cycle);response<<",\"phase\":"<<r.phase<<'}';
+        auto id=handle();auto mask=number(in,bounded);end(in);auto r=engine.trajectory(id,mask.v);response<<"{\"states\":";vector_json(response,r.states,false);response<<",\"prefix\":";vector_json(response,r.states,false,r.prefix);response<<",\"cycle\":";vector_json(response,r.cycle,false);response<<",\"phase\":"<<r.phase<<'}';
     }else if(op=="mask"){
-        auto id=size(in);auto mask=number(in);auto t=number(in);end(in);auto out=engine.mask_after(id,mask.v,t.v);response<<"{\"mask\":"<<out.str()<<'}';
+        auto id=handle();auto mask=number(in,bounded);auto t=number(in,bounded);end(in);auto out=engine.mask_after(id,mask.v,t.v);response<<"{\"mask\":"<<out.str()<<'}';
     }else if(op=="firstzero"){
-        auto id=size(in);auto mask=number(in);auto var=size(in);end(in);Z step;bool exists=engine.first_zero_exact(id,mask.v,var,step);response<<"{\"step\":";if(exists)response<<step.str();else response<<"null";response<<'}';
+        auto id=handle();auto mask=number(in,bounded);auto var=size(in);end(in);Z step;bool exists=engine.first_zero_exact(id,mask.v,var,step);response<<"{\"step\":";if(exists)response<<step.str();else response<<"null";response<<'}';
     }else if(op=="save"||op=="load"||op=="loadselected"||op=="loadselectedlearned"){
         std::vector<d0::ProgramRequest> requests;
         const bool selected=op=="loadselected"||op=="loadselectedlearned";
         if(selected){
             const auto count=size(in);
-            for(std::size_t i=0;i<count;++i){auto pid=number(in);auto limits=limits_from(in,token(in));requests.push_back({std::move(pid),limits});}
+            if(bounded&&count>RequestBudget::max_cells)throw std::length_error("request count limit exceeded");
+            for(std::size_t i=0;i<count;++i){auto pid=number(in,bounded);auto limits=limits_from(in,token(in));requests.push_back({std::move(pid),limits});}
         }
         std::string path;std::getline(in>>std::ws,path);const auto last=path.find_last_not_of(" \t\r\n");if(last==std::string::npos)throw std::invalid_argument("missing database path");path.resize(last+1);if(path.front()=='"'){if(path.size()<2||path.back()!='"')throw std::invalid_argument("invalid quoted database path");path=path.substr(1,path.size()-2);}if(path.empty())throw std::invalid_argument("missing database path");
-        if(op=="save"){engine.save(path);response<<"{\"saved\":true}";}
-        else if(selected){
-            const auto loaded=engine.load_selected(path,requests,op=="loadselectedlearned");
-            response<<"{\"loaded\":"<<loaded<<'}';
+        if(op=="save"){
+            response<<"{\"saved\":true}";
+            engine.save(path);
+        }else{
+            if(!engine.empty())throw std::invalid_argument("load requires an empty engine");
+            d0::Engine candidate;
+            candidate.set_hierarchy_workers(engine.hierarchy_workers());
+            if(selected){
+                const auto loaded=candidate.load_selected(path,requests,op=="loadselectedlearned");
+                response<<"{\"loaded\":"<<loaded<<'}';
+            }else{
+                candidate.load(path);
+                response<<"{\"loaded\":true,\"handles\":"<<candidate.stats().handles<<'}';
+            }
+            if(ids)ids->publish_loaded(candidate.stats());
+            if(staged_load){
+                staged_load->emplace();
+                staged_load->value().swap(candidate);
+            }else engine.swap(candidate);
         }
-        else{engine.load(path);response<<"{\"loaded\":true,\"handles\":"<<engine.stats().handles<<'}';}
     }else if(op=="stats"){
         end(in);auto s=engine.stats();response<<"{\"handles\":"<<s.handles<<",\"matrices\":"<<s.matrices<<",\"supports\":"<<s.supports<<",\"nodes\":"<<s.nodes<<",\"successor_computations\":"<<s.successor_computations<<",\"matrix_products\":"<<s.matrix_products<<",\"power_hits\":"<<s.power_hits<<",\"power_misses\":"<<s.power_misses<<",\"compiles\":"<<s.compiles<<",\"cook_hits\":"<<s.cook_hits<<",\"guarded_programs\":"<<s.guarded_programs<<",\"symbolic_states\":"<<s.symbolic_states<<",\"symbolic_advances\":"<<s.symbolic_advances<<",\"words\":"<<s.words<<",\"recipes\":"<<s.recipes<<",\"analyses\":"<<s.analyses<<",\"analysis_hits\":"<<s.analysis_hits<<",\"word_hits\":"<<s.word_hits<<",\"word_compiles\":"<<s.word_compiles<<",\"child_analyses\":"<<s.child_analyses<<",\"child_hits\":"<<s.child_hits<<",\"child_body_hits\":"<<s.child_body_hits<<",\"event_plans\":"<<s.event_plans<<",\"event_searches\":"<<s.event_searches<<",\"event_hits\":"<<s.event_hits<<",\"observations\":"<<s.observations<<",\"observation_hits\":"<<s.observation_hits<<",\"event_cache_hits\":"<<s.event_cache_hits<<",\"nonrenewable\":"<<s.event_plans<<",\"event_observations\":"<<s.observations<<",\"finite_plans\":"<<s.finite_plans<<",\"finite_hits\":"<<s.finite_hits<<",\"finite_observations\":"<<s.finite_observations<<",\"finite_links\":"<<s.finite_links<<",\"finite_prefixes\":"<<s.finite_prefixes<<",\"finite_supplies\":"<<s.finite_supplies<<",\"transient_plans\":"<<s.transient_plans<<",\"transient_rows\":"<<s.transient_rows<<",\"finite_fusions\":"<<s.finite_fusions<<",\"finite_zeros\":"<<s.finite_zeros<<",\"gather_graphs\":"<<s.gather_graphs<<",\"finite_delta_plans\":"<<s.finite_delta_plans<<",\"finite_delta_hits\":"<<s.finite_delta_hits<<",\"finite_delta_observations\":"<<s.finite_delta_observations<<",\"finite_delta_projections\":"<<s.finite_delta_projections<<",\"finite_delta_operators\":"<<s.finite_delta_operators<<",\"finite_delta_endpoints\":"<<s.finite_delta_endpoints<<",\"resources\":"<<s.resources<<",\"resource_nodes\":"<<s.resource_nodes<<",\"resource_operators\":"<<s.resource_operators<<",\"reductions\":"<<s.reductions<<",\"reduction_modes\":"<<s.reduction_modes<<",\"generic_plans\":"<<s.generic_plans<<",\"generic_regions\":"<<s.generic_regions<<",\"generic_cache_bytes\":"<<s.generic_cache_bytes<<",\"generic_ledger_nodes\":"<<s.generic_ledger_nodes<<",\"generic_ledger_bytes\":"<<s.generic_ledger_bytes<<",\"dynamic_queries\":"<<s.dynamic_queries<<",\"dynamic_jumps\":"<<s.dynamic_jumps<<",\"dynamic_proofs\":"<<s.dynamic_proofs<<'}';
     }else throw std::invalid_argument("unknown operation");
@@ -179,20 +332,30 @@ static void run(d0::Engine& engine,const std::string& line,std::ostream& respons
 // Keep exceptions local to one response. Small lines reuse their storage.
 class ResponseBuffer final : public std::streambuf {
     std::string data;
+    std::size_t limit=0;
+
+    void reserve_room(std::size_t length) const {
+        if (limit && length > limit-data.size())
+            throw std::length_error("response byte limit exceeded");
+    }
 
     std::streamsize xsputn(const char* text, std::streamsize count) override {
+        reserve_room(static_cast<std::size_t>(count));
         data.append(text, static_cast<std::size_t>(count));
         return count;
     }
 
     int_type overflow(int_type character) override {
-        if (!traits_type::eq_int_type(character, traits_type::eof()))
+        if (!traits_type::eq_int_type(character, traits_type::eof())) {
+            reserve_room(1);
             data.push_back(traits_type::to_char_type(character));
+        }
         return traits_type::not_eof(character);
     }
 
 public:
-    void clear() { data.clear(); }
+    void reset(std::size_t maximum=0) { data.clear(); limit=maximum; }
+    const std::string& body()const{return data;}
 
     void publish(std::ostream& output) {
         output << data << '\n';
@@ -200,20 +363,655 @@ public:
     }
 };
 
-static bool respond(d0::Engine& engine, const std::string& line,
-                    ResponseBuffer& buffer, std::ostream& response) {
-    buffer.clear();
+static constexpr std::size_t compiler_width=8;
+static constexpr std::size_t compiler_frame_limit=d0::worker::frame_limit-64;
+
+template<class Word>
+static Word compiler_word(std::string_view& bytes){
+    if(bytes.size()<sizeof(Word))throw std::invalid_argument("truncated compiler integer");
+    Word value=0;
+    for(std::size_t i=0;i<sizeof(Word);++i)
+        value|=Word(static_cast<unsigned char>(bytes[i]))<<(8*i);
+    bytes.remove_prefix(sizeof(Word));
+    return value;
+}
+
+template<class Word>
+static void compiler_word(char* bytes,Word value){
+    for(std::size_t i=0;i<sizeof(Word);++i)
+        bytes[i]=static_cast<char>(value>>(8*i));
+}
+
+static void compiler_state(std::ostream& response,const d0::Vector& state,const RequestBudget& budget){
+    if(state.size()>compiler_width)throw std::runtime_error("invalid compiler state width");
+    std::array<std::size_t,compiler_width> lengths{};
+    bool compact=true;
+    for(std::size_t i=0;i<state.size();++i){
+        const auto value=state[i].v;
+        d0::numeric_limit::check_integer(value);
+        if(mpz_sgn(value)<0)throw std::runtime_error("negative compiler state");
+        if(mpz_sgn(value))lengths[i]=(mpz_sizeinbase(value,2)-1)/8+1;
+        compact=compact&&lengths[i]<=8;
+    }
+    const auto limit=budget.enabled?std::min(compiler_frame_limit,budget.response_bytes):compiler_frame_limit;
+    if(compact){
+        std::array<char,1+compiler_width*8> bytes;
+        const auto total=1+state.size()*8;
+        if(total>limit)throw std::length_error("response byte limit exceeded");
+        bytes[0]='U';
+        for(std::size_t i=0;i<state.size();++i){
+            const auto value=state[i].v;
+            std::uint64_t word=0;
+            if(mpz_fits_ulong_p(value))word=mpz_get_ui(value);
+            else mpz_export(&word,nullptr,1,sizeof(word),0,0,value);
+            compiler_word(bytes.data()+1+8*i,word);
+        }
+        response.write(bytes.data(),static_cast<std::streamsize>(total));
+        return;
+    }
+    std::size_t total=2+state.size()*4;
+    for(std::size_t i=0;i<state.size();++i){
+        if(total>limit||lengths[i]>limit-total)throw std::length_error("response byte limit exceeded");
+        total+=lengths[i];
+    }
+    std::string bytes(total,'\0');
+    bytes[0]='L';
+    bytes[1]=static_cast<char>(state.size());
+    auto* position=bytes.data()+2;
+    for(std::size_t i=0;i<state.size();++i){
+        compiler_word(position,static_cast<std::uint32_t>(lengths[i]));
+        position+=sizeof(std::uint32_t);
+        if(lengths[i])mpz_export(position,nullptr,-1,1,0,0,state[i].v);
+        position+=lengths[i];
+    }
+    response.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+}
+
+static void run_compiler_apply(d0::Engine& engine,std::string_view bytes,std::ostream& response,
+                               const RequestBudget& budget,PublishedIds& ids,std::string* fault_line){
+    if(bytes.empty()||(bytes.front()!='U'&&bytes.front()!='L'))
+        throw std::invalid_argument("invalid compiler apply request");
+    const bool compact=bytes.front()=='U';
+    bytes.remove_prefix(1);
+    const auto handle=compiler_word<std::uint64_t>(bytes);
+    if(handle>std::numeric_limits<std::size_t>::max())throw std::out_of_range("index too large");
+    if(compact&&bytes.size()%8)throw std::invalid_argument("invalid compiler width");
+    const auto width=compact?bytes.size()/8:compiler_word<std::uint8_t>(bytes);
+    if(width>compiler_width)throw std::invalid_argument("invalid compiler width");
+    d0::Vector values(width);
+    for(auto& value:values){
+        if(compact){
+            const auto word=compiler_word<std::uint64_t>(bytes);
+            if(word<=std::numeric_limits<unsigned long>::max())mpz_set_ui(value.v,static_cast<unsigned long>(word));
+            else mpz_import(value.v,1,1,sizeof(word),0,0,&word);
+        }else{
+            const auto size=compiler_word<std::uint32_t>(bytes);
+            if(size>bytes.size()||(size&&bytes[size-1]=='\0'))
+                throw std::invalid_argument("invalid compiler magnitude");
+            if(budget.enabled&&size>(d0::numeric_limit::console_bits+7)/8)
+                throw std::length_error("input integer bit limit exceeded");
+            if(size)mpz_import(value.v,size,-1,1,0,0,bytes.data());
+            bytes.remove_prefix(size);
+        }
+        if(budget.enabled&&mpz_sizeinbase(value.v,2)>d0::numeric_limit::console_bits)
+            throw std::length_error("input integer bit limit exceeded");
+        d0::numeric_limit::check_integer(value.v);
+    }
+    if(!bytes.empty())throw std::invalid_argument("extra compiler argument");
+    if(fault_line){
+        *fault_line="applyl0 "+std::to_string(handle)+" 1 "+std::to_string(width);
+        for(const auto& value:values)*fault_line+=" "+value.str();
+        d0::worker::inject_failure(*fault_line,"before_request");
+    }
+    static const Z once(1);
+    const auto id=ids.lookup(RecoveryKind::analysis,static_cast<std::size_t>(handle));
+    compiler_state(response,engine.apply_analyzed(id,values,once.v),budget);
+}
+
+static bool respond(d0::Engine& engine, std::string_view line,
+                    ResponseBuffer& buffer, std::ostream& response,
+                    const RequestBudget& budget, bool long_line=false, PublishedIds* ids=nullptr,
+                    std::optional<d0::Engine>* staged_load=nullptr,bool typed=false,
+                    std::string* fault_line=nullptr) {
+    buffer.reset(budget.enabled?budget.response_bytes:0);
     try {
-        run(engine,line,response);
+        if (long_line || (budget.enabled && line.size()>RequestBudget::max_line))
+            throw std::length_error("request byte limit exceeded");
+        const d0::instruction_limit::Scope instructions(budget.enabled?budget.instructions:0);
+        const d0::numeric_limit::Scope numeric(budget.enabled?budget.bits:0);
+        if(typed)run_compiler_apply(engine,line,response,budget,*ids,fault_line);
+        else{
+            if(line.find('\0')!=line.npos)throw std::invalid_argument("invalid request");
+            run(engine,std::string(line),response,budget.enabled,ids,staged_load);
+        }
+    } catch (const std::bad_alloc&) {
+        if(ids)d0::worker::allocation_failed();
+        throw;
     } catch (const std::exception& error) {
-        buffer.clear();
+        buffer.reset();
         response.clear();
         error_json(response,error.what());
-        buffer.publish(std::cout);
         return false;
     }
-    buffer.publish(std::cout);
     return true;
+}
+
+// getline(char*, n) consumes a complete short line without per-byte stream
+// overhead. If the ceiling is reached, discard the rest of that request.
+static bool read_request(std::istream& input,std::string& line,bool& too_long,
+                         std::size_t maximum=RequestBudget::max_line) {
+    std::array<char,4096> bytes;
+    line.clear();
+    too_long=false;
+    for (;;) {
+        input.getline(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+        if (input.bad()) return false;
+        const auto count=input.gcount();
+        const bool more=input.fail()&&!input.eof();
+        const auto length=static_cast<std::size_t>(count-(count&&!more&&!input.eof()));
+        if (length>maximum-line.size()) {
+            if (more) {
+                input.clear();
+                input.ignore(std::numeric_limits<std::streamsize>::max(),'\n');
+            }
+            std::string{}.swap(line);
+            too_long=true;
+            return true;
+        }
+        line.append(bytes.data(),length);
+        if (!more) return count||!line.empty();
+        input.clear();
+    }
+}
+
+static int read_budget(int argc,char** argv,RequestBudget& budget) {
+    int argument=1;
+    bool customized=false;
+    for (;argument<argc;++argument) {
+        const std::string_view name=argv[argument];
+        if(name=="--in-process"){budget.supervised=false;continue;}
+        if (name=="--unbounded") {
+            if (!budget.enabled || customized) throw std::invalid_argument("conflicting budget options");
+            budget.enabled=false;
+            continue;
+        }
+        const bool instructions=name=="--max-instructions";
+        const bool bits=name=="--max-bits";
+        if (!instructions && !bits && name!="--max-response-bytes") break;
+        if (!budget.enabled || ++argument==argc) throw std::invalid_argument("invalid budget option");
+        const auto value=index(argv[argument]);
+        if (!value) throw std::invalid_argument("budget must be positive");
+        if (instructions) budget.instructions=value;
+        else if (bits) {
+            if (value>std::numeric_limits<unsigned long>::max())
+                throw std::out_of_range("integer bit limit too large");
+            budget.bits=static_cast<unsigned long>(value);
+        } else budget.response_bytes=value;
+        customized=true;
+    }
+    return argument;
+}
+
+static constexpr std::size_t recovery_domains=static_cast<std::size_t>(RecoveryKind::support)+1;
+// Preserve the old bound on the number of expanded IDs sent to Engine on restore.
+static constexpr std::size_t recovery_id_limit=d0::worker::journal_limit/sizeof(d0::RecoveryId);
+using IdRanges=std::array<std::string_view,recovery_domains>;
+
+static void append_id(std::string& bytes,std::size_t value){
+    do{
+        const auto digit=static_cast<unsigned char>(value&127);
+        value>>=7;
+        bytes.push_back(static_cast<char>(digit|(value?128:0)));
+    }while(value);
+}
+
+static std::size_t read_id(std::string_view& bytes){
+    constexpr auto digits=std::numeric_limits<std::size_t>::digits;
+    std::size_t value=0;
+    for(unsigned shift=0;shift<digits&&!bytes.empty();shift+=7){
+        const auto digit=static_cast<unsigned char>(bytes.front());
+        bytes.remove_prefix(1);
+        const auto part=static_cast<std::size_t>(digit&127);
+        if(part>(std::numeric_limits<std::size_t>::max()>>shift))
+            throw std::runtime_error("recovery identifier overflow");
+        value|=part<<shift;
+        if(!(digit&128)){
+            if(shift&&!part)throw std::runtime_error("noncanonical recovery identifier");
+            return value;
+        }
+    }
+    throw std::runtime_error("truncated recovery identifier");
+}
+
+static IdRanges group_ids(std::string_view encoded){
+    using namespace d0::worker;
+    IdRanges result{};
+    if(!encoded.empty()){
+        for(auto& range:result)range=field(encoded);
+        complete(encoded);
+    }
+    return result;
+}
+
+template<class Use>
+static void visit_ids(const IdRanges& groups,Use use){
+    for(std::size_t kind=0;kind<groups.size();++kind){
+        auto range=groups[kind];
+        while(!range.empty())use(kind,read_id(range));
+    }
+}
+
+static std::string pack_ids(const std::array<std::string,recovery_domains>& groups){
+    return d0::worker::pack('I',{groups[0],groups[1],groups[2],groups[3],groups[4]}).substr(1);
+}
+
+static std::string encode_ids(const std::vector<d0::RecoveryId>& ids){
+    if(ids.empty())return {};
+    std::array<std::string,recovery_domains> groups;
+    for(const auto& id:ids)append_id(groups.at(static_cast<std::size_t>(id.kind)),id.id);
+    return pack_ids(groups);
+}
+
+static std::vector<d0::RecoveryId> decode_ids(std::string_view encoded){
+    std::vector<d0::RecoveryId> ids;
+    const auto groups=group_ids(encoded);
+    std::size_t count=0;
+    for(const auto group:groups)
+        count+=static_cast<std::size_t>(std::count_if(group.begin(),group.end(),
+            [](unsigned char digit){return !(digit&128);}));
+    if(count>recovery_id_limit)throw std::length_error("GMP recovery identifier limit exceeded");
+    ids.reserve(count);
+    visit_ids(groups,[&](std::size_t kind,std::size_t id){
+        ids.push_back({static_cast<RecoveryKind>(kind),id});
+    });
+    return ids;
+}
+
+class RecoveryManifest {
+    std::array<std::string,recovery_domains> groups;
+    std::array<std::size_t,recovery_domains> counts{};
+    const bool persistent=d0::RecoveryCache::available();
+    std::size_t size=0,count=0;
+public:
+    template<class Commit>
+    void accept(std::string_view encoded,Commit commit){
+        auto added=group_ids(encoded);
+        std::array<std::size_t,recovery_domains> additions{};
+        visit_ids(added,[&](std::size_t kind,std::size_t){++additions[kind];});
+        std::size_t bytes=0,added_count=0;
+        if(persistent){
+            for(std::size_t i=0;i<groups.size();++i){
+                bytes+=added[i].size();
+                added_count+=additions[i];
+            }
+            if(bytes>d0::worker::journal_limit-size||added_count>recovery_id_limit-count)
+                throw std::length_error("GMP recovery identifier limit exceeded");
+            for(std::size_t i=0;i<groups.size();++i)
+                if(!added[i].empty())groups[i].reserve(groups[i].size()+added[i].size());
+        }else for(std::size_t i=0;i<counts.size();++i){
+            if(additions[i]>std::numeric_limits<std::size_t>::max()-counts[i])
+                throw std::length_error("GMP recovery identifier limit exceeded");
+        }
+        commit();
+        if(persistent){
+            for(std::size_t i=0;i<groups.size();++i)if(!added[i].empty())groups[i].append(added[i]);
+            size+=bytes;
+            count+=added_count;
+        }else for(std::size_t i=0;i<counts.size();++i)counts[i]+=additions[i];
+    }
+
+    std::string encoded()const{
+        if(persistent)return size?pack_ids(groups):std::string{};
+        std::string encoded;
+        for(const auto expired:counts)append_id(encoded,expired);
+        return encoded;
+    }
+};
+
+static bool is_worker_operation(std::string_view line,std::string_view operation){
+    const auto first=line.find_first_not_of(" \t\r");
+    if(first==line.npos)return false;
+    line.remove_prefix(first);
+    return line.substr(0,line.find_first_of(" \t\r"))==operation;
+}
+
+static bool evaluation_row(std::string_view line){
+    return is_worker_operation(line,"applyl0")||is_worker_operation(line,"evaluatel0");
+}
+
+static std::string response_error(const std::string& message){
+    std::ostringstream output;
+    error_json(output,message);
+    return output.str();
+}
+
+static int technical_worker(){
+    using namespace d0::worker;
+    d0::Engine engine;
+    std::optional<d0::RecoveryCache> cache;
+    if(d0::RecoveryCache::available()){
+        cache.emplace();
+        engine.track_recovery_cache();
+    }
+    PublishedIds ids;
+    ResponseBuffer buffer;
+    std::ostream response(&buffer);
+    response.exceptions(std::ios::badbit|std::ios::failbit);
+    std::string message;
+    if(!read_frame(std::cin,message))return 0;
+    std::string_view settings(message);
+    RequestBudget budget;
+    budget.enabled=field(settings)=="1";
+    budget.instructions=index(field(settings));
+    budget.bits=static_cast<unsigned long>(index(field(settings)));
+    budget.response_bytes=index(field(settings));
+    complete(settings);
+    write_frame(std::cout,"pid-tree-v1:worker1");
+    const auto* cut=std::getenv("PID_TEST_WORKER_REQUEST");
+    const auto* boundary=std::getenv("PID_TEST_WORKER_BOUNDARY");
+    const auto answer=[&](std::string_view line,bool too_long,std::size_t& remaining,bool typed=false){
+        std::string fault_line;
+        if(!typed)inject_failure(line,"before_request");
+        std::optional<d0::Engine> staged_load;
+        const auto good=respond(engine,line,buffer,response,budget,too_long,
+                                &ids,cache?&staged_load:nullptr,typed,typed&&cut&&boundary?&fault_line:nullptr);
+        const auto fault_request=typed?std::string_view(fault_line):line;
+        d0::RecoveryCheckpoint checkpoint;
+        if(!good)ids.reject();
+        // A successful save may have side effects outside the recovery DB.
+        // The client may see a lost response, so the supervisor never replays it.
+        if(cut&&boundary)inject_failure(fault_request,"before_checkpoint");
+        if(cache){
+            try{
+                auto& current=staged_load?*staged_load:engine;
+                checkpoint=current.checkpoint_recovery(*cache,ids.pending(),remaining);
+            }catch(const std::bad_alloc&){allocation_failed();}
+            catch(const std::exception& e){
+                ids.reject();
+                write_frame(std::cout,pack('E',{response_error(e.what()),{}, {}, {}}));
+                return;
+            }
+            if(checkpoint.journal_full){
+                ids.reject();
+                write_frame(std::cout,pack('E',{response_error("GMP recovery journal is full"),{}, {}, {}}));
+                return;
+            }
+            if(staged_load)engine.swap(*staged_load);
+        }else checkpoint.ids=ids.pending();
+        ids.accept();
+        if(cut&&boundary)inject_failure(fault_request,"after_checkpoint");
+        std::string workers;
+        if(good&&!typed&&is_worker_operation(line,"hierarchyworkers")){
+            std::istringstream input{std::string(line)};
+            token(input);
+            workers=token(input);
+        }
+        if(!checkpoint.changes.empty())
+            remaining-=std::min(remaining,checkpoint.changes.size()+Journal::overhead);
+        const auto answer=pack(good?'A':'E',{buffer.body(),checkpoint.changes,encode_ids(checkpoint.ids),workers});
+        if(cut&&boundary&&fault_request==cut&&std::string_view(boundary)=="partial_response"){
+            const auto bytes=size_bytes(answer.size());
+            std::cout.write(bytes.data(),bytes.size());
+            std::cout.write(answer.data(),std::min<std::size_t>(8,answer.size())).flush();
+            allocation_failed();
+        }
+        write_frame(std::cout,answer);
+    };
+    while(read_frame(std::cin,message)){
+        if(message.empty())throw std::runtime_error("empty worker message");
+        const auto command=message[0];
+        std::string_view payload(message.data()+1,message.size()-1);
+        if(command=='J'){
+            if(cache)cache->replay(payload);
+            write_frame(std::cout,"J");
+        }else if(command=='R'){
+            const auto workers=index(field(payload));
+            auto saved=field(payload);
+            const auto has_state=field(payload)=="1";
+            complete(payload);
+            if(!cache){
+                std::array<std::size_t,recovery_domains> counts{};
+                for(auto& count:counts)count=read_id(saved);
+                complete(saved);
+                ids.expire(counts);
+            }else if(has_state)ids.import(engine.restore_recovery(*cache,decode_ids(saved)));
+            engine.set_hierarchy_workers(workers);
+            write_frame(std::cout,"R");
+        }else if(command=='G'){
+            auto remaining=index(field(payload));
+            while(!payload.empty()){
+                const auto line=field(payload);
+                if(!evaluation_row(line))
+                    write_frame(std::cout,pack('E',{response_error("expected applyl0 or evaluatel0 in block"),{}, {}, {}}));
+                else answer(line,false,remaining);
+            }
+        }else if(command=='Q'){
+            const auto line=field(payload);
+            const bool too_long=field(payload)=="1";
+            auto remaining=index(field(payload));
+            complete(payload);
+            answer(line,too_long,remaining);
+        }else if(command=='V'){
+            auto remaining=read_id(payload);
+            answer(payload,false,remaining,true);
+        }else throw std::runtime_error("unknown worker message");
+    }
+    return 0;
+}
+
+class TechnicalSession {
+    d0::worker::Process process;
+    d0::worker::Journal journal;
+    RecoveryManifest identities;
+    std::size_t workers=1;
+    const char* executable;
+    const RequestBudget& budget;
+    bool compiler_wire=false;
+
+    void start(){
+        using namespace d0::worker;
+        process.start(executable,"--pid-technical-worker");
+        process.send(pack('B',{budget.enabled?"1":"0",std::to_string(budget.instructions),
+                              std::to_string(budget.bits),std::to_string(budget.response_bytes)}).substr(1));
+        if(process.receive()!="pid-tree-v1:worker1")throw std::runtime_error("incompatible GMP worker");
+        journal.replay([&](std::string_view rows){
+            std::string frame="J";
+            frame.append(rows);
+            process.send(frame);
+            if(process.receive()!="J")throw std::runtime_error("cannot restore GMP journal");
+        });
+        process.send(pack('R',{std::to_string(workers),identities.encoded(),journal.empty()?"0":"1"}));
+        if(process.receive()!="R")throw std::runtime_error("cannot restore GMP identifiers");
+    }
+
+    std::size_t request_budget()const{
+        const auto remaining=journal.remaining();
+        return remaining>d0::worker::Journal::overhead?remaining-d0::worker::Journal::overhead:0;
+    }
+
+    bool receive(bool typed=false){
+        using namespace d0::worker;
+        const auto message=process.receive();
+        if(message.empty()||(message[0]!='A'&&message[0]!='E'))throw std::runtime_error("invalid GMP response");
+        auto payload=std::string_view(message).substr(1);
+        const auto body=field(payload),change=field(payload);
+        const auto encoded=field(payload);
+        const auto new_workers=field(payload);
+        complete(payload);
+        const auto next_workers=new_workers.empty()?workers:index(new_workers);
+        if(encoded.empty())journal.append(change);
+        else identities.accept(encoded,[&]{journal.append(change);});
+        workers=next_workers;
+        if(typed&&message[0]=='A')write_frame(std::cout,body);
+        else publish_text(body);
+        return message[0]=='A';
+    }
+public:
+    TechnicalSession(const char* path,const RequestBudget& limits):executable(path),budget(limits){}
+    ~TechnicalSession(){process.finish();}
+    void enable_compiler_wire() noexcept {compiler_wire=true;}
+    void publish_text(std::string_view text){
+        if(compiler_wire){
+            if(text.size()>=compiler_frame_limit)throw std::length_error("compiler response frame limit exceeded");
+            const auto size=d0::worker::size_bytes(text.size()+1);
+            std::cout.write(size.data(),size.size()).put('J');
+            std::cout.write(text.data(),static_cast<std::streamsize>(text.size()));
+        }else std::cout<<text<<'\n';
+    }
+    bool answer(std::string_view line,bool too_long=false,bool typed=false){
+        using namespace d0::worker;
+        bool submitted_save=false;
+        try{
+            if(!process.running())start();
+            if(typed){
+                std::string request(1,'V');
+                append_id(request,request_budget());
+                request.append(line);
+                process.send(request);
+            }else{
+                const auto request=pack('Q',{line,too_long?"1":"0",std::to_string(request_budget())});
+                submitted_save=is_worker_operation(line,"save");
+                process.send(request);
+            }
+            return receive(typed);
+        }catch(const std::exception& e){
+            process.stop();
+            std::string message=e.what();
+            if(submitted_save)message+="; the SQLite save may have committed";
+            publish_text(response_error(message));
+            return false;
+        }
+    }
+
+    void answer_block(const std::vector<std::string_view>& rows,bool first_output){
+        std::size_t row=0;
+        while(row<rows.size()){
+            try{
+                if(!process.running())start();
+                process.send(d0::worker::pack_block(request_budget(),rows,row));
+                for(;row<rows.size();++row){
+                    receive();
+                    if(first_output)std::cout.flush();
+                    first_output=false;
+                }
+            }catch(const std::exception& error){
+                publish_text(response_error(error.what()));
+                std::cout.flush();
+                first_output=false;
+                process.stop();
+                ++row;
+            }
+        }
+    }
+};
+
+static std::size_t evaluation_block_size(std::string_view header){
+    std::istringstream command{std::string(header)};
+    if(token(command)!="applymany")throw std::invalid_argument("invalid evaluation block header");
+    const auto count=size(command);
+    end(command);
+    if(count>d0::worker::block_lines)throw std::length_error("worker block row limit exceeded");
+    return count;
+}
+
+template<class ReadRow,class PublishRow,class RunBlock>
+static void evaluation_block(std::size_t count,ReadRow read,PublishRow publish,RunBlock run_block){
+    struct Row {std::string input;const char* error=nullptr;};
+    std::vector<Row> rows(count);
+    std::size_t left=d0::worker::block_bytes;
+    for(auto& row:rows){
+        bool overflow=false;
+        if(!read(row.input,overflow,left))row.error="incomplete evaluation block";
+        else if(overflow)row.error="worker block byte limit exceeded";
+        else{
+            left-=row.input.size();
+            if(!evaluation_row(row.input))row.error="expected applyl0 or evaluatel0 in block";
+        }
+    }
+    std::vector<std::string_view> block;
+    block.reserve(count);
+    bool first_output=true;
+    const auto emit=[&]{
+        if(block.empty())return;
+        run_block(block,first_output);
+        first_output=false;
+        block.clear();
+    };
+    for(const auto& row:rows){
+        if(row.error){
+            emit();
+            publish(response_error(row.error));
+            if(first_output)std::cout.flush();
+            first_output=false;
+        }else block.push_back(row.input);
+    }
+    emit();
+}
+
+static bool read_compiler_frame(std::string& frame,const RequestBudget& budget){
+    std::array<char,4> head;
+    if(!std::cin.read(head.data(),head.size())){
+        if(std::cin.eof()&&!std::cin.gcount())return false;
+        throw std::runtime_error("incomplete compiler frame header");
+    }
+    const auto length=d0::worker::read_size(head.data());
+    if(!length)throw std::invalid_argument("empty compiler frame");
+    if(length>(budget.enabled?RequestBudget::max_line+1:compiler_frame_limit))
+        throw std::length_error("compiler request frame limit exceeded");
+    frame.resize(length);
+    if(!std::cin.read(frame.data(),static_cast<std::streamsize>(length)))
+        throw std::runtime_error("incomplete compiler frame body");
+    return true;
+}
+
+static int run_compiler_wire(TechnicalSession& session,const RequestBudget& budget){
+#ifdef _WIN32
+    if(_setmode(_fileno(stdin),_O_BINARY)==-1||_setmode(_fileno(stdout),_O_BINARY)==-1)
+        throw std::runtime_error("cannot set binary compiler streams");
+#endif
+    session.enable_compiler_wire();
+    const auto publish=[&](std::string_view reply){session.publish_text(reply);};
+    const auto run_block=[&](const std::vector<std::string_view>& rows,bool first){session.answer_block(rows,first);};
+    std::string frame;
+    while(read_compiler_frame(frame,budget)){
+        const char tag=frame.front();
+        std::string_view payload(frame);
+        payload.remove_prefix(1);
+        if(tag=='U'||tag=='L')session.answer(frame,false,true);
+        else if(tag=='M'){
+            constexpr auto maximum=d0::worker::block_bytes+d0::worker::block_lines+128;
+            if(payload.size()>maximum)throw std::length_error("worker block byte limit exceeded");
+            const auto line_end=payload.find('\n');
+            const auto count=evaluation_block_size(payload.substr(0,line_end));
+            if(line_end==payload.npos)payload={};
+            else payload.remove_prefix(line_end+1);
+            const auto actual=std::count(payload.begin(),payload.end(),'\n')+
+                (!payload.empty()&&payload.back()!='\n');
+            if(static_cast<std::size_t>(actual)>count)throw std::invalid_argument("extra compiler block rows");
+            if(!count)publish("{\"applymany\":true}");
+            else evaluation_block(count,[&](std::string& row,bool& overflow,std::size_t left){
+                if(payload.empty())return false;
+                const auto end=payload.find('\n');
+                const auto body=payload.substr(0,end);
+                overflow=body.size()>left;
+                if(!overflow)row.assign(body);
+                if(end==payload.npos)payload={};
+                else payload.remove_prefix(end+1);
+                return true;
+            },publish,run_block);
+        }else if(tag=='T'){
+            try{
+                if(payload.find('\n')!=payload.npos)throw std::invalid_argument("expected a single compiler command");
+                if(is_worker_operation(payload,"applymany")){
+                    if(evaluation_block_size(payload))throw std::invalid_argument("expected a compiler block frame");
+                    publish("{\"applymany\":true}");
+                }else session.answer(payload);
+            }catch(const std::exception& error){publish(response_error(error.what()));}
+        }else publish(response_error("unknown compiler frame"));
+        std::cout.flush();
+        if(frame.capacity()>64*1024)std::string{}.swap(frame);
+    }
+    return 0;
 }
 
 static bool console_default(std::string_view executable){
@@ -257,41 +1055,121 @@ static int run_console_cli(int argc,char** argv,bool public_console,bool tty){
         if(target->empty())return usage();
     }
     std::string path;
-    try{if(!db_name.empty())path=std::filesystem::path(db_name).u8string();}
+    try{if(!db_name.empty())path=std::filesystem::u8path(db_name.begin(),db_name.end()).u8string();}
     catch(const std::exception& error){std::cerr<<"SQLite: "<<error.what()<<'\n';return 2;}
-    if(batch_name.empty())return d0::console::run(path,tty);
+    if(batch_name.empty())return d0::console::run_recovered(argv[0],path,tty);
     std::ifstream input;
-    try{input.open(std::filesystem::path(batch_name),std::ios::binary);}
+    std::filesystem::path batch_path;
+    try{
+        batch_path=std::filesystem::u8path(batch_name.begin(),batch_name.end());
+        input.open(batch_path,std::ios::binary);
+    }
     catch(const std::exception& error){std::cerr<<"Batch file: "<<error.what()<<'\n';return 1;}
     if(!input){std::cerr<<"Cannot open batch file: "<<batch_name<<'\n';return 1;}
-    d0::console::BatchInput batch{input};
-    return d0::console::run(path,false,&batch);
+    std::error_code file_type_error;
+    d0::console::BatchInput batch{input,true,std::filesystem::is_regular_file(batch_path,file_type_error)};
+    return d0::console::run_recovered(argv[0],path,false,&batch);
 }
 
-int main(int argc,char** argv){
+static int frontend(int argc,char** argv){
     std::ios::sync_with_stdio(false);std::cin.tie(nullptr);
+    if(argc==2&&(std::string_view(argv[1])=="--pid-technical-worker"||
+                 std::string_view(argv[1])=="--pid-console-worker")){
+        try{
+            d0::worker::prepare_process();
+            return std::string_view(argv[1])=="--pid-technical-worker"?
+                technical_worker():d0::console::run_worker();
+        }catch(const std::bad_alloc&){d0::worker::allocation_failed();}
+        catch(const std::exception& e){std::cerr<<"GMP worker: "<<e.what()<<'\n';return 1;}
+    }
     const bool tty=d0::console::terminal();
     if(argc>0&&console_default(argv[0]))return run_console_cli(argc,argv,true,tty);
-    if(argc==1&&tty)return d0::console::run({},tty);
+    if(argc==1&&tty)return d0::console::run_recovered(argv[0],{},tty);
     if(argc>1&&(std::string_view(argv[1])=="--interactive"||std::string_view(argv[1])=="--db"))
         return run_console_cli(argc,argv,false,tty);
-    d0::Engine engine;
+    RequestBudget budget;
+    int argument;
+    try { argument=read_budget(argc,argv,budget); }
+    catch (const std::exception& error) {
+        error_json(std::cout,error.what());
+        std::cout<<'\n';
+        return 1;
+    }
+    std::optional<d0::Engine> engine;
+    std::optional<TechnicalSession> session;
+    if(budget.supervised)session.emplace(argv[0],budget);
+    else engine.emplace();
     ResponseBuffer buffer;
     std::ostream response(&buffer);
     response.exceptions(std::ios::badbit | std::ios::failbit);
-    if (argc > 1 && !(argc == 2 && std::string_view(argv[1]) == "--batch")) {
+    const auto answer=[&](const std::string& line,bool too_long){
+        if(session)return session->answer(too_long?std::string_view{}:std::string_view(line),too_long);
+        const bool ok=respond(*engine,line,buffer,response,budget,too_long);
+        buffer.publish(std::cout);
+        return ok;
+    };
+    if (argument < argc && !(argument+1==argc && std::string_view(argv[argument])=="--batch")) {
         std::string line;
-        for (int i = 1; i < argc; ++i) {
-            if (i > 1) line += ' ';
+        for (int i=argument;i<argc;++i) {
+            if (i>argument) line+=' ';
             line += argv[i];
+            if (budget.enabled && line.size()>RequestBudget::max_line) break;
         }
-        return respond(engine,line,buffer,response) ? 0 : 1;
+        return answer(line,false) ? 0 : 1;
     }
     std::string line;
-    while (std::getline(std::cin,line)) {
-        if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
-        respond(engine,line,buffer,response);
+    bool too_long=false;
+    // A compiler client sends its first binary frame only after reading this acknowledgement.
+    bool can_negotiate=session&&argument+1==argc&&std::string_view(argv[argument])=="--batch";
+    while (budget.enabled?read_request(std::cin,line,too_long):bool(std::getline(std::cin,line))) {
+        if(std::exchange(can_negotiate,false)&&!too_long&&(line=="compilerwire 1"||line=="compilerwire 1\r")){
+            std::cout<<"{\"compilerwire\":1}\n"<<std::flush;
+            try{return run_compiler_wire(*session,budget);}
+            catch(const std::exception& error){std::cerr<<"GMP compiler wire: "<<error.what()<<'\n';return 1;}
+        }
+        if (!too_long && line.find_first_not_of(" \t\r") == std::string::npos) continue;
+        if(!too_long&&is_worker_operation(line,"applymany")){
+            std::size_t count=0;
+            try{count=evaluation_block_size(line);}
+            catch(const std::exception& error){
+                std::cout<<response_error(error.what())<<'\n'<<std::flush;
+                continue;
+            }
+            if(!count){std::cout<<"{\"applymany\":true}\n"<<std::flush;continue;}
+            const auto run_block=[&](const std::vector<std::string_view>& rows,bool first_output){
+                if(session)session->answer_block(rows,first_output);
+                else{
+                    for(const auto row:rows){
+                        respond(*engine,row,buffer,response,budget);
+                        buffer.publish(std::cout);
+                        if(first_output)std::cout.flush();
+                        first_output=false;
+                    }
+                }
+            };
+            evaluation_block(count,[](std::string& row,bool& overflow,std::size_t left){
+                return read_request(std::cin,row,overflow,left);
+            },[](std::string_view reply){std::cout<<reply<<'\n';},run_block);
+        }else answer(line,too_long);
         std::cout.flush();
+        if (line.capacity()>64*1024) std::string{}.swap(line);
     }
     return 0;
 }
+
+#ifdef _WIN32
+int wmain(int argc,wchar_t** argv){
+    std::vector<std::string> arguments;
+    std::vector<char*> encoded;
+    arguments.reserve(argc);
+    encoded.reserve(argc+1);
+    try{
+        for(int i=0;i<argc;++i)arguments.push_back(d0::worker::utf8(argv[i]));
+        for(auto& argument:arguments)encoded.push_back(argument.data());
+        encoded.push_back(nullptr);
+        return frontend(argc,encoded.data());
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}
+#else
+int main(int argc,char** argv){return frontend(argc,argv);}
+#endif

@@ -13,14 +13,19 @@ pueden regenerar de los informes que resumen una exploración anterior.
 | Retornos finitos y FIR | [Métodos](FINITE_RETURNS.md), [banco reproducible](test_finite_returns_crosscheck.py) | El banco se ejecuta con la suite. Dos de sus tres drivers usan fixtures regenerados. `python -B test_finite_returns_crosscheck.py --fixtures-only --output-dir build/finite_returns_fixtures` guarda una copia para consultas manuales. |
 | Jerarquía | [Métodos](HIERARCHY.md), [oráculo literal](test_hierarchy.py), [fechas y saturación](test_hierarchy_stop_dag.py) | La suite coteja estado, STOP y fechas, incluida la proyección con caché llena. |
 | SQLite | [Formato](SQLITE_FORMAT.md), [reapertura](test_sqlite_layers.py), [WAL FULL](test_sqlite_connections.py) | Usa el perfil corregido descrito en [Comprobar](README.md#comprobar) para exigir los contratos WAL en Python y GMP. |
-| Comparación diferencial y CI | [Validación](VALIDATION.md), [banco diferencial](test_pid_differential.py) | `python -B test_pid_differential.py --mode long --require-native` tras compilar la suite. |
+| Comparación diferencial | [Validación](VALIDATION.md#banco-diferencial), [banco diferencial](test_pid_differential.py) | `python -B test_pid_differential.py --mode long --require-native` tras compilar la suite. |
+| Protocolo nativo | [Banco de protocolo](test_d0_protocol.py), [perfiles](VALIDATION.md#protocolo-nativo-y-compilador) | `python -B test_d0_protocol.py --mode long --require-native` comprueba sesiones, rechazo de órdenes y reapertura cruzada. |
+| Compilador | [Manual](compiler/README.md), [pruebas](test_compiler.py) | La suite valida importaciones y ambos motores. `python -B test_compiler_differential.py --mode long --require-native` contrasta el optimizador con la ejecución literal. |
+| Perfiles completos y sanitizadores | [Runner](check_suite.py), [Windows](VALIDATION.md#addresssanitizer-en-windows), [Linux y CI](VALIDATION.md#ci) | `./check.ps1` y `./check.ps1 -Sanitize` ejecutan la suite con binarios separados en Windows. Para ASan y UBSan en Linux, usa las opciones de Clang que recoge Validación. |
 
 ## Informes históricos
 
 Un informe histórico conserva sus cifras y las condiciones de medida de su
 ronda. Las rutas de `build/` identifican los artefactos que produjo aquel
-checkout. Una copia nueva contiene las fuentes y resúmenes versionados del
-informe, y puede regenerar los bancos enumerados arriba.
+checkout. Los JSON de resultados conservan las rutas absolutas que se
+registraron al ejecutarlos, incluido el nombre que tenía entonces la
+carpeta del proyecto. Para reproducirlos, usa las fuentes y ejecuta
+los comandos indicados arriba desde la raíz del repositorio.
 
 | Informe | Evidencia versionada | Material local mencionado |
 | --- | --- | --- |

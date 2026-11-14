@@ -208,7 +208,7 @@ from test_l0_sqlite import knowledge,requests,no_new_knowledge
 from test_d0_guarded_sqlite import cached_product_only
 prepared=requests()
 def forbidden(*args,**kwargs): raise AssertionError("persisted component work replayed")
-with patch.object(components,"_events",forbidden),patch.object(components,"_split",forbidden),patch.object(components,"_normalize",forbidden),patch.object(d0,"_events",forbidden),patch.object(d0.Support,"successor",forbidden),patch.object(d0_guarded.Flow,"successor",forbidden),patch.object(d0._Matrix,"product",cached_product_only):
+with patch.object(components,"_materialized_events",forbidden),patch.object(components,"_split",forbidden),patch.object(components,"_normalize",forbidden),patch.object(d0,"_materialized_events",forbidden),patch.object(d0.Support,"successor",forbidden),patch.object(d0_guarded.Flow,"successor",forbidden),patch.object(d0._Matrix,"product",cached_product_only):
  pool=d0.Pool().load(sys.argv[1]);before=pool.stats()
  with patch("sqlite3.connect",forbidden),patch.object(d0_guarded.Flow,"_state",forbidden),patch.object(d0_guarded.Facts,"status",forbidden):
   answers=knowledge(pool,prepared)

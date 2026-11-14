@@ -24,7 +24,7 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     if not out.is_relative_to(HERE) or out.exists():
-        raise ValueError('new output must remain in 0_PID_system')
+        raise ValueError('new output must remain in the repository')
     source = args.sources.resolve()
     sys.path.insert(0, str(source))
     from l0_generic import _retained_size, one_pass

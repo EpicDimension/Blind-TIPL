@@ -1,6 +1,6 @@
 """Compare exact pre-optimization sources/binary with current D0 runtimes.
 
-Run from 0_PID_system.  All generated files stay below ignored build/.  Python
+Run from the repository root.  All generated files stay below ignored build/.  Python
 revisions execute in independent module graphs; timings alternate revisions.
 Native warm timings execute inside C++, excluding command transport.  Cold
 native timings explicitly include IPC and are kept separate.
@@ -368,7 +368,7 @@ def main():
         parser.error("sample and loop counts must be positive")
     target = args.output.resolve()
     if HERE not in target.parents:
-        parser.error("output must stay in 0_PID_system")
+        parser.error("output must stay in the repository")
     commit, sources = baseline_sources(BASELINE)
     baseline = HERE/"build"/"opt_baseline"; baseline.mkdir(parents=True, exist_ok=True)
     for name, data in sources.items():

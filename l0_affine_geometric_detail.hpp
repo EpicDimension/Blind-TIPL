@@ -1,13 +1,15 @@
 /* Exact signs and first events of A + B*k + C*g^k, g >= 2. */
 Z affine_geometric_power(const Z& gain,std::size_t k){
     Z power(1);
-    if(k<=std::numeric_limits<unsigned long>::max())
+    if(k<=std::numeric_limits<unsigned long>::max()){
+        numeric_limit::check_power(gain.v,static_cast<unsigned long>(k));
         mpz_pow_ui(power.v,gain.v,static_cast<unsigned long>(k));
-    else{
+        numeric_limit::check_integer(power.v);
+    }else{
         Z square=gain;
         for(;k;k>>=1){
-            if(k&1)mpz_mul(power.v,power.v,square.v);
-            if(k>1)mpz_mul(square.v,square.v,square.v);
+            if(k&1)numeric_limit::multiply(power.v,power.v,square.v);
+            if(k>1)numeric_limit::multiply(square.v,square.v,square.v);
         }
     }
     return power;

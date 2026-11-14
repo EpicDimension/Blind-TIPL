@@ -10,6 +10,7 @@ from operator import index
 from collections import Counter
 from sys import getsizeof
 
+from d0_small_power import _INTEGER_BITS, LIMIT_ERROR
 from l0_clocks import dot, identity, matvec, matmul, power_apply
 from l0_dynamic import _TRACE_HORIZON, _ray_pivot, _ray_scale
 from l0_words import Ledger, Limits, Store, validate
@@ -80,6 +81,7 @@ def _natural(value, name):
 def one_pass(program, x):
     """Validated tuple kernel; one pass always finishes before STOP is read."""
     acted = False
+    limit = _INTEGER_BITS.get()
     for sources, guards, targets in program:
         if guards and (not x[guards[0]] or len(guards) == 2 and not x[guards[1]]):
             continue
@@ -106,6 +108,8 @@ def one_pass(program, x):
             x[targets[0]] += amount
             if len(targets) == 2:
                 x[targets[1]] += amount
+            if limit and any(x[target].bit_length() > limit for target in targets):
+                raise RuntimeError(LIMIT_ERROR)
     return acted
 
 

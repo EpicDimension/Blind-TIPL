@@ -1,9 +1,32 @@
 """Resolve and read source imports within the importing file's directory."""
 
-from pathlib import Path, PureWindowsPath
+import ntpath
+from pathlib import Path
 from stat import S_ISREG
 
 from .syntax import CompileError
+
+
+_DEVICE_NAMES = frozenset(
+    ('CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$')
+    + tuple(prefix + number for prefix in ('COM', 'LPT') for number in '123456789¹²³')
+)
+
+
+def _legacy_windows_reserved(name):
+    return (
+        name.endswith(('.', ' '))
+        or any(ord(char) < 32 or char in '<>:"|?*' for char in name)
+        or name.partition('.')[0].rstrip(' ').upper() in _DEVICE_NAMES
+    )
+
+
+def _windows_reserved(name):
+    isreserved = getattr(ntpath, 'isreserved', None)
+    if isreserved is None:
+        return _legacy_windows_reserved(name)
+    # Treat a colon within a component as a stream separator, even after one letter.
+    return isreserved('./' + name)
 
 
 def resolve_import(importer, token):
@@ -12,17 +35,14 @@ def resolve_import(importer, token):
     if len(text) < 2 or not (text.startswith('"') and text.endswith('"')):
         raise CompileError('expected a quoted import path, e.g. import "library/script.xd"', token)
     relative = text[1:-1].replace("\\", "/")
-    if relative.startswith("/") or PureWindowsPath(relative).drive:
+    if relative.startswith("/") or ntpath.splitdrive(relative)[0]:
         raise CompileError("import paths must be relative to the importing file's directory", token)
     parts = [part for part in relative.split("/") if part and part != "."]
     if ".." in parts:
         raise CompileError("import paths cannot contain '..'; use a file in this directory or a subdirectory",
                            token)
-    if not parts or relative.rsplit("/", 1)[-1] in ("", ".") or any(
-        part.endswith((".", " ")) or PureWindowsPath(part).is_reserved() or
-        any(ord(char) < 32 or char in '<>:"|?*' for char in part)
-        for part in parts
-    ):
+    if (not parts or relative.rsplit("/", 1)[-1] in ("", ".")
+            or any(map(_windows_reserved, parts))):
         raise CompileError(f"invalid import file path {text}", token)
     if importer is None:
         raise CompileError("imports require a script file; pass its path instead of stdin", token)

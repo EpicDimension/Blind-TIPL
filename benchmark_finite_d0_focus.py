@@ -116,7 +116,7 @@ def main():
     args = parser.parse_args()
     args.output = args.output.resolve()
     if HERE not in args.output.parents:
-        parser.error("output must stay inside 0_PID_system")
+        parser.error("output must stay inside the repository")
     before = benchmark.source_hashes()
     before[Path(__file__).name] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     native_class = benchmark.Native

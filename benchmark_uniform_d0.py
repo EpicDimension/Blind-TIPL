@@ -131,7 +131,7 @@ def main():
         parser.error('positive --rounds and --loops required')
     output = (HERE/args.output).resolve()
     if not output.is_relative_to(HERE):
-        parser.error('--output must stay inside 0_PID_system')
+        parser.error('--output must stay inside the repository')
     commit_source = subprocess.run(['git', 'show', BASELINE+':d0.py'], cwd=HERE,
                                    capture_output=True, check=True).stdout
     build = HERE/'build'

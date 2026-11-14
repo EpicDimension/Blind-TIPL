@@ -1,7 +1,7 @@
 L0 — IMPLEMENTACIÓN Y OPTIMIZACIÓN
 Estado: implementación, optimización y validación concluidas.
 
-Alcance: Python/NumPy y C++17/GMP, sólo dentro de 0_PID_system. Numeración PID sin cambios.
+Alcance: Python/NumPy y C++17/GMP en el repositorio PID_system. Numeración PID sin cambios.
 Inicio de implementación: 2026-10-21 21:33:31 UTC.
 Inicio de optimización posterior: 2026-10-21 22:18:13 UTC.
 Ventana solicitada: cierre entre 2026-10-22 04:18:13 y 06:18:13 UTC.

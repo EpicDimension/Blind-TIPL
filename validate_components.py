@@ -419,7 +419,7 @@ def main():
         parser.error('--programs must be 1..1000; --l0-programs must be 0..1000')
     output = (HERE/args.output).resolve()
     if not output.is_relative_to(HERE):
-        parser.error('--output must stay inside 0_PID_system')
+        parser.error('--output must stay inside the repository')
     run(args, output)
 
 

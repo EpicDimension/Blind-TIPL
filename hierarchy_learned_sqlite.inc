@@ -2,62 +2,7 @@
 
 static Blob selected_support_blob(const Tree& record){
     const auto& columns=fields(record);
-    const auto n=columns.size();
-    if(n&&n>std::numeric_limits<std::size_t>::max()/n)
-        throw std::length_error("selected support size overflow");
-    const auto cells=n*n,bytes=cells/8+(cells%8!=0);
-    std::size_t count=0;
-    bool identity=true;
-    for(std::size_t j=0;j<n;++j){
-        const auto& mask=natural_tree(columns[j]);
-        if(!zero(mask)&&mpz_sizeinbase(mask.v,2)>n)
-            throw std::invalid_argument("selected support column outside width");
-        const auto ones=mpz_popcount(mask.v);
-        count+=static_cast<std::size_t>(ones);
-        identity&=ones==1&&tstbit(mask.v,j);
-    }
-    Writer out;
-    out.u(n);
-    if(!count||identity){
-        out.u(count?1:0);
-        return std::move(out.data);
-    }
-    const auto positions=[&](const auto& add){
-        for(std::size_t j=0;j<n;++j){
-            const auto& mask=natural_tree(columns[j]);
-            for(auto bit=mpz_scan1(mask.v,0);bit!=std::numeric_limits<mp_bitcnt_t>::max();
-                bit=mpz_scan1(mask.v,bit+1))
-                add(static_cast<std::size_t>(bit)*n+j);
-        }
-    };
-    if(count<=(bytes-1)/3){
-        std::vector<std::size_t> sparse;
-        sparse.reserve(count);
-        positions([&](std::size_t i){sparse.push_back(i);});
-        std::sort(sparse.begin(),sparse.end());
-        Writer values;
-        values.u(count);
-        std::size_t next=0;
-        for(auto i:sparse){
-            values.u(i-next);
-            values.u(1);
-            values.u(1);
-            next=i+1;
-        }
-        if(values.data.size()<bytes){
-            out.u(8);
-            out.data+=values.data;
-            return std::move(out.data);
-        }
-    }
-    out.u(2);
-    const auto begin=out.data.size();
-    out.data.append(bytes,'\0');
-    positions([&](std::size_t i){
-        auto& cell=out.data[begin+i/8];
-        cell=static_cast<char>(static_cast<unsigned char>(cell)|(1u<<(i%8)));
-    });
-    return std::move(out.data);
+    return encode_support(columns.size(),[&](std::size_t i)->const Z&{return natural_tree(columns[i]);},true);
 }
 
 template<class Enqueue>
@@ -225,7 +170,8 @@ static void select_learned(Sql& sql){
             insert.id(1,id);insert.step();insert.reset();
         }
     };
-    Statement object(sql,"SELECT kind,data FROM d0_objects WHERE id=?1");
+    Statement object(sql,"SELECT kind,CASE WHEN kind IN (3,4,7,9,10,11,13,14,15,16,17) THEN data END "
+                         "FROM d0_objects WHERE id=?1");
     Statement entries(sql,"SELECT slot,key,value FROM d0_entries WHERE owner=?1 AND slot IN "
                           "(1,2,5,7,8,32,65,80,81,82,88,90,91,96,100,101,102,103,104,105,110,111,120,121,129,141)");
     Statement supports(sql,"SELECT id,data FROM d0_objects WHERE kind=2 AND hash=?1");

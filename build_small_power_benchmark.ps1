@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'build_tools.ps1')
 $SourceRoot=[IO.Path]::GetFullPath($SourceRoot)
 $out=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot $OutputDirectory))
-if(!$out.StartsWith(($PSScriptRoot+[IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase)){throw 'Output must remain inside 0_PID_system'}
+if(!$out.StartsWith(($PSScriptRoot+[IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase)){throw 'Output must remain inside the repository'}
 $discovery=@'
 import importlib.util,pathlib
 p=pathlib.Path(importlib.util.find_spec('gmpy2').origin).parent

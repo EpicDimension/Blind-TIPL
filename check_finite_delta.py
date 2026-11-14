@@ -31,13 +31,13 @@ def main():
         scope="flat components with every delta in the least all-source producer closure; cyclic resource families remain pending; D0 and strict irreplenishable dispatch preserved",
         asan_instrumentation_disabled=False,
         asan_exclusions_reason="Windows Clang19 exception-unwind instrumentation defect reproduced in prior validation; intentional native throws covered by MSVC and ordinary Clang; the new malformed finite-delta snapshot is the same controlled-throw path",
-        binaries=[previous.fingerprint(BUILD/name) for name in
+        binaries=[previous.fingerprint(previous.validation_binary(name)) for name in
                   ("d0.exe", "d0-clang.exe", "d0-asan.exe", "d0-nosqlite.exe")],
         codec_git_diff=subprocess.check_output(["git", "diff", "--", "pid.py", "pid.c", "pid.h", "FORMAT.md"], cwd=HERE).decode())
     if report["codec_git_diff"]:
         raise AssertionError("enumeration files changed")
     for variant in ("msvc", "clang", "asan", "nosqlite"):
-        executable = BUILD/("d0.exe" if variant == "msvc" else "d0-"+variant+".exe")
+        executable = previous.validation_binary("d0.exe" if variant == "msvc" else "d0-"+variant+".exe")
         os.environ["D0_CPP_EXE"] = str(executable)
         suite = (unittest.defaultTestLoader.discover(str(HERE), pattern="test*.py") if variant == "msvc" else
                  unittest.defaultTestLoader.loadTestsFromNames(NO_SQLITE if variant == "nosqlite" else NATIVE))

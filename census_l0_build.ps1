@@ -15,7 +15,7 @@ if (!(Test-Path -LiteralPath $buildDir)) {
 }
 $buildItem = Get-Item -LiteralPath $buildDir
 if (!$buildItem.PSIsContainer -or ($buildItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-    throw 'build must be a normal directory inside 0_PID_system.'
+    throw 'build must be a normal directory inside the repository.'
 }
 if (!$VcVars) {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'

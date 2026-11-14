@@ -17,7 +17,7 @@ STANDALONE_TESTS = census_l0 test_cubic_convolution_native test_jordan3_native \
 CONTROL_TESTS = test_l0_control_native benchmark_l0_clocks_native test_l0_lower_reader \
 	test_l0_orbit_lifetimes test_l0_orbit_restore
 NATIVE_TESTS = $(STANDALONE_TESTS) $(CONTROL_TESTS) test_api test_l0_generic \
-	test_l0_topology_native test_matrix_intern_native test_sqlite_profile
+	test_l0_topology_native test_matrix_intern_native test_sqlite_profile test_recovery_checkpoint
 
 ifeq ($(SQLITE),1)
 D0_TARGET = build/d0
@@ -80,7 +80,7 @@ build/test_l0_topology_native: build/test_l0_topology_native.o build/l0_topology
 build/test_l0_generic build/test_l0_topology_native:
 	$(CXX) $^ $(LDFLAGS) $(THREAD_FLAGS) $(LDLIBS) -o $@
 
-build/test_matrix_intern_native build/test_sqlite_profile: build/%: build/%.o build/d0-sqlite.o $(D0_OBJECTS)
+build/test_matrix_intern_native build/test_sqlite_profile build/test_recovery_checkpoint: build/%: build/%.o build/d0-sqlite.o $(D0_OBJECTS)
 	$(CXX) $^ $(LDFLAGS) $(THREAD_FLAGS) $(LDLIBS) $(SQLITE_LIBS) -o $@
 
 # The original direct driver targets remain available.

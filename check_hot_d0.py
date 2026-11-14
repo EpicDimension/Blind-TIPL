@@ -52,6 +52,14 @@ def sources():
             for p in HERE.glob(pattern)}
 
 
+def validation_binary(name):
+    if name == 'd0-asan.exe':
+        isolated = BUILD/'clang-asan'/name
+        if isolated.is_file():
+            return isolated
+    return BUILD/name
+
+
 def main():
     os.chdir(HERE)
     before = sources()
@@ -61,13 +69,13 @@ def main():
         scope='D0 finite-supply hot paths and existing strict irreplenishable deltas; replenishable deltas remain pending',
         asan_instrumentation_disabled=False,
         asan_exclusions_reason='Windows Clang 19.1.5 exception-unwind instrumentation defect already isolated in finite_d0_validation.json; intentional native throws are covered by full MSVC and normal Clang tests',
-        binaries=[fingerprint(BUILD/name) for name in
+        binaries=[fingerprint(validation_binary(name)) for name in
                   ('d0.exe', 'd0-clang.exe', 'd0-asan.exe', 'd0-nosqlite.exe')],
         codec_git_diff=subprocess.check_output(['git', 'diff', '--', 'pid.py', 'pid.c', 'pid.h', 'FORMAT.md'], cwd=HERE).decode())
     if report['codec_git_diff']:
         raise AssertionError('enumeration files changed')
     for variant in ('msvc', 'clang', 'asan', 'nosqlite'):
-        executable = BUILD/('d0.exe' if variant == 'msvc' else 'd0-'+variant+'.exe')
+        executable = validation_binary('d0.exe' if variant == 'msvc' else 'd0-'+variant+'.exe')
         os.environ['D0_CPP_EXE'] = str(executable)
         if variant == 'msvc':
             suite = unittest.defaultTestLoader.discover(str(HERE), pattern='test*.py')

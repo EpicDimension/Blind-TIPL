@@ -1,9 +1,12 @@
-# PID system
+# PID_system
 
 El codec y el traductor Python funcionan con la biblioteca estándar. El
 evaluador Python usa NumPy y la versión nativa usa GMP. La sintaxis y su
 enumeración están definidas en [FORMAT.md](FORMAT.md). El [índice de evidencias](EVIDENCIAS.md)
 enlaza las pruebas reproducibles y los informes históricos.
+
+La distribución Python se instala como `pid-system` y el códec se importa con
+`from pid_system import decode, encode, translate`.
 
 ## Intérprete
 
@@ -21,8 +24,8 @@ con `./build.ps1 -Console` y ejecuta `build/console.exe`. `--db RUTA` activa SQL
 Con MSVC en Windows, `./build.ps1 -Console -PGO` genera `build/console-pgo.exe`.
 `./build.ps1 -D0 -PGO` genera `build/d0-pgo.exe` para el protocolo del motor.
 La compilación instrumentada se entrena con entradas deterministas de
-`pgo_workload.py`. Los perfiles quedan en un subdirectorio de `build/` y
-la compilación habitual sigue disponible con sus opciones anteriores.
+`pgo_workload.py`. El directorio de entrenamiento se retira al publicar
+el ejecutable final. Si falla la compilación, conserva los archivos para diagnóstico.
 
 `0>` recibe el PID canónico decimal. El siguiente prompt muestra el número
 de variables. Cada vector ejecuta una pasada raíz con las guardas del PID y
@@ -45,24 +48,42 @@ La consola admite hasta 1.048.576 bits en total por fila de salida. Antes de
 calcular una potencia escalar, comprueba si su tamaño mínimo ya supera el
 límite. También comprueba coeficientes de matrices y de algunas recurrencias
 durante la evaluación. El aviso sale por `stderr` y la sesión sigue abierta.
-El límite acota esas operaciones y la impresión, pero otras rutas todavía
-pueden producir intermedios grandes.
+El límite acota esas operaciones y la impresión. El motor nativo y el
+motor Python con `gmpy2` ejecutan la evaluación en un proceso aparte.
+Si el trabajador muere durante una entrada, la consola mantiene el PID
+activo y el historial. La entrada queda sin confirmar y el trabajador
+nuevo empieza en la siguiente. En un rango se conservan las filas ya emitidas.
+El límite de proceso se controla mediante `PID_WORKER_MEMORY_MB`. En Windows,
+el valor predeterminado de los dos trabajadores es 1024 MiB. En Linux el
+trabajador de Python aplica el límite de espacio virtual cuando se configura
+explícitamente, para admitir las reservas de espacio de NumPy. El
+trabajador Python usa una hebra BLAS por defecto y respeta los ajustes
+explícitos del entorno.
 
 La línea `KB, ms` usa kilobytes decimales. En la selección y evaluación mide
 el aumento de memoria retenida estimado por cada motor y el tiempo de trabajo,
-con la impresión fuera del cronómetro. Al salir del PID mide los bytes de
-datos confirmados por SQLite y el tiempo del guardado. Sin `--db` muestra
+con la impresión y el transporte fuera del cronómetro. Al salir del PID
+muestra el total de bytes confirmados por SQLite y el tiempo de guardado
+acumulado durante la selección y las evaluaciones. Sin `--db` muestra
 `0.0000 KB, 0.0000 ms` en ese punto. Los PID abiertos permanecen disponibles
 en RAM durante la sesión. Al seleccionar de nuevo un PID residente se
 reutiliza su análisis en RAM. Los PID recién cocinados comparten motor y
-los cierres recuperados por separado conservan su caché residente.
+los cierres recuperados por separado conservan su caché residente. Al recuperar
+una sesión Python sin archivo, el trabajador puede hidratar el PID solicitado
+junto con hasta ocho PID recientes. Si la carga conjunta excede 256 KiB de
+filas de caché, carga el PID solicitado y mantiene los demás bajo demanda.
 
-La consola registra las mutaciones de los objetos compartidos para estimar
-su crecimiento en RAM y guardar solo los datos pendientes. Cuando el registro
-demuestra que nada cambió, el cierre omite la transacción. Para las rutas que
-aún requieren un guardado
-completo, se conserva la fusión habitual con SQLite. La estimación de memoria
-usa los datos retenidos por el motor y admite recuentos de respaldo.
+Antes de publicar una respuesta, el trabajador protegido confirma los cambios
+serializables en SQLite o en una copia en RAM del supervisor. La ruta sin
+`--db` usa exclusivamente RAM. Si SQLite devuelve un error de escritura
+tras calcular el resultado, la copia en RAM permite continuar y reintentar
+el guardado al cerrar el PID. El diario en RAM se acota a 64 MiB de datos
+de recuperación y puede rechazar aprendizaje nuevo una vez lleno. Las
+estructuras transitorias permanecen en el trabajador. Los aciertos sin
+cambios omiten la transacción. Con `--db`, la copia de respaldo en RAM se
+libera al confirmar su deuda en disco. En Python se libera al confirmar
+la última deuda para conservar las referencias de los PID que sigan
+pendientes.
 
 Python y GMP pueden guardar en el mismo archivo desde procesos distintos.
 SQLite serializa los guardados y cada transacción combina los datos aprendidos
@@ -81,6 +102,13 @@ correspondan. Al final del archivo, muestra una línea vacía en el prompt del
 PID activo, si lo hay, y ejecuta el guardado habitual. Luego muestra una línea
 vacía en `0>` y sale. Las rutas relativas de `--batch` y `--db` se resuelven
 desde el directorio de trabajo.
+
+Al leer un archivo regular, las consolas protegidas pueden agrupar entradas
+consecutivas del mismo PID. Cada resultado aparece junto a su entrada y se
+confirma por separado. Los rangos y el cierre de un PID conservan su propio
+tratamiento. Si el trabajador agota memoria dentro de un bloque, la consola
+mantiene el prefijo publicado, informa del fallo y sigue con la entrada
+posterior.
 
 ```powershell
 python -m console --db cache.sqlite --batch entradas.txt

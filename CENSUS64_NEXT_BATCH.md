@@ -70,7 +70,7 @@ Hubo palabras más lentas en las cuatro rutas. Por ejemplo, con invariantes mejo
 
 ## Reproducción
 
-Los comandos se ejecutan desde `0_PID_system`, con el SQLite y las entradas del censo anterior en `build/census64_four_groups_20261110`. El directorio nuevo evita mezclar lotes de compilaciones diferentes.
+Los comandos se ejecutan desde la raíz del repositorio, con el SQLite y las entradas del censo anterior en `build/census64_four_groups_20261110`. El directorio nuevo evita mezclar lotes de compilaciones diferentes.
 
 ```powershell
 $censo = 'build/census64_next_batch_repeat'

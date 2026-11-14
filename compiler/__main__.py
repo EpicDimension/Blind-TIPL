@@ -1,7 +1,6 @@
 """Command-line compiler and optional engine adapter."""
 
 import argparse
-from contextlib import nullcontext
 import json
 import sys
 from pathlib import Path
@@ -22,10 +21,17 @@ def _json(value):
     print(json.dumps(value, separators=(",", ":")))
 
 
-def _evaluator(path):
+def _evaluator(path, unbounded):
     from .backends import GmpEvaluator, PythonEvaluator
 
-    return PythonEvaluator() if path is None else GmpEvaluator(path)
+    options = {"max_instructions": None, "max_bits": None} if unbounded else {}
+    return PythonEvaluator(**options) if path is None else GmpEvaluator(path, **options)
+
+
+def _evaluation_options(parser):
+    parser.add_argument("--gmp", metavar="EXE")
+    parser.add_argument("--unbounded", action="store_true",
+                        help="disable the execution budget for trusted scripts or programs")
 
 
 def _optimization_option(parser):
@@ -36,7 +42,7 @@ def _optimization_option(parser):
 def _argument_parser():
     parser = argparse.ArgumentParser(
         prog="compiler",
-        epilog="To execute a script, use compiler FILE [--gmp EXE] [--no-optimize].",
+        epilog="To execute a script, use compiler FILE [--gmp EXE] [--no-optimize] [--unbounded].",
     )
     kinds = parser.add_subparsers(dest="kind", required=True)
 
@@ -52,7 +58,7 @@ def _argument_parser():
     run.add_argument("file")
     run.add_argument("name")
     run.add_argument("values", nargs="*", type=parse_decimal)
-    run.add_argument("--gmp", metavar="EXE")
+    _evaluation_options(run)
 
     expression = kinds.add_parser("expr").add_subparsers(dest="action", required=True)
     for action in ("compile", "run"):
@@ -64,14 +70,14 @@ def _argument_parser():
             command.add_argument("--name", default="$result")
             command.add_argument("--text", action="store_true", help="emit a closed program definition")
         else:
-            command.add_argument("--gmp", metavar="EXE")
+            _evaluation_options(command)
     return parser
 
 
 def _interpreter_parser():
     parser = argparse.ArgumentParser(prog="compiler")
     parser.add_argument("file", help="script with definitions and expressions, or - for stdin")
-    parser.add_argument("--gmp", metavar="EXE")
+    _evaluation_options(parser)
     _optimization_option(parser)
     return parser
 
@@ -81,9 +87,9 @@ def _run_script(args):
 
     path = None if args.file == "-" else Path(args.file).resolve()
     source = _read("-" if path is None else path)
-    evaluator = _evaluator(args.gmp)
+    evaluator = _evaluator(args.gmp, args.unbounded)
     results = run_script(source, evaluator, optimize=args.optimize, path=path)
-    with (nullcontext() if args.gmp is None else evaluator.session()):
+    with evaluator.session():
         for values in results:
             print(" ".join(map(format_decimal, values)), flush=True)
 
@@ -105,7 +111,8 @@ def _run(args):
         program = compile_expression(args.expression, programs, name=getattr(args, "name", "$result"),
                                      optimize=args.optimize)
         if args.action == "run":
-            _json(list(map(format_decimal, program.evaluate(_evaluator(args.gmp)))))
+            with _evaluator(args.gmp, args.unbounded).session() as evaluator:
+                _json(list(map(format_decimal, program.evaluate(evaluator))))
         elif args.text:
             sys.stdout.write(format_program(program))
         else:
@@ -121,7 +128,8 @@ def _run(args):
     else:
         if args.name not in programs:
             raise ValueError(f"unknown program {args.name!r}")
-        _json(list(map(format_decimal, programs[args.name].evaluate(_evaluator(args.gmp), args.values))))
+        with _evaluator(args.gmp, args.unbounded).session() as evaluator:
+            _json(list(map(format_decimal, programs[args.name].evaluate(evaluator, args.values))))
 
 
 def main(argv=None):

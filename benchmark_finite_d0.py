@@ -311,7 +311,7 @@ def main():
         return
     args.output = args.output.resolve()
     if min(args.samples, args.loops) < 1 or HERE not in args.output.parents:
-        parser.error("positive samples/loops and output inside 0_PID_system required")
+        parser.error("positive samples/loops and output inside the repository required")
     BUILD.mkdir(exist_ok=True)
     before = source_hashes()
     report = dict(status="RUNNING", date_utc=datetime.now(timezone.utc).isoformat(),

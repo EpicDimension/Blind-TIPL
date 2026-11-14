@@ -26,6 +26,7 @@ _GUARD_IMAGE_BYTES = 256 << 10
 _PROOF_IMAGE_MIN = 4096
 _PROOF_IMAGE_BLOB_BYTES = 512 << 10
 _PROOF_IMAGE_BYTES = 3 << 20
+_MEMORY_CACHE = object()
 
 
 class _GuardImages:
@@ -1016,7 +1017,17 @@ class SqliteWindow:
 _CacheConnection = SqliteWindow
 
 
-def checkpoint(pool, path, *, force=False, connection=None, _images=None):
+def checkpoint_pending(pool):
+    """Whether a resident pool has facts or proofs to checkpoint."""
+    journal = pool._journal
+    if journal:
+        return True
+    ledger = getattr(pool, '_l0_ledger', None)
+    return ledger is not None and ledger.proof_count != journal.proofs_saved
+
+
+def checkpoint(pool, path, *, force=False, connection=None, _images=None, _memory=None,
+               _known_file=None):
     """Commit the journal and keep it intact after a failed write.
 
     A borrowed cache connection is kept open. Each call owns its transaction.
@@ -1024,21 +1035,25 @@ def checkpoint(pool, path, *, force=False, connection=None, _images=None):
     journal = pool._journal
     if journal is None:
         raise ValueError('interactive checkpoint requires a journal')
-    before = _database_identity(path)
+    before = (_MEMORY_CACHE if _memory is not None else
+              (_database_identity(path) if _known_file is None else _known_file))
     force = force or (journal.database is not None and journal.database != before)
-    ledger = getattr(pool, '_l0_ledger', None)
-    if not journal and not force and (ledger is None or ledger.proof_count == journal.proofs_saved):
+    if not force and not checkpoint_pending(pool):
         return dict(written_bytes=0, objects_visited=0, facts_visited=0, fallback=False)
     counters = save(pool, path, connection=connection, _journal=journal, _force=force,
-                    _expected_file=before, _images=_images)
+                    _expected_file=before, _images=_images, _memory=_memory)
     journal.clear()
     return counters
 
 
-def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_file=None, _images=None):
+def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_file=None, _images=None,
+         _memory=None):
     """Merge an explicit snapshot, committing all objects and facts atomically."""
     borrowed = connection
-    connection = None if borrowed is None else borrowed.acquire(path, write=True)
+    if _memory is not None:
+        borrowed = connection = _memory
+    elif borrowed is not None:
+        connection = borrowed.acquire(path, write=True)
     if connection is None:
         borrowed = None
         connection = sqlite3.connect(path, isolation_level=None)
@@ -1047,14 +1062,16 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
         counters.update(objects_visited=0, facts_visited=0, fallback=_force or _journal.full)
     try:
         opened = None
-        if _journal is not None or borrowed is not None or _images is not None:
+        if _memory is not None:
+            opened = _MEMORY_CACHE
+        elif _journal is not None or borrowed is not None or _images is not None:
             opened = _database_identity(path)
             if (opened is None or (_expected_file is not None and opened != _expected_file) or
                     borrowed is not None and opened != borrowed._identity):
                 raise RuntimeError('SQLite file changed during checkpoint')
 
         def verify_file():
-            if opened is not None and _database_identity(path) != opened:
+            if opened is not None and _memory is None and _database_identity(path) != opened:
                 raise RuntimeError('SQLite file changed during checkpoint')
 
         connection.execute("BEGIN IMMEDIATE")
@@ -1498,14 +1515,14 @@ class _ResidentProofs:
         return size
 
 
-def load_resident(path, request, *, _proof_cache=None, connection=None, _images=None):
+def load_resident(path, request, *, _proof_cache=None, connection=None, _images=None, _memory=None):
     """Find a console PID and hydrate its closure from the same read snapshot."""
     return load(path, programs=(request,), _accept_empty=True, _proof_cache=_proof_cache,
-                connection=connection, _images=_images)
+                connection=connection, _images=_images, _memory=_memory)
 
 
 def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache=None, connection=None,
-         _images=None):
+         _images=None, _memory=None, _max_selected_bytes=None):
     """Read a consistent snapshot into a new pool; never calculate transitions."""
     import d0
     from pid import Limits, _integer
@@ -1522,19 +1539,23 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 pid, limits = request, Limits()
             keys.add(_program_key(_integer(pid, 'pid', 1), limits))
 
-    database_path = Path(path)
+    database_path = Path(path) if _memory is None else None
     status = None
-    if _accept_empty or connection is not None or _images is not None:
-        try:
-            status = database_path.stat()
-        except FileNotFoundError:
-            if _accept_empty:
-                return None
-            raise
-    elif not database_path.is_file():
-        raise FileNotFoundError(database_path)
+    if _memory is None:
+        if _accept_empty or connection is not None or _images is not None:
+            try:
+                status = database_path.stat()
+            except FileNotFoundError:
+                if _accept_empty:
+                    return None
+                raise
+        elif not database_path.is_file():
+            raise FileNotFoundError(database_path)
     borrowed = connection
-    connection = None if borrowed is None else borrowed.acquire(database_path, write=False)
+    if _memory is not None:
+        borrowed = connection = _memory
+    elif borrowed is not None:
+        connection = borrowed.acquire(database_path, write=False)
     if connection is None:
         borrowed = None
         connection = sqlite3.connect(database_path.resolve().as_uri()+"?mode=ro", uri=True, isolation_level=None)
@@ -1543,7 +1564,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
         proof_key = proof_base = proof_tail = None
         pending_guards = _GuardImages() if _images is not None else None
         raw_guard_images = {}
-        if borrowed is not None and (status.st_dev, status.st_ino) != borrowed._identity:
+        if _memory is None and borrowed is not None and (status.st_dev, status.st_ino) != borrowed._identity:
             raise RuntimeError('SQLite file changed during restore')
         connection.execute("BEGIN")
         tables = _metadata(connection, accept_empty=_accept_empty)
@@ -1552,7 +1573,8 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
         if keys is not None or not learned:
             from d0_sqlite_selection import select
             options = {'guard_image_bytes': _GUARD_IMAGE_BYTES} if pending_guards is not None else {}
-            objects, selected_entries, selected_bindings = select(connection, keys, learned, tables=tables, **options)
+            objects, selected_entries, selected_bindings, _max_selected_bytes = select(
+                connection, keys, learned, tables=tables, max_bytes=_max_selected_bytes, **options)
             if _accept_empty and not any(selected_bindings.values()):
                 return None
         else:
@@ -2315,8 +2337,22 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                         (_READER_PREFIX, 'reader:v1;'))
                 else:
                     runtime_keys = chain(('ledger', 'proofs'), (f'{_READER_PREFIX}{i}' for i in generic_records))
-                    records = _query_ids(connection, runtime_keys, 'SELECT key,value FROM l0_runtime WHERE key IN ({})')
-                reader_records = dict(records)
+                    value = ('value' if _max_selected_bytes is None else
+                             f'CASE WHEN length(value)<={_max_selected_bytes} THEN value END')
+                    records = _query_ids(connection, runtime_keys,
+                                        f'SELECT key,{value} FROM l0_runtime WHERE key IN ({{}})')
+                if _max_selected_bytes is None:
+                    reader_records = dict(records)
+                else:
+                    from d0_sqlite_selection import SelectionLimit
+
+                    for runtime_key, value in records:
+                        if value is None:
+                            raise SelectionLimit
+                        _max_selected_bytes -= len(value)+len(runtime_key)+64
+                        if _max_selected_bytes < 0:
+                            raise SelectionLimit
+                        reader_records[runtime_key] = value
                 if 'ledger' in reader_records:
                     profile_blob = _blob(reader_records.pop('ledger'))
                 if 'proofs' in reader_records:
@@ -2368,7 +2404,9 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 plan.bind_word(word)
                 pool._l0_generic[word] = plan
         connection.commit()
-        if status is not None:
+        if _memory is not None:
+            pool._checkpoint_database = _MEMORY_CACHE
+        elif status is not None:
             identity = status.st_dev, status.st_ino
             if _database_identity(database_path) != identity:
                 raise RuntimeError('SQLite file changed during restore')
@@ -2390,6 +2428,23 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             connection.close()
         elif connection.in_transaction:
             connection.rollback()
+
+
+def recover_recent(memory, pid, recent, limits):
+    """Hydrate the requested root, sharing a bounded closure with recent roots."""
+    if not memory.present:
+        return None
+    if recent:
+        from d0_sqlite_selection import SelectionLimit
+
+        keys = [(root, limits) for root in dict.fromkeys((pid, *recent))]
+        if len(keys) > 1:
+            try:
+                return load(None, programs=keys, _accept_empty=True, _memory=memory,
+                            _max_selected_bytes=256 << 10)
+            except SelectionLimit:
+                pass
+    return load_resident(None, (pid, limits), _memory=memory)
 
 
 __all__ = ["SqliteWindow", "save", "load"]

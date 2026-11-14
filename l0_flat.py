@@ -7,13 +7,13 @@ remain separate from the old ``Analysis.complete`` census.
 """
 from collections import Counter
 from dataclasses import dataclass
-from operator import index
 
 from l0_bounds import check, classify
 from l0_calendar import (BIG, Action, Word, abstract_pass, calendar, compile_policies,
                          infer_clock, prepare, recover_finites)
 from l0_classify import ControlLimits, classify_control, project_control
 from l0_clocks import Clock, certify, dot, identity, matmul, matvec, scalar_exit, scalar_sum, scalar_zero
+from l0_generic import _natural
 from l0_words import compile_leaf, validate
 
 
@@ -33,22 +33,6 @@ def _selector(form):
             negative = next(i for i, value in terms if value == -1)
             return -1-positive-(negative << 8)
     return form
-
-
-def _natural(value, name):
-    if type(value) is int:
-        if value < 0:
-            raise ValueError(name+' must be a natural integer')
-        return value
-    if isinstance(value, bool) or type(value).__name__ == 'bool_':
-        raise ValueError(name+' must be a natural integer')
-    try:
-        value = index(value)
-    except TypeError as exc:
-        raise ValueError(name+' must be a natural integer') from exc
-    if value < 0:
-        raise ValueError(name+' must be a natural integer')
-    return value
 
 
 @dataclass(frozen=True, slots=True)

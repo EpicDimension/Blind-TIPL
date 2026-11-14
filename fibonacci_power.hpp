@@ -12,6 +12,8 @@ using Pair=std::pair<Z,Z>;
 using Triple=std::array<Z,3>;
 inline Pair square(const Z& previous,const Z& following,bool odd){
     Pair out;
+    numeric_limit::check_product(following.v,following.v);
+    numeric_limit::check_product(previous.v,previous.v);
     mpz_mul(out.second.v,following.v,following.v);
     mpz_mul(out.first.v,previous.v,previous.v);
     mpz_add(out.first.v,out.first.v,out.second.v);
@@ -24,6 +26,7 @@ inline Pair square(const Z& previous,const Z& following,bool odd){
 }
 inline Pair product(const Z& a,const Z& b,const Z& c,const Z& d){
     Pair out;Z ac,bd,left,right;
+    numeric_limit::check_product(a.v,c.v);numeric_limit::check_product(b.v,d.v);
     mpz_mul(ac.v,a.v,c.v);mpz_mul(bd.v,b.v,d.v);
     mpz_add(out.first.v,ac.v,bd.v);
     mpz_add(left.v,a.v,b.v);mpz_add(right.v,c.v,d.v);
@@ -42,6 +45,7 @@ inline Triple lift(Pair pair,const Z& scalar,const Z& root,const Z& divisor){
     Triple out;mpz_sub(out[2].v,scalar.v,pair.first.v);mpz_submul(out[2].v,root.v,pair.second.v);
     mpz_divexact(out[2].v,out[2].v,divisor.v);
     mpz_sub(out[0].v,pair.first.v,out[2].v);mpz_sub(out[1].v,pair.second.v,out[2].v);
+    numeric_limit::check_coefficients(out);
     return out;
 }
 template<class Coefficients> inline Triple square(const Coefficients& a,const Z& root,const Z& divisor,bool odd){
@@ -49,14 +53,14 @@ template<class Coefficients> inline Triple square(const Coefficients& a,const Z&
     mpz_add(previous.v,a[0].v,a[2].v);mpz_add(following.v,a[1].v,a[2].v);
     if(!mpz_sgn(root.v)){}
     else if(mpz_cmpabs_ui(root.v,1)==0)mpz_set_ui(scalar.v,1);
-    else{scalar=value(a,root);mpz_mul(scalar.v,scalar.v,scalar.v);}
+    else{scalar=value(a,root);numeric_limit::multiply(scalar.v,scalar.v,scalar.v);}
     return lift(square(previous,following,odd),scalar,root,divisor);
 }
 template<class Left,class Right> inline Triple product(const Left& a,const Right& b,const Z& root,const Z& divisor){
     Z previous_a,following_a,previous_b,following_b;
     mpz_add(previous_a.v,a[0].v,a[2].v);mpz_add(following_a.v,a[1].v,a[2].v);
     mpz_add(previous_b.v,b[0].v,b[2].v);mpz_add(following_b.v,b[1].v,b[2].v);
-    auto scalar=value(a,root);auto right=value(b,root);mpz_mul(scalar.v,scalar.v,right.v);
+    auto scalar=value(a,root);auto right=value(b,root);numeric_limit::multiply(scalar.v,scalar.v,right.v);
     return lift(product(previous_a,following_a,previous_b,following_b),scalar,root,divisor);
 }
 } }

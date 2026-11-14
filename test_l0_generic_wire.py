@@ -6,7 +6,7 @@ import unittest
 
 from d0_binary import tree_pack, tree_unpack
 from l0_generic import GenericPlan
-from native_test_paths import native_executable
+from native_test_paths import native_executable, native_timeout
 
 def require_native_driver():
     path = native_executable('test_l0_generic', variable='L0_GENERIC_EXE',
@@ -28,7 +28,7 @@ def native(rows, values, horizon, stop=None, snapshot=None):
     if snapshot is not None:
         parts.append(tree_pack(snapshot).hex())
     process = subprocess.run([executable, '--protocol'], input=' '.join(parts)+'\n',
-                             capture_output=True, text=True, timeout=30, check=False)
+                             capture_output=True, text=True, timeout=native_timeout(30), check=False)
     if process.returncode:
         raise AssertionError(process.stderr)
     lines = process.stdout.splitlines()

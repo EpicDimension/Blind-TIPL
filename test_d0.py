@@ -1,6 +1,6 @@
 """Independent exact oracles for the unconditional L0 D0 engine.
 
-Run with ``python -B 0_PID_system/test_d0.py -v``.  The oracle deliberately
+Run with ``python -B test_d0.py -v``.  The oracle deliberately
 executes transfers on vectors, rather than reusing the matrix compiler.
 """
 

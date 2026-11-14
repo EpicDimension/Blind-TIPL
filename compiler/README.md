@@ -1,6 +1,6 @@
 # Compilador textual de PID
 
-Desde la raíz de `0_PID_system`, ejecuta `python -m compiler`. Para usarlo
+Desde la raíz del repositorio, ejecuta `python -m compiler`. Para usarlo
 desde otro directorio, instala el paquete desde la raíz con
 `python -m pip install .`. El compilador forma parte de `pid-system` y usa
 el códec canónico ilimitado `pid-tree-v1`.
@@ -161,15 +161,19 @@ la carpeta donde reside el archivo que importa. Admite `/` y `\` como
 separadores. Un `#` dentro de las comillas es parte del nombre. Cada archivo
 importado aplica el mismo límite desde su propia carpeta. Se rechazan las
 rutas absolutas, los segmentos `..` y los enlaces que salgan de esa carpeta.
+Los nombres de archivo siguen las restricciones de Windows en todas las
+plataformas.
 Para usar importaciones, ejecuta el script desde un archivo con nombre.
 
-Las expresiones de la biblioteca se ejecutan al llegar a su importación.
-Los programas que define o importa quedan visibles en el importador después
-de ese punto. Cada archivo ve sus propias variables globales y los programas
-que ha definido o importado hasta entonces. Dos definiciones del mismo
-programa en el conjunto de importaciones son un error e indican ambas
-ubicaciones. Volver a importar un archivo que solo contiene expresiones las
-ejecuta otra vez con sus propias variables. Los ciclos se rechazan.
+Cada importación hace visibles los programas que el archivo define o
+reexporta. Un archivo que exporta programas se lee por su ruta resuelta y
+ejecuta sus expresiones al llegar a su primera importación. Las siguientes
+importaciones comparten sus exportaciones durante esa ejecución del script.
+Un archivo sin exportaciones ejecuta sus expresiones en cada importación,
+con variables globales propias de esa inclusión. Cada archivo ve sus propias
+variables globales y los programas que ha definido o importado hasta ese
+punto. Dos declaraciones del mismo programa en el conjunto de importaciones
+son un error e indican ambas ubicaciones. Los ciclos se rechazan.
 
 ## Comandos
 
@@ -195,6 +199,29 @@ definiciones una vez y mantiene el motor y sus análisis en memoria.
 Cada ejecución hace una pasada raíz sin
 `STOP` externo y respeta las guardas y temporizadores internos. Para GMP se
 usa `d0 --batch`, con el ejecutable indicado por `--gmp`.
+El compilador negocia un protocolo binario privado al abrir la sesión.
+En las consultas individuales de hasta ocho variables, los enteros
+viajan en binario hasta el trabajador GMP, incluso si el resultado
+supera 64 bits. Con un ejecutable anterior, el compilador usa el
+protocolo de texto.
+La ejecución usa un presupuesto de instrucciones nuevas y de magnitudes.
+Para trabajos de confianza, `--unbounded` lo desactiva en el intérprete,
+`program run` y `expr run`. En la API, pasa `max_instructions=None` y
+`max_bits=None` al adaptador para hacer lo mismo.
+Con `gmpy2` disponible, `PythonEvaluator` ejecuta el motor en un trabajador
+persistente y conserva los hechos confirmados en una caché en RAM de hasta
+64 MiB de páginas SQLite. Tras perder el trabajador, una llamada posterior
+puede recuperar esa caché. El intérprete conserva su política de detener el
+script cuando una expresión falla. La API mantiene la ejecución dentro del
+proceso con `PythonEvaluator(isolated=False)`. Usa `with evaluator.session()`
+o `evaluator.close()` para liberar los recursos de un adaptador Python.
+
+Los dos adaptadores ofrecen `evaluator.apply_many(peticiones)` para entradas
+independientes. Recibe pares `(pid, valores)` y produce, en ese orden, un
+estado o un objeto `EvaluationError` por entrada. Consume el iterador para
+procesar todas las filas. Cada bloque enviado puede completarse aunque se
+deje de consumir su salida. El modo de ejecución de scripts mantiene las
+dependencias y se detiene ante el primer error.
 
 La API Python expone `compile_tree`, `decompile`, `format_tree`,
 `compile_program`, `compile_programs`, `format_program` y
@@ -209,3 +236,15 @@ Desde el checkout, ejecuta `python -B -m unittest test_compiler` para comprobar
 la sintaxis, el PID y las expresiones. La prueba GMP usa `build/d0.exe`
 en Windows, `build/d0` en otros sistemas o el ejecutable indicado en
 `D0_CPP_EXE`.
+
+```text
+python -B test_compiler_differential.py --mode fast --require-native
+python -B test_compiler_differential.py --mode long --require-native
+```
+
+El banco diferencial genera cuerpos y expresiones con semillas fijas. Ejecuta
+los árboles originales con un intérprete literal y compara la salida con las
+dos compilaciones, con y sin optimizador. Para cada compilación comprueba
+también el estado completo en Python y GMP y verifica que el optimizador
+mantenga o reduzca el PID. La suite ejecuta el perfil rápido de forma
+predeterminada.

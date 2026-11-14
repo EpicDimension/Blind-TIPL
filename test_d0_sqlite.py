@@ -227,7 +227,7 @@ class SQLiteD0Tests(unittest.TestCase):
     def setUp(self):
         BUILD.mkdir(exist_ok=True)
         if BUILD.resolve().parent != HERE:
-            raise RuntimeError("test directory leaves 0_PID_system")
+            raise RuntimeError("test directory leaves the repository")
         self.temporary = tempfile.TemporaryDirectory(dir=BUILD, prefix="sqlite test ")
         self.addCleanup(self.temporary.cleanup)
         self.path = Path(self.temporary.name) / "knowledge.sqlite3"
@@ -256,6 +256,35 @@ class SQLiteD0Tests(unittest.TestCase):
         for _, hashed, data in objects:
             self.assertEqual(bytes(hashed), fingerprint(bytes(data)))
         self.assertEqual({matrix_blob(m)[1] for m in fixtures}, set(range(9)))
+
+    def test_support_codec_keeps_canonical_blobs_in_both_directions(self):
+        fixtures = (((0,),), ((1, 0), (0, 1)),
+                    tuple(tuple((i+j) % 2 for j in range(8)) for i in range(8)),
+                    tuple(tuple((i+j+1) % 2 for j in range(9)) for i in range(9)),
+                    tuple(tuple(int(j == (i+1) % 33) for j in range(33)) for i in range(33)))
+        expected = {matrix_blob(matrix) for matrix in fixtures}
+        self.assertTrue({0, 1, 2, 8} <= {blob[1] for blob in expected})
+        pool = Pool()
+        for matrix in fixtures:
+            pool.from_matrix(matrix)
+        pool.save(self.path)
+        native_path = self.path.with_name("native-supports.sqlite")
+        with Native() as native:
+            native.request(f"load {self.path}")
+            for matrix in fixtures:
+                identifier = native.matrix(matrix)
+                values = (1,)*len(matrix)
+                self.assertEqual(native.apply(identifier, values, 2), repeated(matrix, values, 2))
+            native.request(f"save {native_path}")
+        for path in (self.path, native_path):
+            with database(path) as connection:
+                found = {blob for blob, in connection.execute("SELECT data FROM d0_objects WHERE kind=2")}
+            self.assertEqual(found, expected)
+            recovered = Pool().load(path)
+            for matrix in fixtures:
+                values = (1,)*len(matrix)
+                self.assertEqual(recovered.from_matrix(matrix).apply(values, 2),
+                                 repeated(matrix, values, 2))
 
     def test_uniform_ancestor_dates_and_canonical_sqlite_cross_reopen(self):
         rows = (((0,), (), (1, 2)), ((1,), (), (0, 3)), ((4,), (), (1,)),
@@ -367,7 +396,7 @@ from unittest.mock import patch
 import d0
 from test_d0_sqlite import validate
 def forbidden(*args, **kwargs): raise AssertionError("persisted work was recalculated")
-with patch.object(d0,"_events",forbidden), patch.object(d0.Support,"successor",forbidden), patch.object(d0._Matrix,"product",forbidden), patch.object(d0,"pow",forbidden,create=True):
+with patch.object(d0,"_materialized_events",forbidden), patch.object(d0.Support,"successor",forbidden), patch.object(d0._Matrix,"product",forbidden), patch.object(d0,"pow",forbidden,create=True):
     pool=d0.Pool(); pool.load(sys.argv[1]); before=pool.stats(); after=validate(pool)
     assert after["successor_computations"]==before["successor_computations"]
     assert after["matrix_products"]==before["matrix_products"]
@@ -382,7 +411,7 @@ with patch.object(d0,"_events",forbidden), patch.object(d0.Support,"successor",f
         warm(Pool()).save(self.path)
         pool = Pool().load(self.path)
         with patch("sqlite3.connect", side_effect=AssertionError("SQL in hot query")), \
-                patch.object(d0, "_events", side_effect=AssertionError("decoded cached PID")):
+                patch.object(d0, "_materialized_events", side_effect=AssertionError("decoded cached PID")):
             validate(pool)
         a = pool.from_matrix(DENSE)
         b = pool.from_matrix(((5, 6, 7), (8, 9, 10), (11, 12, 13)))
@@ -574,7 +603,7 @@ with patch.object(d0,"_events",forbidden), patch.object(d0.Support,"successor",f
             native.request('save '+json.dumps(self.path.as_posix()))
         def forbidden(*args, **kwargs):
             raise AssertionError("native persisted work was recalculated")
-        with patch.object(d0, "_events", forbidden), \
+        with patch.object(d0, "_materialized_events", forbidden), \
                 patch.object(d0.Support, "successor", forbidden), \
                 patch.object(d0._Matrix, "product", forbidden):
             recovered = Pool().load(self.path)

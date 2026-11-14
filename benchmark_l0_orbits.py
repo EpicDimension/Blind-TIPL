@@ -95,7 +95,7 @@ def main():
     current = HERE/'l0_orbits.py'
     output = args.output.resolve()
     if not output.is_relative_to(HERE) or output.exists():
-        raise ValueError('choose a new output inside 0_PID_system')
+        raise ValueError('choose a new output inside the repository')
     pair = [module(args.baseline, '_orbit_baseline'), module(current, '_orbit_current')]
     if min(args.queries, args.rounds) < 1:
         raise ValueError('positive query and round counts required')

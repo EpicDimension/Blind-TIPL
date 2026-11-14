@@ -124,7 +124,7 @@ def main():
     parser.add_argument("--output", type=Path, default=HERE/"finite_delta_audit.json")
     args = parser.parse_args(); args.output = args.output.resolve()
     if args.programs < 1 or HERE not in args.output.parents:
-        parser.error("positive case count and output inside 0_PID_system required")
+        parser.error("positive case count and output inside the repository required")
     report = audit(args)
     report["command"] = [sys.executable, "-B", Path(__file__).name, "--programs", str(args.programs),
         "--seed", str(args.seed)]+(["--native"] if args.native else [])

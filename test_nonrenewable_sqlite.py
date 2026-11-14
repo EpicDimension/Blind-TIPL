@@ -175,7 +175,7 @@ from test_nonrenewable_sqlite import queries,knowledge,durable
 from test_d0_guarded_sqlite import cached_product_only
 items=queries()
 def forbidden(*a,**kw):raise AssertionError('persisted NR knowledge recomputed')
-with patch.object(components,'_events',forbidden),patch.object(components,'_normalize',forbidden),patch.object(components,'_split',forbidden),patch.object(d0.Pool,'_cook_rows',forbidden),patch.object(nonrenewable.EventPlan,'_find_event',forbidden),patch.object(nonrenewable.EventPlan,'guide',forbidden),patch.object(d0.Support,'successor',forbidden),patch.object(d0_guarded.Flow,'successor',forbidden),patch.object(d0._Matrix,'product',cached_product_only):
+with patch.object(components,'_materialized_events',forbidden),patch.object(components,'_normalize',forbidden),patch.object(components,'_split',forbidden),patch.object(d0.Pool,'_cook_rows',forbidden),patch.object(nonrenewable.EventPlan,'_find_event',forbidden),patch.object(nonrenewable.EventPlan,'guide',forbidden),patch.object(d0.Support,'successor',forbidden),patch.object(d0_guarded.Flow,'successor',forbidden),patch.object(d0._Matrix,'product',cached_product_only):
  pool=d0.Pool().load(sys.argv[1]);before=durable(pool)
  with patch('sqlite3.connect',forbidden),patch.object(d0_guarded.Flow,'_state',forbidden):
   answers=knowledge(pool,items)

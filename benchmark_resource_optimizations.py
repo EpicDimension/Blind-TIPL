@@ -2,7 +2,7 @@
 
 Small cases use an independent finite-state interpreter, while large cases
 use scalar sums. Alternating measurements separate cooking from hot queries.
-All generated reports stay in 0_PID_system; no benchmark imports old projects.
+All generated reports stay in the repository; no benchmark imports old projects.
 """
 import argparse
 from contextlib import ExitStack
@@ -247,7 +247,7 @@ def main():
     if min(args.samples, args.loops, args.native_loops, args.large_native_loops) < 1:
         parser.error('sample and loop counts must be positive')
     if HERE not in args.output.resolve().parents:
-        parser.error('output must stay in 0_PID_system')
+        parser.error('output must stay in the repository')
     commit, sources = baseline_sources(BASELINE)
     current_sources = source_files()
     contexts = (Isolated(sources, 'resources_baseline'), Isolated(current_sources, 'resources_current'))

@@ -1,6 +1,6 @@
 """Persistent C++/GMP conformance against independent integer oracles.
 
-Build first, then run ``python -B 0_PID_system/test_d0_cpp.py -v``.
+Build first, then run ``python -B test_d0_cpp.py -v``.
 Set D0_CPP_EXE to validate a different compiler or sanitizer executable.
 """
 

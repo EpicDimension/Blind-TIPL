@@ -614,7 +614,7 @@ class FiniteReturns(unittest.TestCase):
         from test_console_checkpoint import console_process, read_until
         from test_d0_sqlite import BUILD, Native
         from test_hierarchy import fixture, literal_hierarchy, native_query
-        from test_repl import native_command, run_console, transcript
+        from test_repl import METRIC, native_command, run_console, transcript
 
         command = native_command()
         rows, n = multi_word(2, 3)
@@ -649,9 +649,9 @@ class FiniteReturns(unittest.TestCase):
 
             if stale:
                 with console_process(command, path) as (process, stdout, stderr):
-                    process.stdin.write(f'{parent}\n{line}\n')
+                    process.stdin.write(f'{parent}\n')
                     process.stdin.flush()
-                    read_until(stdout, rf'^\d+> {escape(output)}$')
+                    read_until(stdout, rf'^0> {METRIC.pattern}$')
                     self.assertEqual(self.return_topology(path), original)
 
                     writer = Pool().load(path, programs=[child, parent])
@@ -662,6 +662,10 @@ class FiniteReturns(unittest.TestCase):
                     self.assertEqual({k: committed[k] for k in original}, original)
                     self.assertEqual(committed.keys()-original.keys(), {(owner, 123, suffix), (owner, 124, suffix)})
 
+                    process.stdin.write(f'{line}\n')
+                    process.stdin.flush()
+                    read_until(stdout, rf'^\d+> {escape(output)}$')
+                    self.assertIn((owner, 123, key), self.return_topology(path))
                     process.stdin.write('\n\n')
                     process.stdin.close()
                     self.assertEqual(process.wait(timeout=15), 0, list(stderr.queue))

@@ -34,10 +34,18 @@ def _statement_boundary(tokens):
         raise CompileError("expected whitespace between script statements", following)
 
 
+def _import_programs(scope, programs, token):
+    for name in programs:
+        if name in scope.globals:
+            raise CompileError(f"imported program {name!r} conflicts with a global", token)
+    scope.programs.update(programs)
+
+
 def _validate(source, path):
     source_name = str(path) if path is not None else "<stdin>"
     stack = [_Source(Tokens(source, source_name), path, 0)]
     active = {path} if path is not None else set()
+    libraries = {}
     definitions, expressions = {}, []
     scopes = 1
     while stack:
@@ -48,12 +56,9 @@ def _validate(source, path):
             stack.pop()
             if stack:
                 active.remove(current.path)
-                parent = stack[-1]
-                for name in current.programs:
-                    if name in parent.globals:
-                        raise CompileError(f"imported program {name!r} conflicts with a global",
-                                           current.imported_at)
-                parent.programs.update(current.programs)
+                if current.programs:
+                    libraries[current.path] = current.programs
+                    _import_programs(stack[-1], current.programs, current.imported_at)
             continue
         if start.text == "program":
             name, program = read_program(tokens)
@@ -72,6 +77,10 @@ def _validate(source, path):
             if imported in active:
                 chain = " -> ".join(str(frame.path) for frame in stack)
                 raise CompileError(f"import cycle: {chain} -> {imported}", location)
+            programs = libraries.get(imported)
+            if programs is not None:
+                _import_programs(current, programs, start)
+                continue
             text = read_import(imported, location)
             active.add(imported)
             stack.append(_Source(Tokens(text, str(imported)), imported, scopes, start))

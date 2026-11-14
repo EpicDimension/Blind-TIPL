@@ -12,7 +12,7 @@ import sys
 import types
 import unittest
 
-from pid import Call, Limits, decode, encode, translate
+from pid import Call, InstructionLimitError, Limits, decode, encode, instruction_budget, translate
 
 
 SHAPES = tuple((s, c, a) for a in range(3)
@@ -350,6 +350,48 @@ class CodecTests(unittest.TestCase):
         for limit, error in ((True, TypeError), (1.5, TypeError), (-1, ValueError)):
             with self.assertRaises(error):
                 decode(1, max_instructions=limit)
+
+    def test_materialization_budget_counts_calls_and_restores_scope(self):
+        number = 5633207
+        expected = decode(number)
+        with instruction_budget(4):
+            self.assertEqual(decode(number), expected)
+            with self.assertRaises(InstructionLimitError):
+                decode(number, max_instructions=3)
+            with instruction_budget(3):
+                with self.assertRaises(InstructionLimitError):
+                    decode(number, max_instructions=5)
+                with instruction_budget(None):
+                    self.assertEqual(decode(number), expected)
+                self.assertEqual(translate(number), number)
+            self.assertEqual(decode(number), expected)
+        self.assertEqual(decode(number), expected)
+
+    def test_engine_materialization_budget_preserves_cached_programs(self):
+        from d0 import Pool
+
+        limits = Limits(max_variables=1)
+        pool = Pool()
+        cooked = pool.cook(5, limits)
+        analyzed = pool.analyze(5, limits)
+        with instruction_budget(2):
+            for method, cached in ((pool.cook, cooked), (pool.analyze, analyzed)):
+                self.assertIs(method(5, limits), cached)
+                self.assertEqual(method(2, limits).width, 1)
+                before = pool.stats()
+                with self.assertRaises(InstructionLimitError):
+                    method(1 << 200, limits)
+                self.assertEqual(pool.stats(), before)
+            flat = Limits(max_depth=0)
+            flat_pid = encode((U(0), U(0), U(0)), limits=flat)[0]
+            for method in (pool.cook, pool.analyze):
+                before = pool.stats()
+                with self.assertRaises(InstructionLimitError):
+                    method(flat_pid, flat)
+                self.assertEqual(pool.stats(), before)
+            with self.assertRaises(InstructionLimitError):
+                pool.analyze(415)
+        self.assertEqual(pool.analyze(415).width, 3)
 
     def test_invalid_values_and_syntax(self):
         for pid in (0, -1, True, False, 1.0, "1"):

@@ -25,7 +25,7 @@ def main():
     parser.add_argument('--output', type=Path, default=HERE/'build/resource_optimizations_memory.json')
     args = parser.parse_args()
     if HERE not in args.output.resolve().parents:
-        parser.error('output must stay in 0_PID_system')
+        parser.error('output must stay in the repository')
     commit = subprocess.check_output(['git', 'rev-parse', '--verify', args.baseline+'^{commit}'], cwd=HERE).decode().strip()
     work = HERE/'build/opt_resources_memory'
     binaries, versions = [], {}

@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from math import isqrt
 from sys import getsizeof
 
+from d0_small_power import checked_power
 from l0_affine_geometric import AffineGeometricClock, certify as affine_geometric, early as early_affine_geometric
 from l0_affine_geometric import first as affine_geometric_first
 from l0_classify import (ControlLimits, _Deferred, _Work, _cycle,
@@ -294,7 +295,7 @@ class _Cycle:
             if c and power is None:
                 if cap is not None and count*factor.bit_length() > cap:
                     raise _OutputBudget
-                power = pow(factor, count)
+                power = checked_power(factor, count)
             value = (a+b*count+(c*power if c else 0))//divisor
             if cap is not None and value.bit_length() > cap:
                 raise _OutputBudget

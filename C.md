@@ -42,14 +42,16 @@ El script localiza Visual Studio y, por conveniencia en este equipo, el GMP
 incluido en gmpy2. Sólo usa Python para encontrar esos archivos, sin importar
 gmpy2. También permite indicar `-Include`, `-Library`, `-Runtime` y `-VcVars`
 explícitamente. Todos los productos se escriben dentro de `build/`, ignorado
-por Git. No instala herramientas ni cambia archivos del sistema.
+por Git. Una segunda compilación reutiliza los objetos y ejecutables cuyas
+fuentes, dependencias y opciones coincidan. `-Rebuild` fuerza compilación y
+enlace. `-PassThru` devuelve el directorio del perfil seleccionado.
 
 Una segunda compilación y la variante de comprobación de memoria:
 
 ```powershell
 .\build.ps1 -Compiler clang -OutputName pid-clang.exe
-.\build.ps1 -Compiler clang -Sanitize -OutputName pid-asan.exe
-$env:PID_C_EXE = "$PWD\build\pid-asan.exe"
+$asanDir = .\build.ps1 -Compiler clang -Sanitize -OutputName pid-asan.exe -PassThru
+$env:PID_C_EXE = Join-Path $asanDir 'pid-asan.exe'
 python -B test_c.py -v
 Remove-Item Env:PID_C_EXE
 ```
@@ -158,10 +160,10 @@ del resultado ante errores, cancelación de callbacks, cierres EOF y uso posteri
 de la API. En Unix se ejecuta con `make check`. En Windows:
 
 ```powershell
-.\build.ps1 -ApiTest -OutputName test-api.exe
+.\build.ps1 -ApiTest
 .\build\test-api.exe
-.\build.ps1 -Compiler clang -Sanitize -ApiTest -OutputName test-api-asan.exe
-.\build\test-api-asan.exe
+$asanDir = .\build.ps1 -Compiler clang -Sanitize -ApiTest -OutputName test-api-asan.exe -PassThru
+& (Join-Path $asanDir 'test-api-asan.exe')
 ```
 
 El [registro de validación](c_validation.json) conserva hashes de fuentes y

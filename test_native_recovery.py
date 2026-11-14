@@ -1,0 +1,262 @@
+"""Bounded process failures at the native session's confirmation boundaries."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from d0 import Pool
+from native_test_paths import native_executable
+from pid import Call, encode
+from test_hierarchy import literal_hierarchy
+
+
+BUILD = Path(__file__).resolve().parent / "build"
+
+
+class NativeRecoveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.native = native_executable("d0", variable="D0_CPP_EXE")
+        cls.console = native_executable("console", variable="D0_CONSOLE_EXE")
+        if not cls.native.is_file() or not cls.console.is_file():
+            raise unittest.SkipTest("compile d0 and console first")
+
+    def batch(self, commands, *options, fault=None, reply_count=None):
+        env = os.environ.copy()
+        if fault is not None:
+            env["PID_TEST_WORKER_REQUEST"], env["PID_TEST_WORKER_BOUNDARY"] = fault
+        call = subprocess.run((self.native, *options, "--batch"),
+                              input="\n".join(commands), env=env,
+                              encoding="utf-8", capture_output=True, timeout=35, check=True)
+        self.assertEqual(call.stderr, "")
+        replies = tuple(map(json.loads, call.stdout.splitlines()))
+        self.assertEqual(len(replies), len(commands) if reply_count is None else reply_count)
+        return replies
+
+    def test_evaluation_block_recovers_prefix_and_keeps_stop_exact(self):
+        tree = (Call(((0,), (), ()), (((1,), (), (2,)),)),)
+        pid, _ = encode(tree)
+        horizon = 1 << 96
+        failed = f"evaluatel0 0 {horizon} 0 3 4 6 7"
+        for boundary in ("before_request", "after_checkpoint", "partial_response"):
+            with self.subTest(boundary=boundary):
+                capability, parent, first, rejected, lost, recovered, after = self.batch((
+                    "applymany 0", f"analyze {pid}", "applymany 4",
+                    f"evaluatel0 0 {horizon} 0 3 3 5 7", "hierarchyworkers 2",
+                    failed, f"evaluatel0 0 {horizon} 0 3 3 5 7", "stats",
+                ), fault=(failed, boundary), reply_count=7)
+                self.assertEqual(capability, {"applymany": True})
+                self.assertEqual(parent["id"], 0)
+                self.assertEqual(rejected, {"error": "expected applyl0 or evaluatel0 in block"})
+                self.assertEqual(lost, {"error": "GMP worker ran out of memory"})
+                state, steps, first_zero, terminated = literal_hierarchy(tree, (3, 5, 7), 8, 0)
+                self.assertEqual(first, dict(values=list(state), steps=steps,
+                                             first_zero=first_zero, terminated=terminated))
+                self.assertEqual(recovered, first)
+                self.assertEqual(after["successor_computations"], 0)
+
+    def test_evaluation_block_reports_missing_rows_and_keeps_limits(self):
+        capability, too_many, analysis, first, too_large, last, incomplete = self.batch((
+            "applymany 0", "applymany 33", "analyze 7", "applymany 4", "applyl0 0 1 2 3 4",
+            "applyl0 0 1 2 " + "0" * (1 << 20), "applyl0 0 1 2 5 2",
+        ), reply_count=7)
+        self.assertEqual(capability, {"applymany": True})
+        self.assertEqual(too_many, {"error": "worker block row limit exceeded"})
+        self.assertEqual(analysis["id"], 0)
+        self.assertEqual(first, {"values": [0, 7]})
+        self.assertEqual(too_large, {"error": "worker block byte limit exceeded"})
+        self.assertEqual(last, first)
+        self.assertEqual(incomplete, {"error": "incomplete evaluation block"})
+
+    def test_evaluation_block_keeps_adjacent_short_and_large_frames(self):
+        horizon = 1 << 96
+        magnitudes = tuple((1 << 2500) + index if index % 3 == 1 else index + 1
+                           for index in range(32))
+        commands = tuple(f"evaluatel0 0 {horizon} 0 2 {amount} 4"
+                         for amount in magnitudes)
+        analysis, *replies = self.batch(("analyze 7", "applymany 32", *commands),
+                                        reply_count=33)
+        self.assertEqual(analysis["id"], 0)
+        self.assertEqual(replies, [dict(values=[0, amount + 4], steps=1, first_zero=1, terminated=True)
+                                   for amount in magnitudes])
+
+    def test_console_batch_keeps_transcript_and_resumes_after_lost_row(self):
+        with TemporaryDirectory(dir=BUILD, prefix="oom-block-") as folder:
+            directory=Path(folder)
+            script=directory/"batch.txt"
+            database=directory/"cache.sqlite"
+            script.write_text("7\n3 4\n5 2\nignored\n6 0\n(2-3) 4\n0\n", encoding="utf-8")
+            env = dict(os.environ, PID_TEST_WORKER_REQUEST="5 2",
+                       PID_TEST_WORKER_BOUNDARY="before_checkpoint")
+            result = subprocess.run((self.console, "--db", database, "--batch", script),
+                                    encoding="utf-8", capture_output=True, env=env, timeout=35, check=True)
+            self.assertEqual(result.stderr.splitlines(), ["GMP worker ran out of memory"])
+            lines=[line for line in result.stdout.splitlines() if " KB, " not in line]
+            self.assertEqual(lines, ["0> 7", "2> 3 4", "0 7", "2> 5 2", "2> ignored",
+                                     "2> 6 0", "0 6", "2> (2-3) 4", "(0) 6", "(0) 7", "2> 0", "0> "])
+            state=Pool().load(database, programs=[7]).analyze(7).evaluate((6, 0), 8, stop_variable=0)
+            self.assertEqual((state.values, state.steps, state.first_zero), ((0, 6), 1, 1))
+
+    def test_console_restored_ram_is_not_reported_as_new_learning(self):
+        with TemporaryDirectory(dir=BUILD, prefix="oom-metrics-") as folder:
+            script=Path(folder)/"batch.txt"
+            script.write_text("7\n3 4\n5 2\n3 4\n0\n", encoding="utf-8")
+            env=dict(os.environ, PID_TEST_WORKER_REQUEST="5 2", PID_TEST_WORKER_BOUNDARY="before_request")
+            result=subprocess.run((self.console, "--batch", script), encoding="utf-8",
+                                  capture_output=True, env=env, timeout=35, check=True)
+            self.assertEqual(result.stderr.splitlines(), ["GMP worker ran out of memory"])
+            lines=result.stdout.splitlines()
+            first, recovered=[i for i, line in enumerate(lines) if line=="0 7"]
+            self.assertGreater(first, 0)
+            self.assertEqual(lines[recovered+1].split(" KB, ")[0], "0.0000")
+
+    def test_matrix_child_and_stop_survive_a_partial_reply(self):
+        tree = (Call(((0,), (), ()), (((1,), (), (2,)),)),)
+        pid, _ = encode(tree)
+        t = 1 << 96
+        values = (3, 5, 7)
+        state, steps, first, stopped = literal_hierarchy(tree, values, 8, 0)
+        matrix, parent, child, power, before, lost, repeat, next_power, after, counters = self.batch((
+            "matrix 2 1 1 1 0", f"analyze {pid}", "child 0 0 0", "power 0 21",
+            "evaluatel0 0 8 0 3 3 5 7", "power 0 22", "child 0 0 0",
+            "power 0 21", f"evaluatel0 0 {t} 0 3 3 5 7", "stats",
+        ), fault=("power 0 22", "partial_response"))
+        self.assertEqual(matrix["id"], 0)
+        self.assertEqual(parent["id"], 0)
+        self.assertEqual(child, repeat)
+        self.assertEqual(power, next_power)
+        self.assertIn("ran out of memory", lost["error"])
+        expected = {"values": list(state), "steps": steps,
+                    "first_zero": first, "terminated": stopped}
+        self.assertEqual(before, expected)
+        self.assertEqual(after, expected)
+        self.assertEqual(counters["successor_computations"], 0)
+        self.assertEqual(counters["power_misses"], 0)
+        self.assertGreater(counters["power_hits"], 0)
+
+    @unittest.skipUnless(os.name == "nt" and not os.getenv("PID_TEST_SANITIZED"),
+                         "requires a Windows Job memory limit without ASan")
+    def test_real_gmp_allocation_failure_under_worker_limit(self):
+        # The result alone needs over 96 MiB. Only the worker is limited.
+        with patch.dict(os.environ, PID_WORKER_MEMORY_MB="96"):
+            matrix, before, failed, after, counters = self.batch((
+                "matrix 1 2", "power 0 8", "power 0 950000000", "power 0 8", "stats",
+            ), "--unbounded")
+        self.assertEqual(matrix["id"], 0)
+        self.assertEqual(before, {"matrix": [[256]]})
+        self.assertEqual(failed, {"error": "GMP worker ran out of memory"})
+        self.assertEqual(after, before)
+        self.assertEqual(counters["power_hits"], 1)
+        self.assertEqual(counters["power_misses"], 0)
+
+    def test_commit_before_reply_keeps_sqlite_and_does_not_reexecute_save(self):
+        with TemporaryDirectory(dir=BUILD, prefix="oom-sqlite-") as folder:
+            database = Path(folder) / "snapshot.sqlite"
+            commands = ("analyze 7", "evaluatel0 0 8 0 2 3 4", f'save "{database}"',
+                        "evaluatel0 0 8 0 2 9 4")
+            _, first, interrupted, second = self.batch(
+                commands, fault=(commands[2], "after_checkpoint"))
+            self.assertIn("ran out of memory", interrupted["error"])
+            self.assertIn("the SQLite save may have committed", interrupted["error"])
+            self.assertEqual(first["first_zero"], second["first_zero"])
+            self.assertEqual(second["values"], [0, 13])
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA quick_check").fetchone(), ("ok",))
+            plan = Pool().load(database, programs=[7]).analyze(7)
+            got = plan.evaluate((3, 4), 8, stop_variable=0)
+            self.assertEqual((got.values, got.first_zero, got.terminated), ((0, 7), 1, True))
+
+    def test_console_retains_active_pid_under_injected_gmp_allocation_failure(self):
+        for durable in (False, True):
+            with self.subTest(durable=durable):
+                with TemporaryDirectory(dir=BUILD, prefix="oom-console-") as folder:
+                    path = Path(folder)
+                    database = path / "caché 测试 🐍.sqlite"
+                    script = path / "entrada 测试 🐍.txt"
+                    script.write_text("7\n3 4\n5 2\n9 4\n\n", encoding="utf-8")
+                    env = dict(os.environ, PID_TEST_WORKER_REQUEST="5 2",
+                               PID_TEST_WORKER_BOUNDARY="before_checkpoint")
+                    arguments = ("--db", database) if durable else ()
+                    result = subprocess.run((self.console, "--batch", script, *arguments),
+                                            capture_output=True, text=True, encoding="utf-8",
+                                            env=env, cwd=path, timeout=35, check=True)
+                    self.assertEqual(result.stderr.splitlines(), ["GMP worker ran out of memory"])
+                    self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("0 ")],
+                                     ["0 7", "0 13"])
+                    if durable:
+                        stored = Pool().load(database).analyze(7)
+                        self.assertEqual(stored.apply((9, 4)), (0, 13))
+                        loaded, state = self.batch((f'loadselectedlearned 1 7 - - - - "{database}"',
+                                                    "evaluatel0 0 8 0 2 9 4"))
+                        self.assertEqual(loaded, {"loaded": 1})
+                        self.assertEqual(state["first_zero"], 1)
+                    else:
+                        self.assertEqual({name.name for name in path.iterdir()}, {script.name})
+
+    def test_rejected_responses_do_not_publish_handles_or_modify_usable_engine(self):
+        with TemporaryDirectory(dir=BUILD, prefix="oom-protocol-") as folder:
+            created = Path(folder) / "create.sqlite"
+            a, b, c = self.batch(("matrix 1 2", "apply 0 4 1 1", f'save "{created}"'),
+                                 "--max-response-bytes", "13")
+            self.assertEqual(a, {"error": "response byte limit exceeded"})
+            self.assertEqual(b, {"error": "unknown handle"})
+            self.assertEqual(c, {"error": "response byte limit exceeded"})
+            self.assertFalse(created.exists())
+            pool = Pool()
+            pool.analyze(7)
+            pool.save(created)
+            rejected, unused, accepted = self.batch((f'load "{created}"',
+                                                     "applyl0 0 1 2 3 4",
+                                                     f'loadselected 1 7 - - - - "{created}"'),
+                                                     "--max-response-bytes", "16")
+            self.assertEqual(rejected, {"error": "response byte limit exceeded"})
+            self.assertEqual(unused, {"error": "unknown analysis"})
+            self.assertEqual(accepted, {"loaded": 1})
+
+    def test_activity_mask_is_not_limited_as_a_quantity(self):
+        *_, activity = self.batch(("analyze 2581", "maskl0 0 1 1", "activitycycle 0 1"),
+                                  "--max-bits", "1")
+        self.assertEqual(activity, {"activity": 3})
+
+    def test_wal_reader_keeps_snapshot_through_console_worker_failure(self):
+        from d0_sqlite import SqliteWindow
+
+        if not SqliteWindow.wal_full_available():
+            # The main SQLite suite exercises the reader/writer contract on
+            # corrected builds. DELETE is covered by the unconditional tests.
+            return
+        with TemporaryDirectory(dir=BUILD, prefix="oom-wal-") as folder:
+            database = Path(folder) / "snapshot.sqlite"
+            script = Path(folder) / "range.txt"
+            script.write_text("7\n3 4\n5 2\n9 0\n\n", encoding="utf-8")
+            pool = Pool()
+            pool.analyze(7)
+            pool.save(database)
+            with closing(sqlite3.connect(database, isolation_level=None)) as reader:
+                self.assertEqual(reader.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+                reader.execute("BEGIN")
+                before, = reader.execute("SELECT count(*) FROM d0_entries").fetchone()
+                env = dict(os.environ, PID_TEST_WORKER_REQUEST="5 2",
+                           PID_TEST_WORKER_BOUNDARY="after_checkpoint")
+                result = subprocess.run((self.console, "--db", database, "--batch", script),
+                                        encoding="utf-8", capture_output=True,
+                                        env=env, timeout=35, check=True)
+                self.assertEqual(result.stderr.splitlines(), ["GMP worker ran out of memory"])
+                self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("0 ")],
+                                 ["0 7", "0 9"])
+                self.assertEqual(reader.execute("SELECT count(*) FROM d0_entries").fetchone(), (before,))
+                with closing(sqlite3.connect(database)) as fresh:
+                    self.assertGreater(fresh.execute("SELECT count(*) FROM d0_entries").fetchone()[0], before)
+                    self.assertEqual(fresh.execute("PRAGMA quick_check").fetchone(), ("ok",))
+                reader.commit()
+            result = Pool().load(database, programs=[7]).analyze(7).evaluate((9, 0), 8, stop_variable=0)
+            self.assertEqual((result.values, result.steps, result.first_zero), ((0, 9), 1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

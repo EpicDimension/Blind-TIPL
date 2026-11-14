@@ -93,9 +93,14 @@ class CheckpointContract:
         with database(self.path) as connection:
             connection.execute("CREATE TRIGGER deny_console_fact BEFORE INSERT ON d0_entries "
                                "BEGIN SELECT RAISE(ABORT,'forced checkpoint failure'); END")
-        before = snapshot(self.path)
         with console_process(self.command, self.path) as (process, stdout, stderr):
-            process.stdin.write(f'{TARGET}\n{FULL}\n\n')
+            process.stdin.write(f'{TARGET}\n')
+            process.stdin.flush()
+            read_until(stdout, rf'^0> {METRIC.pattern}$')
+            # A recovering console may already confirm the cooked program.
+            # This transaction still must not expose any new input facts.
+            before = snapshot(self.path)
+            process.stdin.write(f'{FULL}\n\n')
             process.stdin.flush()
             read_until(stderr, 'forced checkpoint failure')
             self.assertEqual(snapshot(self.path), before)
@@ -415,15 +420,19 @@ class NativeCheckpointTests(CheckpointContract, unittest.TestCase):
             matrix = connection.execute('SELECT hash,data FROM d0_objects WHERE id=?', (mid,)).fetchone()
 
         with console_process(self.command, self.path) as (process, stdout, stderr):
-            process.stdin.write(f'{pid}\n'+' '.join(map(str, values(16)))+'\n')
+            process.stdin.write(f'{pid}\n')
             process.stdin.flush()
             read_until(stdout, rf'^0> {METRIC.pattern}$')
-            read_until(stdout, rf'^{METRIC.pattern}$')
 
             foreign = matrix_pack(((0,)*flow.width,)*flow.width)
             with database(self.path) as connection:
                 connection.execute('UPDATE d0_objects SET hash=?,data=? WHERE id=?',
                                    (fingerprint(foreign), foreign, mid))
+            process.stdin.write(' '.join(map(str, values(16)))+'\n')
+            process.stdin.flush()
+            expected = ' '.join(map(str, literal_hierarchy(program, values(16), 1)[0]))
+            read_until(stdout, rf'^{len(names)}> {re.escape(expected)}$')
+            read_until(stdout, rf'^{METRIC.pattern}$')
             process.stdin.write('\n')
             process.stdin.flush()
             read_until(stderr, 'guarded matrix disagrees with rows')

@@ -12,6 +12,7 @@ from finite_delta import closure
 from nonrenewable import _mask
 from d0 import _EMPTY_MATRIX_CACHE, _Masks, np
 from d0_guarded import _add
+from d0_small_power import checked_power
 
 
 def eligible(program, finite=None):
@@ -204,7 +205,7 @@ def _consumption(recipe, row, values, count, cap):
         elif not recipe:
             amount = initial
         else:
-            power = (pow(recipe, count) if cap is None else
+            power = (checked_power(recipe, count) if cap is None else
                      _power_cap(recipe, count, (cap+initial-1)//initial*(recipe-1)+1))
             amount = initial*(power-1)//(recipe-1)
     else:
@@ -607,7 +608,7 @@ class Operator:
         result = [0]*len(values)
         if not kind:
             for i, base in zip(live, data):
-                factor = pow(base, count) if cap is None else _power_cap(base, count, cap)
+                factor = checked_power(base, count) if cap is None else _power_cap(base, count, cap)
                 value = values[i]*factor
                 result[i] = value if cap is None else min(value, cap)
             return tuple(result)

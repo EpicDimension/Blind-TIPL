@@ -5,6 +5,8 @@ eighteen ordinary shapes; RETURN is the last choice below the root.
 There is no evaluator, numerical cache, or external dependency here.
 """
 from bisect import bisect_left, insort
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from operator import index
@@ -15,6 +17,15 @@ CALL_SHAPES = ((1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 1, 1))
 _SHAPE_IDS = {shape: i for i, shape in enumerate(SHAPES)}
 _CALL_IDS = {shape: 18 + i for i, shape in enumerate(CALL_SHAPES)}
 FORMAT_ID = "pid-tree-v1"
+DEFAULT_MAX_INSTRUCTIONS = 100_000
+_INSTRUCTION_BUDGET = ContextVar("pid_instruction_budget", default=None)
+
+
+class InstructionLimitError(ValueError):
+    """A request would materialize more PID instructions than its budget."""
+
+    def __init__(self):
+        super().__init__("instruction limit exceeded")
 
 
 def _integer(value, name, minimum=0):
@@ -24,6 +35,20 @@ def _integer(value, name, minimum=0):
     if value < minimum:
         raise ValueError(name + " must be >= " + str(minimum))
     return value
+
+
+@contextmanager
+def instruction_budget(max_instructions=DEFAULT_MAX_INSTRUCTIONS):
+    """Limit new PID materialization in the current context.
+
+    None disables the budget. Each ordinary instruction and CALL counts once.
+    """
+    limit = None if max_instructions is None else _integer(max_instructions, "max_instructions")
+    token = _INSTRUCTION_BUDGET.set(limit)
+    try:
+        yield
+    finally:
+        _INSTRUCTION_BUDGET.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,11 +174,27 @@ def _flat(limits):
             or limits.max_variables == 1)
 
 
-def _decode_flat(cursor, limits):
+def _materialization_limit(cursor, limits, requested):
+    budget = _INSTRUCTION_BUDGET.get()
+    if requested is not None and (budget is None or requested < budget):
+        budget = requested
+    if budget is not None:
+        if not budget or (limits.max_variables == 1 and cursor > budget):
+            raise InstructionLimitError()
+        if limits.max_variables == 1:
+            # There are exactly PID ordinary instructions in this space.
+            return None
+    return budget
+
+
+def _decode_flat(cursor, limits, max_instructions=None):
     total, deltas, result = 0, 0, []
     maximum, delta_limit = limits.max_variables, limits.max_deltas
+    budget = _materialization_limit(cursor, limits, max_instructions)
     alphabet = _alphabet(maximum, delta_limit != 0, False)
     while cursor:
+        if budget is not None and len(result) == budget:
+            raise InstructionLimitError()
         cursor, choice = divmod(cursor - 1, len(alphabet))
         sid = alphabet[choice]
         cursor, row, total = _read_roles(cursor, SHAPES[sid], total, (), maximum)
@@ -204,9 +245,15 @@ def _bounded_events(events, max_instructions):
     for kind, row in events:
         if kind != -1:
             if not max_instructions:
-                raise ValueError("instruction limit exceeded")
+                raise InstructionLimitError()
             max_instructions -= 1
         yield kind, row
+
+
+def _materialized_events(cursor, limits, max_instructions=None):
+    budget = _materialization_limit(cursor, limits, max_instructions)
+    events = _events(cursor, limits)
+    return events if budget is None else _bounded_events(events, budget)
 
 
 def decode(pid, *, limits=None, max_depth=None, max_deltas=None,
@@ -220,16 +267,10 @@ def decode(pid, *, limits=None, max_depth=None, max_deltas=None,
     limits = _limits(limits, max_depth, max_deltas, max_variables, max_children)
     if max_instructions is not None:
         max_instructions = _integer(max_instructions, "max_instructions")
-        if not max_instructions or (limits.max_variables == 1
-                                    and cursor > max_instructions):
-            raise ValueError("instruction limit exceeded")
-    if _flat(limits) and (max_instructions is None or limits.max_variables == 1):
-        return _decode_flat(cursor, limits)
-    events = _events(cursor, limits)
-    if max_instructions is not None:
-        events = _bounded_events(events, max_instructions)
+    if _flat(limits):
+        return _decode_flat(cursor, limits, max_instructions)
     bodies, headers = [[]], []
-    for kind, row in events:
+    for kind, row in _materialized_events(cursor, limits, max_instructions):
         if kind == 0:
             bodies[-1].append(row)
         elif kind == 1:

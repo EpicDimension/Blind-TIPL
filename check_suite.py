@@ -32,6 +32,7 @@ SELF_TESTS = (
     ('test_l0_generic', '--stable-core'),
     ('test_l0_generic', '--bounded-ray'),
     ('test_matrix_intern_native',),
+    ('test_recovery_checkpoint',),
     ('test_l0_lower_reader',),
     ('test_l0_orbit_lifetimes',),
     ('test_l0_orbit_restore',),
@@ -51,6 +52,12 @@ WAL_TESTS = (
 
 def allowed_skips(wal_available):
     skips = {}
+    if os.name != 'nt' or os.getenv('PID_TEST_SANITIZED'):
+        for test in (
+            'test_native_recovery.NativeRecoveryTests.test_real_gmp_allocation_failure_under_worker_limit',
+            'test_compiler_wire.NativeCompilerWireTests.test_real_oom_keeps_confirmed_binary_learning',
+        ):
+            skips[test] = 'requires a Windows Job memory limit without ASan'
     if not hasattr(os, 'openpty'):
         for name in ('NativeReplTests', 'PythonReplTests'):
             skips[f'test_repl.{name}.test_terminal_history_is_global_and_preserves_editing'] = (
@@ -69,11 +76,15 @@ def allowed_skips(wal_available):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sqlite-profile', choices=('normal', 'corrected'), default='normal')
+    parser.add_argument('--native-dir', type=Path, default=BUILD)
     args = parser.parse_args()
 
     from d0_sqlite import SqliteWindow
 
+    native_dir = args.native_dir.resolve()
     os.chdir(ROOT)
+    os.environ['PID_TEST_NATIVE_DIR'] = str(native_dir)
+    print(f'Native binaries {native_dir}', flush=True)
     python_wal = SqliteWindow.wal_full_available()
     if args.sqlite_profile == 'corrected' and not python_wal:
         parser.exit(1, f'Corrected profile requires corrected Python SQLite (loaded {sqlite3.sqlite_version}).\n')

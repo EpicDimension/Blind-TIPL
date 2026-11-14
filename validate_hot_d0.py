@@ -126,7 +126,7 @@ def main():
     parser.add_argument("--output", type=Path, default=HERE/"hot_d0_audit.json")
     args = parser.parse_args(); args.output = args.output.resolve()
     if min(args.matrices, args.programs) < 1 or HERE not in args.output.parents:
-        parser.error("positive case counts and output inside 0_PID_system required")
+        parser.error("positive case counts and output inside the repository required")
     report = audit(args)
     report["command"] = [sys.executable, "-B", Path(__file__).name, "--matrices", str(args.matrices),
         "--programs", str(args.programs), "--seed", str(args.seed)]+(["--native"] if args.native else [])

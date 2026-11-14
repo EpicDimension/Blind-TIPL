@@ -38,7 +38,7 @@ def main():
     args = parser.parse_args()
     path = (HERE/args.output).resolve()
     if not path.is_relative_to(HERE):
-        raise ValueError('output must remain inside 0_PID_system')
+        raise ValueError('output must remain inside the repository')
     if path.exists():
         raise FileExistsError(path)
     workers = [Worker(HERE/'build/small_power_benchmark_v2/benchmark_small_power_native.exe'),

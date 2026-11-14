@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from d0 import (np, Support, _Cycle, _CycleNode, _Node, _natural, _vector, _public,
                 Evaluation)
 from d0_hot import row_dot
+from d0_small_power import _INTEGER_BITS, LIMIT_ERROR, check_matrix_size
 
 
 def _minimal(masks):
@@ -108,11 +109,15 @@ def _add(left, right):
     if not right:
         return left
     out, a, b = [], 0, 0
+    limit = _INTEGER_BITS.get()
     while a < len(left) and b < len(right):
         i, x = left[a]
         j, y = right[b]
         if i <= j:
-            out.append((i, x+y if i == j else x))
+            value = x+y if i == j else x
+            if limit and value.bit_length() > limit:
+                raise RuntimeError(LIMIT_ERROR)
+            out.append((i, value))
             a += 1
         if j <= i:
             if j < i:
@@ -362,6 +367,7 @@ class Flow(Support):
         if leaf is None:
             leaf = self.resolve(mask)
         if leaf._matrix is None:
+            check_matrix_size(self.width)
             rows = [[0]*self.width for _ in range(self.width)]
             for i, row in enumerate(leaf.rows):
                 for j, c in row:

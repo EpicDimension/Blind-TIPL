@@ -86,7 +86,7 @@ def pending_record(number, analysis):
 def run(baseline, output, batch=256, limit=None):
     baseline, output = Path(baseline).resolve(), Path(output).resolve()
     if output.parent != HERE:
-        raise ValueError('report must stay directly in 0_PID_system')
+        raise ValueError('report must stay directly in the repository')
     baseline_digest = sha(baseline)
     sources = {name: sha(HERE/name) for name in SOURCES}
     runtime_sources = {name: sha(HERE/name) for name in RUNTIME_SOURCES}

@@ -621,9 +621,9 @@ SHA-256, primeros 16 hexadecimales, capturados durante esta revisión:
 
 | Archivo | Huella |
 |---|---|
-| `0_PID_system/d0.py` | `1d8a31d277f9e95a` |
-| `0_PID_system/d0.cpp` | `b0aef09ce4276e8c` |
-| `0_PID_system/d0.hpp` | `99bb76b5c2151f97` |
+| [`d0.py`](d0.py) | `1d8a31d277f9e95a` |
+| [`d0.cpp`](d0.cpp) | `b0aef09ce4276e8c` |
+| [`d0.hpp`](d0.hpp) | `99bb76b5c2151f97` |
 | `Final_pid_system/partitions.py` | `7a858fff33789ced` |
 | `Final_pid_system/guarded.py` | `ed80ce7740c93bf5` |
 | `Final_pid_system/guard_persistence.py` | `19608d6a6cd580b1` |

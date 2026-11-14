@@ -13,8 +13,9 @@ from threading import local as thread_local
 from time import perf_counter_ns
 
 from d0 import _natural, _vector, Evaluation
+from d0_small_power import _INTEGER_BITS, check_state_bits, numeric_budget
 from l0_projection import bounded_date, closed_mask, mask_code
-from pid import Limits, _decode_flat, _events, _flat, _integer
+from pid import Limits, _decode_flat, _flat, _integer, _materialized_events
 
 
 class Pending(ValueError):
@@ -1002,7 +1003,7 @@ def _hierarchy_work(parts, values, steps, evaluated, executor):
         for _, i, part in expensive[1:]:
             word = part.word
             jobs[i] = executor.submit(_execute_isolated, word.kind, word.width, tuple(word.program),
-                                      inputs[i][1], steps)
+                                      inputs[i][1], _INTEGER_BITS.get(), steps)
     return inputs, jobs, costs
 
 
@@ -1015,7 +1016,7 @@ def _record_work(costs, key, elapsed):
 _worker = thread_local()
 
 
-def _execute_isolated(kind, width, program, values, steps):
+def _execute_isolated(kind, width, program, values, numeric_limit, steps):
     from d0 import Pool
 
     pool = getattr(_worker, 'pool', None)
@@ -1027,7 +1028,12 @@ def _execute_isolated(kind, width, program, values, steps):
             pool = Pool()
     word = intern_word(pool, kind, width, program)
     start = perf_counter_ns()
-    result = _execute_part(Part(word, tuple(range(width))), values, steps)
+    part = Part(word, tuple(range(width)))
+    if numeric_limit:
+        with numeric_budget(numeric_limit):
+            result = check_state_bits(_execute_part(part, values, steps))
+    else:
+        result = _execute_part(part, values, steps)
     return result, perf_counter_ns()-start
 
 
@@ -1789,7 +1795,7 @@ def analyze(pool, pid, limits=None):
             journal.binding('l0_programs', key, known)
         return known
     events, depth, width = [], 0, 0
-    for kind, row in _events(pid, limits):
+    for kind, row in _materialized_events(pid, limits):
         if kind == -1:
             depth -= 1
             events.append((2, None))

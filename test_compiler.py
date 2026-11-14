@@ -382,7 +382,7 @@ class ExpressionCompilerTests(unittest.TestCase):
 class _CompilerProcess:
     def run_cli(self, *args, source=None):
         return subprocess.run(
-            (sys.executable, "-B", "-m", "compiler", *map(str, args)),
+            (sys.executable, "-B", "-X", "utf8", "-m", "compiler", *map(str, args)),
             cwd=ROOT,
             input=source, capture_output=True, encoding="utf-8", timeout=20,
         )
@@ -438,6 +438,22 @@ class CompilerCliTests(_CompilerProcess, unittest.TestCase):
         result = self.run_cli("expr", "run", "0")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), ["0"])
+
+    def test_cli_unbounded_for_all_evaluation_modes(self):
+        source = "program $move(x) { 0=[y] (x||y) }\n"
+        invocations = (
+            (("-", "--unbounded"), source + "$move(7)\n", "7"),
+            (("program", "run", "-", "$move", "7", "--unbounded"), source, '["7"]'),
+            (("expr", "run", "-", "$move(7)", "--unbounded"), source, '["7"]'),
+        )
+        native = native_engine()
+        backends = ((), ("--gmp", native)) if native else ((),)
+        for options in backends:
+            for args, text, expected in invocations:
+                with self.subTest(args=args, options=options):
+                    result = self.run_cli(*args, *options, source=text)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), expected)
 
     def check_script(self, suffix, *options):
         build = ROOT / "build"
@@ -647,6 +663,20 @@ $later($local($leaf(60)))
                 main = self.write("project/main.xd", f"17\n{statement}\n")
                 self.assert_compile_failure(self.run_cli(main), "main.xd:2:")
 
+    def test_imports_use_windows_filename_rules_on_every_platform(self):
+        for name in ("cOn.txt", "NUL .xd", "CONOUT$.xd", "COM¹.xd", "lpt9.xd", "aux/script.xd",
+                     "file.", "file ", "file?", "x:stream"):
+            with self.subTest(name=name):
+                main = self.write("main.xd", f'17\nimport "lib/{name}"\n')
+                self.assert_compile_failure(self.run_cli(main), "main.xd:2:", "invalid import file path")
+        for name in ("com0.xd", "lpt10.xd", "a# b.xd", ".hidden"):
+            self.write(f"lib/{name}", "23\n")
+        main = self.write("main.xd", 'import "lib/com0.xd"\nimport "./lib//lpt10.xd"\n'
+                          'import "lib/a# b.xd"\nimport "lib/.hidden"\n')
+        result = self.run_cli(main)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["23"] * 4)
+
     def test_import_link_cannot_point_outside_the_importer_directory(self):
         outside = self.write("outside/hidden.xd", "999\n")
         if os.name == "nt":
@@ -670,13 +700,63 @@ $later($local($leaf(60)))
         self.assert_compile_failure(
             self.run_cli(main), "main.xd:2:", "import path leaves the importing file's directory through a link")
 
-    def test_import_cycle_and_repeated_definition_import(self):
+    def test_import_cycle(self):
         main = self.write("main.xd", '17\nimport "library.xd"\n')
         self.write("library.xd", '19\nimport "main.xd"\n')
         self.assert_compile_failure(self.run_cli(main), "main.xd", "library.xd", "cycle")
-        self.write("main.xd", 'import "library.xd"\n17\nimport "library.xd"\n')
-        self.write("library.xd", "19\nprogram $f(x) {0=[x] (z|x)}\n")
-        self.assert_compile_failure(self.run_cli(main), "library.xd:2:", "$f")
+
+    def check_import_diamond(self, *options):
+        self.write("lib/base.xd", """\
+$value = 40
+$value
+program $copy(x) { 0=[y] (x||y) }
+""")
+        self.write("lib/left.xd", """\
+$value = 21
+import "base.xd"
+$copy($value)
+""")
+        self.write("lib/right.xd", """\
+$value = 22
+import "./base.xd"
+$copy($value)
+""")
+        main = self.write("main.xd", r"""
+$value = 60
+import "lib/left.xd"
+import "lib\right.xd"
+import "lib//./left.xd"
+import "lib/base.xd"
+$copy($value)
+""")
+        for _ in range(2):
+            result = self.run_cli(main, *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["40", "21", "22", "60"])
+
+    def test_reexports_are_shared_across_import_paths_python(self):
+        self.check_import_diamond()
+
+    def test_reexports_are_shared_across_import_paths_gmp(self):
+        native = native_engine()
+        if native is None:
+            self.skipTest("build the local C++/GMP engine or set D0_CPP_EXE")
+        self.check_import_diamond("--gmp", native)
+
+    def test_library_is_loaded_again_for_a_new_script_execution(self):
+        source = 'import "library.xd"\nimport "./library.xd"\n'
+        main = self.write("main.xd", source)
+        evaluator = PythonEvaluator()
+        for value in (19, 27):
+            self.write("library.xd", f"{value}\nprogram $f(x) {{ 0=[y] (x||y) }}\n")
+            self.assertEqual(list(run_script(source, evaluator, path=main)), [(value,)])
+
+    def test_cached_exports_still_conflict_with_the_importers_globals(self):
+        self.write("lib/base.xd", "program $f(x) { 0=[y] (x||y) }\n")
+        self.write("lib/wrapper.xd", 'import "base.xd"\n')
+        self.write("lib/conflict.xd", '$f = 5\nimport "./wrapper.xd"\n')
+        main = self.write("main.xd", 'import "lib/wrapper.xd"\nimport "lib/conflict.xd"\n')
+        self.assert_compile_failure(self.run_cli(main), "conflict.xd:2:", "conflicts with a global", "$f")
 
     def test_expression_only_import_is_executed_each_time(self):
         self.write("library.xd", "$value = 4\n$value\n")

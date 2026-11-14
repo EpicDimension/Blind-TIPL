@@ -1,6 +1,6 @@
 """Capture the native engine and audit L0 programs against ordered GMP semantics.
 
-Examples (all outputs stay in 0_PID_system/build):
+Examples (all outputs stay in the repository build directory):
   python -B audit_resource_programs.py --ranges profile
   python -B audit_resource_programs.py --ranges million --samples 5
   python -B audit_resource_programs.py --ranges full --samples 5
@@ -60,7 +60,7 @@ def constrain_process(process, core):
 
 def capture(folder, build=True):
     if not folder.is_relative_to((HERE/'build').resolve()):
-        raise ValueError('capture must stay inside 0_PID_system/build')
+        raise ValueError('capture must stay inside the repository build directory')
     folder.mkdir(parents=True, exist_ok=True)
     manifest = folder/'captured_sha256.json'
     if build:
@@ -171,7 +171,7 @@ def main():
                   ranges=[])
     destination = (args.output or folder/'report.json').resolve()
     if not destination.is_relative_to(HERE):
-        raise ValueError('report must stay inside 0_PID_system')
+        raise ValueError('report must stay inside the repository')
     for start, stop in ranges:
         record = run_range(executable, start, stop, args.samples, args.new_only,
                            args.progress, maps, folder, args.core)

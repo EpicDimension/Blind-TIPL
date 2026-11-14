@@ -21,7 +21,7 @@ def main():
     args = parser.parse_args()
     output, exe = args.output.resolve(), args.exe.resolve()
     if not output.is_relative_to(HERE):
-        raise ValueError('output must remain inside 0_PID_system')
+        raise ValueError('output must remain inside the repository')
     sha = hashlib.sha256(exe.read_bytes()).hexdigest()
     if not 0 <= args.all_mask_width <= 16:
         raise ValueError('all-mask-width must be in 0..16')

@@ -51,7 +51,25 @@ inline void width(std::size_t n){if(n<1||n>16)throw std::invalid_argument("small
 inline Vector unit(std::size_t n,std::size_t at){Vector out(n);mpz_set_ui(out[at].v,1);return out;}
 inline void reduce(Vector&values,const Vector&modulus){const auto n=modulus.size();for(std::size_t degree=values.size();degree>n;){--degree;if(nonzero(values[degree]))for(std::size_t j=0;j<n;++j)if(nonzero(modulus[j]))mpz_addmul(values[degree-n+j].v,values[degree].v,modulus[j].v);}values.resize(n);}
 template<class Basis> inline void shape(const Matrix&a,const Basis&basis){if(a.n<4||a.n>16||a.a.size()!=a.n*a.n||basis.size()!=a.n)throw std::invalid_argument("small-power basis width differs");for(const auto&matrix:basis)if(!matrix||matrix->n!=a.n||matrix->a.size()!=a.n*a.n)throw std::invalid_argument("small-power basis dimensions differ");}
-inline Z integer_power(const Z&base,mpz_srcptr count){Z out;if(!mpz_sgn(count)){mpz_set_ui(out.v,1);return out;}if(!mpz_sgn(base.v)||mpz_cmp_ui(base.v,1)==0)return base;numeric_limit::check_power(base.v,count);if(mpz_fits_ulong_p(count)){mpz_pow_ui(out.v,base.v,mpz_get_ui(count));return out;}mpz_set_ui(out.v,1);Z square(base);const auto bits=mpz_sizeinbase(count,2);for(std::size_t i=0;i<bits;++i){if(mpz_tstbit(count,static_cast<mp_bitcnt_t>(i)))mpz_mul(out.v,out.v,square.v);if(i+1<bits)mpz_mul(square.v,square.v,square.v);}return out;}
+inline Z integer_power(const Z&base,mpz_srcptr count){
+    Z out;
+    if(!mpz_sgn(count)){mpz_set_ui(out.v,1);return out;}
+    if(!mpz_sgn(base.v)||mpz_cmp_ui(base.v,1)==0)return base;
+    numeric_limit::check_power(base.v,count);
+    if(mpz_fits_ulong_p(count)){
+        mpz_pow_ui(out.v,base.v,mpz_get_ui(count));
+        numeric_limit::check_integer(out.v);
+        return out;
+    }
+    mpz_set_ui(out.v,1);
+    Z square(base);
+    const auto bits=mpz_sizeinbase(count,2);
+    for(std::size_t i=0;i<bits;++i){
+        if(mpz_tstbit(count,static_cast<mp_bitcnt_t>(i)))mpz_mul(out.v,out.v,square.v);
+        if(i+1<bits)mpz_mul(square.v,square.v,square.v);
+    }
+    return out;
+}
 }
 
 inline Vector multiply_mod(const Vector&left,const Vector&right,const Vector&modulus){
@@ -98,13 +116,29 @@ inline Vector coefficients(const Vector&modulus,std::vector<Vector>&ladder,mpz_s
         }
     }
     Vector out;Z remaining;mpz_set(remaining.v,exponent);std::size_t bit=0;
-    while(mpz_sgn(remaining.v)){if(bit==ladder.size())ladder.push_back(square_mod(ladder.back(),modulus));if(mpz_odd_p(remaining.v))out=out.empty()?ladder[bit]:multiply_mod(out,ladder[bit],modulus);mpz_fdiv_q_2exp(remaining.v,remaining.v,1);++bit;}return out;
+    while(mpz_sgn(remaining.v)){
+        if(bit==ladder.size()){
+            numeric_limit::check_coefficients(ladder.back());
+            auto square=square_mod(ladder.back(),modulus);
+            numeric_limit::check_coefficients(square);
+            ladder.push_back(std::move(square));
+        }
+        if(mpz_odd_p(remaining.v)){
+            numeric_limit::check_coefficients(ladder[bit]);
+            out=out.empty()?ladder[bit]:multiply_mod(out,ladder[bit],modulus);
+            numeric_limit::check_coefficients(out);
+        }
+        mpz_fdiv_q_2exp(remaining.v,remaining.v,1);
+        ++bit;
+    }
+    return out;
 }
 
 template<class Basis> inline Matrix materialize(const Vector&coefficients,const Basis&basis){
-    const auto degree=coefficients.size();detail::width(degree);if(basis.size()!=degree||!basis[0])throw std::invalid_argument("small-power basis width differs");const auto n=basis[0]->n;Matrix out;out.n=n;out.a.resize(n*n);
+    const auto degree=coefficients.size();detail::width(degree);if(basis.size()!=degree||!basis[0])throw std::invalid_argument("small-power basis width differs");const auto n=basis[0]->n;numeric_limit::check_matrix_cells(n);numeric_limit::check_coefficients(coefficients);Matrix out;out.n=n;out.a.resize(n*n);
     for(std::size_t k=0;k<degree;++k){if(!basis[k]||basis[k]->n!=n||basis[k]->a.size()!=n*n)throw std::invalid_argument("small-power basis dimensions differ");if(!detail::nonzero(coefficients[k]))continue;
-        const auto unit=mpz_cmpabs_ui(coefficients[k].v,1)==0?mpz_sgn(coefficients[k].v):0;for(std::size_t i=0;i<n*n;++i)if(detail::nonzero(basis[k]->a[i])){if(unit>0)mpz_add(out.a[i].v,out.a[i].v,basis[k]->a[i].v);else if(unit<0)mpz_sub(out.a[i].v,out.a[i].v,basis[k]->a[i].v);else mpz_addmul(out.a[i].v,coefficients[k].v,basis[k]->a[i].v);}}
+        const auto unit=mpz_cmpabs_ui(coefficients[k].v,1)==0?mpz_sgn(coefficients[k].v):0;for(std::size_t i=0;i<n*n;++i)if(detail::nonzero(basis[k]->a[i])){if(unit>0)mpz_add(out.a[i].v,out.a[i].v,basis[k]->a[i].v);else if(unit<0)mpz_sub(out.a[i].v,out.a[i].v,basis[k]->a[i].v);else numeric_limit::add_product(out.a[i].v,coefficients[k].v,basis[k]->a[i].v);}}
+    numeric_limit::check_matrix(out);
     return out;
 }
 template<class Basis> inline bool validate_basis(const Matrix&a,const Vector&reduction,const Basis&basis){

@@ -240,7 +240,7 @@ def main():
     args = parser.parse_args()
     args.baseline, args.output = args.baseline.resolve(), args.output.resolve()
     if min(args.samples, args.loops, args.native_loops) < 1 or HERE not in args.output.parents:
-        parser.error("positive repetition counts and output inside 0_PID_system required")
+        parser.error("positive repetition counts and output inside the repository required")
     sources = {name: (args.baseline/(name+".py")).read_bytes() for name in MODULES if (args.baseline/(name+".py")).is_file()}
     baseline_sha = hashlib.sha256((args.baseline/"d0.exe").read_bytes()).hexdigest()
     if baseline_sha != BASELINE_EXE_SHA:

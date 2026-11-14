@@ -231,7 +231,7 @@ from unittest.mock import patch
 import d0,d0_guarded
 from test_d0_guarded_sqlite import knowledge,no_recalculation,cached_product_only
 def forbidden(*args,**kwargs): raise AssertionError("persisted work was recalculated")
-with patch.object(d0,"_events",forbidden), patch.object(d0.Support,"successor",forbidden), patch.object(d0_guarded.Flow,"successor",forbidden), patch.object(d0._Matrix,"product",cached_product_only):
+with patch.object(d0,"_materialized_events",forbidden), patch.object(d0.Support,"successor",forbidden), patch.object(d0_guarded.Flow,"successor",forbidden), patch.object(d0._Matrix,"product",cached_product_only):
     pool=d0.Pool().load(sys.argv[1]); before=pool.stats()
     with patch("sqlite3.connect",forbidden), patch.object(d0_guarded.Facts,"status",forbidden), patch.object(d0_guarded.Flow,"_state",forbidden):
         answers=knowledge(pool)

@@ -231,7 +231,7 @@ def main():
     if args.samples < 1 or args.loops < 1:
         parser.error('positive --samples and --loops required')
     if not output.is_relative_to(HERE):
-        parser.error('--output must stay inside 0_PID_system')
+        parser.error('--output must stay inside the repository')
     if not __debug__:
         parser.error('assertions required; do not use -O or -OO')
     run(args, output)

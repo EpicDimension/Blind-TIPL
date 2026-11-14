@@ -1,3 +1,237 @@
+function Get-NativeBuildDirectory {
+    param([string]$Root, [string]$Compiler, [switch]$Sanitize,
+          [switch]$NoSqlite, [switch]$OptimizeSize, [string]$LibrariesTag)
+
+    $rootBuild = Join-Path $Root 'build'
+    $profile = @()
+    if ($Sanitize) {
+        $profile += if ($Compiler -eq 'clang') { 'clang-asan' } else { 'msvc-asan' }
+    } elseif ($Compiler -eq 'clang') { $profile += 'clang' }
+    if ($NoSqlite) { $profile += 'nosqlite' }
+    if ($OptimizeSize) { $profile += 'size' }
+    if ($LibrariesTag) { $profile += $LibrariesTag }
+    if (!$profile.Count) { return $rootBuild }
+    return (Join-Path $rootBuild ($profile -join '-'))
+}
+
+function Get-NativeBuildFingerprint([object]$Data) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Data -Depth 10 -Compress))
+        return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+}
+
+function New-NativeBuildDirectory([string]$Path) {
+    [IO.Directory]::CreateDirectory($Path) | Out-Null
+    $item = Get-Item -LiteralPath $Path -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Build output must be a normal directory inside this checkout: $Path"
+    }
+}
+
+function Enter-NativeBuildLock([string]$Directory) {
+    $path = Join-Path $Directory '.native-build.lock'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (Test-Path -LiteralPath $path) {
+            $item = Get-Item -LiteralPath $path -Force
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Invalid build lock path: $path"
+            }
+        }
+        try {
+            return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
+                                  [IO.FileShare]::None)
+        } catch [IO.IOException] {
+            # PowerShell can wrap the IOException raised by the static method.
+            $errorCode = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($errorCode -notin 32, 33) { throw }
+            Start-Sleep -Milliseconds 150
+        }
+    } while ($timer.Elapsed.TotalMinutes -lt 5)
+    throw "Native build output is locked by another build or check: $Directory"
+}
+
+function Publish-NativeBuildFile([string]$Source, [string]$Target) {
+    for ($attempt = 0; ; ++$attempt) {
+        try {
+            if ([IO.File]::Exists($Target)) { [IO.File]::Replace($Source, $Target, [NullString]::Value) }
+            else { [IO.File]::Move($Source, $Target) }
+            return
+        } catch [IO.IOException] {
+            # Short antivirus scans and just-terminated Windows executables
+            # can delay publication. A genuinely open executable stays intact.
+            $errorCode = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($attempt -eq 5 -or $errorCode -notin 5, 32, 33, 1175) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
+function Remove-NativeBuildStaging([string]$Path, [string]$Parent, [string]$Prefix) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (!$item) { return }
+    if (!$item.PSIsContainer -or $item.Parent.FullName -ine [IO.Path]::GetFullPath($Parent) -or
+        !$item.Name.StartsWith($Prefix, [StringComparison]::Ordinal) -or
+        ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected native build staging directory: $Path"
+    }
+    Remove-Item -LiteralPath $item.FullName -Recurse -Force
+}
+
+function Get-NativeBuildFileHash([string]$Path, [hashtable]$Hashes) {
+    if (!$Hashes.ContainsKey($Path)) {
+        $Hashes[$Path] = if ([IO.File]::Exists($Path)) {
+            (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+        } else { '' }
+    }
+    return $Hashes[$Path]
+}
+
+function Get-NativeBuildStamp([string]$Path) {
+    if (![IO.File]::Exists($Path)) { return $null }
+    $text = [IO.File]::ReadAllText($Path)
+    try { return (ConvertFrom-Json -InputObject $text -ErrorAction Stop) }
+    catch { return $null }
+}
+
+function Write-NativeBuildStamp([string]$Staging, [string]$Path, [object]$Stamp) {
+    $temporary = Join-Path $Staging 'stamp.json'
+    [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $Stamp -Depth 8 -Compress))
+    Publish-NativeBuildFile $temporary $Path
+}
+
+function Get-NativeBuildDependencies([string]$Path, [string]$Compiler) {
+    $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    if ($Compiler -eq 'cl') {
+        $record = ConvertFrom-Json -InputObject $text
+        if (!$record.Data.Source -or $null -eq $record.Data.Includes) { throw "Invalid MSVC dependencies: $Path" }
+        return @($record.Data.Source) + @($record.Data.Includes)
+    }
+
+    # The clang-cl target is fixed, so a Windows drive colon cannot split the rule.
+    $text = $text -replace '\\\r?\n', ''
+    if (!$text.StartsWith('pid_target:')) { throw "Invalid clang-cl dependencies: $Path" }
+    foreach ($match in [regex]::Matches($text.Substring(11), '(?:\\[ \t#:\\]|[^ \t\r\n])+')) {
+        [regex]::Replace($match.Value, '\\([ \t#:\\])', '${1}').Replace('$$', '$')
+    }
+}
+
+function Get-NativeIncludeNames([string]$Project, [string[]]$Directories) {
+    $extensions = @('.h', '.hh', '.hpp', '.hxx', '.inc', '.inl', '.c', '.cc', '.cpp', '.cxx')
+    $listing = foreach ($directory in $Directories | Select-Object -Unique) {
+        if (![IO.Directory]::Exists($directory)) { continue }
+        $names = @([IO.Directory]::EnumerateFiles($directory) | ForEach-Object {
+            if ($directory -ine $Project -or [IO.Path]::GetExtension($_) -in $extensions) {
+                [IO.Path]::GetFileName($_)
+            }
+        })
+        [Array]::Sort($names, [StringComparer]::OrdinalIgnoreCase)
+        [ordered]@{ path = $directory; names = $names }
+    }
+    return (Get-NativeBuildFingerprint @($listing))
+}
+
+function Get-NativeLibraryPath([string]$Name) {
+    if ([IO.Path]::IsPathRooted($Name)) { return $Name }
+    foreach ($directory in ($env:LIB -split ';')) {
+        if (!$directory) { continue }
+        $path = Join-Path $directory $Name
+        if ([IO.File]::Exists($path)) { return $path }
+    }
+    throw "Link library missing from LIB: $Name"
+}
+
+function Test-NativeBuildDependencies($Dependencies, [hashtable]$Hashes) {
+    if (!$Dependencies) { return $false }
+    foreach ($dependency in $Dependencies.PSObject.Properties) {
+        if (!$dependency.Value -or (Get-NativeBuildFileHash $dependency.Name $Hashes) -cne $dependency.Value) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Invoke-NativeCompile([string]$Source, [string]$Object, [string[]]$Arguments,
+                              [hashtable]$Artifacts) {
+    $stampPath = "$Object.json"
+    $stamp = Get-NativeBuildStamp $stampPath
+    $key = Get-NativeBuildFingerprint @($Artifacts.CompileKey, $Source, $Arguments)
+    if (!$Artifacts.Rebuild -and $stamp -and $stamp.generation -and $stamp.key -ceq $key -and
+        [IO.File]::Exists($Object) -and $stamp.object -ceq (Get-NativeBuildFileHash $Object $Artifacts.Hashes) -and
+        (Test-NativeBuildDependencies $stamp.dependencies $Artifacts.Hashes)) {
+        return $stamp.generation
+    }
+    $temporary = Join-Path $Artifacts.Staging ([IO.Path]::GetFileName($Object))
+    $depfile = Join-Path $Artifacts.Staging 'dependencies'
+    if ([IO.File]::Exists($depfile)) { [IO.File]::Delete($depfile) }
+    $dependencyOptions = if ($Artifacts.Compiler -eq 'cl') { '/sourceDependencies', $depfile }
+        else { '/clang:-MD', '/clang:-MF', "/clang:$depfile", '/clang:-MT', '/clang:pid_target' }
+    $sourceBefore = Get-NativeBuildFileHash $Source $Artifacts.Hashes
+    $started = [DateTime]::UtcNow
+    $diagnostics = & $Artifacts.Executable @Arguments @dependencyOptions /c $Source "/Fo:$temporary"
+    $exitCode = $LASTEXITCODE
+    $diagnostics | ForEach-Object { Write-Host $_ }
+    if ($exitCode -ne 0) { throw "Compilation failed for $Source (exit $exitCode)." }
+    $dependencies = [ordered]@{}
+    foreach ($header in (Get-NativeBuildDependencies $depfile $Artifacts.Compiler | Select-Object -Unique)) {
+        $path = [IO.Path]::GetFullPath($header)
+        if ([IO.File]::GetLastWriteTimeUtc($path) -gt $started) { throw "Compiler input changed during build: $path" }
+        $hash = Get-NativeBuildFileHash $path $Artifacts.Hashes
+        if (!$hash) { throw "Compiler input disappeared: $path" }
+        $dependencies[$path] = $hash
+    }
+    if (!$dependencies.Contains($Source) -or $sourceBefore -cne (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash) {
+        throw "Compiler input changed during build or was omitted from its dependency report: $Source"
+    }
+    if ($temporary -ine $Object) { Publish-NativeBuildFile $temporary $Object }
+    $generation = [Guid]::NewGuid().ToString('N')
+    $null = $Artifacts.Hashes.Remove($Object)
+    Write-NativeBuildStamp $Artifacts.Staging $stampPath ([ordered]@{
+        key = $key; generation = $generation; object = Get-NativeBuildFileHash $Object $Artifacts.Hashes
+        dependencies = $dependencies
+    })
+    ++$Artifacts.Compiled
+    return $generation
+}
+
+function Invoke-NativeLink([string]$Name, [string[]]$Objects, [string[]]$Generations,
+                           [string[]]$Libraries, [hashtable]$Artifacts) {
+    $file = Join-Path $Artifacts.Directory "$Name.exe"
+    $pdb = Join-Path $Artifacts.Directory "$Name.pdb"
+    $stampPath = Join-Path $Artifacts.Objects "$Name.link.json"
+    $stamp = Get-NativeBuildStamp $stampPath
+    $libraryKeys = foreach ($library in $Libraries) {
+        $resolved = Get-NativeLibraryPath $library
+        @($resolved, (Get-NativeBuildFileHash $resolved $Artifacts.Hashes))
+    }
+    $key = Get-NativeBuildFingerprint @($Artifacts.LinkKey, $Libraries, @($libraryKeys), $Generations)
+    if (!$Artifacts.Rebuild -and $stamp -and $stamp.key -ceq $key -and
+        [IO.File]::Exists($file) -and $stamp.executable -ceq (Get-NativeBuildFileHash $file $Artifacts.Hashes) -and
+        (!$Artifacts.Debug -or ([IO.File]::Exists($pdb) -and
+            $stamp.symbols -ceq (Get-NativeBuildFileHash $pdb $Artifacts.Hashes)))) { return }
+
+    $temporary = Join-Path $Artifacts.Staging "$Name.exe"
+    $temporaryPdb = Join-Path $Artifacts.Staging "$Name.pdb"
+    $linker = $Artifacts.LinkArguments
+    $driver = $Artifacts.LinkDriver
+    $diagnostics = & $Artifacts.Executable /nologo /MD @driver @Objects @Libraries "/Fe:$temporary" `
+        /link "/PDB:$temporaryPdb" "/PDBALTPATH:$pdb" @linker
+    $exitCode = $LASTEXITCODE
+    $diagnostics | ForEach-Object { Write-Host $_ }
+    if ($exitCode -ne 0) { throw "Link failed for $Name (exit $exitCode)." }
+    Publish-NativeBuildFile $temporary $file
+    if ([IO.File]::Exists($temporaryPdb)) { Publish-NativeBuildFile $temporaryPdb $pdb }
+    $null = $Artifacts.Hashes.Remove($file)
+    $null = $Artifacts.Hashes.Remove($pdb)
+    Write-NativeBuildStamp $Artifacts.Staging $stampPath ([ordered]@{
+        key = $key; executable = Get-NativeBuildFileHash $file $Artifacts.Hashes
+        symbols = if ($Artifacts.Debug) { Get-NativeBuildFileHash $pdb $Artifacts.Hashes } else { '' }
+    })
+    ++$Artifacts.Linked
+}
+
 function Get-NativeBuildEnvironment {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$VcVars)

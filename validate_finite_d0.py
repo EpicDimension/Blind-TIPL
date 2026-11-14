@@ -191,7 +191,7 @@ def main():
     args = parser.parse_args()
     args.output = args.output.resolve()
     if args.programs < 0 or HERE not in args.output.parents:
-        parser.error("nonnegative program count and output inside 0_PID_system required")
+        parser.error("nonnegative program count and output inside the repository required")
     report = audit(args)
     payload = json.dumps(report, indent=2)+"\n"
     args.output.write_text(payload, encoding="utf-8")

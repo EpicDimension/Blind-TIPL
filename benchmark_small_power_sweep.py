@@ -108,7 +108,7 @@ def main():
     args = parser.parse_args()
     path = (HERE/args.output).resolve()
     if not path.is_relative_to(HERE) or path.exists():
-        raise ValueError('new output must remain inside 0_PID_system')
+        raise ValueError('new output must remain inside the repository')
     workers = [Worker(HERE/args.baseline), Worker(HERE/args.candidate)]
     records, started = [], time.perf_counter()
     try:

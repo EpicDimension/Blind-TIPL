@@ -118,7 +118,11 @@ def _tree_entry_links(slot, record):
     return record[2]  # slot 141, matrices of the small-power basis
 
 
-def select(connection, keys, learned, *, tables=None, guard_image_bytes=0):
+class SelectionLimit(ValueError):
+    """The optional recovery prefetch would exceed its raw row budget."""
+
+
+def select(connection, keys, learned, *, tables=None, guard_image_bytes=0, max_bytes=None):
     """Return rows for the regular validator, with IDs local to the file."""
     if tables is None:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -138,14 +142,27 @@ def select(connection, keys, learned, *, tables=None, guard_image_bytes=0):
     objects, entries = {}, []
     reverse = None
     indexed = False
-    sql = 'SELECT owner,slot,key,value FROM d0_entries WHERE owner IN ({})'
+    object_data, entry_data = 'data', 'key,value'
+    if max_bytes is not None:
+        # Check individual sizes inside SQLite before copying a row to Python.
+        bound = int(max_bytes)
+        object_data = f'CASE WHEN length(data)<={bound} THEN data END'
+        fits = f'length(key)+length(value)<={bound}'
+        entry_data = f'CASE WHEN {fits} THEN key END,CASE WHEN {fits} THEN value END'
+    sql = f'SELECT owner,slot,{entry_data} FROM d0_entries WHERE owner IN ({{}})'
     if not learned:
         sql += ' AND slot IN (81,82)'
     while pending:
         batch, pending = pending, set()
         word_owners = []
         for identifier, kind, data in _query_ids(connection, batch,
-                 'SELECT id,kind,data FROM d0_objects WHERE id IN ({})'):
+                 f'SELECT id,kind,{object_data} FROM d0_objects WHERE id IN ({{}})'):
+            if max_bytes is not None:
+                if data is None:
+                    raise SelectionLimit
+                max_bytes -= len(data)+64
+                if max_bytes < 0:
+                    raise SelectionLimit
             objects[identifier] = kind, data
             pending.update(_object_links(kind, data))
             if learned and kind in (5, 6):
@@ -171,6 +188,12 @@ def select(connection, keys, learned, *, tables=None, guard_image_bytes=0):
         owners = batch if learned else (i for i in batch if objects[i][0] in (6, 8))
         for row in _query_ids(connection, owners, sql):
             owner, slot, key, value = row
+            if max_bytes is not None:
+                if key is None:
+                    raise SelectionLimit
+                max_bytes -= len(key)+len(value)+64
+                if max_bytes < 0:
+                    raise SelectionLimit
             kind = objects[owner][0]
             if slot in _REUSED_TREES and kind == _REUSED_TREES[slot]:
                 if type(value) is not bytes:
@@ -199,4 +222,4 @@ def select(connection, keys, learned, *, tables=None, guard_image_bytes=0):
         if any(type(i) is not int or not 0 < i < 1 << 63 for i in pending):
             raise ValueError('invalid selected D0 reference')
         pending.difference_update(objects)
-    return objects, entries, bindings
+    return objects, entries, bindings, max_bytes

@@ -13,7 +13,9 @@ from types import MappingProxyType
 import numpy as np
 
 from d0_binary import matrix_pack, matrix_unpack
-from d0_small_power import (_INTEGER_BITS, LIMIT_ERROR,
+from d0_small_power import (_INTEGER_BITS, LIMIT_ERROR, MATRIX_BITS, MATRIX_CELLS,
+                            check_integer_bits, check_integer_row,
+                            check_matrix_bits, check_matrix_size, check_product_bits,
                             Binomial as _Binomial,
                             weighted_functional_power as _functional_power,
                             scalar_power as _scalar_power, selected as _small_power_selected,
@@ -24,7 +26,7 @@ from d0_small_power import (_INTEGER_BITS, LIMIT_ERROR,
                             share_legacy as _share_legacy,
                             track_legacy_candidate as _track_legacy_candidate,
                             _learn_ladder)
-from pid import Limits, _decode_flat, _events, _flat, _integer
+from pid import Limits, _decode_flat, _flat, _integer, _materialized_events
 
 
 _EMPTY_MATRIX_CACHE = MappingProxyType({})
@@ -530,7 +532,7 @@ class _Matrix:
                 self.coefficients = {}
             factor = self.coefficients[steps] = _scalar_power(self.rank_factor, steps-1)
             self._learn(3, steps, factor.__sizeof__()+48)
-        return factor
+        return check_integer_bits(factor) if _INTEGER_BITS.get() else factor
 
     def _learn(self, slot, key=None, owned=0):
         if (journal := self.pool._journal) is not None:
@@ -602,6 +604,17 @@ class _Matrix:
             return (0,)*n
         if self.is_identity:
             return values
+        limit = _INTEGER_BITS.get()
+        if limit:
+            bound_bits = self.row_sum_bound.bit_length()+max(values).bit_length()
+            if bound_bits > limit or bound_bits*n > MATRIX_BITS:
+                result, remaining = [], MATRIX_BITS
+                for value in self._bounded_rows(values, limit):
+                    remaining -= value.bit_length() or 1
+                    if remaining < 0:
+                        raise RuntimeError(LIMIT_ERROR)
+                    result.append(value)
+                return tuple(result)
         if n == 1:
             return (self.small[0]*values[0],)
         if n == 2:
@@ -650,21 +663,58 @@ class _Matrix:
             output = array @ vector
         return tuple(int(v) for v in output)
 
-    def product(self, other):
-        if self.is_identity:
-            return other
-        if other.is_identity:
-            return self
+    def _bounded_rows(self, values, limit):
+        for row in self.array:
+            total = 0
+            for coefficient, value in zip(row, values):
+                coefficient = int(coefficient)
+                if coefficient and value:
+                    check_product_bits(coefficient, value, limit)
+                    total += coefficient*value
+                    if total.bit_length() > limit:
+                        raise RuntimeError(LIMIT_ERROR)
+            yield total
+
+    def _bounded_product(self, other, limit):
         n = self.size
+        output = [[0]*n for _ in range(n)]
+        remaining = MATRIX_BITS
+        for column, values in enumerate(other.array.T):
+            for row, value in zip(output, self._bounded_rows(tuple(map(int, values)), limit)):
+                remaining -= value.bit_length() or 1
+                if remaining < 0:
+                    raise RuntimeError(LIMIT_ERROR)
+                row[column] = value
+        return tuple(map(tuple, output))
+
+    def _within_budget(self, limit):
+        if self.size*self.size > MATRIX_CELLS or self.maximum.bit_length() > limit:
+            raise RuntimeError(LIMIT_ERROR)
+        if (self.maximum.bit_length() or 1)*self.size*self.size > MATRIX_BITS:
+            check_matrix_bits(self.array, limit, maximum=self.maximum)
+        return self
+
+    def product(self, other):
+        limit = _INTEGER_BITS.get()
+        if self.is_identity:
+            return other._within_budget(limit) if limit else other
+        if other.is_identity:
+            return self._within_budget(limit) if limit else self
+        n = self.size
+        if limit:
+            check_matrix_size(n)
         if self.is_zero or other.is_zero:
             return self.pool._matrix(((0,)*n,)*n)
         cache_key = self.identity, other.identity
         known = self.pool._products.get(cache_key)
         if known is not None:
             self.pool._stats["product_hits"] += 1
-            return known
+            return known._within_budget(limit) if limit else known
         self.pool._stats["matrix_products"] += 1
-        if n == 1:
+        bound_bits = self.row_sum_bound.bit_length()+other.maximum.bit_length() if limit else 0
+        if limit and (bound_bits > limit or bound_bits*n*n > MATRIX_BITS):
+            rows = self._bounded_product(other, limit)
+        elif n == 1:
             rows = ((self.small[0]*other.small[0],),)
         elif n == 2:
             a, b, c, d = self.small
@@ -688,15 +738,16 @@ class _Matrix:
         return result
 
     def power(self, steps):
+        limit = _INTEGER_BITS.get()
         known = self.powers.get(steps)
         if known is not None:
             self.pool._stats["power_hits"] += 1
-            return known
+            return known._within_budget(limit) if limit else known
         if steps and (self.is_zero or self.is_identity or self.rank_factor == 1
                       or (self.diagonal and self.maximum <= 1)
                       or (len(self.squares) > 1 and self.squares[1] is self)):
             self.pool._stats["power_hits"] += 1
-            return self
+            return self._within_budget(limit) if limit else self
         if steps and self.size == 2:
             # Cayley-Hamilton: trace=1, determinant=0 proves A*A=A.
             # This is a profile deduction, not a product to learn again when
@@ -704,12 +755,12 @@ class _Matrix:
             a, b, c, d = self.small
             if a+d == 1 and a*d == b*c:
                 self.pool._stats["power_hits"] += 1
-                return self
+                return self._within_budget(limit) if limit else self
         if steps == 1:
             self.powers = {1: self}
             self._learn(1, 1, 64)
             self.pool._stats["power_hits"] += 1
-            return self
+            return self._within_budget(limit) if limit else self
         if self.polynomial == (0, 0, 1):
             steps %= 3
         elif (self.rank_factor == 0 and steps >= 2):
@@ -719,9 +770,10 @@ class _Matrix:
         known = self.powers.get(steps)
         if known is not None:
             self.pool._stats["power_hits"] += 1
-            return known
+            return known._within_budget(limit) if limit else known
         self.pool._stats["power_misses"] += 1
-        return self._power_cold(steps)
+        result = self._power_cold(steps)
+        return result._within_budget(limit) if limit else result
 
     def _legacy_ladder(self, profile, steps):
         if self.size == 3 and len(self.coefficient_squares[0]) != 3:
@@ -743,6 +795,7 @@ class _Matrix:
             _learn_ladder(self, 4, ladder, before)
 
     def _power_cold(self, steps):
+        limit = _INTEGER_BITS.get()
         if not self.powers:
             self.powers = {1: self}
         if steps == 0:
@@ -867,9 +920,14 @@ class _Matrix:
                     try:
                         while remaining:
                             if bit == len(ladder):
-                                ladder.append(square_coefficients(ladder[-1]))
+                                last_row = check_integer_row(ladder[-1]) if limit else ladder[-1]
+                                next_row = square_coefficients(last_row)
+                                ladder.append(check_integer_row(next_row) if limit else next_row)
                             if remaining & 1:
-                                coefficients = ladder[bit] if coefficients is None else multiply(coefficients, ladder[bit])
+                                row = check_integer_row(ladder[bit]) if limit else ladder[bit]
+                                coefficients = row if coefficients is None else multiply(coefficients, row)
+                                if limit:
+                                    check_integer_row(coefficients)
                             bit, remaining = bit+1, remaining >> 1
                     finally:
                         _learn_ladder(self, 4, ladder, before)
@@ -919,7 +977,10 @@ class _Matrix:
                             result = squared if result is None else result.product(squared)
                         break
                 if remaining & 1:
-                    result = self.squares[bit] if result is None else result.product(self.squares[bit])
+                    square = self.squares[bit]
+                    if limit:
+                        square._within_budget(limit)
+                    result = square if result is None else result.product(square)
                 bit += 1
                 remaining >>= 1
         self.powers[steps] = result
@@ -1008,6 +1069,7 @@ class _Matrix:
             return values
         if self.is_zero or not any(values):
             return (0,)*self.size
+        limit = _INTEGER_BITS.get()
         if type(binomial := self.binomial) is tuple:
             rows, square = binomial
             first = []
@@ -1030,12 +1092,12 @@ class _Matrix:
                 result = []
                 for value, delta in zip(values, first):
                     result.append(value+steps*delta)
-                return tuple(result)
+                return check_integer_row(tuple(result)) if limit else tuple(result)
             pairs = steps*(steps-1)//2
             result = []
             for value, delta, quadratic in zip(values, first, second):
                 result.append(value+steps*delta+pairs*quadratic)
-            return tuple(result)
+            return check_integer_row(tuple(result)) if limit else tuple(result)
         if self.diagonal:
             if self.size == 1:
                 factor = self.coefficients.get(steps)
@@ -1044,6 +1106,9 @@ class _Matrix:
                         self.coefficients = {}
                     factor = self.coefficients[steps] = _scalar_power(self.small[0], steps)
                     self._learn(3, steps, factor.__sizeof__()+48)
+                if limit:
+                    check_product_bits(values[0], factor, limit)
+                    return (check_integer_bits(values[0]*factor),)
                 return (values[0]*factor,)
             factors = self.coefficients.get(steps)
             if factors is None:
@@ -1056,7 +1121,10 @@ class _Matrix:
                     if factors[i] is None:
                         factors[i] = _scalar_power(int(self.array[i, i]), steps)
                         self._learn(3, steps, factors[i].__sizeof__()+8)
-                    result.append(value*factors[i])
+                    if limit:
+                        check_product_bits(value, factors[i], limit)
+                    product = value*factors[i]
+                    result.append(check_integer_bits(product) if limit else product)
                 else:
                     result.append(0)
             return tuple(result)
@@ -1091,7 +1159,7 @@ class _Matrix:
                 result = []
                 for c in u:
                     result.append(scalar if c == 1 else c*scalar)
-                return tuple(result)
+                return check_integer_row(tuple(result)) if limit else tuple(result)
             first = self.dot(values)
             if not any(first):
                 return first
@@ -1101,7 +1169,7 @@ class _Matrix:
             result = []
             for value in first:
                 result.append(value*factor)
-            return tuple(result)
+            return check_integer_row(tuple(result)) if limit else tuple(result)
         first = self.dot(values)
         if first == values or not any(first):
             return first
@@ -1143,7 +1211,8 @@ class _Matrix:
             trace, determinant = a+d, a*d-b*c
             if trace == 2 and determinant == 1:
                 # (A-I)^2=0: no exponent-specific cache entry is needed.
-                return values[0]+steps*(first[0]-values[0]), values[1]+steps*(first[1]-values[1])
+                result = values[0]+steps*(first[0]-values[0]), values[1]+steps*(first[1]-values[1])
+                return check_integer_row(result) if limit else result
             if trace == 0 and determinant == -1:
                 return first if steps & 1 else values
             if not determinant and trace <= 1:
@@ -1169,13 +1238,16 @@ class _Matrix:
                     try:
                         while remaining:
                             if bit == len(ladder):
-                                p, q = ladder[-1]
+                                p, q = check_integer_row(ladder[-1]) if limit else ladder[-1]
                                 pp = p*p
-                                ladder.append((pp*trace+2*p*q, q*q-pp*determinant))
+                                next_row = (pp*trace+2*p*q, q*q-pp*determinant)
+                                ladder.append(check_integer_row(next_row) if limit else next_row)
                             if remaining & 1:
-                                p, q = ladder[bit]
+                                p, q = check_integer_row(ladder[bit]) if limit else ladder[bit]
                                 up = u*p
                                 u, v = up*trace+u*q+v*p, v*q-up*determinant
+                                if limit:
+                                    check_integer_row((u, v))
                             bit += 1
                             remaining >>= 1
                     finally:
@@ -1183,10 +1255,11 @@ class _Matrix:
                     pair = u, v
                 if not self.coefficients:
                     self.coefficients = {}
-                self.coefficients[steps] = pair
+                self.coefficients[steps] = check_integer_row(pair) if limit else pair
                 self._learn(3, steps, 88+sum(v.__sizeof__() for v in pair))
-            u, v = pair
-            return u*first[0]+v*values[0], u*first[1]+v*values[1]
+            u, v = check_integer_row(pair) if limit else pair
+            result = u*first[0]+v*values[0], u*first[1]+v*values[1]
+            return check_integer_row(result) if limit else result
         return self.power(steps).dot(values)
 
 
@@ -1236,6 +1309,7 @@ class D0:
     def matrix(self):
         if self._active_identity:
             return _public(self.kernel.array)
+        check_matrix_size(self.width)
         rows = [[0]*self.width for _ in range(self.width)]
         for local_i, i in enumerate(self.active):
             for local_j, j in enumerate(self.active):
@@ -1348,6 +1422,7 @@ class D0:
         result = self.kernel.power(steps)
         if self._active_identity:
             return _public(result.array)
+        check_matrix_size(self.width)
         full = [[0]*self.width for _ in range(self.width)]
         for i, original_i in enumerate(self.active):
             for j, original_j in enumerate(self.active):
@@ -1450,8 +1525,9 @@ class Pool:
 
     def _matrix(self, rows):
         limit = _INTEGER_BITS.get()
-        if limit and any(int(value).bit_length() > limit for row in rows for value in row):
-            raise RuntimeError(LIMIT_ERROR)
+        if limit:
+            check_matrix_size(len(rows))
+            check_matrix_bits(rows, limit)
         key = matrix_pack(rows)
         known = self._matrices.get(key)
         if known is None:
@@ -1466,6 +1542,7 @@ class Pool:
     def _identity(self, width):
         known = self._identities.get(width)
         if known is None:
+            check_matrix_size(width)
             known = self._identities[width] = self._matrix(tuple(tuple(int(i == j) for j in range(width)) for i in range(width)))
         return known
 
@@ -1564,6 +1641,7 @@ class Pool:
             for j in row:
                 columns[j] |= bit
         active = tuple(i for i, row in enumerate(rows) if row or columns[i])
+        check_matrix_size(len(active))
         reduced = tuple(tuple(rows[i].get(j, 0) for j in active) for i in active)
         return self._prepared_program(reduced, tuple(columns), active, pid)
 
@@ -1605,7 +1683,7 @@ class Pool:
         if _flat(limits):
             known = self._cook_rows(_decode_flat(pid, limits), pid=pid, decoded=True)
         else:
-            known = self._cook_rows(_events(pid, limits), pid=pid, events=True, decoded=True)
+            known = self._cook_rows(_materialized_events(pid, limits), pid=pid, events=True, decoded=True)
         self._programs[key] = known
         if (journal := self._journal) is not None:
             journal.binding('d0_guard_programs' if hasattr(known, 'flow') else 'd0_programs', key, known)

@@ -173,13 +173,19 @@ class FlatExecutorTests(unittest.TestCase):
     def test_natural_inputs_match_generic_boolean_contract(self):
         import numpy as np
         plan = FlatPlan((((0,), (), (1,)),), 2)
-        for boolean in (True, False, np.bool_(True), np.bool_(False)):
-            for values, horizon, stop in (((boolean, 0), 1, 0), ((1, 0), boolean, 0),
-                                          ((1, 0), 1, boolean)):
-                with self.assertRaises(ValueError):
-                    plan.run(values, horizon, stop)
-        self.assertEqual(plan.run((np.uint64(7), np.uint64(0)), np.uint64(1), np.uint32(0)).values,
-                         (0, 7))
+        for run in (plan.run, plan.run_bounded):
+            for boolean in (True, False, np.bool_(True), np.bool_(False)):
+                for label, args in (('value', ((boolean, 0), 1, 0)),
+                                    ('horizon', ((1, 0), boolean, 0)),
+                                    ('termination variable', ((1, 0), 1, boolean))):
+                    with self.subTest(method=run.__name__, label=label, boolean=repr(boolean)):
+                        with self.assertRaisesRegex(ValueError, label + ' must be a natural integer'):
+                            run(*args)
+        args = ((np.uint64(7), np.uint64(0)), np.uint64(1), np.uint32(0))
+        result = plan.run(*args)
+        self.assertEqual((result.values, result.first_zero), ((0, 7), 1))
+        zero = plan.run_bounded(*args)
+        self.assertEqual((zero.status, zero.steps), ('FOUND', 1))
 
     def test_compact_predicates_choose_exact_original_policies(self):
         from l0_words import compile_leaf

@@ -1,5 +1,7 @@
 """Input-independent numeric summaries for the existing exact D0 engines."""
 
+from d0_small_power import _INTEGER_BITS, LIMIT_ERROR, check_product_bits
+
 
 class _Scatter:
     """Unit column map; merging columns add rather than overwrite values."""
@@ -104,6 +106,16 @@ def validate_scatter(matrix, record):
 def row_dot(row, values):
     if not row:
         return 0
+    limit = _INTEGER_BITS.get()
+    if limit:
+        total = 0
+        for column, coefficient in row:
+            value = values[column]
+            check_product_bits(coefficient, value, limit)
+            total += coefficient*value
+            if total.bit_length() > limit:
+                raise RuntimeError(LIMIT_ERROR)
+        return total
     if len(row) == 1:
         column, coefficient = row[0]
         return values[column] if coefficient == 1 else coefficient*values[column]

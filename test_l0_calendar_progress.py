@@ -12,6 +12,7 @@ from unittest.mock import patch
 from d0 import Pool
 from l0_generic import GenericPlan
 from l0_words import Ledger
+from native_test_paths import native_timeout
 from pid import Limits, decode
 from test_l0_date_only import decimal_integers, native_batch
 from test_l0_generic_wire import require_native_driver
@@ -155,7 +156,7 @@ def native_session(rows, width, commands, *, ledger=(65536, 8 << 20), timeout=15
             header.extend((len(role), *role))
     request = ' '.join(map(str, header))+'\n'+'\n'.join([*commands, 'Q'])+'\n'
     run = subprocess.run([executable, '--session-profile'], input=request,
-                         capture_output=True, text=True, cwd=HERE, timeout=timeout)
+                         capture_output=True, text=True, cwd=HERE, timeout=native_timeout(timeout))
     if run.returncode:
         raise AssertionError(run.stderr)
     lines = run.stdout.splitlines()

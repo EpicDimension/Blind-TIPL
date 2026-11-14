@@ -339,7 +339,7 @@ def main():
     parser.add_argument('--output', type=Path, default=HERE/'finite_delta_benchmarks.json')
     args = parser.parse_args()
     if min(args.loops, args.native_loops, args.samples) < 1 or HERE not in args.output.resolve().parents:
-        parser.error('positive counts and output inside 0_PID_system required')
+        parser.error('positive counts and output inside the repository required')
     sys.set_int_max_str_digits(0)
     before, started = hashes(), time.perf_counter()
     policy, args.pin = affinity_policy()

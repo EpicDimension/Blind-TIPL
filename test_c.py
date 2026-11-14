@@ -1,6 +1,6 @@
 """C/GMP conformance against the Python codec, using a handful of batches.
 
-Run after compiling: python -B 0_PID_system/test_c.py -v
+Run after compiling: python -B test_c.py -v
 PID_C_EXE can select another compiler/sanitizer build. No historical modules
 are imported, and expected trees come from public decode, not its event stream.
 """
