@@ -1,0 +1,721 @@
+{
+  "baseline": "676a0215595a2d7a9ebee512f7290a9fe126a608",
+  "started_utc": "2026-11-11T00:13:27+00:00",
+  "reported_utc": "2026-11-11T02:14:30+00:00",
+  "elapsed_seconds": 7263,
+  "platform": {
+    "os": "Windows",
+    "python": "3.11.8",
+    "numpy": "2.4.6"
+  },
+  "verification": {
+    "codec_unchanged": true,
+    "sqlite_layout_unchanged": true,
+    "static_family_classification_preserved": true,
+    "msvc_sqlite_unittest": 694,
+    "clang_no_sqlite_unittest": {
+      "passed": 57,
+      "sqlite_skip": 1
+    },
+    "msvc_optimize_size_unittest": 119,
+    "python_without_gmpy2_unittest": 101,
+    "standalone_cpp_generic": {
+      "queries": 25200,
+      "bounded_queries": 20565
+    },
+    "c_api": "PASS",
+    "python_oracle_d0": {
+      "pid_cases": 2621440,
+      "finite_queries_per_engine": 7864320,
+      "counts": {
+        "global": 873814,
+        "D0-first": 2097152,
+        "D032": 262144,
+        "D064": 262144
+      },
+      "elapsed_seconds": 521.321,
+      "seed": 721539
+    },
+    "python_oracle_l0": {
+      "pid_cases": 1310720,
+      "finite_queries_per_engine": 3932160,
+      "counts": {
+        "L0-first": 1048576,
+        "L032": 131072,
+        "L064": 131072
+      },
+      "elapsed_seconds": 202.514,
+      "seed": 721539
+    },
+    "cpp_oracle_d0": {
+      "pid_cases": 163840,
+      "finite_queries_per_engine": 491520,
+      "counts": {
+        "global": 54614,
+        "native_global": 54614,
+        "D0-first": 131072,
+        "D032": 16384,
+        "D064": 16384
+      },
+      "elapsed_seconds": 78.6,
+      "seed": 721539
+    },
+    "cpp_oracle_l0": {
+      "pid_cases": 163840,
+      "finite_queries_per_engine": 491520,
+      "counts": {
+        "L0-first": 131072,
+        "L032": 16384,
+        "L064": 16384
+      },
+      "elapsed_seconds": 74.282,
+      "seed": 721539
+    },
+    "asan_oracle_d0": {
+      "pid_cases": 10240,
+      "finite_queries_per_engine": 30720,
+      "counts": {
+        "global": 3414,
+        "native_global": 3414,
+        "D0-first": 8192,
+        "D032": 1024,
+        "D064": 1024
+      },
+      "elapsed_seconds": 9.607,
+      "seed": 721539
+    },
+    "asan_oracle_l0": {
+      "pid_cases": 10240,
+      "finite_queries_per_engine": 30720,
+      "counts": {
+        "L0-first": 8192,
+        "L032": 1024,
+        "L064": 1024
+      },
+      "elapsed_seconds": 7.493,
+      "seed": 721539
+    },
+    "64_bit_residual_representatives": {
+      "representatives": 25073,
+      "queries": 50146,
+      "first_zero_found": 26944,
+      "seconds": 155.70578790002037,
+      "signature": "dd6369d2366e88494ec4654e9cb7cb401a14b93896c7c7a382311cb208170cb9",
+      "native_sha256": "6ecdd0209a7c0046911b49efdac5a8d387fb1890996cf3edf67111a433c52eeb"
+    },
+    "64_bit_d0_all_stop_coordinates": {
+      "pids": 65536,
+      "masks_per_pid": 2,
+      "coordinates": 1314228,
+      "found": 707034,
+      "bounded_only_py": 0,
+      "bounded_only_cpp": 0,
+      "seconds": 56.88117039995268,
+      "native_sha256": "6ecdd0209a7c0046911b49efdac5a8d387fb1890996cf3edf67111a433c52eeb"
+    },
+    "python_cpp_sqlite_merge_backward_compatible": {
+      "cases": 8192,
+      "query_pairs": 65536,
+      "stages": [
+        {
+          "bytes": 7241728,
+          "entries": 44194,
+          "objects": 32686
+        },
+        {
+          "bytes": 12304384,
+          "entries": 83829,
+          "objects": 37364
+        },
+        {
+          "bytes": 16052224,
+          "entries": 112529,
+          "objects": 40784
+        }
+      ],
+      "backward_reader": "PASS",
+      "seconds": 13.628293999936432,
+      "native_sha256": "6ecdd0209a7c0046911b49efdac5a8d387fb1890996cf3edf67111a433c52eeb"
+    },
+    "hierarchical_regression": {
+      "programs": 490,
+      "calls": 2189,
+      "guarded_calls": 355,
+      "deltas": 428,
+      "nested": 153,
+      "state": 52208,
+      "bounded_date": 46352,
+      "analytical": 6,
+      "extreme": 4,
+      "global_advertised": 34,
+      "global_queries": 72,
+      "shared_child_cooks": 1,
+      "shared_child_hits": 3
+    },
+    "hierarchical_sqlite_roundtrip": {
+      "programs": 8,
+      "calls": 11,
+      "guarded_calls": 8,
+      "deltas": 0,
+      "nested": 2,
+      "state": 357,
+      "bounded_date": 294,
+      "native_restored_child_hits": 60,
+      "bytes": [
+        28672,
+        36864
+      ]
+    },
+    "weighted_permutation_oracle": {
+      "state": 180,
+      "mask": 252,
+      "stop": 277,
+      "power": 6,
+      "huge_state": 72
+    },
+    "sanitizer_scope": "Valid operations. The Windows exception-unwinding fault also reproduces on the baseline. Release exercised malformed-input and rollback tests."
+  },
+  "timings": {
+    "python_d0": {
+      "comparisons": 3888,
+      "measurements": {
+        "analysis_apply": {
+          "cases": 768,
+          "speedup": {
+            "cook": 1.629,
+            "cold": 1.134,
+            "hot": 1.212
+          }
+        },
+        "analysis_date": {
+          "cases": 768,
+          "speedup": {
+            "cook": 1.629,
+            "cold": 2.962,
+            "hot": 1.744
+          }
+        },
+        "analysis_evaluate": {
+          "cases": 768,
+          "speedup": {
+            "cook": 1.629,
+            "cold": 1.146,
+            "hot": 1.271
+          }
+        },
+        "direct_apply": {
+          "cases": 792,
+          "speedup": {
+            "cook": 1.299,
+            "cold": 1.094,
+            "hot": 1.179
+          }
+        },
+        "direct_evaluate": {
+          "cases": 792,
+          "speedup": {
+            "cook": 1.299,
+            "cold": 1.067,
+            "hot": 1.105
+          }
+        }
+      },
+      "slow_retests": {
+        "cases": 26,
+        "alternating_samples": 61,
+        "worst_speedup": 0.961
+      }
+    },
+    "python_optional_gmp_same_sources": [
+      {
+        "width": 7,
+        "coefficient_bits": 16,
+        "speedup": 0.991
+      },
+      {
+        "width": 7,
+        "coefficient_bits": 1024,
+        "speedup": 5.942
+      },
+      {
+        "width": 7,
+        "coefficient_bits": 4096,
+        "speedup": 12.113
+      },
+      {
+        "width": 8,
+        "coefficient_bits": 16,
+        "speedup": 1.292
+      },
+      {
+        "width": 8,
+        "coefficient_bits": 1024,
+        "speedup": 5.582
+      },
+      {
+        "width": 8,
+        "coefficient_bits": 4096,
+        "speedup": 12.753
+      },
+      {
+        "width": 16,
+        "coefficient_bits": 16,
+        "speedup": 1.555
+      },
+      {
+        "width": 16,
+        "coefficient_bits": 1024,
+        "speedup": 9.692
+      },
+      {
+        "width": 16,
+        "coefficient_bits": 4096,
+        "speedup": 13.742
+      }
+    ],
+    "cpp_d0_hot": {
+      "all": {
+        "total_ns": 271455.83333333343,
+        "ratio": 0.5585404092747477,
+        "median_ratio": 0.5398618527524488,
+        "count": 658
+      },
+      "matrix": {
+        "total_ns": 110746.08333333334,
+        "ratio": 0.5509609654603663,
+        "median_ratio": 0.4220315290828609,
+        "count": 189
+      },
+      "prepared": {
+        "total_ns": 66999.86666666664,
+        "ratio": 0.546124741388363,
+        "median_ratio": 0.5277920962199313,
+        "count": 201
+      },
+      "analyzed": {
+        "total_ns": 88182.78333333335,
+        "ratio": 0.5662204936925577,
+        "median_ratio": 0.5658440481128162,
+        "count": 201
+      },
+      "date": {
+        "total_ns": 5527.0999999999985,
+        "ratio": 0.8396870410695293,
+        "median_ratio": 0.8465107977868997,
+        "count": 67
+      },
+      "matrix_short": {
+        "total_ns": 22576.5,
+        "ratio": 0.43521271475653805,
+        "median_ratio": 0.3789185905224788,
+        "count": 63
+      },
+      "matrix_small": {
+        "total_ns": 42488.26666666666,
+        "ratio": 0.5081601158366884,
+        "median_ratio": 0.41115265045546506,
+        "count": 69
+      },
+      "matrix_big": {
+        "total_ns": 40305.7,
+        "ratio": 0.6342510051378082,
+        "median_ratio": 0.5469149710728477,
+        "count": 60
+      },
+      "prepared_guard": {
+        "total_ns": 55838.16666666666,
+        "ratio": 0.564512174799628,
+        "median_ratio": 0.6034160149690544,
+        "count": 141
+      },
+      "prepared_uniform": {
+        "total_ns": 11161.699999999999,
+        "ratio": 0.46960381459925676,
+        "median_ratio": 0.5060137241970577,
+        "count": 60
+      },
+      "analyzed_short": {
+        "total_ns": 16790.266666666663,
+        "ratio": 0.4976562511577956,
+        "median_ratio": 0.4791475850277829,
+        "count": 67
+      }
+    },
+    "cpp_d0_4096_pid_corpus": {
+      "pid24": {
+        "cases": 1024,
+        "timings": {
+          "prepared": {
+            "median": 1.5543366543048602,
+            "percentile_05": 1.217037507946599,
+            "aggregate": 1.7096830256111961
+          },
+          "analyzed": {
+            "median": 1.518914623669601,
+            "percentile_05": 1.227031441404655,
+            "aggregate": 1.624536662330504
+          },
+          "date": {
+            "median": 1.13871605545596,
+            "percentile_05": 0.9577464788732395,
+            "aggregate": 1.139144410062473
+          }
+        }
+      },
+      "pid32": {
+        "cases": 1024,
+        "timings": {
+          "prepared": {
+            "median": 1.5649314160412895,
+            "percentile_05": 1.206232887743598,
+            "aggregate": 1.6831647085069679
+          },
+          "analyzed": {
+            "median": 1.5178451580408154,
+            "percentile_05": 1.212641679994437,
+            "aggregate": 1.5873448558671905
+          },
+          "date": {
+            "median": 1.1332023797729462,
+            "percentile_05": 0.9351851851851852,
+            "aggregate": 1.1063439181250405
+          }
+        }
+      },
+      "pid64": {
+        "cases": 1024,
+        "timings": {
+          "prepared": {
+            "median": 1.5684666577127517,
+            "percentile_05": 1.20526106018334,
+            "aggregate": 1.6122628969566393
+          },
+          "analyzed": {
+            "median": 1.52190707753986,
+            "percentile_05": 1.1999165275459098,
+            "aggregate": 1.5620439712888432
+          },
+          "date": {
+            "median": 1.1359617242808993,
+            "percentile_05": 0.9734513274336283,
+            "aggregate": 1.1328957858540607
+          }
+        }
+      },
+      "unguarded": {
+        "cases": 1024,
+        "timings": {
+          "prepared": {
+            "median": 1.6721773326572644,
+            "percentile_05": 1.1422076741225677,
+            "aggregate": 1.6454477004618544
+          },
+          "analyzed": {
+            "median": 1.6516074522492432,
+            "percentile_05": 1.135896760600474,
+            "aggregate": 1.6162742327424875
+          },
+          "date": {
+            "median": 1.1160539672192216,
+            "percentile_05": 0.9302763819095475,
+            "aggregate": 1.099471995500697
+          }
+        }
+      }
+    },
+    "cpp_optimize_size_vs_release": {
+      "total_ns": 262803.133333333,
+      "ratio": 1.0185854750202763,
+      "median_ratio": 1.0255527213668825,
+      "count": 658
+    },
+    "cpp_d0_cold_before_final_wide_gates": {
+      "cases": 230,
+      "prepared_cook_ratio": 0.8483,
+      "prepared_first_apply_ratio": 0.9068,
+      "analyzed_setup_ratio": 1.0135,
+      "analyzed_first_apply_ratio": 0.8786,
+      "prepared_gmp_peak_ratio": 0.6435,
+      "prepared_retained_limbs_ratio": 1.0963
+    },
+    "python_l0_generic_hot": {
+      "cases": 409,
+      "median_1_pass_residual_speedup": 2.16,
+      "median_1_pass_random_speedup": 2.23,
+      "median_1025_pass_residual_speedup": 1.21,
+      "median_1025_pass_random_speedup": 1.59,
+      "aggregate_1025_pass_residual_date_speedup": 2.3
+    },
+    "cpp_l0_residual_hot": {
+      "cases_per_operation": 240,
+      "median_state_speedup": 1.454,
+      "median_date_speedup": 1.194
+    },
+    "python_sqlite_1750_cases": {
+      "save_ms": [
+        728.4721999999999,
+        599.2263
+      ],
+      "load_old_db_ms": [
+        1019.5074999999999,
+        835.8096499999999
+      ],
+      "load_new_db_ms": [
+        920.96735,
+        786.28505
+      ],
+      "file_bytes": [
+        2875392,
+        2809856
+      ]
+    },
+    "cpp_nonpermutation_tail_date": {
+      "tail": 512,
+      "stable_width": 128,
+      "comparison_start": "Intermediate release before the sparse permanent-block check.",
+      "end_to_end_seconds": [
+        2.676303200016264,
+        0.07834574999287724
+      ],
+      "numeric_prefix_rows": [
+        128,
+        0
+      ]
+    },
+    "weighted_wide_permutation": {
+      "py_cold_ns": 4029500,
+      "py_hot_ns": 38800,
+      "native_hot_ns": 17783,
+      "database_bytes": 45056
+    }
+  },
+  "memory": {
+    "python_guard_selection": {
+      "programs": 340,
+      "selections": [
+        65626,
+        15789
+      ],
+      "tracemalloc_retained_peak_bytes": [
+        [
+          12607471,
+          14117491
+        ],
+        [
+          9208563,
+          10689529
+        ]
+      ]
+    },
+    "native_4096_mask_guard": {
+      "baseline": {
+        "resolved": 4096,
+        "snapshot_bytes": 37336,
+        "file_bytes": 73728,
+        "masks": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "restored_opposite": {
+          "resolved": 9,
+          "snapshot_bytes": 945,
+          "file_bytes": 36864,
+          "masks": [
+            0,
+            1,
+            2,
+            7,
+            8,
+            9,
+            2728,
+            2729,
+            4095
+          ]
+        }
+      },
+      "new": {
+        "resolved": 2,
+        "snapshot_bytes": 743,
+        "file_bytes": 36864,
+        "masks": [
+          0,
+          2
+        ],
+        "restored_opposite": {
+          "resolved": 4096,
+          "snapshot_bytes": 37479,
+          "file_bytes": 73728,
+          "masks": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ]
+        }
+      },
+      "pid": "15207763115719",
+      "oracle_inputs_per_arm": 4096
+    },
+    "cpp_generic_requested_heap_bytes": {
+      "cold": {
+        "plans": 40000,
+        "baseline": 65960000,
+        "current": 36200000
+      },
+      "flat": {
+        "plans": 3000,
+        "baseline": 16861560,
+        "current": 13909560
+      },
+      "calendar": {
+        "plans": 300,
+        "baseline": 4886880,
+        "current": 4317480
+      }
+    },
+    "whole_pool_16384_pid": {
+      "cases": 16384,
+      "python_tracemalloc_warm_bytes": [
+        218391247,
+        211029246
+      ],
+      "cpp_warm_private_bytes": [
+        303419392,
+        300617728
+      ],
+      "sqlite_bytes": {
+        "Python": [
+          30957568,
+          29945856
+        ],
+        "C++": [
+          31105024,
+          31240192
+        ]
+      },
+      "cpp_sqlite_guard_snapshot_payload_bytes": [
+        9271160,
+        9300151
+      ]
+    },
+    "wide_native_permutation": {
+      "combined3": {
+        "cold_seconds_pipe_included": 0.031786699895747006,
+        "hot_median_ns": 2866.5,
+        "cache_private_delta": 17661952,
+        "cache_working_delta": 17727488,
+        "sqlite_bytes": 69632,
+        "sqlite_entries": {
+          "1": 97,
+          "2": 17,
+          "5": 1
+        },
+        "matrix_products": 702
+      },
+      "permutation": {
+        "cold_seconds_pipe_included": 0.0035205999156460166,
+        "hot_median_ns": 2867.0,
+        "cache_private_delta": 0,
+        "cache_working_delta": 57344,
+        "sqlite_bytes": 36864,
+        "sqlite_entries": {
+          "1": 1,
+          "2": 1
+        },
+        "matrix_products": 0
+      },
+      "width": 97,
+      "horizons": 96
+    }
+  },
+  "scope": {
+    "python_large_arithmetic": "Optional gmpy2 with exact Python/NumPy fallback and Python int output.",
+    "wide_support_graphs": "Numeric and mask queries can defer full materialization. trajectory(mask) explicitly requests it for activity queries.",
+    "comparison": "Pairs are ordered [baseline, current]. Speedup is baseline/current. Ratio is current/baseline. Timings and memory describe the measured cohorts."
+  },
+  "sources_sha256": {
+    "components.py": "54ccde021ca6afbb884fde802f55dd203b741e90495dda64c98f4f525b8b9309",
+    "d0.cpp": "dd3d3bd6b16ca9f2ae11ae29386d7ccf66e09f4911946b24eb5b7ce479ac9cc9",
+    "d0.py": "9d8eea95b25023bc78665f44f8e1f28ca2ad7ecac95776be3b177c070d136022",
+    "d0_binary.py": "9c20e679123a3bcb90c4bdd5922af57511cf47ee0c3edd216fc07340ca4845a7",
+    "d0_guarded.py": "bab61b55795933185d9adbdbf4f32b8bf9b2a631e2b11169afaf8218fc2ea073",
+    "d0_hot.py": "f5c729f0761b656018e389acffa9fc9a5b0ca564cf48e81f55e50f9ae28d0765",
+    "d0_small_power.py": "97353903b5541d5d9bb49bfdb3e2ef948cd608f8ece515e0c8d53c611898b39d",
+    "d0_sqlite.py": "d85daef387d89813940df6e56b7bce30c00da7944721542fa969cd609b6d0765",
+    "l0_calendar_detail.hpp": "bfc6cd94b4314377fa5bc14d422f420d50d9116ea57c878e6673ce523bcbb705",
+    "l0_classify.py": "278b756c0bd7458e3a9d55f9aa7d938c3b540fbc08b3206d47f5488ef03c5eec",
+    "l0_dynamic.hpp": "325dc69386f34baebadd24f1c916c3430ca852d35f3e015f96bf25942f0f5bb0",
+    "l0_dynamic.py": "425e64e55a8a6cca3cbd304fa292c41c008d921baa318e97bac4ba88dbe337d6",
+    "l0_flat_detail.hpp": "9e0ce1e0c2e8b0c5d2c09a854b436b7e946c3674cdc983e99fc0c872bb80c061",
+    "l0_generic.cpp": "b2f924595d93f614ab4f39caae13259b90dadba42a983e673143782d8e2a592a",
+    "l0_generic.py": "729b4a6630d802fd67a81808728cc64af02e4a8e544cff4d15a152a4ef98a9d6",
+    "l0_linear_detail.hpp": "2dfa7c543136921b8626e629a815e39da1a1dff9fcff1539cddc09160a0990c0",
+    "l0_phase_detail.hpp": "f463af2898ea1b74b2f0b7bad655c44e26242727d1c97ecf6023abcc424cdc65",
+    "test_fibonacci_power.py": "6f05f30fa202bb7c748d28cb8bf547a8af27d6e4ad429b47427c107c1c5e6f98",
+    "test_guarded_onepass.py": "44ee3ccb68bd2d927f87f02c001acf364434c3e192e368d1ae14473dd16e7006",
+    "test_l0_components.py": "b07757adf4e7bb91ff90c1d4a3bcca51ce59ee13eaba2b2e34c9951f30fd1915",
+    "test_l0_date_only.py": "e59535788f708a2865cd382aa334d8406864f2626b2047edc569a042d1d41750",
+    "test_matrix_apply_paths.py": "3c62ad77e6d0deb8c2192d8ef79c8d0578ccadbb29864ab84b6bef650ea4c51d",
+    "test_matrix_project_paths.py": "dd29df94286cff3c56f928a1593bce9b9a4c9774d4dd3a54c65ddedb2cd083d2",
+    "test_universal_zero.py": "6f456ca193f5ff4bb686c802d3e0242bcccf1024817fef25b96150958cd62419"
+  },
+  "binaries": {
+    "d0-dynamic-final.exe": {
+      "bytes": 2355200,
+      "sha256": "84679e87de17ced70c25b67de1bb4138bf215e91814dd3b7ddcb4a349233f36a"
+    },
+    "d0-optimized.exe": {
+      "bytes": 2375168,
+      "sha256": "6ecdd0209a7c0046911b49efdac5a8d387fb1890996cf3edf67111a433c52eeb"
+    },
+    "d0-optimized-nosqlite.exe": {
+      "bytes": 2307584,
+      "sha256": "f496a12dfaf2705c697751c95b441d5733406996767a4eb02f77a06b562c6a34"
+    },
+    "d0-optimized-asan.exe": {
+      "bytes": 10139136,
+      "sha256": "ca008658994381ec72285cbad5524753fc469cfa2a73a2061b3810d968dcc324"
+    },
+    "d0-optimized-size.exe": {
+      "bytes": 1855488,
+      "sha256": "0711fe84175929892e348beade86dff1d3d3eef37208e905f85528b9f22383dd"
+    },
+    "l0_generic_native/test-l0-opt-final.exe": {
+      "bytes": 919552,
+      "sha256": "0ad20545ae6f4470fe88e65ca4556c78eb20e144948777efc669582bb48a6d53"
+    }
+  },
+  "local_reproduction_directories": [
+    "build/python_d0_20261111",
+    "build/d0_native_20261111",
+    "build/l0_native_20261111",
+    "build/generic_opt",
+    "build/d0_deep_20261111"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "status": "PASS",
+  "seed": 2026101908,
+  "candidate_pids": 20000,
+  "literal_apply_checks": 19758,
+  "exact_first_zero_checks": 99936,
+  "boundary_termination_checks": 98483,
+  "native_checks": 16577,
+  "programs_using_new_strategy": 2345,
+  "part_strategies": {
+    "nonrenewable": 9584,
+    "finite": 9747,
+    "D0": 6182,
+    "resource": 2102,
+    "reduced": 243
+  },
+  "seconds": 9.386339699995006,
+  "created_utc": "2026-10-18T23:34:22.519989+00:00",
+  "oracle": "literal ordered instruction semantics; unbounded first-zero checks use independent globally capped finite-state oracle only when its RF certificate holds",
+  "source_sha256": {
+    "resources.py": "8dfb517b4def5b79fa36a1db2e0e10b5b6d9596ddc8240e5fe4cf319c318bea5",
+    "reductions.py": "f997a1815dfffbcf388e5b7f2af56e17d741374aa62c330f56a8d325b1f918e1",
+    "d0.cpp": "2a9aecdf208143af9f60bd181f0a92fe46e7bf9774bbe269d58dffed494ea340",
+    "components.py": "a1a894db7e827185f8343b06088b5eecc12418bc61af596aece33f1b6f4bc593",
+    "d0.py": "b5c2c09b9415eb2a2929f99c0124cde2d922f0028deac2c72841d5ebc5ca9c16",
+    "d0_sqlite.py": "55f262436dec050a614d934c39c139feb6fcb9e639be8f9e87d012ac952ff73d",
+    "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+    "census_l0.cpp": "860278b07f34100a91157187fb00f8f02dcf2cb1dcb4bab863795a7ac739f3c9",
+    "census_l0.py": "f3c3fe04c63fe385fd424b18643d681f092343e905e71146c82ef186b812a8fc"
+  },
+  "native_executable": "build/d0-resource-final.exe",
+  "native_executable_sha256": "b671a12514ee69395ebb5853b225715abd5af0148ce161035cc327a31ade6278"
+}

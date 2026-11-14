@@ -1,0 +1,148 @@
+{
+  "status": "PASS",
+  "independent_python_programs": 21006,
+  "seed": 1771187924022420,
+  "seconds": 1.835449999984121,
+  "production_api_programs": 1001,
+  "native_production_api_programs": 1001,
+  "checks": [
+    "exact mixed-radix decoder",
+    "write/guard connectivity",
+    "all-producer finite closure",
+    "per-component and per-program coverage",
+    "pending disjoint partition",
+    "finite reserve counts",
+    "numeric self-feedback and upstream cycles",
+    "expanded 100000 census",
+    "historical certificates remain sufficient in both production frontends; exact new complement is in census_feedback_plan.py"
+  ],
+  "current_100k": {
+    "format": "pid-l0-structural-census-v2",
+    "namespace": "L0 unlimited deltas/variables, depth=0",
+    "interval": {
+      "start_inclusive": 1,
+      "stop_exclusive": 100001
+    },
+    "total": 100000,
+    "seconds": 0.021894,
+    "programs_per_second": 4567460.0,
+    "programs": {
+      "complete_D0": 14609,
+      "complete_NR": 57019,
+      "complete_extended": 28372,
+      "partial": 0,
+      "pending": 0
+    },
+    "complete": 100000,
+    "not_complete": 0,
+    "components": {
+      "D0": 61669,
+      "strict_NR": 79364,
+      "finite_delta": 23432,
+      "resources": 4361,
+      "reduced": 579,
+      "pending": 0
+    },
+    "pending_component_groups": {
+      "raw_resources": 0,
+      "pair_to_D0": 0,
+      "pair_to_resources": 0,
+      "finite_supply_resources": 0,
+      "residual_one_delta": 0,
+      "residual_multiple_deltas": 0
+    },
+    "programs_with_multiple_components": 64770,
+    "programs_with_conditions": 95729,
+    "D0_unconditional_programs": 524,
+    "D0_conditional_programs": 14085,
+    "instruction_shapes": [
+      24833,
+      21066,
+      18700,
+      17680,
+      16428,
+      15912,
+      15307,
+      14766,
+      14498,
+      14228,
+      14084,
+      13838,
+      13307,
+      13306,
+      13007,
+      12786,
+      12645,
+      12645
+    ],
+    "pending_component_flags": {
+      "all_deltas_at_least_one_finite_source": 0,
+      "all_deltas_at_least_one_unproduced_source": 0,
+      "some_delta_self_feedback_numeric": 0,
+      "some_numeric_cycle_upstream_of_delta": 0
+    },
+    "pending_delta_finite_source_counts": [
+      0,
+      0,
+      0
+    ],
+    "not_complete_programs_becoming_complete_with_RF": 0,
+    "not_complete_programs_becoming_complete_with_RF_and_pairs": 0,
+    "pending_feedback_cycle": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "residual_dead_cut_study": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "row_counts": {
+      "1": 18,
+      "2": 21297,
+      "3": 78316,
+      "4": 369
+    },
+    "width_counts": {
+      "1": 3,
+      "2": 145,
+      "3": 1027,
+      "4": 3990,
+      "5": 10599,
+      "6": 18765,
+      "7": 23582,
+      "8": 20769,
+      "9": 13002,
+      "10": 5862,
+      "11": 1825,
+      "12": 378,
+      "13": 50,
+      "14": 3
+    },
+    "delta_counts": {
+      "0": 14609,
+      "1": 42015,
+      "2": 35916,
+      "3": 7460
+    },
+    "not_complete_delta_counts": {},
+    "pending_program_group_masks": {
+      "0": 100000
+    },
+    "pending_examples": {
+      "raw_resources": [],
+      "pair_to_D0": [],
+      "pair_to_resources": [],
+      "finite_supply_resources": [],
+      "residual_one_delta": [],
+      "residual_multiple_deltas": []
+    },
+    "map": {
+      "bytes": 0,
+      "encoding": "2-bit little-order slots: 0=complete, 1=partial, 2=pending; unused tail slots zero"
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "format": "L0-tail64-results-v1",
+  "status": "PASS",
+  "date": "2026-11-05",
+  "created_utc": "2026-11-05T15:09:11.838798+00:00",
+  "universe": {
+    "start_inclusive": "18446744073675997184",
+    "stop_exclusive": "18446744073709551616",
+    "count": 33554432
+  },
+  "enumeration_complete": true,
+  "numeric_domain_classification_complete": true,
+  "union_classification_complete": true,
+  "all_global_control_classification_complete": false,
+  "unmeasured_flat_global_words": 1645197,
+  "unmeasured_flat_global_pid": 1646178,
+  "priority_partition_pid": {
+    "analysis_complete": 31710132,
+    "pending_global_total_or_core": 1646178,
+    "pending_scoped_flat": 73409,
+    "pending_scoped_without_flat": 78774,
+    "pending_no_domain_found": 45939
+  },
+  "legacy_pending_pid": 1844300,
+  "legacy_pending_percent": 5.4964423179626465,
+  "without_global_decision_pid": 198122,
+  "without_either_guarantee_pid": 124713,
+  "without_either_guarantee_percent": 0.37167370319366455,
+  "residual_exclusive_causes_pid": {
+    "no_domain_found": 45939,
+    "closed_nonflat": 70321,
+    "uncertified_readers": 6889,
+    "analysis_or_construction_budgets": 1564
+  },
+  "pending_words": 1843248,
+  "production_solver_changed": false,
+  "pid_numbering_changed": false,
+  "census_identity": "bf51a6c504eda4c9711a457ff12e093dac3001d4e0dca93b43231deaf7cacf24",
+  "database": "build/census64_20261105/census.sqlite3",
+  "evidence": {
+    "scan_report.json": "7d9ae49ed3594a9765f71656862b21215998c4c9599ee6c930949ad44d619410",
+    "control_scoped_execution_report.json": "f8a2ef0b3fab805d6da1bf16506cba56d3dd907590ad4180af5ddcadf5daab19",
+    "union_topology_report.json": "52b7164ddb9094c9fcd3c47fc39fde23775a421dead4fa92fe984052ff4f174a",
+    "independent_full_validation.json": "74b596eb264592fc8eab5823da36944d58c4bd5d5da165516214b66062f9282e",
+    "decoder_classifier_map_validation.json": "b0cc5e0d81675da853e6740fb527c5c8e7fe922a82a6f89250861533cda4a7fa"
+  },
+  "database_bytes": 1017049088,
+  "database_sha256": "8a24469a3262bb2039bc9a73dc118c146209ec3810e87a396e8c6588165c4651",
+  "database_wal_checkpointed": true
+}

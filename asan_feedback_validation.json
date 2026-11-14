@@ -1,0 +1,51 @@
+{
+  "status": "PASS",
+  "created_utc": "2026-10-21T01:31:12.308202+00:00",
+  "command": "build.ps1 -D0 -Compiler clang -Sanitize -OutputName d0-asan.exe",
+  "compiler": "Clang 19.1.5, x86_64-pc-windows-msvc, /O2 /MD /fsanitize=address",
+  "test_names": [
+    "test_pair_phases_cpp",
+    "test_finite_returns_cpp.NativeComparable",
+    "test_hot_coexistence",
+    "test_feedback_sqlite.FeedbackSQLite.test_full_snapshot_both_directions_and_new_file",
+    "test_extensions.ExtensionPersistence.test_prefix_native_interchange",
+    "test_extensions.ExtensionPersistence.test_activity_native_interchange",
+    "test_positive_fir.PositiveFIR.test_public_return_events_use_compact_profile"
+  ],
+  "tests_run": 9,
+  "failures": 0,
+  "errors": 0,
+  "seconds": 4.310445799987065,
+  "binary": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe",
+  "binary_sha256": "f19eb98b81a77f95e3bea1ff98fa483682121071216243cfff5bdf33b5d74023",
+  "source_sha256": {
+    "d0.cpp": "1df09e30da6e6640e13c116776f6dac40e41ad87133e96b86256e4d581143ea6",
+    "d0.hpp": "4ce0c39d6bb46884b9ca65a6cf2356e3403d1ed86fee564ec8fbcd143cf421f8",
+    "d0_main.cpp": "1e6598aedf0cdc6595f32a7547d407db54715a34b2c7e46c355d00f2281adac3",
+    "pid.c": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc",
+    "pid.h": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c",
+    "coexistence.hpp": "c20f7ce23df86f5e148ba3bb63969cefc07245a602dfb2c62f5d92380ec7ce8c",
+    "d0_activity.hpp": "b5edece1efbe0803a4df0ee81f52e63dff2e17fedf3a1e0e06971f52bb7f6c3f",
+    "pair_phases.hpp": "778840d14b581f0325759ddb8ee22eb40e42763f60c0c50d00f9983dbd9140d4",
+    "pair_phases.inc": "1612a4fec61555adb010a5a23c1289c7a587c6fb79fad30a64e8d72580576142",
+    "extensions_sqlite.inc": "239b4fce859a8ebf8f2be6e9be304116e17ca6c391d8e9d50978c31707a40d48",
+    "finite_returns.hpp": "829edcda85bc2eedea8e22b5cb16bc4024ba596de82276b4d11a7e35bfa0f6c8",
+    "finite_returns_detail.hpp": "8f34e2b542c3a0765accb5709a64a015c81cae001e6d9bcf396e56352fe772a1",
+    "finite_returns_recognize.hpp": "ed92c8ac67cef2b6c40ac36c6b3cb121a96f1b01f3968302992a79dc56bd243f",
+    "finite_returns_plan.hpp": "5a099ebb1a569d073d6ec9717aa0e0de3395b2fb7686e719a26e177bb3c6ce79",
+    "finite_returns_monomial.hpp": "039555676ba865658d66da271623f9e6b9dbeb33f785f2e4f30e12bf5d6a5785",
+    "finite_returns_sqlite.inc": "b7e0d55e05ef2dd11d8bc229116ccaeaeab8d5cc2cfa1468b49fe9cd437a5bf4",
+    "positive_fir.hpp": "1b21bd94dbf2691a6248815d3f330274621c69a122f39c6c3fbc02c68fbfe237"
+  },
+  "runtime_sha256": {
+    "clang_rt.asan_dynamic-x86_64.dll": "d7cabd898567e600746c7ebdb86c4d15afc36b1d3bd603aaeb397702ecc86d03",
+    "libgmp-10.dll": "829adcf025d22e641c6816b431fbe5b226a39b390c7205192d480151646fe9c9"
+  },
+  "limitation": "Only valid runtime and persistence paths are claimed. Deliberate exceptions are excluded: an independent minimal throw/catch reproduces an ASAN access violation outside this engine with the installed Clang/Windows runtime. Disabling all stack instrumentation avoids that minimal failure but was NOT used here.",
+  "exception_reproduction": {
+    "source_sha256": "73ac9075fa4a73805512f801f44e821ebbb7c76dae5f2150eac40b2cc7dd45b0",
+    "report": "build/hot_plan/asan_throw.json",
+    "report_sha256": "7a29f4f43ec20250c46f7498f16fea531a5c0cdd8a76b4c9b64482057295afa3"
+  },
+  "log": "test_finite_lower_exceptions_and_recharged_resources (test_pair_phases_cpp.NativePairPhases.test_finite_lower_exceptions_and_recharged_resources) ... ok\ntest_huge_virtual_fuel_and_shared_physical_resource (test_pair_phases_cpp.NativePairPhases.test_huge_virtual_fuel_and_shared_physical_resource) ... ok\ntest_original_pc_guards_and_crossed_pairs (test_pair_phases_cpp.NativePairPhases.test_original_pc_guards_and_crossed_pairs) ... ok\ntest_astronomical_zero_uses_private_return_solver (test_finite_returns_cpp.NativeComparable.test_astronomical_zero_uses_private_return_solver) ... ok\ntest_nonpruning_prefix_returns_cleanly (test_hot_coexistence.NativeCoexistenceAdmission.test_nonpruning_prefix_returns_cleanly) ... ok\ntest_full_snapshot_both_directions_and_new_file (test_feedback_sqlite.FeedbackSQLite.test_full_snapshot_both_directions_and_new_file) ... ok\ntest_prefix_native_interchange (test_extensions.ExtensionPersistence.test_prefix_native_interchange) ... ok\ntest_activity_native_interchange (test_extensions.ExtensionPersistence.test_activity_native_interchange) ... ok\ntest_public_return_events_use_compact_profile (test_positive_fir.PositiveFIR.test_public_return_events_use_compact_profile) ... ok\n\n----------------------------------------------------------------------\nRan 9 tests in 4.156s\n\nOK\n"
+}

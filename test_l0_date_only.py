@@ -1,0 +1,285 @@
+"""First-zero dates need no irrelevant numeric state at a proved boundary."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from d0 import Pool
+from l0_generic import GenericPlan
+from test_l0_generic import static_routes
+from l0_words import Ledger
+from pid import Limits, encode
+
+
+HERE = Path(__file__).resolve().parent
+L0 = Limits(max_depth=0)
+GAIN = (((0, 1), (), (2, 3)), ((2,), (), (0, 1)),
+        ((3,), (), (4, 5)), ((4,), (), (0, 1)))
+# Guard7 can enable an exponentially replenished delta for other inputs, so
+# there is no global fuel certificate. On this input it stays zero. Guard6
+# connects the doubling observer to the original delta's component.
+FOUND = (((0, 1), (6,), (2,)), ((2,), (), (0,)),
+         ((3,), (), (4, 5)), ((4, 5), (7,), (0, 1)),
+         ((4,), (), (3, 6)), ((5,), (), (3,)))
+CUT = FOUND[:4]+(((4,), (1,), (3, 6)), ((5,), (1,), (3,)))
+OVERWRITE = (((3,), (), (4, 5)), ((4,), (), (3,)), ((5,), (), (3,)),
+             ((0, 1), (), (2,)), ((2,), (), (0,)), ((6,), (), (7,)),
+             ((7,), (1,), (6,)), ((3,), (7,), ()), ((8,), (7,), (3,)))
+
+
+def literal(rows, values, horizon, stop):
+    values = list(values)
+    if not values[stop]:
+        return tuple(values), 0, True
+    for step in range(1, horizon+1):
+        for sources, guards, targets in rows:
+            if all(values[v] for v in guards):
+                amount = min(values[v] for v in sources)
+                for v in sources:
+                    values[v] -= amount
+                for v in targets:
+                    values[v] += amount
+        if not values[stop]:
+            return tuple(values), step, True
+    return tuple(values), horizon, False
+
+
+@contextmanager
+def forbid_giant_power():
+    import l0_clocks
+    original = l0_clocks.scalar_power
+    def guarded(base, exponent):
+        if base > 1 and exponent.bit_length() > 32:
+            raise AssertionError('a query materialized an enormous observer')
+        return original(base, exponent)
+    with patch('l0_clocks.scalar_power', side_effect=guarded):
+        yield
+
+
+def prepared(rows, original, pool=None):
+    number, names = encode(rows, limits=L0)
+    pool = pool or Pool()
+    analysis = pool.analyze(number, L0)
+    values = [0]*analysis.width
+    for old, value in enumerate(original):
+        if old in names:
+            values[names[old]] = value
+    return pool, analysis, number, names, tuple(values)
+
+
+class DateOnlyPythonTests(unittest.TestCase):
+    def test_warm_date_projects_an_original_delta_and_ignores_a_shared_sink(self):
+        rows = (((0, 1), (), (2, 3)), ((2,), (), (0,)),
+                ((4,), (), (5, 3)), ((5,), (), (4,)),
+                ((6,), (7,), (8, 3)), ((8,), (), (6,)))
+        pool, analysis, _, names, values = prepared(rows, (2, 203, 0, 9, 3, 0, 5, 1, 0))
+        variable = names[1]
+        part = analysis.parts[0]
+        key = part.word, part.local_to_global.index(variable)
+        for fuel in (203, 221, 241):
+            x = list(values)
+            x[variable] = fuel
+            answer = analysis.first_zero_until(x, 128, variable)
+            self.assertEqual((answer.status, answer.steps), ('FOUND', (fuel+1)//2))
+        _, projected, _ = pool._l0_date_projections[key]
+        self.assertEqual(projected.width, 3)
+        x[variable] = 203
+        answer = analysis.first_zero_until(x, 101, variable)
+        self.assertEqual((answer.status, answer.steps), ('UP_TO', 101))
+        result = analysis.evaluate(x, 128, stop_variable=variable)
+        expected = literal(part.word.program, tuple(x[v] for v in part.local_to_global), 128, key[1])
+        self.assertEqual((tuple(result.values[v] for v in part.local_to_global), result.steps, result.terminated), expected)
+
+    def test_cold_clock_proof_keeps_its_warm_leaf(self):
+        from test_l0_dynamic import EXPONENTIAL, PERMANENT
+
+        horizon = 1025
+        expected = (1, (1 << horizon)+2, 0, 0, 0)
+        plan = GenericPlan(PERMANENT, len(EXPONENTIAL))
+        first, cooked, hot = (plan.run(EXPONENTIAL, horizon) for _ in range(3))
+        self.assertEqual((first.values, cooked.values, hot.values), (expected,)*3)
+        self.assertEqual(first.stats.get('dynamic_permanent'), 1)
+        self.assertGreater(cooked.stats['proofs'], 0)
+        self.assertEqual(hot.stats['literal_passes'], 0)
+        self.assertGreater(hot.stats['hits'], 0)
+
+    @static_routes
+    def test_overwrite_erases_exponential_history_before_full_state_replay(self):
+        horizon, replacement = 1 << 128, 1 << 200
+        values = (1, horizon, 0, 1, 0, 0, 1, 0, replacement)
+        expected = (1, 0, 0, replacement, 0, 0, 0, 1, 0)
+        plan = GenericPlan(OVERWRITE, len(values))
+        with forbid_giant_power():
+            full = plan.run(values, horizon, 1)
+            self.assertEqual((full.values, full.steps, full.first_zero),
+                             (expected, horizon, horizon))
+
+            _, analysis, _, names, renamed = prepared(OVERWRITE, values)
+            mapped = tuple(expected[i] for i in sorted(names, key=names.__getitem__))
+            self.assertEqual(analysis.apply(renamed, horizon), mapped)
+            full = analysis.evaluate(renamed, horizon, stop_variable=names[1])
+            self.assertEqual((full.values, full.steps, full.first_zero),
+                             (mapped, horizon, horizon))
+            date = analysis.first_zero_until(renamed, horizon, names[1])
+            self.assertEqual((date.status, date.steps), ('FOUND', horizon))
+
+    @static_routes
+    def test_huge_window_does_not_materialize_a_nonterminating_observer(self):
+        plan = GenericPlan(GAIN, 6)
+        self.assertIsNone(plan.certificate())
+        horizon = 1 << 20000
+        with forbid_giant_power():
+            result = plan.run_bounded((1, 1, 0, 0, 0, 0), horizon, 0)
+        self.assertEqual((result.status, result.steps), ('UP_TO', horizon))
+        self.assertLess(result.stats.get('literal_passes', 0), 64)
+        with forbid_giant_power():
+            global_result = plan.first_zero_global((1, 1, 0, 0, 0, 0), 0)
+        self.assertEqual((global_result.status, global_result.certificate),
+                         ('NEVER', 'terminal-geometric'))
+
+    def test_huge_found_date_skips_the_observer_in_one_pending_component(self):
+        date = (1 << 4096)+13
+        values = (1, date, 0, 1, 0, 0, 1, 0)
+        pool, analysis, _, names, renamed = prepared(FOUND, values)
+        self.assertFalse(analysis.complete)
+        self.assertEqual(len(analysis.parts), 1)
+        self.assertIsNone(analysis.parts[0].word.generic().certificate())
+        with forbid_giant_power():
+            result = analysis.first_zero_until(renamed, 1 << 20000, names[1])
+        self.assertEqual((result.status, result.steps), ('FOUND', date))
+        self.assertLess(result.stats.get('literal_passes', 0), 64)
+        self.assertIsNone(analysis.first_zero_global(renamed, names[1]))
+        self.assertFalse(analysis.complete)
+
+    def test_original_pc_oracle_all_stop_coordinates_and_full_state(self):
+        cases = ((GAIN, (1, 1, 0, 0, 0, 0)),
+                 (GAIN, (0, 1, 7, 3, 0, 0)),
+                 (FOUND, (1, 17, 0, 1, 0, 0, 1, 0)),
+                 (FOUND, (1, 17, 0, 1, 0, 0, 0, 0)))
+        for rows, values in cases:
+            for ledger in (Ledger(0, 0), Ledger()):
+                plan = GenericPlan(rows, len(values), ledger=ledger)
+                for horizon in (0, 1, 2, 17, 129):
+                    for stop in range(len(values)):
+                        with self.subTest(rows=rows, horizon=horizon, stop=stop):
+                            expected, steps, found = literal(rows, values, horizon, stop)
+                            actual = plan.run_bounded(values, horizon, stop)
+                            self.assertEqual(actual.status == 'FOUND', found)
+                            if found:
+                                self.assertEqual(actual.steps, steps)
+                            full = plan.run(values, horizon, stop)
+                            self.assertEqual((full.values, full.steps, full.terminated),
+                                             (expected, steps, found))
+        # Source0 is temporarily empty during every GAIN pass, then restored.
+        # A guard changes before source3 is restored in the critical pass.
+        values = (1, 17, 0, 1, 0, 0, 1, 0)
+        plan = GenericPlan(CUT, 8)
+        expected = literal(CUT, values, 4096, 3)
+        actual = plan.run_bounded(values, 4096, 3)
+        self.assertEqual((actual.status, actual.steps), ('FOUND', expected[1]))
+        self.assertEqual(expected[1], 17)
+        full = plan.run(values, 4096, 3)
+        self.assertEqual((full.values, full.steps, full.terminated), expected)
+
+    def test_sqlite_hot_reload_uses_the_same_proofs_and_no_new_format(self):
+        with tempfile.TemporaryDirectory(dir=HERE/'build') as folder:
+            path = Path(folder)/'dates.sqlite3'
+            pool, analysis, number, names, values = prepared(FOUND, (1, 257, 0, 1, 0, 0, 1, 0))
+            self.assertEqual(analysis.first_zero_until(values, 129, names[1]).status, 'UP_TO')
+            pool.save(path)
+            restored = Pool(path)
+            target = restored.analyze(number, L0)
+            _, _, _, _, large = prepared(FOUND, (1, (1 << 4096)+13, 0, 1, 0, 0, 1, 0))
+            with forbid_giant_power(), patch('l0_bounds.classify', side_effect=AssertionError('recooking after LOAD')):
+                result = target.first_zero_until(large, 1 << 20000, names[1])
+            self.assertEqual((result.status, result.steps), ('FOUND', (1 << 4096)+13))
+            self.assertEqual(result.stats.get('proofs', 0), 0)
+            # The existing writer may canonicalize an empty calendar v1 to
+            # its v2 representation on the first merge, without new proofs.
+            restored.save(path)
+            self.assertEqual(restored.save(path)['written_entries'], 0)
+
+
+@contextmanager
+def decimal_integers():
+    old = sys.get_int_max_str_digits() if hasattr(sys, 'get_int_max_str_digits') else None
+    if old is not None:
+        sys.set_int_max_str_digits(0)
+    try:
+        yield
+    finally:
+        if old is not None:
+            sys.set_int_max_str_digits(old)
+
+
+def native_batch(commands):
+    configured = os.environ.get('D0_CPP_EXE')
+    candidates = (Path(configured),) if configured else (HERE/'build/d0.exe', HERE/'build/d0')
+    executable = next((path for path in candidates if path.is_file()), None)
+    if executable is None:
+        raise unittest.SkipTest('compile the C++/SQLite engine first')
+    result = subprocess.run([str(executable.resolve()), '--batch'], input='\n'.join(commands)+'\n',
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            encoding='ascii', cwd=HERE, timeout=30)
+    if result.returncode:
+        raise AssertionError((result.returncode, result.stderr))
+    answers = [json.loads(line) for line in result.stdout.splitlines() if line]
+    if len(answers) != len(commands) or any('error' in answer for answer in answers):
+        raise AssertionError(answers)
+    return answers
+
+
+class DateOnlyNativeTests(unittest.TestCase):
+    def test_native_huge_dates_and_original_full_pass_boundaries(self):
+        with decimal_integers():
+            for rows, initial, stop, status, date in (
+                (GAIN, (1, 1, 0, 0, 0, 0), 0, None, None),
+                (FOUND, (1, (1 << 4096)+13, 0, 1, 0, 0, 1, 0), 1, 'FOUND', (1 << 4096)+13)):
+                _, _, number, names, values = prepared(rows, initial)
+                horizon = 1 << 20000
+                answers = native_batch([f'analyze {number} 0 - - -',
+                    f'firstzerountil 0 {horizon} {names[stop]} {len(values)} '+' '.join(map(str, values))])
+                self.assertEqual(answers[0]['id'], 0)
+                if status is None:
+                    self.assertIn(answers[1]['status'], ('UP_TO', 'NEVER'))
+                else:
+                    self.assertEqual((answers[1]['status'], answers[1]['steps']), (status, date))
+        for rows, old in ((FOUND, 1), (CUT, 3)):
+            _, _, number, names, values = prepared(rows, (1, 17, 0, 1, 0, 0, 1, 0))
+            answers = native_batch([f'analyze {number} 0 - - -',
+                f'firstzerountil 0 129 {names[old]} {len(values)} '+' '.join(map(str, values)),
+                f'evaluatel0 0 129 {names[old]} {len(values)} '+' '.join(map(str, values))])
+            expected, steps, found = literal(rows, (1, 17, 0, 1, 0, 0, 1, 0), 129, old)
+            remapped = [0]*len(values)
+            for variable, value in enumerate(expected):
+                remapped[names[variable]] = value
+            self.assertEqual((answers[1]['status'], answers[1]['steps']), ('FOUND', steps))
+            self.assertEqual((answers[2]['values'], answers[2]['steps'], answers[2]['terminated']),
+                             (remapped, steps, found))
+
+    def test_native_sqlite_then_python_huge_hot_continuation(self):
+        with tempfile.TemporaryDirectory(dir=HERE/'build') as folder, decimal_integers():
+            path = Path(folder)/'cross.sqlite3'
+            pool, analysis, number, names, values = prepared(FOUND, (1, 257, 0, 1, 0, 0, 1, 0))
+            analysis.first_zero_until(values, 129, names[1])
+            pool.save(path)
+            _, _, _, _, large = prepared(FOUND, (1, (1 << 4096)+13, 0, 1, 0, 0, 1, 0))
+            answers = native_batch(['load '+str(path), f'analyze {number} 0 - - -',
+                f'firstzerountil 0 {1 << 20000} {names[1]} {len(large)} '+' '.join(map(str, large)),
+                'save '+str(path)])
+            self.assertEqual((answers[2]['status'], answers[2]['steps']), ('FOUND', (1 << 4096)+13))
+            restored = Pool(path)
+            target = restored.analyze(number, L0)
+            with forbid_giant_power():
+                result = target.first_zero_until(large, 1 << 20000, names[1])
+            self.assertEqual((result.status, result.steps), ('FOUND', (1 << 4096)+13))
+            self.assertEqual(result.stats.get('proofs', 0), 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

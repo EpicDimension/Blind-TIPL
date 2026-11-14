@@ -1,0 +1,41 @@
+{
+  "format": "pid-census-lookup-benchmark-v1",
+  "samples": 11,
+  "queries_per_sample": 32,
+  "sqlite_version": "3.43.1",
+  "method": "Warm OS cache, new connection per lookup in both paths, alternating paired batches, SQL substr baseline versus incremental BLOB current; both return one status byte",
+  "median_ns": [
+    3061318.75,
+    1154737.5
+  ],
+  "ratio": 0.377202635302188,
+  "samples_ns": [
+    [
+      3175643.75,
+      3108212.5,
+      3113759.375,
+      3055184.375,
+      3118025.0,
+      3061318.75,
+      3098828.125,
+      2945978.125,
+      2971996.875,
+      2848934.375,
+      2796606.25
+    ],
+    [
+      1130471.875,
+      1153175.0,
+      1170065.625,
+      1212325.0,
+      1163040.625,
+      1182234.375,
+      1190421.875,
+      1154737.5,
+      1094721.875,
+      1090053.125,
+      1010193.75
+    ]
+  ],
+  "census_python_sha256": "310f2146d98d65ce7eb8f5c8fa6f6657fb9196211fe3d737a04d18325e19c42b"
+}

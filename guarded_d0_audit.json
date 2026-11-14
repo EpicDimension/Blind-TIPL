@@ -1,0 +1,67 @@
+{
+  "date_utc": "2026-10-18T12:31:27.913987+00:00",
+  "seed": 2026101807,
+  "programs": 520,
+  "literal_evaluations": 80935,
+  "regional_checks": 9672,
+  "closure_checks": 3638,
+  "ordered_powers": 1876,
+  "sqlite_roundtrips": 520,
+  "retained_rows_checked": 7655,
+  "python": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+  "numpy": "2.4.6",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "environment": {
+    "python_executable": "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+    "implementation": "CPython",
+    "machine": "AMD64",
+    "logical_cpus": 16,
+    "sqlite": "3.43.1"
+  },
+  "source_sha256": {
+    "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+    "pid.c": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc",
+    "pid.h": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c",
+    "d0.py": "d3694123e3b9d5a2c76fa402f9c2930929b9109c9cc6a1998984338f9041813e",
+    "d0_guarded.py": "a8e3524f5603f2426d74c9b0e9ba8bfe0f29b58ed28c5fa30b091f1ac89cc624",
+    "d0_sqlite.py": "4974e62a9b82c03fd38aac7cf82d9c6ecb3fcfa89df46f68cf50d403440dbcba",
+    "d0_binary.py": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790",
+    "d0.cpp": "eba513a55a88541d2bd2bb599dd5048d177265e0b0b8f79841765380da35b322",
+    "d0.hpp": "e42c224683aaf1dc91cab8b6cac7d70c997570fb95c0ef198cc5c845494a0d31",
+    "d0_main.cpp": "47e85cbd42628e0c9772b846d580a8ac197e646706fd5ef0f191a58b70820be5",
+    "validate_guarded_d0.py": "431ce83cde04f37d4b0113f2f5aceb41ae76fdf5595d5249e1875ac11b2aecb4"
+  },
+  "command": [
+    "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+    "validate_guarded_d0.py",
+    "--output",
+    "guarded_d0_audit.json"
+  ],
+  "scope": "Python guarded L0 D0; native source hashes recorded without native execution",
+  "method": {
+    "widths": [
+      3,
+      8
+    ],
+    "exhaustive_masks_max_width": 6,
+    "larger_masks": "zero, full and up to 36 seeded random masks",
+    "steps": [
+      0,
+      1,
+      2,
+      11,
+      47
+    ],
+    "positive_input_bits": [
+      65,
+      134
+    ],
+    "oracle": "independent instruction interpreter",
+    "recovery": "new Pool; state, successor and invariant replay blocked",
+    "regions": "all accepted masks for each reached leaf, widths <= 6"
+  },
+  "hash_capture": "executed Python unchanged; nonexecuted C/C++ context captured at completion",
+  "nonexecuted_sources_changed_during_audit": [],
+  "elapsed_seconds": 11.845546,
+  "status": "PASS"
+}

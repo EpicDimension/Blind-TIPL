@@ -1,0 +1,80 @@
+{
+  "date": "2026-10-17",
+  "format_id": "pid-tree-v1",
+  "environment": {
+    "python": "3.11.8",
+    "platform": "Windows-10-10.0.19045-SP0",
+    "msvc": "19.38.33145 x64",
+    "clang": "19.1.5 x86_64-pc-windows-msvc",
+    "gmp": "6.3.0",
+    "native_unsigned_long_bits": 32
+  },
+  "scope": "Exact JSON tree-event and decimal PID comparison with public Python decode/translate; includes 4096-bit PIDs, all 384 small limit combinations, EOF/explicit return cascades at depth 1500 and expected rejection cases. AddressSanitizer instruments our C code; GMP DLL is external.",
+  "conformance": [
+    {
+      "binary": "pid.exe",
+      "tests": 8,
+      "seconds": 2.965,
+      "batch_requests": 38907,
+      "batches": 7,
+      "expected_rejections": 1576,
+      "single_command_requests": 6,
+      "bytes": 17920,
+      "sha256": "959d9987d05a5f563630334690e299e45e352eebda9a51d8e70990c9b3e10c6e",
+      "passed": true
+    },
+    {
+      "binary": "pid-clang.exe",
+      "tests": 8,
+      "seconds": 2.89,
+      "batch_requests": 38907,
+      "batches": 7,
+      "expected_rejections": 1576,
+      "single_command_requests": 6,
+      "bytes": 16896,
+      "sha256": "2db7ce212c559759d9d04b456ff6fd6986a18cf5362e9244c5fc8ce013efb381",
+      "passed": true
+    },
+    {
+      "binary": "pid-asan.exe",
+      "tests": 8,
+      "seconds": 3.972,
+      "batch_requests": 38907,
+      "batches": 7,
+      "expected_rejections": 1576,
+      "single_command_requests": 6,
+      "bytes": 32256,
+      "sha256": "e80f4d87aaf206e79085dbeeb8ee9763e3027d8dc2983c4e33595bbf33924ce2",
+      "passed": true
+    }
+  ],
+  "public_api": [
+    {
+      "binary": "test-api.exe",
+      "passed": true,
+      "output": "public API checks passed",
+      "stderr": ""
+    },
+    {
+      "binary": "test-api-asan.exe",
+      "passed": true,
+      "output": "public API checks passed",
+      "stderr": ""
+    }
+  ],
+  "production_sizes": {
+    "pid.exe": 17920,
+    "pid-clang.exe": 16896,
+    "libgmp-10.dll": 1083865
+  },
+  "sources_sha256": {
+    "pid.c": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc",
+    "pid.h": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c",
+    "main.c": "e418bde1c9ddf069b8d27adc126d1dd21aa6482e27349a357b208d72115c0f6c",
+    "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+    "test_c.py": "61dd58d918246fa80799487c198e5359507a556dffe303cf4e700416a69b3329",
+    "test_api.c": "ef76d057878d979a419a87c47e5ec68e5a0511fce13e3579dde672336a704b8f",
+    "build.ps1": "b63321bb0a3bf8224c663b05681db2ab94388269ce68d9e2baedc8a55f51de74",
+    "Makefile": "492bda27491ecb816b290342d16aadca881dd2bf7e0a00118473dba1617e8040"
+  }
+}

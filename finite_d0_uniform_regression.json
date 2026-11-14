@@ -1,0 +1,481 @@
+{
+  "status": "PASS",
+  "date_utc": "2026-10-18T17:31:48.338272+00:00",
+  "baseline_ref_requested": "b076476faf627f7f6914554b94c08d0cb7f71cd2",
+  "baseline_commit": "b076476faf627f7f6914554b94c08d0cb7f71cd2",
+  "baseline_exact_git_source_match": true,
+  "baseline_storage": "git show into memory; no baseline files required or created",
+  "baseline_source_sha256": {
+    "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+    "d0_binary.py": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790",
+    "d0.py": "8cd26ff0516e495c5e647d275f50ae01c7af7e0da99d744ec057d06d553b31b9",
+    "d0_guarded.py": "a8e3524f5603f2426d74c9b0e9ba8bfe0f29b58ed28c5fa30b091f1ac89cc624",
+    "d0_sqlite.py": "a649e6817827370d1de0bb831b842351e5f661456277e562e72c04cfadbc506a",
+    "components.py": "0fea0e571034aa63660e9e95f272add2ef03353fc9309c441e3c88a69f5b14ea",
+    "nonrenewable.py": "8688bcdad845051246dfff75ba680fa6c58418e038ee7914e6426b39492d1edb"
+  },
+  "current_source_sha256": {
+    "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+    "d0_binary.py": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790",
+    "d0.py": "af6747adb13c570d1acddef3fe823daf721dcff8087623fb60ec1aaed6fab6bf",
+    "d0_guarded.py": "9f9c20b2bc726f6a1a722b42b3ea025554c525b41db4cf009d61772567ad1111",
+    "d0_sqlite.py": "4857c9dc9bb33d2cc7a2756f01151435e71ce2ec487d9dd60073062a5fc152cd",
+    "components.py": "32de3bac36989307807bc3515a4ea17a1d31eded8e15dad54db2d91662f505a4",
+    "nonrenewable.py": "2acecbcaa36138edbf60e9dfabaca5ca10224dbd76d31fa20e7319b9d9ee62da",
+    "finite_d0.py": "4bc3dd9186b0387b205bb6e414ec474952aab2688b2d784ee642ca0bd3455666"
+  },
+  "script_sha256": "809e545b959ff692d04a362090dcd0e96ba9baf77ce50a16b866550c1a6ac005",
+  "cases_source_sha256": "6ccb6eb9ec760ae300b8fcd98444e80e9f1f5f00cd560105ffc87740979ba084",
+  "python": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+  "numpy": "2.4.6",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "logical_cpus": 16,
+  "samples": 7,
+  "loops": 1000,
+  "warmup_rounds": 2,
+  "horizon": 101,
+  "varied_inputs": 17,
+  "gc_disabled_in_timing": true,
+  "command": [
+    "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+    "benchmark_components_regression.py",
+    "--ref",
+    "b076476faf627f7f6914554b94c08d0cb7f71cd2",
+    "--samples",
+    "7",
+    "--loops",
+    "1000",
+    "--output",
+    "finite_d0_uniform_regression.json"
+  ],
+  "method": "same process, paired alternating warm direct API calls; independent module graphs and matching helpers; no analysis API",
+  "isolation": "unchanged source bytes; project imports route to distinct UUID namespaces; ordinary sys.modules names preserved",
+  "scope": "warm from_matrix.apply and PID cook cache hits; excludes cold construction, decoding, persistence and native execution",
+  "ratio_definition": "current median / baseline median; >1 means slower current",
+  "apply": {
+    "fixed_point": {
+      "baseline_median_ns": 1540.2,
+      "current_median_ns": 1592.5,
+      "ratio": 1.0339566290092195,
+      "samples_ns": {
+        "baseline": [
+          1555.4,
+          1522.7,
+          1529.9,
+          1537.1,
+          1553.8,
+          1586.0,
+          1540.2
+        ],
+        "current": [
+          1573.1,
+          1525.5,
+          1844.3,
+          1848.3,
+          1769.1,
+          1592.5,
+          1531.1
+        ]
+      }
+    },
+    "nilpotent": {
+      "baseline_median_ns": 2668.1,
+      "current_median_ns": 2636.6,
+      "ratio": 0.9881938458078783,
+      "samples_ns": {
+        "baseline": [
+          2631.7,
+          3297.2,
+          2692.8,
+          2627.1,
+          2668.1,
+          2723.8,
+          2619.9
+        ],
+        "current": [
+          2648.0,
+          2599.3,
+          2636.6,
+          2630.9,
+          3254.3,
+          2690.6,
+          2609.3
+        ]
+      }
+    },
+    "linear_growth": {
+      "baseline_median_ns": 2723.6,
+      "current_median_ns": 2727.2,
+      "ratio": 1.0013217799970626,
+      "samples_ns": {
+        "baseline": [
+          2686.5,
+          2865.7,
+          2723.6,
+          2719.2,
+          2742.7,
+          2765.2,
+          2691.0
+        ],
+        "current": [
+          2715.0,
+          2775.6,
+          2790.6,
+          2727.2,
+          2876.2,
+          2723.2,
+          2722.9
+        ]
+      }
+    },
+    "doubling": {
+      "baseline_median_ns": 1917.5,
+      "current_median_ns": 1928.4,
+      "ratio": 1.005684485006519,
+      "samples_ns": {
+        "baseline": [
+          1908.2,
+          1917.5,
+          1901.9,
+          1934.5,
+          1936.4,
+          2628.0,
+          1915.7
+        ],
+        "current": [
+          1911.4,
+          1921.5,
+          1904.4,
+          2086.3,
+          2161.8,
+          1965.9,
+          1928.4
+        ]
+      }
+    },
+    "two_live_fibonacci": {
+      "baseline_median_ns": 2773.7,
+      "current_median_ns": 2763.8,
+      "ratio": 0.996430760356203,
+      "samples_ns": {
+        "baseline": [
+          2796.4,
+          2773.7,
+          2778.5,
+          2779.5,
+          2756.7,
+          2746.2,
+          2756.1
+        ],
+        "current": [
+          2792.9,
+          2760.9,
+          2803.2,
+          2810.9,
+          2734.7,
+          2739.0,
+          2763.8
+        ]
+      }
+    },
+    "dense_live_three": {
+      "baseline_median_ns": 5226.5,
+      "current_median_ns": 5233.1,
+      "ratio": 1.0012627953697504,
+      "samples_ns": {
+        "baseline": [
+          5332.9,
+          5218.4,
+          5227.4,
+          5255.0,
+          5222.0,
+          5224.6,
+          5226.5
+        ],
+        "current": [
+          5485.3,
+          5229.7,
+          5224.8,
+          5219.6,
+          5233.1,
+          5259.2,
+          5248.8
+        ]
+      }
+    },
+    "period_three": {
+      "baseline_median_ns": 2150.4,
+      "current_median_ns": 2135.4,
+      "ratio": 0.9930245535714286,
+      "samples_ns": {
+        "baseline": [
+          2164.5,
+          2160.0,
+          2160.0,
+          2144.3,
+          2146.8,
+          2149.8,
+          2150.4
+        ],
+        "current": [
+          2143.9,
+          2154.7,
+          2132.8,
+          2126.2,
+          2139.3,
+          2135.4,
+          2130.9
+        ]
+      }
+    },
+    "rank_one_four": {
+      "baseline_median_ns": 2516.2,
+      "current_median_ns": 2526.7,
+      "ratio": 1.004172959224227,
+      "samples_ns": {
+        "baseline": [
+          2536.7,
+          2516.2,
+          2540.7,
+          2507.8,
+          2489.3,
+          2506.4,
+          2527.4
+        ],
+        "current": [
+          2534.5,
+          2508.7,
+          2528.8,
+          2526.7,
+          2519.7,
+          2516.7,
+          2560.3
+        ]
+      }
+    }
+  },
+  "cook_hits": {
+    "1": {
+      "baseline_median_ns": 202.5,
+      "current_median_ns": 203.8,
+      "ratio": 1.0064197530864198,
+      "samples_ns": {
+        "baseline": [
+          200.8,
+          204.3,
+          200.5,
+          202.5,
+          200.5,
+          202.5,
+          202.8
+        ],
+        "current": [
+          205.0,
+          203.5,
+          203.8,
+          204.1,
+          204.9,
+          201.7,
+          203.3
+        ]
+      }
+    },
+    "2": {
+      "baseline_median_ns": 202.9,
+      "current_median_ns": 203.3,
+      "ratio": 1.0019714144898966,
+      "samples_ns": {
+        "baseline": [
+          206.9,
+          202.9,
+          203.8,
+          204.7,
+          202.2,
+          202.3,
+          201.3
+        ],
+        "current": [
+          202.7,
+          203.3,
+          203.7,
+          202.6,
+          205.6,
+          202.9,
+          205.5
+        ]
+      }
+    },
+    "3": {
+      "baseline_median_ns": 202.8,
+      "current_median_ns": 202.7,
+      "ratio": 0.9995069033530571,
+      "samples_ns": {
+        "baseline": [
+          202.8,
+          203.4,
+          200.2,
+          204.3,
+          203.3,
+          202.6,
+          201.4
+        ],
+        "current": [
+          204.9,
+          202.0,
+          202.7,
+          202.2,
+          203.8,
+          202.5,
+          203.7
+        ]
+      }
+    },
+    "4": {
+      "baseline_median_ns": 204.0,
+      "current_median_ns": 205.4,
+      "ratio": 1.0068627450980392,
+      "samples_ns": {
+        "baseline": [
+          204.0,
+          202.6,
+          202.3,
+          205.4,
+          202.7,
+          205.0,
+          204.1
+        ],
+        "current": [
+          206.4,
+          205.4,
+          205.8,
+          204.4,
+          203.5,
+          203.7,
+          205.4
+        ]
+      }
+    },
+    "5": {
+      "baseline_median_ns": 204.7,
+      "current_median_ns": 205.2,
+      "ratio": 1.0024425989252566,
+      "samples_ns": {
+        "baseline": [
+          203.8,
+          205.1,
+          204.3,
+          206.6,
+          205.4,
+          204.7,
+          204.6
+        ],
+        "current": [
+          205.0,
+          209.2,
+          204.7,
+          205.7,
+          205.2,
+          202.0,
+          205.6
+        ]
+      }
+    },
+    "6": {
+      "baseline_median_ns": 200.4,
+      "current_median_ns": 200.9,
+      "ratio": 1.0024950099800398,
+      "samples_ns": {
+        "baseline": [
+          200.4,
+          202.3,
+          198.9,
+          200.5,
+          201.8,
+          199.7,
+          197.2
+        ],
+        "current": [
+          201.6,
+          202.4,
+          200.4,
+          199.2,
+          201.6,
+          199.5,
+          200.9
+        ]
+      }
+    },
+    "7": {
+      "baseline_median_ns": 205.6,
+      "current_median_ns": 205.6,
+      "ratio": 1.0,
+      "samples_ns": {
+        "baseline": [
+          206.6,
+          205.6,
+          205.7,
+          205.7,
+          204.9,
+          204.9,
+          203.7
+        ],
+        "current": [
+          206.5,
+          204.0,
+          205.8,
+          205.6,
+          204.2,
+          203.2,
+          207.5
+        ]
+      }
+    },
+    "8": {
+      "baseline_median_ns": 201.8,
+      "current_median_ns": 202.2,
+      "ratio": 1.0019821605550048,
+      "samples_ns": {
+        "baseline": [
+          201.6,
+          199.5,
+          201.8,
+          203.4,
+          200.1,
+          204.2,
+          202.4
+        ],
+        "current": [
+          202.2,
+          201.1,
+          203.5,
+          200.4,
+          202.2,
+          201.9,
+          204.1
+        ]
+      }
+    }
+  },
+  "geomean_apply_ratio": 1.002923827157459,
+  "geomean_cook_hit_ratio": 1.0027069716670107,
+  "unchanged_sources_and_ordinary_modules": true,
+  "loaded_modules": {
+    "baseline": [
+      "d0",
+      "d0_binary",
+      "pid",
+      "components",
+      "nonrenewable",
+      "d0_guarded"
+    ],
+    "current": [
+      "d0",
+      "d0_binary",
+      "pid",
+      "components",
+      "nonrenewable",
+      "d0_guarded"
+    ]
+  },
+  "elapsed_seconds": 0.48965339999995194
+}

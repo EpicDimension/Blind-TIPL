@@ -1,0 +1,663 @@
+{
+  "format": "pid-d0-guarded-validation-v1",
+  "created_utc": "2026-10-18T12:33:24.120590+00:00",
+  "scope": "Uniform and conditional L0 D0; unchanged PID syntax with 0..2 conditions per instruction and arbitrarily many guarded instructions. No component extraction or Delta/L>0 evaluator.",
+  "provenance": "Compiled from existing completed validation runs and current file hashes. No tests or benchmarks were repeated while creating this report.",
+  "historical_validation": {
+    "path": "d0_validation.json",
+    "bytes": 11973,
+    "sha256": "0e11f75f906e4b6d3065c55406f0ca928c46cf9b590cd7641af94a74f20352e8",
+    "preserved_unchanged": true,
+    "date_utc": "2026-10-17T20:16:11.484049+00:00",
+    "scope": "Historical unconditional L0 D0 validation; not overwritten or relabelled as guarded evidence."
+  },
+  "environment": {
+    "python": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+    "numpy": "2.4.6",
+    "platform": "Windows-10-10.0.19045-SP0",
+    "machine": "AMD64",
+    "compilers": {
+      "msvc_path": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.38.33130/bin/Hostx64/x64/cl.exe",
+      "msvc_version_observed_with_Bv": "19.38.33145",
+      "clang_path": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin/clang-cl.exe",
+      "clang_version_observed_with_version": "19.1.5",
+      "selection": "vcvars.bat prefers Microsoft.VCToolsVersion.v143.default.txt (14.38.33130) over Microsoft.VCToolsVersion.default.txt (14.44.35207); confirmed by build Compiler path and cl /Bv."
+    }
+  },
+  "runtimes": {
+    "gmp": {
+      "version": "6.3.0",
+      "path": "build/libgmp-10.dll",
+      "bytes": 1083865,
+      "sha256": "829adcf025d22e641c6816b431fbe5b226a39b390c7205192d480151646fe9c9"
+    },
+    "sqlite": {
+      "python_version": "3.43.1",
+      "native_version": "3.43.2",
+      "native_path": "C:/Windows/System32/winsqlite3.dll",
+      "journal": "SQLite default DELETE",
+      "synchronous": "SQLite default FULL"
+    },
+    "asan": {
+      "path": "build/clang_rt.asan_dynamic-x86_64.dll",
+      "bytes": 1005152,
+      "sha256": "d7cabd898567e600746c7ebdb86c4d15afc36b1d3bd603aaeb397702ecc86d03"
+    },
+    "msvc_runtime": {
+      "flag": "/MD",
+      "observed_imports": [
+        "MSVCP140.dll",
+        "VCRUNTIME140.dll",
+        "VCRUNTIME140_1.dll"
+      ],
+      "verification": "MSVC 14.38.33130 dumpbin.exe /DEPENDENTS build/d0.exe",
+      "note": "The executable also imports Windows UCRT/API/system DLLs, GMP and winsqlite3; it is not a standalone executable."
+    }
+  },
+  "cache_policy": {
+    "load": "complete snapshot into RAM",
+    "selective_loading": false,
+    "lru_or_eviction": false,
+    "hot_sql": false,
+    "partial_decision_DAG_and_aliases_preserved": true,
+    "pending_branches_resumable": true,
+    "complete_visited_orbits": true
+  },
+  "full_suite": {
+    "label": "All tests with final MSVC SQLite executable",
+    "command": [
+      "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+      "-B",
+      "-m",
+      "unittest",
+      "discover",
+      "-q"
+    ],
+    "cwd": "0_PID_system",
+    "D0_CPP_EXE": "build/d0.exe (default; environment override unset)",
+    "returncode": 0,
+    "tests": 139,
+    "skips": 0,
+    "failures": 0,
+    "errors": 0,
+    "unittest_seconds": 9.759,
+    "log": "build/guarded_full_suite_tests.log",
+    "log_text": "----------------------------------------------------------------------\r\nRan 139 tests in 9.759s\r\n\r\nOK\r\n",
+    "log_evidence": {
+      "path": "build/guarded_full_suite_tests.log",
+      "bytes": 103,
+      "sha256": "b5c4e05f783f2e6d53d1f7549a39b37a8e635e5d954229169da88dd63398147c"
+    }
+  },
+  "native_validation": {
+    "source_report": {
+      "path": "build/native_guard_validation.json",
+      "bytes": 16137,
+      "sha256": "37fd2b2a9d03d7f6fc70a2b0824f7d1e82b9758a1afe1ee61ac1951e4ff7d217"
+    },
+    "commands": [
+      "./build.ps1 -D0",
+      "./build.ps1 -D0 -Compiler clang -OutputName d0-clang.exe",
+      "./build.ps1 -D0 -Compiler clang -Sanitize -OutputName d0-asan.exe",
+      "python -B build/native_guard_validate.py",
+      "./build.ps1 -D0 -NoSqlite -OutputName d0-nosqlite.exe",
+      "D0_CPP_EXE=build/d0-nosqlite.exe python -B -m unittest test_d0_cpp test_d0_guarded.NativeGuardedMathTests -q"
+    ],
+    "test_selection": [
+      "test_d0_cpp.NativeD0Tests",
+      "test_d0_guarded.NativeGuardedMathTests",
+      "test_d0_guarded_sqlite",
+      "test_d0_sqlite"
+    ],
+    "runs": [
+      {
+        "variant": "msvc",
+        "seconds": 0.09520460001658648,
+        "tests_run": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": [],
+        "selected_ids": [
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_invariance_certificate_merges_preserve_the_stronger_proof"
+        ],
+        "excluded_ids": [],
+        "success": true,
+        "log": "build/native_guard_msvc_tests.log",
+        "log_evidence": {
+          "path": "build/native_guard_msvc_tests.log",
+          "bytes": 286,
+          "sha256": "72a9fd27a39e96582d2b567049cbcc8aefaea98a3a79b7841459dac2cf57e542"
+        },
+        "log_text": "test_invariance_certificate_merges_preserve_the_stronger_proof (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_invariance_certificate_merges_preserve_the_stronger_proof) ... ok\r\n\r\n----------------------------------------------------------------------\r\nRan 1 test in 0.095s\r\n\r\nOK\r\n",
+        "executable": "build/d0.exe"
+      },
+      {
+        "variant": "clang",
+        "seconds": 3.7454634999739937,
+        "tests_run": 49,
+        "failures": 0,
+        "errors": 0,
+        "skipped": [],
+        "selected_ids": [
+          "test_d0_cpp.NativeD0Tests.test_all_three_variable_binary_matrices",
+          "test_d0_cpp.NativeD0Tests.test_crosses_native_integer_and_gmp_boundaries",
+          "test_d0_cpp.NativeD0Tests.test_cubic_powers_and_four_variable_pid",
+          "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+          "test_d0_cpp.NativeD0Tests.test_huge_horizons_and_dead_coordinates",
+          "test_d0_cpp.NativeD0Tests.test_pid_compiler_and_literal_execution",
+          "test_d0_cpp.NativeD0Tests.test_random_exact_products_and_powers",
+          "test_d0_cpp.NativeD0Tests.test_rank_one_factors_and_zero_inputs",
+          "test_d0_cpp.NativeD0Tests.test_shared_numeric_and_binary_knowledge",
+          "test_d0_cpp.NativeD0Tests.test_suffixes_and_powers_are_warm",
+          "test_d0_cpp.NativeD0Tests.test_tail_into_three_cycle_has_correct_phase",
+          "test_d0_cpp.NativeD0Tests.test_unipotent_fixed_and_linear_vectors_at_huge_horizon",
+          "test_d0_cpp.NativeD0Tests.test_zero_row_source_is_retained",
+          "test_d0_guarded.NativeGuardedMathTests.test_high_masks_and_huge_bounded_outputs",
+          "test_d0_guarded.NativeGuardedMathTests.test_literal_matrix_and_ordered_power",
+          "test_d0_guarded.NativeGuardedMathTests.test_noncommuting_cycle_both_phases",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_all_arrays_remain_owned_after_connection_and_input_buffers_die",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_complete_pool_recovers_in_fresh_process_without_recomputation",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_guard_identity_hash_collisions_do_not_merge_programs",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_guarded_transaction_failure_is_atomic",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_malformed_guard_graph_is_rejected_atomically",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_merge_complementary_branches_without_losing_pending_knowledge",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_partial_dag_pending_branch_aliases_and_lazy_matrices",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_snapshots_keep_unresolved_root_and_all_prepared_roots",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_generic_tree_handles_deep_and_wide_values_iteratively",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_independent_generic_tree_and_integer_vectors",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_malformed_primitive_encodings_are_rejected",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_complementary_snapshots_merge_across_backends",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_initial_zero_stop_snapshot_has_no_unresolved_zero_orphans",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_invariance_certificate_merges_preserve_the_stronger_proof",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_native_to_python_then_new_file_retains_backend_extras",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_partial_dag_cross_backend_keeps_pending_branches_and_aliases",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_python_to_native_then_new_file_retains_entire_pool",
+          "test_d0_sqlite.SQLiteD0Tests.test_binary_square_indices_above_255_cross_backends",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_to_python_recovery_without_decode_or_products",
+          "test_d0_sqlite.SQLiteD0Tests.test_diagonal_partial_factors_merge",
+          "test_d0_sqlite.SQLiteD0Tests.test_failed_write_rolls_back_entire_batch",
+          "test_d0_sqlite.SQLiteD0Tests.test_fingerprint_collisions_compare_full_content",
+          "test_d0_sqlite.SQLiteD0Tests.test_foreign_object_kinds_and_slots_are_preserved",
+          "test_d0_sqlite.SQLiteD0Tests.test_incompatible_metadata_and_corrupt_blobs_load_atomically",
+          "test_d0_sqlite.SQLiteD0Tests.test_independent_wire_vectors_all_matrix_codes",
+          "test_d0_sqlite.SQLiteD0Tests.test_load_requires_empty_pool_and_context_saves_clean_exit",
+          "test_d0_sqlite.SQLiteD0Tests.test_program_namespaces_survive_independently",
+          "test_d0_sqlite.SQLiteD0Tests.test_python_to_cpp_preserves_shared_knowledge",
+          "test_d0_sqlite.SQLiteD0Tests.test_recovery_in_new_process_forbids_recomputation",
+          "test_d0_sqlite.SQLiteD0Tests.test_save_merges_pools_and_preserves_other_tables",
+          "test_d0_sqlite.SQLiteD0Tests.test_saved_caches_are_shared_and_no_sql_is_needed_hot"
+        ],
+        "excluded_ids": [],
+        "success": true,
+        "log": "build/native_guard_clang_tests.log",
+        "log_evidence": {
+          "path": "build/native_guard_clang_tests.log",
+          "bytes": 7107,
+          "sha256": "de7f929185d9be4bc187c286014bb212c5416c68eee32564a41838790b451d48"
+        },
+        "log_text": "test_all_three_variable_binary_matrices (test_d0_cpp.NativeD0Tests.test_all_three_variable_binary_matrices) ... ok\r\ntest_crosses_native_integer_and_gmp_boundaries (test_d0_cpp.NativeD0Tests.test_crosses_native_integer_and_gmp_boundaries) ... ok\r\ntest_cubic_powers_and_four_variable_pid (test_d0_cpp.NativeD0Tests.test_cubic_powers_and_four_variable_pid) ... ok\r\ntest_errors_do_not_poison_batch (test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch) ... ok\r\ntest_huge_horizons_and_dead_coordinates (test_d0_cpp.NativeD0Tests.test_huge_horizons_and_dead_coordinates) ... ok\r\ntest_pid_compiler_and_literal_execution (test_d0_cpp.NativeD0Tests.test_pid_compiler_and_literal_execution) ... ok\r\ntest_random_exact_products_and_powers (test_d0_cpp.NativeD0Tests.test_random_exact_products_and_powers) ... ok\r\ntest_rank_one_factors_and_zero_inputs (test_d0_cpp.NativeD0Tests.test_rank_one_factors_and_zero_inputs) ... ok\r\ntest_shared_numeric_and_binary_knowledge (test_d0_cpp.NativeD0Tests.test_shared_numeric_and_binary_knowledge) ... ok\r\ntest_suffixes_and_powers_are_warm (test_d0_cpp.NativeD0Tests.test_suffixes_and_powers_are_warm) ... ok\r\ntest_tail_into_three_cycle_has_correct_phase (test_d0_cpp.NativeD0Tests.test_tail_into_three_cycle_has_correct_phase) ... ok\r\ntest_unipotent_fixed_and_linear_vectors_at_huge_horizon (test_d0_cpp.NativeD0Tests.test_unipotent_fixed_and_linear_vectors_at_huge_horizon) ... ok\r\ntest_zero_row_source_is_retained (test_d0_cpp.NativeD0Tests.test_zero_row_source_is_retained) ... ok\r\ntest_high_masks_and_huge_bounded_outputs (test_d0_guarded.NativeGuardedMathTests.test_high_masks_and_huge_bounded_outputs) ... ok\r\ntest_literal_matrix_and_ordered_power (test_d0_guarded.NativeGuardedMathTests.test_literal_matrix_and_ordered_power) ... ok\r\ntest_noncommuting_cycle_both_phases (test_d0_guarded.NativeGuardedMathTests.test_noncommuting_cycle_both_phases) ... ok\r\ntest_all_arrays_remain_owned_after_connection_and_input_buffers_die (test_d0_guarded_sqlite.GuardedSQLiteTests.test_all_arrays_remain_owned_after_connection_and_input_buffers_die) ... ok\r\ntest_complete_pool_recovers_in_fresh_process_without_recomputation (test_d0_guarded_sqlite.GuardedSQLiteTests.test_complete_pool_recovers_in_fresh_process_without_recomputation) ... ok\r\ntest_guard_identity_hash_collisions_do_not_merge_programs (test_d0_guarded_sqlite.GuardedSQLiteTests.test_guard_identity_hash_collisions_do_not_merge_programs) ... ok\r\ntest_guarded_transaction_failure_is_atomic (test_d0_guarded_sqlite.GuardedSQLiteTests.test_guarded_transaction_failure_is_atomic) ... ok\r\ntest_malformed_guard_graph_is_rejected_atomically (test_d0_guarded_sqlite.GuardedSQLiteTests.test_malformed_guard_graph_is_rejected_atomically) ... ok\r\ntest_merge_complementary_branches_without_losing_pending_knowledge (test_d0_guarded_sqlite.GuardedSQLiteTests.test_merge_complementary_branches_without_losing_pending_knowledge) ... ok\r\ntest_partial_dag_pending_branch_aliases_and_lazy_matrices (test_d0_guarded_sqlite.GuardedSQLiteTests.test_partial_dag_pending_branch_aliases_and_lazy_matrices) ... ok\r\ntest_snapshots_keep_unresolved_root_and_all_prepared_roots (test_d0_guarded_sqlite.GuardedSQLiteTests.test_snapshots_keep_unresolved_root_and_all_prepared_roots) ... ok\r\ntest_generic_tree_handles_deep_and_wide_values_iteratively (test_d0_guarded_sqlite.GuardedWireTests.test_generic_tree_handles_deep_and_wide_values_iteratively) ... ok\r\ntest_independent_generic_tree_and_integer_vectors (test_d0_guarded_sqlite.GuardedWireTests.test_independent_generic_tree_and_integer_vectors) ... ok\r\ntest_malformed_primitive_encodings_are_rejected (test_d0_guarded_sqlite.GuardedWireTests.test_malformed_primitive_encodings_are_rejected) ... ok\r\ntest_complementary_snapshots_merge_across_backends (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_complementary_snapshots_merge_across_backends) ... ok\r\ntest_initial_zero_stop_snapshot_has_no_unresolved_zero_orphans (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_initial_zero_stop_snapshot_has_no_unresolved_zero_orphans) ... ok\r\ntest_invariance_certificate_merges_preserve_the_stronger_proof (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_invariance_certificate_merges_preserve_the_stronger_proof) ... ok\r\ntest_native_to_python_then_new_file_retains_backend_extras (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_native_to_python_then_new_file_retains_backend_extras) ... ok\r\ntest_partial_dag_cross_backend_keeps_pending_branches_and_aliases (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_partial_dag_cross_backend_keeps_pending_branches_and_aliases) ... ok\r\ntest_python_to_native_then_new_file_retains_entire_pool (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_python_to_native_then_new_file_retains_entire_pool) ... ok\r\ntest_binary_square_indices_above_255_cross_backends (test_d0_sqlite.SQLiteD0Tests.test_binary_square_indices_above_255_cross_backends) ... ok\r\ntest_cpp_failed_save_rolls_back_and_engine_remains_usable (test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable) ... ok\r\ntest_cpp_load_is_atomic_on_incompatible_file (test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file) ... ok\r\ntest_cpp_to_python_recovery_without_decode_or_products (test_d0_sqlite.SQLiteD0Tests.test_cpp_to_python_recovery_without_decode_or_products) ... ok\r\ntest_diagonal_partial_factors_merge (test_d0_sqlite.SQLiteD0Tests.test_diagonal_partial_factors_merge) ... ok\r\ntest_failed_write_rolls_back_entire_batch (test_d0_sqlite.SQLiteD0Tests.test_failed_write_rolls_back_entire_batch) ... ok\r\ntest_fingerprint_collisions_compare_full_content (test_d0_sqlite.SQLiteD0Tests.test_fingerprint_collisions_compare_full_content) ... ok\r\ntest_foreign_object_kinds_and_slots_are_preserved (test_d0_sqlite.SQLiteD0Tests.test_foreign_object_kinds_and_slots_are_preserved) ... ok\r\ntest_incompatible_metadata_and_corrupt_blobs_load_atomically (test_d0_sqlite.SQLiteD0Tests.test_incompatible_metadata_and_corrupt_blobs_load_atomically) ... ok\r\ntest_independent_wire_vectors_all_matrix_codes (test_d0_sqlite.SQLiteD0Tests.test_independent_wire_vectors_all_matrix_codes) ... ok\r\ntest_load_requires_empty_pool_and_context_saves_clean_exit (test_d0_sqlite.SQLiteD0Tests.test_load_requires_empty_pool_and_context_saves_clean_exit) ... ok\r\ntest_program_namespaces_survive_independently (test_d0_sqlite.SQLiteD0Tests.test_program_namespaces_survive_independently) ... ok\r\ntest_python_to_cpp_preserves_shared_knowledge (test_d0_sqlite.SQLiteD0Tests.test_python_to_cpp_preserves_shared_knowledge) ... ok\r\ntest_recovery_in_new_process_forbids_recomputation (test_d0_sqlite.SQLiteD0Tests.test_recovery_in_new_process_forbids_recomputation) ... ok\r\ntest_save_merges_pools_and_preserves_other_tables (test_d0_sqlite.SQLiteD0Tests.test_save_merges_pools_and_preserves_other_tables) ... ok\r\ntest_saved_caches_are_shared_and_no_sql_is_needed_hot (test_d0_sqlite.SQLiteD0Tests.test_saved_caches_are_shared_and_no_sql_is_needed_hot) ... ok\r\n\r\n----------------------------------------------------------------------\r\nRan 49 tests in 3.745s\r\n\r\nOK\r\n",
+        "executable": "build/d0-clang.exe"
+      },
+      {
+        "variant": "asan",
+        "seconds": 6.007876900024712,
+        "tests_run": 46,
+        "failures": 0,
+        "errors": 0,
+        "skipped": [],
+        "selected_ids": [
+          "test_d0_cpp.NativeD0Tests.test_all_three_variable_binary_matrices",
+          "test_d0_cpp.NativeD0Tests.test_crosses_native_integer_and_gmp_boundaries",
+          "test_d0_cpp.NativeD0Tests.test_cubic_powers_and_four_variable_pid",
+          "test_d0_cpp.NativeD0Tests.test_huge_horizons_and_dead_coordinates",
+          "test_d0_cpp.NativeD0Tests.test_pid_compiler_and_literal_execution",
+          "test_d0_cpp.NativeD0Tests.test_random_exact_products_and_powers",
+          "test_d0_cpp.NativeD0Tests.test_rank_one_factors_and_zero_inputs",
+          "test_d0_cpp.NativeD0Tests.test_shared_numeric_and_binary_knowledge",
+          "test_d0_cpp.NativeD0Tests.test_suffixes_and_powers_are_warm",
+          "test_d0_cpp.NativeD0Tests.test_tail_into_three_cycle_has_correct_phase",
+          "test_d0_cpp.NativeD0Tests.test_unipotent_fixed_and_linear_vectors_at_huge_horizon",
+          "test_d0_cpp.NativeD0Tests.test_zero_row_source_is_retained",
+          "test_d0_guarded.NativeGuardedMathTests.test_high_masks_and_huge_bounded_outputs",
+          "test_d0_guarded.NativeGuardedMathTests.test_literal_matrix_and_ordered_power",
+          "test_d0_guarded.NativeGuardedMathTests.test_noncommuting_cycle_both_phases",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_all_arrays_remain_owned_after_connection_and_input_buffers_die",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_complete_pool_recovers_in_fresh_process_without_recomputation",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_guard_identity_hash_collisions_do_not_merge_programs",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_guarded_transaction_failure_is_atomic",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_malformed_guard_graph_is_rejected_atomically",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_merge_complementary_branches_without_losing_pending_knowledge",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_partial_dag_pending_branch_aliases_and_lazy_matrices",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_snapshots_keep_unresolved_root_and_all_prepared_roots",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_generic_tree_handles_deep_and_wide_values_iteratively",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_independent_generic_tree_and_integer_vectors",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_malformed_primitive_encodings_are_rejected",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_complementary_snapshots_merge_across_backends",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_initial_zero_stop_snapshot_has_no_unresolved_zero_orphans",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_invariance_certificate_merges_preserve_the_stronger_proof",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_native_to_python_then_new_file_retains_backend_extras",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_partial_dag_cross_backend_keeps_pending_branches_and_aliases",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_python_to_native_then_new_file_retains_entire_pool",
+          "test_d0_sqlite.SQLiteD0Tests.test_binary_square_indices_above_255_cross_backends",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_to_python_recovery_without_decode_or_products",
+          "test_d0_sqlite.SQLiteD0Tests.test_diagonal_partial_factors_merge",
+          "test_d0_sqlite.SQLiteD0Tests.test_failed_write_rolls_back_entire_batch",
+          "test_d0_sqlite.SQLiteD0Tests.test_fingerprint_collisions_compare_full_content",
+          "test_d0_sqlite.SQLiteD0Tests.test_foreign_object_kinds_and_slots_are_preserved",
+          "test_d0_sqlite.SQLiteD0Tests.test_incompatible_metadata_and_corrupt_blobs_load_atomically",
+          "test_d0_sqlite.SQLiteD0Tests.test_independent_wire_vectors_all_matrix_codes",
+          "test_d0_sqlite.SQLiteD0Tests.test_load_requires_empty_pool_and_context_saves_clean_exit",
+          "test_d0_sqlite.SQLiteD0Tests.test_program_namespaces_survive_independently",
+          "test_d0_sqlite.SQLiteD0Tests.test_python_to_cpp_preserves_shared_knowledge",
+          "test_d0_sqlite.SQLiteD0Tests.test_recovery_in_new_process_forbids_recomputation",
+          "test_d0_sqlite.SQLiteD0Tests.test_save_merges_pools_and_preserves_other_tables",
+          "test_d0_sqlite.SQLiteD0Tests.test_saved_caches_are_shared_and_no_sql_is_needed_hot"
+        ],
+        "excluded_ids": [
+          "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file"
+        ],
+        "success": true,
+        "log": "build/native_guard_asan_tests.log",
+        "log_evidence": {
+          "path": "build/native_guard_asan_tests.log",
+          "bytes": 6723,
+          "sha256": "ba428b7a21acaf0eb91d6f2cfda57dc8649a7e42ed287cc7e434f921638b5db2"
+        },
+        "log_text": "test_all_three_variable_binary_matrices (test_d0_cpp.NativeD0Tests.test_all_three_variable_binary_matrices) ... ok\r\ntest_crosses_native_integer_and_gmp_boundaries (test_d0_cpp.NativeD0Tests.test_crosses_native_integer_and_gmp_boundaries) ... ok\r\ntest_cubic_powers_and_four_variable_pid (test_d0_cpp.NativeD0Tests.test_cubic_powers_and_four_variable_pid) ... ok\r\ntest_huge_horizons_and_dead_coordinates (test_d0_cpp.NativeD0Tests.test_huge_horizons_and_dead_coordinates) ... ok\r\ntest_pid_compiler_and_literal_execution (test_d0_cpp.NativeD0Tests.test_pid_compiler_and_literal_execution) ... ok\r\ntest_random_exact_products_and_powers (test_d0_cpp.NativeD0Tests.test_random_exact_products_and_powers) ... ok\r\ntest_rank_one_factors_and_zero_inputs (test_d0_cpp.NativeD0Tests.test_rank_one_factors_and_zero_inputs) ... ok\r\ntest_shared_numeric_and_binary_knowledge (test_d0_cpp.NativeD0Tests.test_shared_numeric_and_binary_knowledge) ... ok\r\ntest_suffixes_and_powers_are_warm (test_d0_cpp.NativeD0Tests.test_suffixes_and_powers_are_warm) ... ok\r\ntest_tail_into_three_cycle_has_correct_phase (test_d0_cpp.NativeD0Tests.test_tail_into_three_cycle_has_correct_phase) ... ok\r\ntest_unipotent_fixed_and_linear_vectors_at_huge_horizon (test_d0_cpp.NativeD0Tests.test_unipotent_fixed_and_linear_vectors_at_huge_horizon) ... ok\r\ntest_zero_row_source_is_retained (test_d0_cpp.NativeD0Tests.test_zero_row_source_is_retained) ... ok\r\ntest_high_masks_and_huge_bounded_outputs (test_d0_guarded.NativeGuardedMathTests.test_high_masks_and_huge_bounded_outputs) ... ok\r\ntest_literal_matrix_and_ordered_power (test_d0_guarded.NativeGuardedMathTests.test_literal_matrix_and_ordered_power) ... ok\r\ntest_noncommuting_cycle_both_phases (test_d0_guarded.NativeGuardedMathTests.test_noncommuting_cycle_both_phases) ... ok\r\ntest_all_arrays_remain_owned_after_connection_and_input_buffers_die (test_d0_guarded_sqlite.GuardedSQLiteTests.test_all_arrays_remain_owned_after_connection_and_input_buffers_die) ... ok\r\ntest_complete_pool_recovers_in_fresh_process_without_recomputation (test_d0_guarded_sqlite.GuardedSQLiteTests.test_complete_pool_recovers_in_fresh_process_without_recomputation) ... ok\r\ntest_guard_identity_hash_collisions_do_not_merge_programs (test_d0_guarded_sqlite.GuardedSQLiteTests.test_guard_identity_hash_collisions_do_not_merge_programs) ... ok\r\ntest_guarded_transaction_failure_is_atomic (test_d0_guarded_sqlite.GuardedSQLiteTests.test_guarded_transaction_failure_is_atomic) ... ok\r\ntest_malformed_guard_graph_is_rejected_atomically (test_d0_guarded_sqlite.GuardedSQLiteTests.test_malformed_guard_graph_is_rejected_atomically) ... ok\r\ntest_merge_complementary_branches_without_losing_pending_knowledge (test_d0_guarded_sqlite.GuardedSQLiteTests.test_merge_complementary_branches_without_losing_pending_knowledge) ... ok\r\ntest_partial_dag_pending_branch_aliases_and_lazy_matrices (test_d0_guarded_sqlite.GuardedSQLiteTests.test_partial_dag_pending_branch_aliases_and_lazy_matrices) ... ok\r\ntest_snapshots_keep_unresolved_root_and_all_prepared_roots (test_d0_guarded_sqlite.GuardedSQLiteTests.test_snapshots_keep_unresolved_root_and_all_prepared_roots) ... ok\r\ntest_generic_tree_handles_deep_and_wide_values_iteratively (test_d0_guarded_sqlite.GuardedWireTests.test_generic_tree_handles_deep_and_wide_values_iteratively) ... ok\r\ntest_independent_generic_tree_and_integer_vectors (test_d0_guarded_sqlite.GuardedWireTests.test_independent_generic_tree_and_integer_vectors) ... ok\r\ntest_malformed_primitive_encodings_are_rejected (test_d0_guarded_sqlite.GuardedWireTests.test_malformed_primitive_encodings_are_rejected) ... ok\r\ntest_complementary_snapshots_merge_across_backends (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_complementary_snapshots_merge_across_backends) ... ok\r\ntest_initial_zero_stop_snapshot_has_no_unresolved_zero_orphans (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_initial_zero_stop_snapshot_has_no_unresolved_zero_orphans) ... ok\r\ntest_invariance_certificate_merges_preserve_the_stronger_proof (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_invariance_certificate_merges_preserve_the_stronger_proof) ... ok\r\ntest_native_to_python_then_new_file_retains_backend_extras (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_native_to_python_then_new_file_retains_backend_extras) ... ok\r\ntest_partial_dag_cross_backend_keeps_pending_branches_and_aliases (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_partial_dag_cross_backend_keeps_pending_branches_and_aliases) ... ok\r\ntest_python_to_native_then_new_file_retains_entire_pool (test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_python_to_native_then_new_file_retains_entire_pool) ... ok\r\ntest_binary_square_indices_above_255_cross_backends (test_d0_sqlite.SQLiteD0Tests.test_binary_square_indices_above_255_cross_backends) ... ok\r\ntest_cpp_to_python_recovery_without_decode_or_products (test_d0_sqlite.SQLiteD0Tests.test_cpp_to_python_recovery_without_decode_or_products) ... ok\r\ntest_diagonal_partial_factors_merge (test_d0_sqlite.SQLiteD0Tests.test_diagonal_partial_factors_merge) ... ok\r\ntest_failed_write_rolls_back_entire_batch (test_d0_sqlite.SQLiteD0Tests.test_failed_write_rolls_back_entire_batch) ... ok\r\ntest_fingerprint_collisions_compare_full_content (test_d0_sqlite.SQLiteD0Tests.test_fingerprint_collisions_compare_full_content) ... ok\r\ntest_foreign_object_kinds_and_slots_are_preserved (test_d0_sqlite.SQLiteD0Tests.test_foreign_object_kinds_and_slots_are_preserved) ... ok\r\ntest_incompatible_metadata_and_corrupt_blobs_load_atomically (test_d0_sqlite.SQLiteD0Tests.test_incompatible_metadata_and_corrupt_blobs_load_atomically) ... ok\r\ntest_independent_wire_vectors_all_matrix_codes (test_d0_sqlite.SQLiteD0Tests.test_independent_wire_vectors_all_matrix_codes) ... ok\r\ntest_load_requires_empty_pool_and_context_saves_clean_exit (test_d0_sqlite.SQLiteD0Tests.test_load_requires_empty_pool_and_context_saves_clean_exit) ... ok\r\ntest_program_namespaces_survive_independently (test_d0_sqlite.SQLiteD0Tests.test_program_namespaces_survive_independently) ... ok\r\ntest_python_to_cpp_preserves_shared_knowledge (test_d0_sqlite.SQLiteD0Tests.test_python_to_cpp_preserves_shared_knowledge) ... ok\r\ntest_recovery_in_new_process_forbids_recomputation (test_d0_sqlite.SQLiteD0Tests.test_recovery_in_new_process_forbids_recomputation) ... ok\r\ntest_save_merges_pools_and_preserves_other_tables (test_d0_sqlite.SQLiteD0Tests.test_save_merges_pools_and_preserves_other_tables) ... ok\r\ntest_saved_caches_are_shared_and_no_sql_is_needed_hot (test_d0_sqlite.SQLiteD0Tests.test_saved_caches_are_shared_and_no_sql_is_needed_hot) ... ok\r\n\r\n----------------------------------------------------------------------\r\nRan 46 tests in 6.007s\r\n\r\nOK\r\n",
+        "executable": "build/d0-asan.exe"
+      },
+      {
+        "variant": "nosqlite",
+        "seconds": 2.539,
+        "seconds_source": "unittest reported runtime",
+        "tests_run": 16,
+        "failures": 0,
+        "errors": 0,
+        "skipped": [],
+        "selected_ids": [
+          "test_d0_cpp.NativeD0Tests.test_all_three_variable_binary_matrices",
+          "test_d0_cpp.NativeD0Tests.test_crosses_native_integer_and_gmp_boundaries",
+          "test_d0_cpp.NativeD0Tests.test_cubic_powers_and_four_variable_pid",
+          "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+          "test_d0_cpp.NativeD0Tests.test_huge_horizons_and_dead_coordinates",
+          "test_d0_cpp.NativeD0Tests.test_pid_compiler_and_literal_execution",
+          "test_d0_cpp.NativeD0Tests.test_random_exact_products_and_powers",
+          "test_d0_cpp.NativeD0Tests.test_rank_one_factors_and_zero_inputs",
+          "test_d0_cpp.NativeD0Tests.test_shared_numeric_and_binary_knowledge",
+          "test_d0_cpp.NativeD0Tests.test_suffixes_and_powers_are_warm",
+          "test_d0_cpp.NativeD0Tests.test_tail_into_three_cycle_has_correct_phase",
+          "test_d0_cpp.NativeD0Tests.test_unipotent_fixed_and_linear_vectors_at_huge_horizon",
+          "test_d0_cpp.NativeD0Tests.test_zero_row_source_is_retained",
+          "test_d0_guarded.NativeGuardedMathTests.test_high_masks_and_huge_bounded_outputs",
+          "test_d0_guarded.NativeGuardedMathTests.test_literal_matrix_and_ordered_power",
+          "test_d0_guarded.NativeGuardedMathTests.test_noncommuting_cycle_both_phases"
+        ],
+        "excluded_ids": [],
+        "success": true,
+        "log": "build/native_guard_nosqlite_tests.log",
+        "log_evidence": {
+          "path": "build/native_guard_nosqlite_tests.log",
+          "bytes": 102,
+          "sha256": "10a6c4ed3e1bd2570a18c5f9c037b72771141e852cf443769f6aeaa6641226ea"
+        },
+        "log_text": "----------------------------------------------------------------------\r\nRan 16 tests in 2.539s\r\n\r\nOK\r\n",
+        "executable": "build/d0-nosqlite.exe"
+      }
+    ],
+    "build_logs": [
+      {
+        "path": "build/native_guard_msvc_build.log",
+        "bytes": 222,
+        "sha256": "1213853ec63418b7ccabefb8baddfdbca36fd5711277d348d5c58ce82f582d29",
+        "log_text": "Compiler: C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Tools\\MSVC\\14.38.33130\\bin\\Hostx64\\x64\\cl.exe\r\npid.c\r\nd0.cpp\r\nd0_main.cpp\r\nBuilt: C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe\r\n"
+      },
+      {
+        "path": "build/native_guard_clang_build.log",
+        "bytes": 186,
+        "sha256": "90f379290fb881575aae0cf6fc8883663dd01d69cf5b4569d7938cbba4fe2c1a",
+        "log_text": "Compiler: C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Tools\\Llvm\\x64\\bin\\clang-cl.exe\r\nBuilt: C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-clang.exe\r\n"
+      },
+      {
+        "path": "build/native_guard_asan_build.log",
+        "bytes": 185,
+        "sha256": "4899741ecec911101e39af6634dd85f60df6481198c5442a3e18ccf7977b50a8",
+        "log_text": "Compiler: C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Tools\\Llvm\\x64\\bin\\clang-cl.exe\r\nBuilt: C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe\r\n"
+      },
+      {
+        "path": "build/native_guard_nosqlite_build.log",
+        "bytes": 231,
+        "sha256": "620bfdb66b3a48d7169ffad2997f4149ac41d5a10a75d82edc95e0709ef556ec",
+        "log_text": "Compiler: C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Tools\\MSVC\\14.38.33130\\bin\\Hostx64\\x64\\cl.exe\r\npid.c\r\nd0.cpp\r\nd0_main.cpp\r\nBuilt: C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-nosqlite.exe\r\n"
+      }
+    ]
+  },
+  "asan_limitation": {
+    "full_sanitizer_validation": false,
+    "instrumentation_disabled": false,
+    "compiler": "clang-cl 19.1.5",
+    "excluded_ids": [
+      "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+      "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+      "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file"
+    ],
+    "reason": "Previously isolated Windows Clang AddressSanitizer exception-unwind toolchain limitation; these three tests intentionally throw and catch native C++ exceptions. They pass in the complete MSVC and selected normal Clang runs. No source instrumentation is disabled.",
+    "new_guarded_tests_excluded": [],
+    "version_correction": "The earlier native report mentioned Clang 17 in a copied reason. The compiler actually used for these runs is clang-cl 19.1.5, as recorded by --version and the final native report."
+  },
+  "make_validation": {
+    "executed": false,
+    "note": "Not run: GNU Make is not installed on this Windows host."
+  },
+  "final_fix": {
+    "description": "C++ snapshot merge keeps the stronger sufficient invariance certificate: max(0,1), rather than rejecting that compatible pair.",
+    "regression_test": "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_invariance_certificate_merges_preserve_the_stronger_proof",
+    "current_cpp_sha256": "eba513a55a88541d2bd2bb599dd5048d177265e0b0b8f79841765380da35b322",
+    "covered_by": [
+      "full MSVC suite",
+      "normal Clang selected suite",
+      "ASAN selected suite"
+    ]
+  },
+  "source_files": {
+    "__init__.py": {
+      "path": "__init__.py",
+      "bytes": 144,
+      "sha256": "4e4dcce3f46dd88519d91eb659bc5582c2acad07d4f678e407064e520bad06f5"
+    },
+    "benchmark.py": {
+      "path": "benchmark.py",
+      "bytes": 3206,
+      "sha256": "794589d1cbcd48a21ddc88af963db7b907b9b40e31237269ee52c52984d0c5ff"
+    },
+    "benchmark_cache_d0.py": {
+      "path": "benchmark_cache_d0.py",
+      "bytes": 12439,
+      "sha256": "ef9c99b0c3f4566585f0d22b89054fd9a9620966e2b09255fafa7e1ddb6dee1f"
+    },
+    "benchmark_d0.py": {
+      "path": "benchmark_d0.py",
+      "bytes": 10605,
+      "sha256": "6ccb6eb9ec760ae300b8fcd98444e80e9f1f5f00cd560105ffc87740979ba084"
+    },
+    "benchmark_guarded_d0.py": {
+      "path": "benchmark_guarded_d0.py",
+      "bytes": 21022,
+      "sha256": "b50554000f42d9db0f3d75b91ed0e1d38422e27e39304e54b20df89c320ea63d"
+    },
+    "build.ps1": {
+      "path": "build.ps1",
+      "bytes": 8804,
+      "sha256": "7ee5b7af7e321197411eae4bda7f343da78cfc331c35703e2b5ce397b641fa6f"
+    },
+    "census_d0.py": {
+      "path": "census_d0.py",
+      "bytes": 6249,
+      "sha256": "27ec0a04e9378ef47b92f1e89be84c446e8362a66b06b9ff794cb7e0903af950"
+    },
+    "check_enumeration.py": {
+      "path": "check_enumeration.py",
+      "bytes": 8723,
+      "sha256": "ae27a25659a48ceea767dc558a8c383a2bd6f90835338c067ae0309a0217a00a"
+    },
+    "d0.cpp": {
+      "path": "d0.cpp",
+      "bytes": 96794,
+      "sha256": "eba513a55a88541d2bd2bb599dd5048d177265e0b0b8f79841765380da35b322"
+    },
+    "d0.hpp": {
+      "path": "d0.hpp",
+      "bytes": 2753,
+      "sha256": "e42c224683aaf1dc91cab8b6cac7d70c997570fb95c0ef198cc5c845494a0d31"
+    },
+    "d0.py": {
+      "path": "d0.py",
+      "bytes": 34389,
+      "sha256": "d3694123e3b9d5a2c76fa402f9c2930929b9109c9cc6a1998984338f9041813e"
+    },
+    "d0_binary.py": {
+      "path": "d0_binary.py",
+      "bytes": 8820,
+      "sha256": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790"
+    },
+    "d0_guarded.py": {
+      "path": "d0_guarded.py",
+      "bytes": 30678,
+      "sha256": "a8e3524f5603f2426d74c9b0e9ba8bfe0f29b58ed28c5fa30b091f1ac89cc624"
+    },
+    "d0_main.cpp": {
+      "path": "d0_main.cpp",
+      "bytes": 8955,
+      "sha256": "47e85cbd42628e0c9772b846d580a8ac197e646706fd5ef0f191a58b70820be5"
+    },
+    "d0_sqlite.py": {
+      "path": "d0_sqlite.py",
+      "bytes": 31117,
+      "sha256": "4974e62a9b82c03fd38aac7cf82d9c6ecb3fcfa89df46f68cf50d403440dbcba"
+    },
+    "d0_synthesis.py": {
+      "path": "d0_synthesis.py",
+      "bytes": 6297,
+      "sha256": "8a16886c6bfbdd63c68c1bca247353285e65badd78177c70cd500afea9206c10"
+    },
+    "main.c": {
+      "path": "main.c",
+      "bytes": 3979,
+      "sha256": "e418bde1c9ddf069b8d27adc126d1dd21aa6482e27349a357b208d72115c0f6c"
+    },
+    "Makefile": {
+      "path": "Makefile",
+      "bytes": 1590,
+      "sha256": "d91a900dcc5c0c26c1e8f832fc8366fc7169f91c6a771d0bfe6bc34c74c7f48f"
+    },
+    "pid.c": {
+      "path": "pid.c",
+      "bytes": 11078,
+      "sha256": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc"
+    },
+    "pid.h": {
+      "path": "pid.h",
+      "bytes": 1028,
+      "sha256": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c"
+    },
+    "pid.py": {
+      "path": "pid.py",
+      "bytes": 13376,
+      "sha256": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0"
+    },
+    "test_api.c": {
+      "path": "test_api.c",
+      "bytes": 3369,
+      "sha256": "ef76d057878d979a419a87c47e5ec68e5a0511fce13e3579dde672336a704b8f"
+    },
+    "test_c.py": {
+      "path": "test_c.py",
+      "bytes": 12153,
+      "sha256": "61dd58d918246fa80799487c198e5359507a556dffe303cf4e700416a69b3329"
+    },
+    "test_census_d0.py": {
+      "path": "test_census_d0.py",
+      "bytes": 8766,
+      "sha256": "a009f4c933470a35ed555d8f6d3b332a3371d7bf5b46eb7f0be9bdbec0df96a7"
+    },
+    "test_codec.py": {
+      "path": "test_codec.py",
+      "bytes": 15525,
+      "sha256": "83c07798ff586488c49304097bbf60ce94c91e5a08820ea67b49b97083eff4b3"
+    },
+    "test_d0.py": {
+      "path": "test_d0.py",
+      "bytes": 23517,
+      "sha256": "85930225fda1b46f4446e3d598eb9486cac827b3b82cdbbb4e375ae4a7debdb9"
+    },
+    "test_d0_cpp.py": {
+      "path": "test_d0_cpp.py",
+      "bytes": 17137,
+      "sha256": "fd729681891140240327dda987cd41a64dda1ac7cb9c3eb05e78c00c5acad4be"
+    },
+    "test_d0_facts.py": {
+      "path": "test_d0_facts.py",
+      "bytes": 8676,
+      "sha256": "477ff07b717fb8921f1dd6aaf68ff0756c8cd315e25f2b453a54173b2c701b2a"
+    },
+    "test_d0_guarded.py": {
+      "path": "test_d0_guarded.py",
+      "bytes": 26169,
+      "sha256": "181fabcc925c9b401ebddcbcb875172ee0f649e1e5275fbfa45d6f19885f27f7"
+    },
+    "test_d0_guarded_sqlite.py": {
+      "path": "test_d0_guarded_sqlite.py",
+      "bytes": 29295,
+      "sha256": "8b7ff26ec73bd27b52ce465c0827f25c9a6167e5c38ad48402a305d7c8fca1a9"
+    },
+    "test_d0_sqlite.py": {
+      "path": "test_d0_sqlite.py",
+      "bytes": 23091,
+      "sha256": "313f89ca26de70e108414d3023c96abf2a95a43fd9576a7f783e359f24784e37"
+    },
+    "test_d0_synthesis.py": {
+      "path": "test_d0_synthesis.py",
+      "bytes": 6139,
+      "sha256": "5e8b1ee551302b8ed5377594e918017550622f4b8ed2f08300fad70ea1f983d6"
+    },
+    "validate_guarded_d0.py": {
+      "path": "validate_guarded_d0.py",
+      "bytes": 9316,
+      "sha256": "431ce83cde04f37d4b0113f2f5aceb41ae76fdf5595d5249e1875ac11b2aecb4"
+    },
+    "benchmark_uniform_d0.py": {
+      "path": "benchmark_uniform_d0.py",
+      "bytes": 6724,
+      "sha256": "0ae8e2f08e5927078f065e133e87bb49e7827c64cf42db42fa35df18b1f07948"
+    }
+  },
+  "binaries": {
+    "d0.exe": {
+      "path": "build/d0.exe",
+      "bytes": 376320,
+      "sha256": "3818b912b6b5ab803181f3eb9db4de873448edaa26df6a81144fa5be08ac0a9e"
+    },
+    "d0-nosqlite.exe": {
+      "path": "build/d0-nosqlite.exe",
+      "bytes": 223744,
+      "sha256": "09c17e0d8aedbdeba51abc6d4e6e4de331c1e8eaf2f673604b14b75d637373bd"
+    },
+    "d0-clang.exe": {
+      "path": "build/d0-clang.exe",
+      "bytes": 549376,
+      "sha256": "76356b64254f067fb6c5573905e617a262057b598c406fa0d20792632048abfd"
+    },
+    "d0-asan.exe": {
+      "path": "build/d0-asan.exe",
+      "bytes": 1598976,
+      "sha256": "32e325528619aa4e0ada7618087c4f21e21b10bf9c34f9ee9e0d8110043fe54a"
+    },
+    "pid.exe": {
+      "path": "build/pid.exe",
+      "bytes": 17920,
+      "sha256": "e92d7a9b0cd8e642d8d764423b535f4c1af36526eefaa98075c4b1f6361e9e69"
+    }
+  },
+  "benchmark": {
+    "path": "guarded_d0_benchmarks.json",
+    "bytes": 94857,
+    "sha256": "8997e823044f9eeb181a36cf540f0a81bcb1baeb40ab8c9ded0c2ecd007b685e",
+    "command": [
+      "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+      "-B",
+      "benchmark_guarded_d0.py",
+      "--samples",
+      "7",
+      "--loops",
+      "3000",
+      "--native",
+      "--output",
+      "guarded_d0_benchmarks.json"
+    ],
+    "method": "same K: identical programs, masks, T=31, operators, routes and first-zero queries; encoding excluded",
+    "file_cache": "fresh processes do not clear the operating-system file cache",
+    "snapshot_bytes": 81920,
+    "knowledge": {
+      "stats": {
+        "successor_computations": 22,
+        "matrix_products": 18,
+        "matrix_vectors": 16,
+        "power_hits": 5,
+        "power_misses": 9,
+        "cook_hits": 0,
+        "trajectory_hits": 119,
+        "product_hits": 5,
+        "matrices": 28,
+        "supports": 1,
+        "nodes": 22,
+        "programs": 6,
+        "prepared": 1,
+        "guarded": 6
+      },
+      "symbolic_states": 67,
+      "aliases": 67,
+      "resolved_faces": 20,
+      "sparse_row_families": 69,
+      "fact_objects": 52,
+      "stored_segment_products": 17
+    },
+    "python_rebuild_median_ns": 12047500,
+    "python_recover_median_ns": 12656300,
+    "recovery_speedup_same_knowledge": 0.951897473985288,
+    "interpretation": "For this equal-knowledge fixture, Python recovery was about 5.05% slower than recomputation. This is an observation for the recorded workload, not a universal speed claim.",
+    "native_hot_method": "C++ steady_clock inside bench command; IPC and JSON excluded",
+    "native_recovery_method": "same K, fresh native engines; process handshake excluded, command IPC and JSON included; not a pure engine-time comparison",
+    "recorded_native_binary_sha256": "d9ed97264f1080ada39eed9f5bb69fbbf0e70925fea93515acba9d93fbe54a1d",
+    "measured_source_sha256": {
+      "d0.py": "d3694123e3b9d5a2c76fa402f9c2930929b9109c9cc6a1998984338f9041813e",
+      "d0_guarded.py": "a8e3524f5603f2426d74c9b0e9ba8bfe0f29b58ed28c5fa30b091f1ac89cc624",
+      "d0_sqlite.py": "4974e62a9b82c03fd38aac7cf82d9c6ecb3fcfa89df46f68cf50d403440dbcba",
+      "d0_binary.py": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790",
+      "d0.cpp": "8a540783802cb5381aaaac38ec7f16e7e2fd1670d6b9f02ea7d2e398e1da3c62",
+      "d0.hpp": "e42c224683aaf1dc91cab8b6cac7d70c997570fb95c0ef198cc5c845494a0d31",
+      "d0_main.cpp": "47e85cbd42628e0c9772b846d580a8ac197e646706fd5ef0f191a58b70820be5",
+      "benchmark_guarded_d0.py": "b50554000f42d9db0f3d75b91ed0e1d38422e27e39304e54b20df89c320ea63d"
+    },
+    "current_source_differences": [
+      {
+        "path": "d0.cpp",
+        "benchmark_sha256": "8a540783802cb5381aaaac38ec7f16e7e2fd1670d6b9f02ea7d2e398e1da3c62",
+        "current_sha256": "eba513a55a88541d2bd2bb599dd5048d177265e0b0b8f79841765380da35b322"
+      }
+    ],
+    "post_measurement_change": "After measurement, only d0.cpp changed among the measured source files: the invariance-certificate merge fix described above. The benchmark and its original hashes were preserved; timing has not been rerun on the final executable.",
+    "same_knowledge_signature": "6598c69e1f4bfdb44e69c291cb02721e2a7ae8872df93ad3e7659449404faf46",
+    "summary": {
+      "path": "build/guarded_d0_benchmark_summary.json",
+      "bytes": 9085,
+      "sha256": "79127aee11c8774cc6d95dfb78821497e02e8fd5f48ad6219527e2ed8c8f66d4"
+    }
+  },
+  "superseded_full_suite": {
+    "tests": 138,
+    "seconds": 9.524,
+    "status": "PASS",
+    "reason": "Pre-certificate-merge-fix run; superseded by the 139-test final run above.",
+    "log_evidence": {
+      "path": "build/guarded_full_suite_tests_before_certificate_merge_fix.log",
+      "bytes": 103,
+      "sha256": "91489dd0b4fa13ba085ed99175f709b514480be6fbc740e44afcccae4576a874"
+    }
+  },
+  "supplementary_validation": {
+    "audit": {
+      "path": "guarded_d0_audit.json",
+      "bytes": 2637,
+      "sha256": "e0798551f46f2a8aa07df69d2af7818f6462fe10115549b501fe3d19e1cf9c15"
+    },
+    "uniform_regression": {
+      "path": "uniform_d0_regression.json",
+      "bytes": 20767,
+      "sha256": "52e634b53195fc2aa3103f84d67a9aa9880339f1f2f5bec37ffb606a1bb652fc"
+    },
+    "scope": "Independent seeded Python audit and paired uniform hot-path timings; these reports have their own command, hashes and method."
+  }
+}

@@ -1,0 +1,638 @@
+{
+  "status": "PASS",
+  "created_utc": "2026-10-21T01:31:45.227603+00:00",
+  "baseline": {
+    "path": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-final.exe",
+    "sha256": "e3f607962301ac8a53bffa428c9d621998378cc227925afc3f90ff03519b3af6",
+    "records": [
+      {
+        "name": "one_age_gain_delay",
+        "apply_median_ns": 85782.14285714286,
+        "first_zero_median_ns": 664642.8571428572,
+        "apply_samples_ns": [
+          85782.14285714286,
+          86732.14285714286,
+          86094.64285714286,
+          85378.57142857143,
+          85483.92857142857
+        ],
+        "first_zero_samples_ns": [
+          664885.7142857143,
+          660914.2857142857,
+          664642.8571428572,
+          675742.8571428572,
+          662842.8571428572
+        ],
+        "apply_repetitions": 56,
+        "first_zero_repetitions": 7
+      },
+      {
+        "name": "one_age_dense_7_11",
+        "apply_median_ns": 360876.92307692306,
+        "first_zero_median_ns": 10887700,
+        "apply_samples_ns": [
+          360876.92307692306,
+          362792.3076923077,
+          372992.3076923077,
+          354961.53846153844,
+          355469.23076923075
+        ],
+        "first_zero_samples_ns": [
+          10854000,
+          10900900,
+          10835500,
+          10887700,
+          11201900
+        ],
+        "apply_repetitions": 13,
+        "first_zero_repetitions": 1
+      },
+      {
+        "name": "one_age_dense_17_19",
+        "apply_median_ns": 922040,
+        "first_zero_median_ns": 151148500,
+        "apply_samples_ns": [
+          915260,
+          922040,
+          991840,
+          908240,
+          943860
+        ],
+        "first_zero_samples_ns": [
+          151657600,
+          151120800,
+          151148500,
+          151180600,
+          150594500
+        ],
+        "apply_repetitions": 5,
+        "first_zero_repetitions": 1
+      },
+      {
+        "name": "one_age_sparse_17_19",
+        "apply_median_ns": 931500,
+        "first_zero_median_ns": 644738800,
+        "apply_samples_ns": [
+          930140,
+          931500,
+          935000,
+          921700,
+          931860
+        ],
+        "first_zero_samples_ns": [
+          665313100,
+          648876400,
+          644738800,
+          639096100,
+          639509100
+        ],
+        "apply_repetitions": 5,
+        "first_zero_repetitions": 1
+      },
+      {
+        "name": "one_age_gcd_4_6",
+        "apply_median_ns": 80744.06779661016,
+        "first_zero_median_ns": 802683.3333333334,
+        "apply_samples_ns": [
+          81038.98305084746,
+          80469.49152542373,
+          80744.06779661016,
+          80972.8813559322,
+          80696.61016949153
+        ],
+        "first_zero_samples_ns": [
+          802866.6666666666,
+          802483.3333333334,
+          802683.3333333334,
+          808833.3333333334,
+          799300
+        ],
+        "apply_repetitions": 59,
+        "first_zero_repetitions": 6
+      },
+      {
+        "name": "one_age_equal_growth_2_4",
+        "apply_median_ns": 37681.45161290323,
+        "first_zero_median_ns": 138908.57142857142,
+        "apply_samples_ns": [
+          38876.6129032258,
+          38227.41935483871,
+          37042.74193548387,
+          37509.67741935484,
+          37681.45161290323
+        ],
+        "first_zero_samples_ns": [
+          141805.7142857143,
+          141340,
+          134785.7142857143,
+          138908.57142857142,
+          136500
+        ],
+        "apply_repetitions": 124,
+        "first_zero_repetitions": 35
+      },
+      {
+        "name": "one_age_initial_zero",
+        "apply_median_ns": 131190,
+        "first_zero_median_ns": 13,
+        "apply_samples_ns": [
+          121480,
+          134655,
+          122300,
+          131190,
+          133095
+        ],
+        "first_zero_samples_ns": [
+          13.5,
+          13,
+          13,
+          13,
+          13.5
+        ],
+        "apply_repetitions": 20,
+        "first_zero_repetitions": 200
+      }
+    ]
+  },
+  "candidate": {
+    "path": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+    "sha256": "3d5f96190e937b2bf41bd5882c43c903f445758fcac559453943f6a9c37affde",
+    "records": [
+      {
+        "name": "one_age_gain_delay",
+        "apply_median_ns": 86955.35714285714,
+        "first_zero_median_ns": 15801.5,
+        "apply_samples_ns": [
+          86985.71428571429,
+          86462.5,
+          87653.57142857143,
+          86476.78571428571,
+          86955.35714285714
+        ],
+        "first_zero_samples_ns": [
+          15906.5,
+          15875.5,
+          15705,
+          15798,
+          15801.5
+        ],
+        "apply_repetitions": 56,
+        "first_zero_repetitions": 200
+      },
+      {
+        "name": "one_age_dense_7_11",
+        "apply_median_ns": 351023.07692307694,
+        "first_zero_median_ns": 51044.32989690721,
+        "apply_samples_ns": [
+          347100,
+          364953.8461538461,
+          397400,
+          351023.07692307694,
+          347984.6153846154
+        ],
+        "first_zero_samples_ns": [
+          51011.34020618557,
+          50644.32989690721,
+          51044.32989690721,
+          55476.28865979381,
+          55267.010309278354
+        ],
+        "apply_repetitions": 13,
+        "first_zero_repetitions": 97
+      },
+      {
+        "name": "one_age_dense_17_19",
+        "apply_median_ns": 912080,
+        "first_zero_median_ns": 139774.2857142857,
+        "apply_samples_ns": [
+          912080,
+          901300,
+          921120,
+          1018420,
+          906620
+        ],
+        "first_zero_samples_ns": [
+          140785.7142857143,
+          139725.7142857143,
+          140248.57142857142,
+          139205.7142857143,
+          139774.2857142857
+        ],
+        "apply_repetitions": 5,
+        "first_zero_repetitions": 35
+      },
+      {
+        "name": "one_age_sparse_17_19",
+        "apply_median_ns": 917060,
+        "first_zero_median_ns": 87589600,
+        "apply_samples_ns": [
+          915240,
+          922560,
+          915100,
+          917060,
+          923640
+        ],
+        "first_zero_samples_ns": [
+          87589600,
+          87726300,
+          86456900,
+          85548500,
+          87722000
+        ],
+        "apply_repetitions": 5,
+        "first_zero_repetitions": 1
+      },
+      {
+        "name": "one_age_gcd_4_6",
+        "apply_median_ns": 83983.33333333333,
+        "first_zero_median_ns": 634657.1428571428,
+        "apply_samples_ns": [
+          81925,
+          83983.33333333333,
+          84768.33333333333,
+          80890,
+          91806.66666666667
+        ],
+        "first_zero_samples_ns": [
+          657885.7142857143,
+          634628.5714285715,
+          633800,
+          642014.2857142857,
+          634657.1428571428
+        ],
+        "apply_repetitions": 60,
+        "first_zero_repetitions": 7
+      },
+      {
+        "name": "one_age_equal_growth_2_4",
+        "apply_median_ns": 37142.14876033058,
+        "first_zero_median_ns": 140247.0588235294,
+        "apply_samples_ns": [
+          37142.14876033058,
+          37148.760330578516,
+          37068.59504132231,
+          36914.04958677686,
+          37979.33884297521
+        ],
+        "first_zero_samples_ns": [
+          141770.58823529413,
+          139470.58823529413,
+          140247.0588235294,
+          140279.41176470587,
+          138844.11764705883
+        ],
+        "apply_repetitions": 121,
+        "first_zero_repetitions": 34
+      },
+      {
+        "name": "one_age_initial_zero",
+        "apply_median_ns": 124905,
+        "first_zero_median_ns": 13,
+        "apply_samples_ns": [
+          124560,
+          124905,
+          132960,
+          139475,
+          122637.5
+        ],
+        "first_zero_samples_ns": [
+          13.5,
+          13,
+          13,
+          13,
+          13
+        ],
+        "apply_repetitions": 40,
+        "first_zero_repetitions": 200
+      }
+    ]
+  },
+  "ratios": [
+    {
+      "name": "one_age_gain_delay",
+      "apply_speedup": 0.9865078550159153,
+      "first_zero_speedup": 42.062010387802246
+    },
+    {
+      "name": "one_age_dense_7_11",
+      "apply_speedup": 1.0280717901518637,
+      "first_zero_speedup": 213.29891139700686
+    },
+    {
+      "name": "one_age_dense_17_19",
+      "apply_speedup": 1.0109200947285326,
+      "first_zero_speedup": 1081.3755851270416
+    },
+    {
+      "name": "one_age_sparse_17_19",
+      "apply_speedup": 1.0157459708197938,
+      "first_zero_speedup": 7.360905860969796
+    },
+    {
+      "name": "one_age_gcd_4_6",
+      "apply_speedup": 0.9614296621942072,
+      "first_zero_speedup": 1.264751121715512
+    },
+    {
+      "name": "one_age_equal_growth_2_4",
+      "apply_speedup": 1.014519969107136,
+      "first_zero_speedup": 0.9904562177190313
+    },
+    {
+      "name": "one_age_initial_zero",
+      "apply_speedup": 1.0503182418638164,
+      "first_zero_speedup": 1.0
+    }
+  ],
+  "cases": [
+    {
+      "name": "one_age_gain_delay",
+      "pid": 9787274677029921318030322232200249121941422440,
+      "T": 257,
+      "stop": 0,
+      "values": [
+        3,
+        10,
+        0,
+        7,
+        4,
+        1,
+        14,
+        11,
+        15,
+        8,
+        5,
+        16,
+        9,
+        2,
+        12,
+        6,
+        13
+      ],
+      "zero": null
+    },
+    {
+      "name": "one_age_dense_7_11",
+      "pid": 310833778325496213112319121207696770141478714827380380899773900147355511541022177262440,
+      "T": 257,
+      "stop": 0,
+      "values": [
+        3,
+        10,
+        0,
+        7,
+        4,
+        1,
+        14,
+        11,
+        9,
+        2,
+        12,
+        5,
+        15,
+        8,
+        16,
+        1,
+        11,
+        4,
+        14,
+        7,
+        0,
+        10,
+        3,
+        13,
+        6,
+        8,
+        15
+      ],
+      "zero": null
+    },
+    {
+      "name": "one_age_dense_17_19",
+      "pid": 25781202882458852116192501883634971050733473252177177286690766164438993638359417037587809877530912605304385501475442672703074496772548655891267212901016244700231662440,
+      "T": 257,
+      "stop": 0,
+      "values": [
+        3,
+        10,
+        0,
+        7,
+        4,
+        1,
+        14,
+        11,
+        11,
+        4,
+        14,
+        7,
+        0,
+        10,
+        3,
+        13,
+        6,
+        16,
+        9,
+        2,
+        12,
+        5,
+        15,
+        8,
+        1,
+        8,
+        1,
+        11,
+        4,
+        14,
+        7,
+        0,
+        10,
+        3,
+        13,
+        6,
+        16,
+        9,
+        2,
+        12,
+        5,
+        15,
+        8,
+        15,
+        5
+      ],
+      "zero": null
+    },
+    {
+      "name": "one_age_sparse_17_19",
+      "pid": 25781202882458852116192501883634971050733473252177177286690766164438993638359417037587809877530912605304385501475442672703074496772548655891267212901016244700231662440,
+      "T": 257,
+      "stop": 0,
+      "values": [
+        340282366920938463463374607431768211456,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zero": 2433
+    },
+    {
+      "name": "one_age_gcd_4_6",
+      "pid": 691928425726294502577330413618205909172361794655982440,
+      "T": 257,
+      "stop": 0,
+      "values": [
+        340282366920938463463374607431768211456,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zero": 769
+    },
+    {
+      "name": "one_age_equal_growth_2_4",
+      "pid": 27520268462380128926203129534282564594145312997782112953022440,
+      "T": 257,
+      "stop": 0,
+      "values": [
+        340282366920938463463374607431768211456,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zero": 261
+    },
+    {
+      "name": "one_age_initial_zero",
+      "pid": 25781202882458852116192501883634971050733473252177177286690766164438993638359417037587809877530912605304385501475442672703074496772548655891267212901016244700231662440,
+      "T": 257,
+      "stop": 0,
+      "values": [
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "zero": 0
+    }
+  ],
+  "source_sha256": {
+    "finite_returns_monomial.py": "520e14293d4e48786377515457c1088949fd0cc959782eb319952f663cb5bfca",
+    "finite_returns_monomial.hpp": "039555676ba865658d66da271623f9e6b9dbeb33f785f2e4f30e12bf5d6a5785"
+  },
+  "scope": "Same admissions, snapshots and exact answers. Dense windows can certify NEVER; sparse/gcd/equal-growth windows retain the exact envelope fallback.",
+  "measurement": "Worker in-process clocks only; adaptive 5 ms batches, bounded by --max-repetitions; no IPC averages.",
+  "limitation": "These deterministic cases establish measured changes, not universal optimality."
+}

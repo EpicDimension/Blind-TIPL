@@ -1,0 +1,85 @@
+L0. Admisión, calendario y núcleo numérico
+
+Implementación en Python y C++ con GMP
+
+1. La preparación del calendario plano comprueba si cabe su entrada mínima
+   antes de construir el grafo. También puede terminar temprano si un subgrafo
+   de aristas demostradas ya contiene una componente fuertemente conexa con
+   ramificación interna. La clasificación diagnóstica completa conserva su
+   contrato y el nuevo rechazo de admisión se marca como diferido.
+2. El calendario compara el número de pasadas que puede ahorrar cada receta.
+   Una repetición observada de decisiones orienta la búsqueda. Las guardas,
+   la elección del mínimo y el primer cero siguen sujetos a la prueba por fase.
+   Un salto corto para cierta entrada no invalida estructuralmente su receta.
+3. Tras 32 pasadas literales, si el salto de una cara falla y quedan al menos
+   256 pasadas, el camino numérico puede reutilizar el calendario. Recalcula la
+   pasada crítica con el orden original de las instrucciones y conserva el
+   camino exacto cuando el salto no compensa o no reconstruye la salida.
+4. La proyección conserva los valores exactos de las fuentes de deltas y de
+   sus predecesores numéricos, además de la máscara de todo el exterior D0.
+   Al repetirse la proyección, las pasadas de un período definen un mapa afín
+   no negativo para el exterior. Para consultas de primer cero, el exterior
+   solo necesita su máscara. Si el primer vector débil de RATE o LADDER es
+   positivo en todo el núcleo, acota el núcleo y permite decidir el primer
+   cero sin horizonte, aun cuando el exterior crezca. Fuera de los casos
+   certificados, se conserva la evaluación exacta con horizonte finito.
+
+Validación
+
+- 736 pruebas de regresión y 14 comprobaciones de la compilación sin SQLite.
+- 73.764 consultas diferenciales por motor contra la ejecución original,
+  con todos los STOP, horizontes hasta 1.025 y dos perfiles de caché, de 0 y
+  8 MiB por componente. La muestra comprende 86 palabras.
+- En el ejecutable GMP de pruebas se verificaron además 76.296 consultas con
+  palabras más largas. Sus pruebas internas pasaron tanto en la compilación
+  de producción como con AddressSanitizer.
+- Se verificaron 1.485 consultas por motor sobre las 62 palabras de la muestra
+  censal que admitían el nuevo certificado proyectado. Hubo 732 primeros
+  ceros y 753 casos certificados como NEVER. Este es un recuento de la muestra.
+- Los casos dirigidos incluyen una recurrencia comprobada con T = 2^20000,
+  un primer cero posterior a un cambio de máscara exterior y una salida
+  afín creciente sobre un núcleo periódico con el Ledger vacío.
+- Una instantánea SQLite real de la versión anterior se restauró en Python
+  y en GMP. El ejecutable anterior leyó instantáneas de los dos motores
+  nuevos. También se comprobó la lectura de GMP a Python. Se conservan los
+  formatos de SQLite y de la caché y la numeración de PID.
+
+Rendimiento
+
+Comparación con 3ae5297 sobre 160 componentes estratificados de la franja
+alta de 64 bits, con cuatro entradas por componente y tres rondas alternadas.
+Se comparan sumas de medianas por componente. El presupuesto de admisión es
+de 8 MiB y 65.536 nodos por componente; los cronómetros excluyen el intérprete
+de referencia y el arranque de procesos. Esta muestra no pondera por el censo.
+
+                                            Python       C++ / GMP
+  Construcción del plan                       +1,6 %        +7,7 %
+  Primera evaluación completa (T=1.025)      -8,5 %       -11,9 %
+  Estado completo caliente (T=17)             +0,6 %        -0,9 %
+  Estado completo caliente (T=1.025)         -18,9 %        -2,6 %
+  Solo fecha caliente (T=1.025)              +25,5 %        +3,1 %
+  Bytes normalizados retenidos en Ledger      -1,6 %       +12,2 %
+
+La construcción es de unos 16 us por componente en Python y 0,6 us en GMP.
+Con Ledger vacío, la suma de 24 intentos de admisión de Flat bajó de 421 ms a
+13 us en Python y de 336 ms a 66 us en GMP. En la muestra de 24 componentes
+de tracemalloc, las sumas de memoria retenida y pico bajaron 6,0 % y 5,2 %.
+En GMP, la suma de bytes de limb retenidos subió 20,8 % y la de los picos
+de incremento por consulta subió 14,1 %. Ninguna cifra de memoria mide RSS.
+
+En el testigo de dos fases PID 18446744073689374622, GMP ejecutó 33 pasadas y
+saltó 992 en T=1.025. El coste en las consultas de solo fecha del conjunto
+estratificado se concentra en casos donde las recetas numéricas ocupan parte
+del presupuesto por palabra antes de pedir STOP. Se probaron presupuestos
+especulativos menores. En Python, la variante redujo la regresión de fecha de
+25,6 % a 22,2 %, pero redujo la mejora de estado completo de 18,9 % a 14,8 %.
+La mejor variante nativa medida con ese límite redujo el coste de fecha
+2,3 % y el Ledger 1,9 % frente a la implementación final, a costa de 7,2 %
+más tiempo para estado completo y 10,1 % más de pico GMP. Se descartaron
+esos límites. Las dos formas de consulta tienen perfiles distintos.
+
+Los resultados crudos y los manifiestos de fuentes congeladas se guardaron en
+build/progress_l0_20261110/ y build/validation_progress_20261110/. La prueba
+cruzada de cocción y rendimiento usa benchmark_l0_progress.py. Los datos de
+las tres rondas están en benchmark_final.json dentro del primer directorio.
+El sistema jerárquico queda para la siguiente etapa.

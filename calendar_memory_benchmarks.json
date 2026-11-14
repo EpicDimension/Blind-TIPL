@@ -1,0 +1,1318 @@
+{
+  "format": "pid-calendar-memory-v1",
+  "baseline_commit": "605401a337ba1393a23558ecb8a9255fbc449748",
+  "utc": "2026-10-18T23:03:28.106925+00:00",
+  "scope": "T=1 after analysis/input construction, followed by an identical warm query",
+  "measurement": "GMP allocator hooks and global operator new requested payloads; excludes allocator headers and does not measure process RSS",
+  "harness_sha256": "f2e5a960cf600c709ca9aa8074ab4d1d4b36b0ee84a7e61aedccd5cf32c687e1",
+  "cases": {
+    "baseline": [
+      {
+        "name": "delta_4_sparse",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 2664,
+          "live_with_result": 5856,
+          "live_after_result_release": 2672,
+          "peak": 8528,
+          "peak_above_before": 5864,
+          "allocations": 24,
+          "reallocations": 5,
+          "frees_during_query": 14,
+          "requested_positive_bytes": 5864
+        },
+        "cpp_payload": {
+          "live_before": 6047,
+          "live_with_result": 7079,
+          "live_after_result_release": 6935,
+          "peak": 7439,
+          "peak_above_before": 1392,
+          "allocations": 25,
+          "reallocations": 0,
+          "frees_during_query": 16,
+          "requested_positive_bytes": 1916
+        }
+      },
+      {
+        "name": "delta_4_sparse",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 2672,
+          "live_with_result": 5856,
+          "live_after_result_release": 2672,
+          "peak": 8528,
+          "peak_above_before": 5856,
+          "allocations": 23,
+          "reallocations": 5,
+          "frees_during_query": 14,
+          "requested_positive_bytes": 5856
+        },
+        "cpp_payload": {
+          "live_before": 6935,
+          "live_with_result": 7079,
+          "live_after_result_release": 6935,
+          "peak": 7439,
+          "peak_above_before": 504,
+          "allocations": 9,
+          "reallocations": 0,
+          "frees_during_query": 8,
+          "requested_positive_bytes": 760
+        }
+      },
+      {
+        "name": "delta_4_sparse",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 163944,
+          "live_with_result": 360672,
+          "live_after_result_release": 163952,
+          "peak": 524624,
+          "peak_above_before": 360680,
+          "allocations": 24,
+          "reallocations": 5,
+          "frees_during_query": 14,
+          "requested_positive_bytes": 360680
+        },
+        "cpp_payload": {
+          "live_before": 6047,
+          "live_with_result": 7079,
+          "live_after_result_release": 6935,
+          "peak": 7439,
+          "peak_above_before": 1392,
+          "allocations": 25,
+          "reallocations": 0,
+          "frees_during_query": 16,
+          "requested_positive_bytes": 1916
+        }
+      },
+      {
+        "name": "delta_4_sparse",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 163952,
+          "live_with_result": 360672,
+          "live_after_result_release": 163952,
+          "peak": 524624,
+          "peak_above_before": 360672,
+          "allocations": 23,
+          "reallocations": 5,
+          "frees_during_query": 14,
+          "requested_positive_bytes": 360672
+        },
+        "cpp_payload": {
+          "live_before": 6935,
+          "live_with_result": 7079,
+          "live_after_result_release": 6935,
+          "peak": 7439,
+          "peak_above_before": 504,
+          "allocations": 9,
+          "reallocations": 0,
+          "frees_during_query": 8,
+          "requested_positive_bytes": 760
+        }
+      },
+      {
+        "name": "delta_4_dense",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 4248,
+          "live_with_result": 8976,
+          "live_after_result_release": 4256,
+          "peak": 13184,
+          "peak_above_before": 8936,
+          "allocations": 24,
+          "reallocations": 5,
+          "frees_during_query": 14,
+          "requested_positive_bytes": 8936
+        },
+        "cpp_payload": {
+          "live_before": 6047,
+          "live_with_result": 7079,
+          "live_after_result_release": 6935,
+          "peak": 7439,
+          "peak_above_before": 1392,
+          "allocations": 25,
+          "reallocations": 0,
+          "frees_during_query": 16,
+          "requested_positive_bytes": 1916
+        }
+      },
+      {
+        "name": "delta_4_dense",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 4256,
+          "live_with_result": 8976,
+          "live_after_result_release": 4256,
+          "peak": 13184,
+          "peak_above_before": 8928,
+          "allocations": 23,
+          "reallocations": 5,
+          "frees_during_query": 14,
+          "requested_positive_bytes": 8928
+        },
+        "cpp_payload": {
+          "live_before": 6935,
+          "live_with_result": 7079,
+          "live_after_result_release": 6935,
+          "peak": 7439,
+          "peak_above_before": 504,
+          "allocations": 9,
+          "reallocations": 0,
+          "frees_during_query": 8,
+          "requested_positive_bytes": 760
+        }
+      },
+      {
+        "name": "delta_4_dense",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 262296,
+          "live_with_result": 557328,
+          "live_after_result_release": 262304,
+          "peak": 819584,
+          "peak_above_before": 557288,
+          "allocations": 24,
+          "reallocations": 5,
+          "frees_during_query": 14,
+          "requested_positive_bytes": 557288
+        },
+        "cpp_payload": {
+          "live_before": 6047,
+          "live_with_result": 7079,
+          "live_after_result_release": 6935,
+          "peak": 7439,
+          "peak_above_before": 1392,
+          "allocations": 25,
+          "reallocations": 0,
+          "frees_during_query": 16,
+          "requested_positive_bytes": 1916
+        }
+      },
+      {
+        "name": "delta_4_dense",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 262304,
+          "live_with_result": 557328,
+          "live_after_result_release": 262304,
+          "peak": 819584,
+          "peak_above_before": 557280,
+          "allocations": 23,
+          "reallocations": 5,
+          "frees_during_query": 14,
+          "requested_positive_bytes": 557280
+        },
+        "cpp_payload": {
+          "live_before": 6935,
+          "live_with_result": 7079,
+          "live_after_result_release": 6935,
+          "peak": 7439,
+          "peak_above_before": 504,
+          "allocations": 9,
+          "reallocations": 0,
+          "frees_during_query": 8,
+          "requested_positive_bytes": 760
+        }
+      },
+      {
+        "name": "delta_64_sparse",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 34464,
+          "live_with_result": 69832,
+          "live_after_result_release": 34488,
+          "peak": 104216,
+          "peak_above_before": 69752,
+          "allocations": 264,
+          "reallocations": 71,
+          "frees_during_query": 134,
+          "requested_positive_bytes": 69752
+        },
+        "cpp_payload": {
+          "live_before": 22599,
+          "live_with_result": 28575,
+          "live_after_result_release": 26511,
+          "peak": 33927,
+          "peak_above_before": 11328,
+          "allocations": 40,
+          "reallocations": 0,
+          "frees_during_query": 30,
+          "requested_positive_bytes": 19260
+        }
+      },
+      {
+        "name": "delta_64_sparse",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 34488,
+          "live_with_result": 69832,
+          "live_after_result_release": 34488,
+          "peak": 104216,
+          "peak_above_before": 69728,
+          "allocations": 263,
+          "reallocations": 69,
+          "frees_during_query": 134,
+          "requested_positive_bytes": 69728
+        },
+        "cpp_payload": {
+          "live_before": 26511,
+          "live_with_result": 28575,
+          "live_after_result_release": 26511,
+          "peak": 33975,
+          "peak_above_before": 7464,
+          "allocations": 17,
+          "reallocations": 0,
+          "frees_during_query": 16,
+          "requested_positive_bytes": 12008
+        }
+      },
+      {
+        "name": "delta_64_sparse",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 2131104,
+          "live_with_result": 4295368,
+          "live_after_result_release": 2131128,
+          "peak": 6426392,
+          "peak_above_before": 4295288,
+          "allocations": 264,
+          "reallocations": 71,
+          "frees_during_query": 134,
+          "requested_positive_bytes": 4295288
+        },
+        "cpp_payload": {
+          "live_before": 22599,
+          "live_with_result": 28575,
+          "live_after_result_release": 26511,
+          "peak": 33927,
+          "peak_above_before": 11328,
+          "allocations": 40,
+          "reallocations": 0,
+          "frees_during_query": 30,
+          "requested_positive_bytes": 19260
+        }
+      },
+      {
+        "name": "delta_64_sparse",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 2131128,
+          "live_with_result": 4295368,
+          "live_after_result_release": 2131128,
+          "peak": 6426392,
+          "peak_above_before": 4295264,
+          "allocations": 263,
+          "reallocations": 69,
+          "frees_during_query": 134,
+          "requested_positive_bytes": 4295264
+        },
+        "cpp_payload": {
+          "live_before": 26511,
+          "live_with_result": 28575,
+          "live_after_result_release": 26511,
+          "peak": 33975,
+          "peak_above_before": 7464,
+          "allocations": 17,
+          "reallocations": 0,
+          "frees_during_query": 16,
+          "requested_positive_bytes": 12008
+        }
+      },
+      {
+        "name": "delta_64_dense",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 67728,
+          "live_with_result": 135352,
+          "live_after_result_release": 67752,
+          "peak": 201992,
+          "peak_above_before": 134264,
+          "allocations": 264,
+          "reallocations": 71,
+          "frees_during_query": 134,
+          "requested_positive_bytes": 134264
+        },
+        "cpp_payload": {
+          "live_before": 22599,
+          "live_with_result": 28575,
+          "live_after_result_release": 26511,
+          "peak": 33927,
+          "peak_above_before": 11328,
+          "allocations": 40,
+          "reallocations": 0,
+          "frees_during_query": 30,
+          "requested_positive_bytes": 19260
+        }
+      },
+      {
+        "name": "delta_64_dense",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 67752,
+          "live_with_result": 135352,
+          "live_after_result_release": 67752,
+          "peak": 201992,
+          "peak_above_before": 134240,
+          "allocations": 263,
+          "reallocations": 69,
+          "frees_during_query": 134,
+          "requested_positive_bytes": 134240
+        },
+        "cpp_payload": {
+          "live_before": 26511,
+          "live_with_result": 28575,
+          "live_after_result_release": 26511,
+          "peak": 33975,
+          "peak_above_before": 7464,
+          "allocations": 17,
+          "reallocations": 0,
+          "frees_during_query": 16,
+          "requested_positive_bytes": 12008
+        }
+      },
+      {
+        "name": "delta_64_dense",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 4196496,
+          "live_with_result": 8425144,
+          "live_after_result_release": 4196520,
+          "peak": 12620552,
+          "peak_above_before": 8424056,
+          "allocations": 264,
+          "reallocations": 71,
+          "frees_during_query": 134,
+          "requested_positive_bytes": 8424056
+        },
+        "cpp_payload": {
+          "live_before": 22599,
+          "live_with_result": 28575,
+          "live_after_result_release": 26511,
+          "peak": 33927,
+          "peak_above_before": 11328,
+          "allocations": 40,
+          "reallocations": 0,
+          "frees_during_query": 30,
+          "requested_positive_bytes": 19260
+        }
+      },
+      {
+        "name": "delta_64_dense",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 4196520,
+          "live_with_result": 8425144,
+          "live_after_result_release": 4196520,
+          "peak": 12620552,
+          "peak_above_before": 8424032,
+          "allocations": 263,
+          "reallocations": 69,
+          "frees_during_query": 134,
+          "requested_positive_bytes": 8424032
+        },
+        "cpp_payload": {
+          "live_before": 26511,
+          "live_with_result": 28575,
+          "live_after_result_release": 26511,
+          "peak": 33975,
+          "peak_above_before": 7464,
+          "allocations": 17,
+          "reallocations": 0,
+          "frees_during_query": 16,
+          "requested_positive_bytes": 12008
+        }
+      },
+      {
+        "name": "delta_128_sparse",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 68408,
+          "live_with_result": 138096,
+          "live_after_result_release": 68448,
+          "peak": 206304,
+          "peak_above_before": 137896,
+          "allocations": 520,
+          "reallocations": 141,
+          "frees_during_query": 262,
+          "requested_positive_bytes": 137896
+        },
+        "cpp_payload": {
+          "live_before": 40537,
+          "live_with_result": 52096,
+          "live_after_result_release": 47945,
+          "peak": 63398,
+          "peak_above_before": 22861,
+          "allocations": 44,
+          "reallocations": 0,
+          "frees_during_query": 34,
+          "requested_positive_bytes": 40281
+        }
+      },
+      {
+        "name": "delta_128_sparse",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 68448,
+          "live_with_result": 138096,
+          "live_after_result_release": 68448,
+          "peak": 206304,
+          "peak_above_before": 137856,
+          "allocations": 519,
+          "reallocations": 137,
+          "frees_during_query": 262,
+          "requested_positive_bytes": 137856
+        },
+        "cpp_payload": {
+          "live_before": 47945,
+          "live_with_result": 52096,
+          "live_after_result_release": 47945,
+          "peak": 63494,
+          "peak_above_before": 15549,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 25725
+        }
+      },
+      {
+        "name": "delta_128_sparse",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 4229432,
+          "live_with_result": 8492400,
+          "live_after_result_release": 4229472,
+          "peak": 12721632,
+          "peak_above_before": 8492200,
+          "allocations": 520,
+          "reallocations": 141,
+          "frees_during_query": 262,
+          "requested_positive_bytes": 8492200
+        },
+        "cpp_payload": {
+          "live_before": 40537,
+          "live_with_result": 52096,
+          "live_after_result_release": 47945,
+          "peak": 63398,
+          "peak_above_before": 22861,
+          "allocations": 44,
+          "reallocations": 0,
+          "frees_during_query": 34,
+          "requested_positive_bytes": 40281
+        }
+      },
+      {
+        "name": "delta_128_sparse",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 4229472,
+          "live_with_result": 8492400,
+          "live_after_result_release": 4229472,
+          "peak": 12721632,
+          "peak_above_before": 8492160,
+          "allocations": 519,
+          "reallocations": 137,
+          "frees_during_query": 262,
+          "requested_positive_bytes": 8492160
+        },
+        "cpp_payload": {
+          "live_before": 47945,
+          "live_with_result": 52096,
+          "live_after_result_release": 47945,
+          "peak": 63494,
+          "peak_above_before": 15549,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 25725
+        }
+      },
+      {
+        "name": "delta_128_dense",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 135464,
+          "live_with_result": 270176,
+          "live_after_result_release": 135504,
+          "peak": 403408,
+          "peak_above_before": 267944,
+          "allocations": 520,
+          "reallocations": 141,
+          "frees_during_query": 262,
+          "requested_positive_bytes": 267944
+        },
+        "cpp_payload": {
+          "live_before": 40537,
+          "live_with_result": 52096,
+          "live_after_result_release": 47945,
+          "peak": 63398,
+          "peak_above_before": 22861,
+          "allocations": 44,
+          "reallocations": 0,
+          "frees_during_query": 34,
+          "requested_positive_bytes": 40281
+        }
+      },
+      {
+        "name": "delta_128_dense",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 135504,
+          "live_with_result": 270176,
+          "live_after_result_release": 135504,
+          "peak": 403408,
+          "peak_above_before": 267904,
+          "allocations": 519,
+          "reallocations": 137,
+          "frees_during_query": 262,
+          "requested_positive_bytes": 267904
+        },
+        "cpp_payload": {
+          "live_before": 47945,
+          "live_with_result": 52096,
+          "live_after_result_release": 47945,
+          "peak": 63494,
+          "peak_above_before": 15549,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 25725
+        }
+      },
+      {
+        "name": "delta_128_dense",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 8393000,
+          "live_with_result": 16817504,
+          "live_after_result_release": 8393040,
+          "peak": 25208272,
+          "peak_above_before": 16815272,
+          "allocations": 520,
+          "reallocations": 141,
+          "frees_during_query": 262,
+          "requested_positive_bytes": 16815272
+        },
+        "cpp_payload": {
+          "live_before": 40537,
+          "live_with_result": 52096,
+          "live_after_result_release": 47945,
+          "peak": 63398,
+          "peak_above_before": 22861,
+          "allocations": 44,
+          "reallocations": 0,
+          "frees_during_query": 34,
+          "requested_positive_bytes": 40281
+        }
+      },
+      {
+        "name": "delta_128_dense",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 8393040,
+          "live_with_result": 16817504,
+          "live_after_result_release": 8393040,
+          "peak": 25208272,
+          "peak_above_before": 16815232,
+          "allocations": 519,
+          "reallocations": 137,
+          "frees_during_query": 262,
+          "requested_positive_bytes": 16815232
+        },
+        "cpp_payload": {
+          "live_before": 47945,
+          "live_with_result": 52096,
+          "live_after_result_release": 47945,
+          "peak": 63494,
+          "peak_above_before": 15549,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 25725
+        }
+      }
+    ],
+    "current": [
+      {
+        "name": "delta_4_sparse",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 2664,
+          "live_with_result": 5832,
+          "live_after_result_release": 2672,
+          "peak": 5872,
+          "peak_above_before": 3208,
+          "allocations": 15,
+          "reallocations": 2,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 3208
+        },
+        "cpp_payload": {
+          "live_before": 6047,
+          "live_with_result": 7087,
+          "live_after_result_release": 6943,
+          "peak": 7347,
+          "peak_above_before": 1300,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 10,
+          "requested_positive_bytes": 1524
+        }
+      },
+      {
+        "name": "delta_4_sparse",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 2672,
+          "live_with_result": 5832,
+          "live_after_result_release": 2672,
+          "peak": 5872,
+          "peak_above_before": 3200,
+          "allocations": 14,
+          "reallocations": 2,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 3200
+        },
+        "cpp_payload": {
+          "live_before": 6943,
+          "live_with_result": 7087,
+          "live_after_result_release": 6943,
+          "peak": 7303,
+          "peak_above_before": 360,
+          "allocations": 3,
+          "reallocations": 0,
+          "frees_during_query": 2,
+          "requested_positive_bytes": 360
+        }
+      },
+      {
+        "name": "delta_4_sparse",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 163944,
+          "live_with_result": 360648,
+          "live_after_result_release": 163952,
+          "peak": 360688,
+          "peak_above_before": 196744,
+          "allocations": 15,
+          "reallocations": 2,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 196744
+        },
+        "cpp_payload": {
+          "live_before": 6047,
+          "live_with_result": 7087,
+          "live_after_result_release": 6943,
+          "peak": 7347,
+          "peak_above_before": 1300,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 10,
+          "requested_positive_bytes": 1524
+        }
+      },
+      {
+        "name": "delta_4_sparse",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 163952,
+          "live_with_result": 360648,
+          "live_after_result_release": 163952,
+          "peak": 360688,
+          "peak_above_before": 196736,
+          "allocations": 14,
+          "reallocations": 2,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 196736
+        },
+        "cpp_payload": {
+          "live_before": 6943,
+          "live_with_result": 7087,
+          "live_after_result_release": 6943,
+          "peak": 7303,
+          "peak_above_before": 360,
+          "allocations": 3,
+          "reallocations": 0,
+          "frees_during_query": 2,
+          "requested_positive_bytes": 360
+        }
+      },
+      {
+        "name": "delta_4_dense",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 4248,
+          "live_with_result": 8976,
+          "live_after_result_release": 4256,
+          "peak": 9016,
+          "peak_above_before": 4768,
+          "allocations": 15,
+          "reallocations": 5,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 4768
+        },
+        "cpp_payload": {
+          "live_before": 6047,
+          "live_with_result": 7087,
+          "live_after_result_release": 6943,
+          "peak": 7347,
+          "peak_above_before": 1300,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 10,
+          "requested_positive_bytes": 1524
+        }
+      },
+      {
+        "name": "delta_4_dense",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 4256,
+          "live_with_result": 8976,
+          "live_after_result_release": 4256,
+          "peak": 9016,
+          "peak_above_before": 4760,
+          "allocations": 14,
+          "reallocations": 5,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 4760
+        },
+        "cpp_payload": {
+          "live_before": 6943,
+          "live_with_result": 7087,
+          "live_after_result_release": 6943,
+          "peak": 7303,
+          "peak_above_before": 360,
+          "allocations": 3,
+          "reallocations": 0,
+          "frees_during_query": 2,
+          "requested_positive_bytes": 360
+        }
+      },
+      {
+        "name": "delta_4_dense",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 262296,
+          "live_with_result": 557328,
+          "live_after_result_release": 262304,
+          "peak": 557368,
+          "peak_above_before": 295072,
+          "allocations": 15,
+          "reallocations": 5,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 295072
+        },
+        "cpp_payload": {
+          "live_before": 6047,
+          "live_with_result": 7087,
+          "live_after_result_release": 6943,
+          "peak": 7347,
+          "peak_above_before": 1300,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 10,
+          "requested_positive_bytes": 1524
+        }
+      },
+      {
+        "name": "delta_4_dense",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 262304,
+          "live_with_result": 557328,
+          "live_after_result_release": 262304,
+          "peak": 557368,
+          "peak_above_before": 295064,
+          "allocations": 14,
+          "reallocations": 5,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 295064
+        },
+        "cpp_payload": {
+          "live_before": 6943,
+          "live_with_result": 7087,
+          "live_after_result_release": 6943,
+          "peak": 7303,
+          "peak_above_before": 360,
+          "allocations": 3,
+          "reallocations": 0,
+          "frees_during_query": 2,
+          "requested_positive_bytes": 360
+        }
+      },
+      {
+        "name": "delta_64_sparse",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 34464,
+          "live_with_result": 69328,
+          "live_after_result_release": 34488,
+          "peak": 69400,
+          "peak_above_before": 34936,
+          "allocations": 136,
+          "reallocations": 8,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 34944
+        },
+        "cpp_payload": {
+          "live_before": 22599,
+          "live_with_result": 29407,
+          "live_after_result_release": 27343,
+          "peak": 33355,
+          "peak_above_before": 10756,
+          "allocations": 31,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 13812
+        }
+      },
+      {
+        "name": "delta_64_sparse",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 34488,
+          "live_with_result": 69328,
+          "live_after_result_release": 34488,
+          "peak": 69400,
+          "peak_above_before": 34912,
+          "allocations": 135,
+          "reallocations": 6,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 34920
+        },
+        "cpp_payload": {
+          "live_before": 27343,
+          "live_with_result": 29407,
+          "live_after_result_release": 27343,
+          "peak": 32551,
+          "peak_above_before": 5208,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 5208
+        }
+      },
+      {
+        "name": "delta_64_sparse",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 2131104,
+          "live_with_result": 4294864,
+          "live_after_result_release": 2131128,
+          "peak": 4294936,
+          "peak_above_before": 2163832,
+          "allocations": 136,
+          "reallocations": 8,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 2163840
+        },
+        "cpp_payload": {
+          "live_before": 22599,
+          "live_with_result": 29407,
+          "live_after_result_release": 27343,
+          "peak": 33355,
+          "peak_above_before": 10756,
+          "allocations": 31,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 13812
+        }
+      },
+      {
+        "name": "delta_64_sparse",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 2131128,
+          "live_with_result": 4294864,
+          "live_after_result_release": 2131128,
+          "peak": 4294936,
+          "peak_above_before": 2163808,
+          "allocations": 135,
+          "reallocations": 6,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 2163816
+        },
+        "cpp_payload": {
+          "live_before": 27343,
+          "live_with_result": 29407,
+          "live_after_result_release": 27343,
+          "peak": 32551,
+          "peak_above_before": 5208,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 5208
+        }
+      },
+      {
+        "name": "delta_64_dense",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 67728,
+          "live_with_result": 135352,
+          "live_after_result_release": 67752,
+          "peak": 135424,
+          "peak_above_before": 67696,
+          "allocations": 135,
+          "reallocations": 71,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 67696
+        },
+        "cpp_payload": {
+          "live_before": 22599,
+          "live_with_result": 28583,
+          "live_after_result_release": 26519,
+          "peak": 33355,
+          "peak_above_before": 10756,
+          "allocations": 27,
+          "reallocations": 0,
+          "frees_during_query": 17,
+          "requested_positive_bytes": 12468
+        }
+      },
+      {
+        "name": "delta_64_dense",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 67752,
+          "live_with_result": 135352,
+          "live_after_result_release": 67752,
+          "peak": 135424,
+          "peak_above_before": 67672,
+          "allocations": 134,
+          "reallocations": 69,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 67672
+        },
+        "cpp_payload": {
+          "live_before": 26519,
+          "live_with_result": 28583,
+          "live_after_result_release": 26519,
+          "peak": 31727,
+          "peak_above_before": 5208,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 5208
+        }
+      },
+      {
+        "name": "delta_64_dense",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 4196496,
+          "live_with_result": 8425144,
+          "live_after_result_release": 4196520,
+          "peak": 8425216,
+          "peak_above_before": 4228720,
+          "allocations": 135,
+          "reallocations": 71,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 4228720
+        },
+        "cpp_payload": {
+          "live_before": 22599,
+          "live_with_result": 28583,
+          "live_after_result_release": 26519,
+          "peak": 33355,
+          "peak_above_before": 10756,
+          "allocations": 27,
+          "reallocations": 0,
+          "frees_during_query": 17,
+          "requested_positive_bytes": 12468
+        }
+      },
+      {
+        "name": "delta_64_dense",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 4196520,
+          "live_with_result": 8425144,
+          "live_after_result_release": 4196520,
+          "peak": 8425216,
+          "peak_above_before": 4228696,
+          "allocations": 134,
+          "reallocations": 69,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 4228696
+        },
+        "cpp_payload": {
+          "live_before": 26519,
+          "live_with_result": 28583,
+          "live_after_result_release": 26519,
+          "peak": 31727,
+          "peak_above_before": 5208,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 5208
+        }
+      },
+      {
+        "name": "delta_128_sparse",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 68408,
+          "live_with_result": 137080,
+          "live_after_result_release": 68448,
+          "peak": 137184,
+          "peak_above_before": 68776,
+          "allocations": 264,
+          "reallocations": 14,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 68784
+        },
+        "cpp_payload": {
+          "live_before": 40537,
+          "live_with_result": 53696,
+          "live_after_result_release": 49545,
+          "peak": 61915,
+          "peak_above_before": 21378,
+          "allocations": 33,
+          "reallocations": 0,
+          "frees_during_query": 20,
+          "requested_positive_bytes": 27642
+        }
+      },
+      {
+        "name": "delta_128_sparse",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 68448,
+          "live_with_result": 137080,
+          "live_after_result_release": 68448,
+          "peak": 137184,
+          "peak_above_before": 68736,
+          "allocations": 263,
+          "reallocations": 10,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 68744
+        },
+        "cpp_payload": {
+          "live_before": 49545,
+          "live_with_result": 53696,
+          "live_after_result_release": 49545,
+          "peak": 59999,
+          "peak_above_before": 10454,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 10454
+        }
+      },
+      {
+        "name": "delta_128_sparse",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 4229432,
+          "live_with_result": 8491384,
+          "live_after_result_release": 4229472,
+          "peak": 8491488,
+          "peak_above_before": 4262056,
+          "allocations": 264,
+          "reallocations": 14,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 4262064
+        },
+        "cpp_payload": {
+          "live_before": 40537,
+          "live_with_result": 53696,
+          "live_after_result_release": 49545,
+          "peak": 61915,
+          "peak_above_before": 21378,
+          "allocations": 33,
+          "reallocations": 0,
+          "frees_during_query": 20,
+          "requested_positive_bytes": 27642
+        }
+      },
+      {
+        "name": "delta_128_sparse",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 4229472,
+          "live_with_result": 8491384,
+          "live_after_result_release": 4229472,
+          "peak": 8491488,
+          "peak_above_before": 4262016,
+          "allocations": 263,
+          "reallocations": 10,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 4262024
+        },
+        "cpp_payload": {
+          "live_before": 49545,
+          "live_with_result": 53696,
+          "live_after_result_release": 49545,
+          "peak": 59999,
+          "peak_above_before": 10454,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 10454
+        }
+      },
+      {
+        "name": "delta_128_dense",
+        "bits": 4096,
+        "query": 0,
+        "gmp": {
+          "live_before": 135464,
+          "live_with_result": 270176,
+          "live_after_result_release": 135504,
+          "peak": 270280,
+          "peak_above_before": 134816,
+          "allocations": 263,
+          "reallocations": 141,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 134816
+        },
+        "cpp_payload": {
+          "live_before": 40537,
+          "live_with_result": 52104,
+          "live_after_result_release": 47953,
+          "peak": 61915,
+          "peak_above_before": 21378,
+          "allocations": 29,
+          "reallocations": 0,
+          "frees_during_query": 19,
+          "requested_positive_bytes": 25018
+        }
+      },
+      {
+        "name": "delta_128_dense",
+        "bits": 4096,
+        "query": 1,
+        "gmp": {
+          "live_before": 135504,
+          "live_with_result": 270176,
+          "live_after_result_release": 135504,
+          "peak": 270280,
+          "peak_above_before": 134776,
+          "allocations": 262,
+          "reallocations": 137,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 134776
+        },
+        "cpp_payload": {
+          "live_before": 47953,
+          "live_with_result": 52104,
+          "live_after_result_release": 47953,
+          "peak": 58407,
+          "peak_above_before": 10454,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 10454
+        }
+      },
+      {
+        "name": "delta_128_dense",
+        "bits": 262144,
+        "query": 0,
+        "gmp": {
+          "live_before": 8393000,
+          "live_with_result": 16817504,
+          "live_after_result_release": 8393040,
+          "peak": 16817608,
+          "peak_above_before": 8424608,
+          "allocations": 263,
+          "reallocations": 141,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 8424608
+        },
+        "cpp_payload": {
+          "live_before": 40537,
+          "live_with_result": 52104,
+          "live_after_result_release": 47953,
+          "peak": 61915,
+          "peak_above_before": 21378,
+          "allocations": 29,
+          "reallocations": 0,
+          "frees_during_query": 19,
+          "requested_positive_bytes": 25018
+        }
+      },
+      {
+        "name": "delta_128_dense",
+        "bits": 262144,
+        "query": 1,
+        "gmp": {
+          "live_before": 8393040,
+          "live_with_result": 16817504,
+          "live_after_result_release": 8393040,
+          "peak": 16817608,
+          "peak_above_before": 8424568,
+          "allocations": 262,
+          "reallocations": 137,
+          "frees_during_query": 5,
+          "requested_positive_bytes": 8424568
+        },
+        "cpp_payload": {
+          "live_before": 47953,
+          "live_with_result": 52104,
+          "live_after_result_release": 47953,
+          "peak": 58407,
+          "peak_above_before": 10454,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 10454
+        }
+      }
+    ]
+  },
+  "baseline": {
+    "source_sha256": "6e79c7d4598f4ac9ed2726b328995266a8e453a717e93aef0dd645e794d25d6e",
+    "binary_sha256": "6bff9adc7ea8e064b585cb5c8743679433f1688f62f075439eaa4ddae95d813f"
+  },
+  "current": {
+    "source_sha256": "3cbec4bac3d034e33f12d1f977a1136de77ca7d866f40142b6eb6f00bf8afe8e",
+    "binary_sha256": "17018493ea2b9ebd48bd3b8dbf61f646a5b479293e8d593c2c5aa5daca267f3d"
+  }
+}

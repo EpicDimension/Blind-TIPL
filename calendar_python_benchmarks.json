@@ -1,0 +1,3254 @@
+{
+  "format": "pid-calendar-python-v1",
+  "baseline_commit": "605401a337ba1393a23558ecb8a9255fbc449748",
+  "utc": "2026-10-18T22:55:44.451060+00:00",
+  "python": "3.11.8",
+  "sources_sha256": [
+    {
+      "pid": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+      "d0_binary": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790",
+      "d0": "8b8768f456d1b077131a9692186101261e7c5bbf9e9cbd93107e5c0d3d8a1ad2",
+      "d0_guarded": "f6b9e286b560eabfdc6a8ba620e5ee714342ae7ffac28ae504488d1c938012bb",
+      "d0_sqlite": "8bfab19ff3681447a4c8c77d51a3236895604f8a3353c04767bb4b49d665f0a2",
+      "components": "20582a1b90209fa917456b36fb786a56c8d6f25ecd1ce67676f8cb68538d07db",
+      "nonrenewable": "829c53dd5270f00beffbbaaf09397d4a34bf2fcac2344cfad5520b73b95032a7",
+      "finite_d0": "b5a4bcb87825c129c12fd98df5c8ec00e6a338682bb2d7f62b5ec1f61ae8b141",
+      "d0_hot": "dd22ec25385f40313d9dd3a3a9fe35829489c031ec10bc20fbcf6f1f9d83fea2",
+      "finite_delta": "23e189caff39f713641f397393616a4944b69ced7a4e736174dab37b0bf86f63"
+    },
+    {
+      "pid": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+      "d0_binary": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790",
+      "d0": "8b8768f456d1b077131a9692186101261e7c5bbf9e9cbd93107e5c0d3d8a1ad2",
+      "d0_guarded": "f6b9e286b560eabfdc6a8ba620e5ee714342ae7ffac28ae504488d1c938012bb",
+      "d0_sqlite": "8bfab19ff3681447a4c8c77d51a3236895604f8a3353c04767bb4b49d665f0a2",
+      "components": "20582a1b90209fa917456b36fb786a56c8d6f25ecd1ce67676f8cb68538d07db",
+      "nonrenewable": "b104c8408ebe797d7bf2931e2c340f77e8ac61d8cfa2a405f57ce0b10a251cb8",
+      "finite_d0": "8160de37fda292b4a115b7eef987a0263290f31e5184077fe69210d7509c2398",
+      "d0_hot": "dd22ec25385f40313d9dd3a3a9fe35829489c031ec10bc20fbcf6f1f9d83fea2",
+      "finite_delta": "7bde9f3fec2112160f6af24c05e2b8e188333c657506c3a40edb71badf48d79b"
+    }
+  ],
+  "cases": [
+    {
+      "name": "once_empty",
+      "kind": "program",
+      "width": 4,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 45500.0,
+          "structure": 34100.0,
+          "first_apply": 36100.0
+        },
+        {
+          "cook": 47000.0,
+          "structure": 34900.0,
+          "first_apply": 37000.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 5000,
+      "warm_apply": {
+        "baseline_ns": 4778.02,
+        "current_ns": 4845.62,
+        "ratio": 1.0141481199325242,
+        "samples_ns": [
+          [
+            4826.84,
+            4907.28,
+            4788.82,
+            4729.64,
+            4738.24,
+            4778.02,
+            4748.76
+          ],
+          [
+            4845.62,
+            4847.78,
+            4867.48,
+            5038.96,
+            4774.1,
+            4769.12,
+            4792.38
+          ]
+        ]
+      },
+      "pid_L0": 1430,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 3690.3,
+        "current_ns": 3624.64,
+        "ratio": 0.9822074086117659,
+        "samples_ns": [
+          [
+            3679.92,
+            3692.24,
+            3818.26,
+            3669.22,
+            3807.0,
+            3688.98,
+            3690.3
+          ],
+          [
+            3752.66,
+            3624.64,
+            3620.96,
+            3613.0,
+            3630.22,
+            3625.42,
+            3620.18
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 11392,
+          "peak_bytes": 13088
+        },
+        {
+          "retained_bytes": 11408,
+          "peak_bytes": 13104
+        }
+      ]
+    },
+    {
+      "name": "once_live",
+      "kind": "program",
+      "width": 4,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 39200.0,
+          "structure": 28100.0,
+          "first_apply": 9700.0
+        },
+        {
+          "cook": 36500.0,
+          "structure": 27400.0,
+          "first_apply": 8900.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 5000,
+      "warm_apply": {
+        "baseline_ns": 3182.1,
+        "current_ns": 3226.14,
+        "ratio": 1.0138399170359196,
+        "samples_ns": [
+          [
+            3178.76,
+            3187.22,
+            3182.1,
+            3175.24,
+            3240.84,
+            3179.66,
+            3187.88
+          ],
+          [
+            3217.48,
+            3279.94,
+            3246.18,
+            3226.08,
+            3223.08,
+            3226.9,
+            3226.14
+          ]
+        ]
+      },
+      "pid_L0": 1430,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 4339.36,
+        "current_ns": 4277.44,
+        "ratio": 0.985730614652852,
+        "samples_ns": [
+          [
+            4357.82,
+            4349.12,
+            4456.58,
+            4336.5,
+            4329.98,
+            4339.36,
+            4332.18
+          ],
+          [
+            4286.58,
+            4317.22,
+            4304.82,
+            4276.32,
+            4270.42,
+            4277.44,
+            4260.44
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 11200,
+          "peak_bytes": 12176
+        },
+        {
+          "retained_bytes": 11216,
+          "peak_bytes": 12192
+        }
+      ]
+    },
+    {
+      "name": "before",
+      "kind": "program",
+      "width": 4,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 39500.0,
+          "structure": 28400.0,
+          "first_apply": 24200.0
+        },
+        {
+          "cook": 38100.0,
+          "structure": 27600.0,
+          "first_apply": 23100.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 5000,
+      "warm_apply": {
+        "baseline_ns": 3230.84,
+        "current_ns": 3238.18,
+        "ratio": 1.0022718549974619,
+        "samples_ns": [
+          [
+            3217.16,
+            3220.48,
+            3230.84,
+            3346.9,
+            3313.6,
+            3221.88,
+            3233.12
+          ],
+          [
+            3238.18,
+            3225.28,
+            3216.78,
+            3268.24,
+            3356.76,
+            3234.0,
+            3369.46
+          ]
+        ]
+      },
+      "pid_L0": 799,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 2941.7,
+        "current_ns": 2942.16,
+        "ratio": 1.0001563721657545,
+        "samples_ns": [
+          [
+            2927.4,
+            3009.2,
+            2939.54,
+            2939.38,
+            2941.7,
+            3066.6,
+            3140.02
+          ],
+          [
+            2942.16,
+            2894.24,
+            2871.76,
+            2877.74,
+            3019.28,
+            3058.92,
+            3009.34
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 11208,
+          "peak_bytes": 13024
+        },
+        {
+          "retained_bytes": 11224,
+          "peak_bytes": 13040
+        }
+      ]
+    },
+    {
+      "name": "guard_enabled",
+      "kind": "program",
+      "width": 4,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 43200.0,
+          "structure": 39000.0,
+          "first_apply": 28000.0
+        },
+        {
+          "cook": 54800.0,
+          "structure": 46900.0,
+          "first_apply": 31700.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 3709,
+      "warm_apply": {
+        "baseline_ns": 4848.180102453492,
+        "current_ns": 4915.988136964142,
+        "ratio": 1.0139862862100224,
+        "samples_ns": [
+          [
+            4803.7206794284175,
+            5195.524400107845,
+            4889.431113507684,
+            4854.273389053653,
+            4848.180102453492,
+            4838.986249662982,
+            4842.248584524131
+          ],
+          [
+            4981.36964141278,
+            4892.100296575896,
+            4956.996495012133,
+            4915.988136964142,
+            4839.417632785117,
+            4979.644108924238,
+            4861.957400916689
+          ]
+        ]
+      },
+      "pid_L0": 9242,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 3753.96,
+        "current_ns": 3736.7,
+        "ratio": 0.9954021886221482,
+        "samples_ns": [
+          [
+            3742.4,
+            3742.82,
+            3776.52,
+            3753.96,
+            3858.96,
+            3746.28,
+            3776.94
+          ],
+          [
+            3701.72,
+            3736.7,
+            3817.76,
+            3831.28,
+            3702.88,
+            3705.02,
+            3761.92
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 13856,
+          "peak_bytes": 15552
+        },
+        {
+          "retained_bytes": 13872,
+          "peak_bytes": 15568
+        }
+      ]
+    },
+    {
+      "name": "guard_consumed",
+      "kind": "program",
+      "width": 4,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 44300.0,
+          "structure": 37000.0,
+          "first_apply": 55200.0
+        },
+        {
+          "cook": 40700.0,
+          "structure": 34900.0,
+          "first_apply": 52700.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 5000,
+      "warm_apply": {
+        "baseline_ns": 4825.88,
+        "current_ns": 4818.26,
+        "ratio": 0.9984210133695823,
+        "samples_ns": [
+          [
+            4935.62,
+            4756.16,
+            4758.32,
+            4890.56,
+            4936.0,
+            4825.88,
+            4796.08
+          ],
+          [
+            4989.7,
+            4851.88,
+            4769.32,
+            4786.04,
+            4818.26,
+            4920.4,
+            4804.84
+          ]
+        ]
+      },
+      "pid_L0": 7946,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 2823.48,
+        "current_ns": 2721.04,
+        "ratio": 0.9637185317409721,
+        "samples_ns": [
+          [
+            2809.46,
+            2823.48,
+            2921.24,
+            2803.8,
+            2809.34,
+            3472.78,
+            2879.18
+          ],
+          [
+            2713.02,
+            2717.6,
+            2717.7,
+            2721.04,
+            2741.32,
+            2733.58,
+            2731.3
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 9,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 9,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 15543,
+          "peak_bytes": 16399
+        },
+        {
+          "retained_bytes": 15607,
+          "peak_bytes": 16407
+        }
+      ]
+    },
+    {
+      "name": "chain",
+      "kind": "program",
+      "width": 6,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 58000.0,
+          "structure": 46800.0,
+          "first_apply": 38600.0
+        },
+        {
+          "cook": 54500.0,
+          "structure": 45800.0,
+          "first_apply": 36800.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 3071,
+      "warm_apply": {
+        "baseline_ns": 9379.355258873331,
+        "current_ns": 9464.408987300554,
+        "ratio": 1.0090681849743093,
+        "samples_ns": [
+          [
+            9304.265711494627,
+            9689.57994138717,
+            9539.726473461413,
+            9379.355258873331,
+            9399.348746336698,
+            9267.079127320092,
+            9323.119505047216
+          ],
+          [
+            9541.680234451318,
+            9372.517095408662,
+            9554.54249430153,
+            9480.56007815044,
+            9458.091826766526,
+            9384.532725496581,
+            9464.408987300554
+          ]
+        ]
+      },
+      "pid_L0": 1277945558,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 3950,
+      "warm_first_zero": {
+        "baseline_ns": 6697.974683544304,
+        "current_ns": 6600.2531645569625,
+        "ratio": 0.985410288392486,
+        "samples_ns": [
+          [
+            6684.683544303797,
+            6625.873417721519,
+            6979.696202531645,
+            6699.645569620253,
+            6676.734177215189,
+            6697.974683544304,
+            6715.645569620253
+          ],
+          [
+            6593.2405063291135,
+            6575.06329113924,
+            6600.2531645569625,
+            6611.645569620253,
+            6725.341772151899,
+            6596.101265822785,
+            6660.708860759493
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 14104,
+          "peak_bytes": 15712
+        },
+        {
+          "retained_bytes": 14120,
+          "peak_bytes": 15728
+        }
+      ]
+    },
+    {
+      "name": "two_sources",
+      "kind": "program",
+      "width": 5,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 50400.0,
+          "structure": 39900.0,
+          "first_apply": 31400.0
+        },
+        {
+          "cook": 46700.0,
+          "structure": 38900.0,
+          "first_apply": 30000.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 5000,
+      "warm_apply": {
+        "baseline_ns": 5104.2,
+        "current_ns": 5180.84,
+        "ratio": 1.0150150856157674,
+        "samples_ns": [
+          [
+            5280.06,
+            5066.78,
+            5224.94,
+            5104.2,
+            5121.46,
+            5081.96,
+            5102.12
+          ],
+          [
+            5159.48,
+            5229.06,
+            5242.34,
+            5180.84,
+            5426.24,
+            5174.64,
+            5167.72
+          ]
+        ]
+      },
+      "pid_L0": 970838,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 3987.24,
+        "current_ns": 3984.18,
+        "ratio": 0.9992325518403707,
+        "samples_ns": [
+          [
+            4025.24,
+            4038.34,
+            4036.46,
+            3987.22,
+            3985.88,
+            3987.24,
+            3975.16
+          ],
+          [
+            4008.2,
+            3998.32,
+            4038.32,
+            3983.16,
+            3967.5,
+            3984.18,
+            3977.26
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 12880,
+          "peak_bytes": 14824
+        },
+        {
+          "retained_bytes": 12896,
+          "peak_bytes": 14840
+        }
+      ]
+    },
+    {
+      "name": "shared_producer",
+      "kind": "program",
+      "width": 4,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 42300.0,
+          "structure": 30200.0,
+          "first_apply": 30200.0
+        },
+        {
+          "cook": 39500.0,
+          "structure": 29500.0,
+          "first_apply": 28100.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 5000,
+      "warm_apply": {
+        "baseline_ns": 4833.28,
+        "current_ns": 4892.02,
+        "ratio": 1.0121532375529663,
+        "samples_ns": [
+          [
+            4858.22,
+            4779.86,
+            4829.32,
+            4833.28,
+            4860.3,
+            4850.94,
+            4783.92
+          ],
+          [
+            4865.36,
+            4892.02,
+            5003.14,
+            4888.54,
+            4911.44,
+            4913.02,
+            4845.02
+          ]
+        ]
+      },
+      "pid_L0": 6722,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 3818.96,
+        "current_ns": 3745.4,
+        "ratio": 0.9807382114502378,
+        "samples_ns": [
+          [
+            3782.46,
+            3756.42,
+            3972.32,
+            3791.08,
+            3818.96,
+            3959.08,
+            5008.84
+          ],
+          [
+            3688.5,
+            3677.96,
+            4705.2,
+            3745.4,
+            3714.2,
+            3814.24,
+            4055.92
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 11640,
+          "peak_bytes": 13272
+        },
+        {
+          "retained_bytes": 11656,
+          "peak_bytes": 13288
+        }
+      ]
+    },
+    {
+      "name": "mixed_DAG",
+      "kind": "program",
+      "width": 7,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 59000.0,
+          "structure": 42000.0,
+          "first_apply": 37000.0
+        },
+        {
+          "cook": 56500.0,
+          "structure": 41100.0,
+          "first_apply": 35100.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 2860,
+      "warm_apply": {
+        "baseline_ns": 10044.545454545454,
+        "current_ns": 10212.237762237763,
+        "ratio": 1.0166948627442791,
+        "samples_ns": [
+          [
+            9848.461538461539,
+            10096.433566433567,
+            10542.167832167832,
+            10165.734265734265,
+            10044.545454545454,
+            9961.853146853147,
+            9986.188811188811
+          ],
+          [
+            10090.944055944055,
+            10212.237762237763,
+            10239.86013986014,
+            10203.776223776224,
+            13588.041958041958,
+            10145.97902097902,
+            10221.433566433567
+          ]
+        ]
+      },
+      "pid_L0": 1487902742,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 3779,
+      "warm_first_zero": {
+        "baseline_ns": 6852.103731145806,
+        "current_ns": 6887.642233395078,
+        "ratio": 1.0051865096682255,
+        "samples_ns": [
+          [
+            6852.103731145806,
+            6973.379200846784,
+            6843.027255887801,
+            6985.128340830907,
+            7020.190526594337,
+            6787.853929611008,
+            6792.008467848637
+          ],
+          [
+            6917.200317544324,
+            6949.748610743583,
+            6887.642233395078,
+            6920.640381053188,
+            6791.690923524742,
+            6807.012437152686,
+            6775.1521566552
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 14024,
+          "peak_bytes": 15608
+        },
+        {
+          "retained_bytes": 14040,
+          "peak_bytes": 15624
+        }
+      ]
+    },
+    {
+      "name": "Q_reduced",
+      "kind": "program",
+      "width": 6,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 51600.0,
+          "structure": 48200.0,
+          "first_apply": 93800.0
+        },
+        {
+          "cook": 51900.0,
+          "structure": 48200.0,
+          "first_apply": 92300.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 3450,
+      "warm_apply": {
+        "baseline_ns": 7438.289855072464,
+        "current_ns": 7508.289855072464,
+        "ratio": 1.0094107652920066,
+        "samples_ns": [
+          [
+            7429.130434782609,
+            7438.289855072464,
+            7435.507246376812,
+            7560.231884057971,
+            7441.565217391304,
+            7676.95652173913,
+            7416.31884057971
+          ],
+          [
+            7508.289855072464,
+            7480.173913043478,
+            7475.565217391304,
+            7566.289855072464,
+            7590.347826086957,
+            7558.202898550725,
+            7490.869565217391
+          ]
+        ]
+      },
+      "pid_L0": 11347946,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 3107.58,
+        "current_ns": 3001.8,
+        "ratio": 0.9659606510532313,
+        "samples_ns": [
+          [
+            3092.32,
+            3111.36,
+            3098.86,
+            3107.52,
+            3107.58,
+            3109.22,
+            3109.36
+          ],
+          [
+            2998.66,
+            3021.04,
+            3002.46,
+            2995.68,
+            2998.42,
+            3011.34,
+            3001.8
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 16,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 16,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 20110,
+          "peak_bytes": 21958
+        },
+        {
+          "retained_bytes": 20126,
+          "peak_bytes": 21974
+        }
+      ]
+    },
+    {
+      "name": "CRT3_5",
+      "kind": "program",
+      "width": 14,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 123100.0,
+          "structure": 125700.0,
+          "first_apply": 634000.0
+        },
+        {
+          "cook": 120200.0,
+          "structure": 123000.0,
+          "first_apply": 623400.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 800,
+      "warm_apply": {
+        "baseline_ns": 35411.625,
+        "current_ns": 35687.875,
+        "ratio": 1.0078011105110256,
+        "samples_ns": [
+          [
+            35518.75,
+            35603.875,
+            35288.5,
+            35086.625,
+            35411.625,
+            35439.375,
+            35310.75
+          ],
+          [
+            35691.625,
+            35522.0,
+            35687.875,
+            35617.75,
+            35729.5,
+            35799.125,
+            35560.0
+          ]
+        ]
+      },
+      "pid_L0": 15481971106842703375110948196628918798,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 4407.64,
+        "current_ns": 4160.1,
+        "ratio": 0.9438384260057536,
+        "samples_ns": [
+          [
+            4400.52,
+            4407.64,
+            4401.98,
+            4411.08,
+            4426.16,
+            4396.8,
+            4407.8
+          ],
+          [
+            4150.78,
+            4164.16,
+            4153.74,
+            4905.62,
+            4174.02,
+            4160.1,
+            4153.68
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 314,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 314,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 67913,
+          "peak_bytes": 69193
+        },
+        {
+          "retained_bytes": 68193,
+          "peak_bytes": 69417
+        }
+      ]
+    },
+    {
+      "name": "CRT_before",
+      "kind": "program",
+      "width": 14,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 117200.0,
+          "structure": 125400.0,
+          "first_apply": 345600.0
+        },
+        {
+          "cook": 111400.0,
+          "structure": 120500.0,
+          "first_apply": 332700.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 1932,
+      "warm_apply": {
+        "baseline_ns": 14159.006211180124,
+        "current_ns": 14011.904761904761,
+        "ratio": 0.989610750424051,
+        "samples_ns": [
+          [
+            14177.950310559007,
+            14210.766045548655,
+            14244.513457556935,
+            14157.091097308488,
+            14093.064182194617,
+            14159.006211180124,
+            14117.080745341615
+          ],
+          [
+            14010.351966873706,
+            14091.252587991718,
+            14011.904761904761,
+            13960.973084886129,
+            14096.635610766045,
+            13972.619047619048,
+            14060.714285714286
+          ]
+        ]
+      },
+      "pid_L0": 4838115970888331977056007863002984411,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 2761,
+      "warm_first_zero": {
+        "baseline_ns": 8272.002897500906,
+        "current_ns": 8105.722564288301,
+        "ratio": 0.9798984193703751,
+        "samples_ns": [
+          [
+            8240.601231437884,
+            8281.274900398406,
+            8278.52227453821,
+            8272.002897500906,
+            8267.801521187976,
+            8310.503440782326,
+            8267.511771097428
+          ],
+          [
+            8128.250633828323,
+            8130.822165881927,
+            8107.026439695763,
+            8105.722564288301,
+            8100.43462513582,
+            8090.836653386455,
+            8102.20934444042
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 52,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 52,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 49987,
+          "peak_bytes": 50619
+        },
+        {
+          "retained_bytes": 50003,
+          "peak_bytes": 50635
+        }
+      ]
+    },
+    {
+      "name": "NEVER",
+      "kind": "program",
+      "width": 16,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 128200.0,
+          "structure": 137600.0,
+          "first_apply": 323700.0
+        },
+        {
+          "cook": 123100.0,
+          "structure": 136200.0,
+          "first_apply": 314000.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 3135,
+      "warm_apply": {
+        "baseline_ns": 8542.838915470495,
+        "current_ns": 8432.503987240829,
+        "ratio": 0.987084512616777,
+        "samples_ns": [
+          [
+            8536.236044657096,
+            8644.62519936204,
+            8519.93620414673,
+            8552.089314194578,
+            8537.033492822966,
+            8542.838915470495,
+            8565.231259968103
+          ],
+          [
+            8416.714513556619,
+            8431.068580542265,
+            8432.503987240829,
+            8430.749601275917,
+            8461.945773524722,
+            8436.172248803829,
+            8616.874003189792
+          ]
+        ]
+      },
+      "pid_L0": 462619160457060171948324002543933947282027022,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 4727.48,
+        "current_ns": 4470.0,
+        "ratio": 0.9455354649834585,
+        "samples_ns": [
+          [
+            4719.52,
+            4727.48,
+            4742.64,
+            4733.8,
+            4734.16,
+            4722.68,
+            4725.78
+          ],
+          [
+            4471.48,
+            4472.68,
+            4470.0,
+            4453.94,
+            4465.74,
+            4476.44,
+            4467.0
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 74,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 74,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 52877,
+          "peak_bytes": 54053
+        },
+        {
+          "retained_bytes": 52949,
+          "peak_bytes": 54069
+        }
+      ]
+    },
+    {
+      "name": "delta_late",
+      "kind": "program",
+      "width": 14,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 117700.0,
+          "structure": 118300.0,
+          "first_apply": 422500.0
+        },
+        {
+          "cook": 114500.0,
+          "structure": 120100.0,
+          "first_apply": 408400.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 1045,
+      "warm_apply": {
+        "baseline_ns": 25175.215311004784,
+        "current_ns": 25208.325358851675,
+        "ratio": 1.0013151842968515,
+        "samples_ns": [
+          [
+            25116.363636363636,
+            25228.03827751196,
+            25211.77033492823,
+            25171.77033492823,
+            25176.17224880383,
+            25175.215311004784,
+            25158.755980861242
+          ],
+          [
+            25328.708133971293,
+            25294.83253588517,
+            25178.851674641148,
+            25012.153110047846,
+            25134.162679425837,
+            25208.325358851675,
+            25342.48803827751
+          ]
+        ]
+      },
+      "pid_L0": 8708608747599005255300512222471502898,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 781.58,
+        "current_ns": 778.4,
+        "ratio": 0.9959313186110186,
+        "samples_ns": [
+          [
+            785.98,
+            780.04,
+            781.58,
+            781.06,
+            780.74,
+            784.96,
+            784.14
+          ],
+          [
+            778.64,
+            778.92,
+            772.6,
+            778.1,
+            774.3,
+            778.4,
+            782.22
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 191,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 191,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 55087,
+          "peak_bytes": 57731
+        },
+        {
+          "retained_bytes": 55311,
+          "peak_bytes": 57955
+        }
+      ]
+    },
+    {
+      "name": "delta_NEVER",
+      "kind": "program",
+      "width": 16,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 127600.0,
+          "structure": 132100.0,
+          "first_apply": 432800.0
+        },
+        {
+          "cook": 126400.0,
+          "structure": 132100.0,
+          "first_apply": 430900.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 2160,
+      "warm_apply": {
+        "baseline_ns": 12790.462962962964,
+        "current_ns": 12863.518518518518,
+        "ratio": 1.0057117209726576,
+        "samples_ns": [
+          [
+            12777.314814814816,
+            12793.287037037036,
+            12808.00925925926,
+            12778.935185185184,
+            12774.722222222223,
+            12790.462962962964,
+            12791.25
+          ],
+          [
+            13520.0,
+            13285.046296296296,
+            12858.75,
+            12890.833333333334,
+            12841.944444444445,
+            12848.287037037036,
+            12863.518518518518
+          ]
+        ]
+      },
+      "pid_L0": 260223277757096346675779499965081513076603954,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 4504.42,
+        "current_ns": 4159.92,
+        "ratio": 0.9235195652270437,
+        "samples_ns": [
+          [
+            4506.64,
+            4499.32,
+            4504.42,
+            4503.6,
+            4504.74,
+            4504.92,
+            4500.7
+          ],
+          [
+            4175.22,
+            4149.42,
+            4159.92,
+            4163.66,
+            4174.06,
+            4156.52,
+            4150.16
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 271,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 271,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 62664,
+          "peak_bytes": 64068
+        },
+        {
+          "retained_bytes": 62904,
+          "peak_bytes": 64308
+        }
+      ]
+    },
+    {
+      "name": "conditional_background",
+      "kind": "program",
+      "width": 16,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 127500.0,
+          "structure": 133200.0,
+          "first_apply": 705000.0
+        },
+        {
+          "cook": 130300.0,
+          "structure": 135200.0,
+          "first_apply": 700700.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 761,
+      "warm_apply": {
+        "baseline_ns": 37634.55978975033,
+        "current_ns": 37696.71484888305,
+        "ratio": 1.0016515420794065,
+        "samples_ns": [
+          [
+            37653.48226018397,
+            37629.9605781866,
+            37574.77003942181,
+            37634.55978975033,
+            37336.5308804205,
+            37709.98685939553,
+            37696.45203679369
+          ],
+          [
+            37741.78712220762,
+            37663.73193166886,
+            37701.83968462549,
+            37696.71484888305,
+            37592.509855453354,
+            37627.989487516425,
+            37964.78318002628
+          ]
+        ]
+      },
+      "pid_L0": 3540590882434636465860833325901420136996366,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 4770.22,
+        "current_ns": 4535.48,
+        "ratio": 0.9507905295772521,
+        "samples_ns": [
+          [
+            4776.12,
+            4770.9,
+            4759.98,
+            4760.18,
+            4758.58,
+            4770.22,
+            4774.34
+          ],
+          [
+            4535.48,
+            4539.72,
+            4568.2,
+            4544.76,
+            4527.14,
+            4526.36,
+            4531.98
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 405,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 405,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 78355,
+          "peak_bytes": 79603
+        },
+        {
+          "retained_bytes": 78635,
+          "peak_bytes": 79827
+        }
+      ]
+    },
+    {
+      "name": "D0_chain",
+      "kind": "program",
+      "width": 3,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 35400.0,
+          "structure": 28800.0,
+          "first_apply": 25800.0
+        },
+        {
+          "cook": 33600.0,
+          "structure": 26700.0,
+          "first_apply": 25200.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 5000,
+      "warm_apply": {
+        "baseline_ns": 2167.2,
+        "current_ns": 2156.94,
+        "ratio": 0.9952657807308971,
+        "samples_ns": [
+          [
+            2175.7,
+            2186.82,
+            2167.2,
+            2155.94,
+            2271.24,
+            2149.38,
+            2152.86
+          ],
+          [
+            2161.98,
+            2167.14,
+            2252.1,
+            2156.94,
+            2145.92,
+            2147.08,
+            2144.3
+          ]
+        ]
+      },
+      "pid_L0": 1105,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 1212.24,
+        "current_ns": 1211.96,
+        "ratio": 0.9997690226357817,
+        "samples_ns": [
+          [
+            1213.14,
+            1217.5,
+            1209.28,
+            1210.68,
+            1214.28,
+            1211.94,
+            1212.24
+          ],
+          [
+            1217.44,
+            1210.82,
+            1211.56,
+            1207.96,
+            1240.96,
+            1213.02,
+            1211.96
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 10,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 10,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 11546,
+          "peak_bytes": 13098
+        },
+        {
+          "retained_bytes": 11546,
+          "peak_bytes": 13098
+        }
+      ]
+    },
+    {
+      "name": "D0_guarded",
+      "kind": "program",
+      "width": 3,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 32300.0,
+          "structure": 1000.0,
+          "first_apply": 51800.0
+        },
+        {
+          "cook": 31100.0,
+          "structure": 1000.0,
+          "first_apply": 50300.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 5000,
+      "warm_apply": {
+        "baseline_ns": 2365.68,
+        "current_ns": 2368.22,
+        "ratio": 1.0010736870582666,
+        "samples_ns": [
+          [
+            2360.72,
+            2365.68,
+            2373.12,
+            2365.38,
+            2530.84,
+            2356.28,
+            2365.88
+          ],
+          [
+            2351.68,
+            2352.14,
+            2368.22,
+            2357.7,
+            2525.54,
+            2382.24,
+            2472.92
+          ]
+        ]
+      },
+      "pid_L0": 9,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 1375.56,
+        "current_ns": 1353.78,
+        "ratio": 0.9841664485736719,
+        "samples_ns": [
+          [
+            1398.52,
+            1375.86,
+            1372.44,
+            1379.4,
+            1366.04,
+            1375.56,
+            1366.66
+          ],
+          [
+            1350.5,
+            1359.18,
+            1353.36,
+            1350.24,
+            1353.78,
+            1357.16,
+            1356.32
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 13,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 13,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 15199,
+          "peak_bytes": 15815
+        },
+        {
+          "retained_bytes": 15207,
+          "peak_bytes": 15823
+        }
+      ]
+    },
+    {
+      "name": "NR_single",
+      "kind": "program",
+      "width": 3,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 26700.0,
+          "structure": 5400.0,
+          "first_apply": 9300.0
+        },
+        {
+          "cook": 25100.0,
+          "structure": 5200.0,
+          "first_apply": 9000.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 5000,
+      "warm_apply": {
+        "baseline_ns": 3107.66,
+        "current_ns": 2825.9,
+        "ratio": 0.9093337108950144,
+        "samples_ns": [
+          [
+            3099.98,
+            3107.66,
+            3089.04,
+            3124.7,
+            3105.48,
+            3117.3,
+            3117.14
+          ],
+          [
+            2840.84,
+            2825.9,
+            2797.9,
+            2805.14,
+            2831.8,
+            2830.42,
+            2821.7
+          ]
+        ]
+      },
+      "pid_L0": 8,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 3440.52,
+        "current_ns": 3100.82,
+        "ratio": 0.9012649250694663,
+        "samples_ns": [
+          [
+            3443.72,
+            3440.52,
+            3439.42,
+            3444.18,
+            3442.74,
+            3438.52,
+            3428.68
+          ],
+          [
+            3100.82,
+            3100.9,
+            3123.46,
+            3120.52,
+            3099.98,
+            3096.66,
+            3084.34
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 6712,
+          "peak_bytes": 7936
+        },
+        {
+          "retained_bytes": 6720,
+          "peak_bytes": 7832
+        }
+      ]
+    },
+    {
+      "name": "NR_shared",
+      "kind": "program",
+      "width": 5,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 35900.0,
+          "structure": 5600.0,
+          "first_apply": 10800.0
+        },
+        {
+          "cook": 34300.0,
+          "structure": 5400.0,
+          "first_apply": 9000.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 5000,
+      "warm_apply": {
+        "baseline_ns": 3747.32,
+        "current_ns": 3190.56,
+        "ratio": 0.8514244846983977,
+        "samples_ns": [
+          [
+            3786.94,
+            3745.54,
+            3738.42,
+            3751.5,
+            3757.2,
+            3726.6,
+            3747.32
+          ],
+          [
+            3184.0,
+            3188.28,
+            3191.42,
+            3199.14,
+            3172.5,
+            3197.34,
+            3190.56
+          ]
+        ]
+      },
+      "pid_L0": 800,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 5000,
+      "warm_first_zero": {
+        "baseline_ns": 4294.62,
+        "current_ns": 3584.1,
+        "ratio": 0.8345557930620171,
+        "samples_ns": [
+          [
+            4287.14,
+            4371.82,
+            4290.9,
+            4294.7,
+            4287.0,
+            4295.82,
+            4294.62
+          ],
+          [
+            3582.46,
+            3584.1,
+            3589.66,
+            3596.54,
+            3586.86,
+            3563.02,
+            3578.82
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 7752,
+          "peak_bytes": 10454
+        },
+        {
+          "retained_bytes": 7760,
+          "peak_bytes": 10454
+        }
+      ]
+    },
+    {
+      "name": "NR_guard_supplies",
+      "kind": "program",
+      "width": 7,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 47200.0,
+          "structure": 38300.0,
+          "first_apply": 79600.0
+        },
+        {
+          "cook": 45400.0,
+          "structure": 37500.0,
+          "first_apply": 76200.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 2429,
+      "warm_apply": {
+        "baseline_ns": 10873.69287772746,
+        "current_ns": 10055.043227665707,
+        "ratio": 0.9247128221049363,
+        "samples_ns": [
+          [
+            10827.336352408398,
+            10874.63976945245,
+            10854.71387402223,
+            10887.319884726225,
+            10873.69287772746,
+            10834.458624948538,
+            10882.955948950184
+          ],
+          [
+            10055.043227665707,
+            10071.469740634006,
+            10046.15067929189,
+            10073.528200905723,
+            10058.78962536023,
+            10038.740222313709,
+            10050.102923013586
+          ]
+        ]
+      },
+      "pid_L0": 5966274,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 2808,
+      "warm_first_zero": {
+        "baseline_ns": 8514.45868945869,
+        "current_ns": 7473.824786324786,
+        "ratio": 0.8777803802815722,
+        "samples_ns": [
+          [
+            8532.44301994302,
+            8514.45868945869,
+            8491.98717948718,
+            8545.726495726496,
+            8507.692307692309,
+            8519.444444444445,
+            8495.940170940172
+          ],
+          [
+            7479.380341880342,
+            7473.824786324786,
+            7479.6652421652425,
+            7494.408831908832,
+            7471.438746438746,
+            7464.423076923077,
+            7457.977207977208
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 4,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 4,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 16897,
+          "peak_bytes": 17657
+        },
+        {
+          "retained_bytes": 16913,
+          "peak_bytes": 17705
+        }
+      ]
+    },
+    {
+      "name": "NR_sparse_64",
+      "kind": "program",
+      "width": 129,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 451300.0,
+          "structure": 34100.0,
+          "first_apply": 65900.0
+        },
+        {
+          "cook": 449700.0,
+          "structure": 34300.0,
+          "first_apply": 50500.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 981,
+      "warm_apply": {
+        "baseline_ns": 29944.85219164118,
+        "current_ns": 13231.090723751275,
+        "ratio": 0.44184859017085437,
+        "samples_ns": [
+          [
+            29894.80122324159,
+            29952.29357798165,
+            30068.60346585117,
+            29879.816513761467,
+            29944.85219164118,
+            29956.77879714577,
+            29858.307849133536
+          ],
+          [
+            13216.106014271152,
+            13191.946992864425,
+            13231.294597349643,
+            13231.090723751275,
+            13263.404689092762,
+            13216.004077471967,
+            13231.498470948012
+          ]
+        ]
+      },
+      "pid_L0": 6989863922141003883201022553002677612479042582592322244628328453492276146168031957454659007285597525298027753537886790609925572379663641745406269651170324632696910251346520460002917800390229501573160694897527516538842550980271312001828454593833072816120273041006708384080638774130669409418068680,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 741,
+      "warm_first_zero": {
+        "baseline_ns": 39793.65721997301,
+        "current_ns": 21354.25101214575,
+        "ratio": 0.536624490031234,
+        "samples_ns": [
+          [
+            39826.85560053981,
+            39728.74493927125,
+            39668.55600539811,
+            39806.207827260456,
+            39793.65721997301,
+            39796.76113360324,
+            39727.12550607287
+          ],
+          [
+            21445.209176788125,
+            21349.662618083672,
+            21327.935222672066,
+            21352.496626180837,
+            21425.23616734143,
+            21354.25101214575,
+            21364.237516869096
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 68008,
+          "peak_bytes": 125378
+        },
+        {
+          "retained_bytes": 69032,
+          "peak_bytes": 125378
+        }
+      ]
+    },
+    {
+      "name": "NR_dense_64",
+      "kind": "program",
+      "width": 129,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 452900.0,
+          "structure": 34700.0,
+          "first_apply": 85900.0
+        },
+        {
+          "cook": 447200.0,
+          "structure": 34600.0,
+          "first_apply": 57100.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 600,
+      "warm_apply": {
+        "baseline_ns": 49322.5,
+        "current_ns": 32317.666666666668,
+        "ratio": 0.6552317231824556,
+        "samples_ns": [
+          [
+            49410.833333333336,
+            49304.5,
+            49651.333333333336,
+            49272.166666666664,
+            49322.5,
+            49902.666666666664,
+            49277.833333333336
+          ],
+          [
+            32351.833333333332,
+            32257.5,
+            32271.666666666668,
+            32317.666666666668,
+            32332.333333333332,
+            32292.5,
+            32487.5
+          ]
+        ]
+      },
+      "pid_L0": 6989863922141003883201022553002677612479042582592322244628328453492276146168031957454659007285597525298027753537886790609925572379663641745406269651170324632696910251346520460002917800390229501573160694897527516538842550980271312001828454593833072816120273041006708384080638774130669409418068680,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 522,
+      "warm_first_zero": {
+        "baseline_ns": 55642.337164750956,
+        "current_ns": 37595.5938697318,
+        "ratio": 0.6756652539309286,
+        "samples_ns": [
+          [
+            55836.206896551725,
+            55677.011494252874,
+            69315.90038314176,
+            55626.053639846745,
+            55642.337164750956,
+            55552.87356321839,
+            55641.76245210728
+          ],
+          [
+            37614.55938697318,
+            37608.620689655174,
+            41552.87356321839,
+            37595.5938697318,
+            37584.099616858235,
+            37530.84291187739,
+            37548.85057471264
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 68104,
+          "peak_bytes": 125378
+        },
+        {
+          "retained_bytes": 68112,
+          "peak_bytes": 125378
+        }
+      ]
+    },
+    {
+      "name": "NR_sparse_128",
+      "kind": "program",
+      "width": 257,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 890900.0,
+          "structure": 62400.0,
+          "first_apply": 121100.0
+        },
+        {
+          "cook": 891900.0,
+          "structure": 63600.0,
+          "first_apply": 83800.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 519,
+      "warm_apply": {
+        "baseline_ns": 56942.58188824663,
+        "current_ns": 22235.452793834298,
+        "ratio": 0.3904890164178499,
+        "samples_ns": [
+          [
+            56740.65510597303,
+            56549.132947976876,
+            56674.95183044316,
+            57525.62620423892,
+            57903.082851637766,
+            56942.58188824663,
+            57100.57803468208
+          ],
+          [
+            22042.967244701347,
+            22036.60886319846,
+            22991.136801541426,
+            22440.269749518306,
+            22185.741811175336,
+            22235.452793834298,
+            22380.539499036608
+          ]
+        ]
+      },
+      "pid_L0": 2387550985274431225014992247678234377433036277324667167644337977611316217598293572562363558818263985282789967642211525289483030696508279420944631430333764659766820536323968950854516579517687032863033333315942020136892391753426631678908485214978776068372342467957810351202096996775914539723001414791325893146050245910782221668285069917574355052268479735635768384212999082255232914566807810191195907036204511811493624874801085458874239863631352155275953759547090704630843844658619328516699978711315091568973061519755353968846967531684272243328142296574328489002468448635205107026363108367211443795316950566789731539670382005285006738859411104080638774130669409418068680,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 382,
+      "warm_first_zero": {
+        "baseline_ns": 76273.82198952879,
+        "current_ns": 38264.397905759164,
+        "ratio": 0.5016714372987926,
+        "samples_ns": [
+          [
+            76300.0,
+            76212.56544502618,
+            76451.57068062827,
+            76182.19895287958,
+            76069.6335078534,
+            76347.9057591623,
+            76273.82198952879
+          ],
+          [
+            38264.397905759164,
+            38175.13089005236,
+            38209.68586387434,
+            38203.403141361254,
+            38324.34554973822,
+            38340.83769633508,
+            38329.84293193717
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 130564,
+          "peak_bytes": 218334
+        },
+        {
+          "retained_bytes": 132356,
+          "peak_bytes": 218334
+        }
+      ]
+    },
+    {
+      "name": "NR_dense_128",
+      "kind": "program",
+      "width": 257,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 900700.0,
+          "structure": 64600.0,
+          "first_apply": 163600.0
+        },
+        {
+          "cook": 888100.0,
+          "structure": 62500.0,
+          "first_apply": 107700.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 305,
+      "warm_apply": {
+        "baseline_ns": 95951.80327868853,
+        "current_ns": 62270.81967213115,
+        "ratio": 0.6489801915579201,
+        "samples_ns": [
+          [
+            95863.60655737705,
+            96293.44262295082,
+            95951.80327868853,
+            96150.16393442624,
+            95919.34426229508,
+            95806.55737704918,
+            95980.32786885246
+          ],
+          [
+            62328.852459016394,
+            62219.34426229508,
+            62247.2131147541,
+            62210.49180327869,
+            62270.81967213115,
+            62277.37704918033,
+            62299.34426229508
+          ]
+        ]
+      },
+      "pid_L0": 2387550985274431225014992247678234377433036277324667167644337977611316217598293572562363558818263985282789967642211525289483030696508279420944631430333764659766820536323968950854516579517687032863033333315942020136892391753426631678908485214978776068372342467957810351202096996775914539723001414791325893146050245910782221668285069917574355052268479735635768384212999082255232914566807810191195907036204511811493624874801085458874239863631352155275953759547090704630843844658619328516699978711315091568973061519755353968846967531684272243328142296574328489002468448635205107026363108367211443795316950566789731539670382005285006738859411104080638774130669409418068680,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 269,
+      "warm_first_zero": {
+        "baseline_ns": 108094.05204460966,
+        "current_ns": 72421.93308550186,
+        "ratio": 0.669989992193223,
+        "samples_ns": [
+          [
+            107942.37918215613,
+            108012.63940520446,
+            108711.52416356877,
+            108144.23791821561,
+            108094.05204460966,
+            108415.24163568774,
+            108033.45724907063
+          ],
+          [
+            72166.54275092937,
+            72205.94795539034,
+            72421.93308550186,
+            72350.18587360595,
+            72526.3940520446,
+            72489.59107806691,
+            72483.27137546468
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 130692,
+          "peak_bytes": 218334
+        },
+        {
+          "retained_bytes": 130700,
+          "peak_bytes": 218334
+        }
+      ]
+    },
+    {
+      "name": "sparse_finite_delta_32",
+      "kind": "program",
+      "width": 34,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 230300.0,
+          "structure": 243000.0,
+          "first_apply": 69800.0
+        },
+        {
+          "cook": 230700.0,
+          "structure": 237200.0,
+          "first_apply": 60100.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 2426,
+      "warm_apply": {
+        "baseline_ns": 11428.235779060182,
+        "current_ns": 10500.32976092333,
+        "ratio": 0.9188058387947297,
+        "samples_ns": [
+          [
+            11405.358615004123,
+            11422.629843363562,
+            11428.235779060182,
+            11396.207749381698,
+            14163.602638087386,
+            13419.084913437757,
+            12889.200329760923
+          ],
+          [
+            10487.8812860676,
+            10500.32976092333,
+            10505.358615004123,
+            10482.646331409727,
+            12372.258862324814,
+            10493.9406430338,
+            13918.96125309151
+          ]
+        ]
+      },
+      "pid_L0": 1062254775825207261505933984193753560627547850155527550570577398095342740045918619436290503001406766956724320616278,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 2638,
+      "warm_first_zero": {
+        "baseline_ns": 10250.644427596664,
+        "current_ns": 9680.43972706596,
+        "ratio": 0.944373770394805,
+        "samples_ns": [
+          [
+            10278.923426838513,
+            10257.164518574678,
+            10742.57012888552,
+            10219.332827899923,
+            10244.465504169826,
+            10250.644427596664,
+            10243.328278999243
+          ],
+          [
+            9682.638362395754,
+            9676.648976497347,
+            9680.401819560273,
+            9780.62926459439,
+            9707.202426080365,
+            9680.43972706596,
+            9676.156178923427
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 55556,
+          "peak_bytes": 68241
+        },
+        {
+          "retained_bytes": 55572,
+          "peak_bytes": 68249
+        }
+      ]
+    },
+    {
+      "name": "forward_finite_delta_32",
+      "kind": "program",
+      "width": 34,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 235000.0,
+          "structure": 238600.0,
+          "first_apply": 69700.0
+        },
+        {
+          "cook": 233400.0,
+          "structure": 239300.0,
+          "first_apply": 62900.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 2342,
+      "warm_apply": {
+        "baseline_ns": 12446.968403074296,
+        "current_ns": 11962.04099060632,
+        "ratio": 0.9610405203287732,
+        "samples_ns": [
+          [
+            12455.081127241674,
+            12446.968403074296,
+            12455.038428693424,
+            12456.020495303159,
+            12408.283518360377,
+            12426.302305721605,
+            12380.529461998292
+          ],
+          [
+            13726.814688300597,
+            11956.831767719897,
+            12003.373185311699,
+            11962.04099060632,
+            11932.62169086251,
+            12008.58240819812,
+            11943.637916310845
+          ]
+        ]
+      },
+      "pid_L0": 14574653220057812184060883050237487913662757918784584849254151596763888514538400168624824793959948742976589396753862,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 2038,
+      "warm_first_zero": {
+        "baseline_ns": 13394.455348380765,
+        "current_ns": 12882.286555446517,
+        "ratio": 0.9617626264291393,
+        "samples_ns": [
+          [
+            13414.720314033366,
+            13379.19528949951,
+            13411.089303238468,
+            13417.02649656526,
+            13394.455348380765,
+            13379.587831207065,
+            13375.613346418057
+          ],
+          [
+            12972.473012757606,
+            12869.087340529932,
+            12882.286555446517,
+            12885.623159960745,
+            12879.784102060845,
+            12876.153091265947,
+            12900.981354268892
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 56672,
+          "peak_bytes": 68241
+        },
+        {
+          "retained_bytes": 56688,
+          "peak_bytes": 68249
+        }
+      ]
+    },
+    {
+      "name": "dense_finite_delta_32",
+      "kind": "program",
+      "width": 34,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 229300.0,
+          "structure": 242700.0,
+          "first_apply": 31400.0
+        },
+        {
+          "cook": 232200.0,
+          "structure": 238700.0,
+          "first_apply": 23900.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 2020,
+      "warm_apply": {
+        "baseline_ns": 14210.594059405941,
+        "current_ns": 13678.168316831683,
+        "ratio": 0.9625331819100239,
+        "samples_ns": [
+          [
+            14278.019801980197,
+            14210.594059405941,
+            14194.851485148514,
+            14242.475247524753,
+            14212.425742574258,
+            14202.475247524753,
+            14205.742574257425
+          ],
+          [
+            13707.920792079209,
+            13692.425742574258,
+            13687.128712871287,
+            13672.376237623763,
+            13666.584158415842,
+            13652.079207920791,
+            13678.168316831683
+          ]
+        ]
+      },
+      "pid_L0": 1062254775825207261505933984193753560627547850155527550570577398095342740045918619436290503001406766956724320616278,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 1559,
+      "warm_first_zero": {
+        "baseline_ns": 17228.543938422066,
+        "current_ns": 16742.39897370109,
+        "ratio": 0.9717825855476501,
+        "samples_ns": [
+          [
+            17628.47979474022,
+            17214.753046824888,
+            17275.43296985247,
+            17219.884541372674,
+            17228.543938422066,
+            17269.85246953175,
+            17207.50481077614
+          ],
+          [
+            16715.266196279666,
+            16698.33226427197,
+            16838.165490699164,
+            16741.629249518923,
+            16743.361128928802,
+            16742.39897370109,
+            16758.30660679923
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 55620,
+          "peak_bytes": 68241
+        },
+        {
+          "retained_bytes": 55636,
+          "peak_bytes": 68249
+        }
+      ]
+    },
+    {
+      "name": "sparse_finite_delta_64",
+      "kind": "program",
+      "width": 66,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 428900.0,
+          "structure": 452000.0,
+          "first_apply": 107000.0
+        },
+        {
+          "cook": 426900.0,
+          "structure": 455200.0,
+          "first_apply": 107600.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 1557,
+      "warm_apply": {
+        "baseline_ns": 18902.247912652536,
+        "current_ns": 16554.72061657033,
+        "ratio": 0.875806977724017,
+        "samples_ns": [
+          [
+            18902.247912652536,
+            18905.20231213873,
+            18858.381502890174,
+            18877.58509955042,
+            18928.06679511882,
+            18914.836223506743,
+            18874.245343609506
+          ],
+          [
+            16562.49197174053,
+            16534.03982016699,
+            16554.72061657033,
+            16510.468850353245,
+            16599.678869621068,
+            16554.527938342966,
+            16579.383429672445
+          ]
+        ]
+      },
+      "pid_L0": 27283454556609130534573551380414185974629298163232286642468321051951505478944817404214089580092632769762589034774061604996046063165624880805391403267800787011663099816820309210291073295963054450934993458854683810608439436675112148355562494125623803756724320616278,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 1637,
+      "warm_first_zero": {
+        "baseline_ns": 17057.544288332316,
+        "current_ns": 12289.126450824679,
+        "ratio": 0.7204510944304378,
+        "samples_ns": [
+          [
+            17057.544288332316,
+            17041.905925473427,
+            17075.50397067807,
+            17076.053756872327,
+            17036.285888821014,
+            17096.21258399511,
+            17044.53268173488
+          ],
+          [
+            12288.698839340257,
+            12310.812461820404,
+            12281.734880879658,
+            12267.07391569945,
+            12346.120952962736,
+            12289.126450824679,
+            12304.45937690898
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 98720,
+          "peak_bytes": 123313
+        },
+        {
+          "retained_bytes": 99500,
+          "peak_bytes": 123321
+        }
+      ]
+    },
+    {
+      "name": "forward_finite_delta_64",
+      "kind": "program",
+      "width": 66,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 436300.0,
+          "structure": 455500.0,
+          "first_apply": 114100.0
+        },
+        {
+          "cook": 436000.0,
+          "structure": 455900.0,
+          "first_apply": 121100.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 1426,
+      "warm_apply": {
+        "baseline_ns": 20503.786816269283,
+        "current_ns": 19018.723702664796,
+        "ratio": 0.9275712761300209,
+        "samples_ns": [
+          [
+            20503.786816269283,
+            20571.739130434784,
+            20525.946704067323,
+            20516.54978962132,
+            20474.333800841516,
+            20500.280504908835,
+            20493.548387096773
+          ],
+          [
+            19043.61851332398,
+            18973.772791023843,
+            19018.723702664796,
+            19024.474053295933,
+            19070.757363253855,
+            18976.998597475456,
+            18945.441795231418
+          ]
+        ]
+      },
+      "pid_L0": 723593533391430136689731707684687269654513975065612558717525856415373846067150207149705443393658507334219449108652283391890676267103621630036889683646643142444256074954620158220385382279832724057324011022292333091812427797185266662035116153630443565376589396753862,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 1175,
+      "warm_first_zero": {
+        "baseline_ns": 24233.191489361703,
+        "current_ns": 21316.17021276596,
+        "ratio": 0.8796270281660462,
+        "samples_ns": [
+          [
+            24206.127659574468,
+            24273.36170212766,
+            24235.659574468085,
+            24246.808510638297,
+            24233.191489361703,
+            24221.44680851064,
+            24181.27659574468
+          ],
+          [
+            21303.40425531915,
+            21316.17021276596,
+            21338.468085106382,
+            21539.489361702126,
+            21361.702127659573,
+            21292.08510638298,
+            21306.042553191488
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 98832,
+          "peak_bytes": 123313
+        },
+        {
+          "retained_bytes": 99612,
+          "peak_bytes": 123321
+        }
+      ]
+    },
+    {
+      "name": "sparse_finite_delta_128",
+      "kind": "program",
+      "width": 130,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 858800.0,
+          "structure": 893400.0,
+          "first_apply": 187200.0
+        },
+        {
+          "cook": 844500.0,
+          "structure": 888000.0,
+          "first_apply": 189400.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 934,
+      "warm_apply": {
+        "baseline_ns": 31459.85010706638,
+        "current_ns": 24456.531049250534,
+        "ratio": 0.7773886705123624,
+        "samples_ns": [
+          [
+            31437.79443254818,
+            31459.85010706638,
+            31516.488222698074,
+            31487.259100642397,
+            31447.858672376875,
+            31489.079229122057,
+            31398.822269807282
+          ],
+          [
+            24506.638115631693,
+            24394.004282655245,
+            24506.10278372591,
+            24410.49250535332,
+            24512.098501070664,
+            24402.569593147753,
+            24456.531049250534
+          ]
+        ]
+      },
+      "pid_L0": 423955021306055134345609370564075485134678159014933556751630401409739399657250114080650939511867903051467995526778417193136188891017608082303522697406047069084251426276300289134818427898899273926355474787101543315830459504993481239888036425443321108849384340250456755527125609495838482713543091618508401954785517515222753327644654516537324270064929811675860066183522215864317322503257949639579552339534648304418386065718354669138273960385127376129947803011227252461086450521004158154056918094813557069673130652068922260982451535585003199541951734035116929615031344515562494125623803756724320616278,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 932,
+      "warm_first_zero": {
+        "baseline_ns": 30491.845493562232,
+        "current_ns": 18336.05150214592,
+        "ratio": 0.6013427919939194,
+        "samples_ns": [
+          [
+            30473.283261802575,
+            30490.021459227468,
+            30491.845493562232,
+            30500.321888412018,
+            30500.85836909871,
+            30509.012875536482,
+            30460.51502145923
+          ],
+          [
+            18324.14163090129,
+            18483.261802575107,
+            18342.06008583691,
+            18272.63948497854,
+            18311.37339055794,
+            18374.678111587982,
+            18336.05150214592
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 194328,
+          "peak_bytes": 250289
+        },
+        {
+          "retained_bytes": 196884,
+          "peak_bytes": 250297
+        }
+      ]
+    },
+    {
+      "name": "forward_finite_delta_128",
+      "kind": "program",
+      "width": 130,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 875400.0,
+          "structure": 900100.0,
+          "first_apply": 209500.0
+        },
+        {
+          "cook": 862900.0,
+          "structure": 890500.0,
+          "first_apply": 215300.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 815,
+      "warm_apply": {
+        "baseline_ns": 36755.460122699384,
+        "current_ns": 32131.411042944786,
+        "ratio": 0.8741942268082536,
+        "samples_ns": [
+          [
+            36656.68711656442,
+            36595.092024539874,
+            36755.460122699384,
+            36932.51533742331,
+            36675.58282208589,
+            37293.37423312884,
+            37193.496932515336
+          ],
+          [
+            31965.644171779142,
+            31945.521472392636,
+            32164.662576687115,
+            32131.411042944786,
+            32067.361963190186,
+            32357.055214723925,
+            32396.80981595092
+          ]
+        ]
+      },
+      "pid_L0": 22097286318492812121322315587097535691705685824359715838599850795369304009165780084661294074219662848863659037265764938613299764832634990470625134434273151145391007753835684118737268022440538358450810066797758112726170539160375216253204065608147125758203677982743712102942222257466969685160047836792101545195240803082971094396937700569089396877911378746838896848735931126216066510634752830163446295228254606459416790521423634330708988003880497794968347158997716952655413000549176318401225471412742118965015759686001151721922729130827606877136932868253486306693756749663916153630443565376589396753862,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 626,
+      "warm_first_zero": {
+        "baseline_ns": 46007.3482428115,
+        "current_ns": 39049.36102236422,
+        "ratio": 0.8487635674256786,
+        "samples_ns": [
+          [
+            57094.08945686901,
+            46007.3482428115,
+            45947.12460063898,
+            46017.73162939297,
+            45966.61341853035,
+            46011.02236421725,
+            45976.038338658145
+          ],
+          [
+            39113.41853035144,
+            39093.29073482428,
+            39049.36102236422,
+            39249.52076677317,
+            39004.31309904153,
+            39047.92332268371,
+            38941.21405750799
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 194328,
+          "peak_bytes": 250289
+        },
+        {
+          "retained_bytes": 196884,
+          "peak_bytes": 250297
+        }
+      ]
+    },
+    {
+      "name": "dense_finite_delta_128",
+      "kind": "program",
+      "width": 130,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 848000.0,
+          "structure": 884500.0,
+          "first_apply": 86600.0
+        },
+        {
+          "cook": 835600.0,
+          "structure": 884000.0,
+          "first_apply": 73600.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 656,
+      "warm_apply": {
+        "baseline_ns": 45075.15243902439,
+        "current_ns": 40537.19512195122,
+        "ratio": 0.8993246373772799,
+        "samples_ns": [
+          [
+            45023.78048780488,
+            45083.079268292684,
+            44946.34146341463,
+            45185.060975609755,
+            45082.62195121951,
+            45041.920731707316,
+            45075.15243902439
+          ],
+          [
+            40539.17682926829,
+            40504.115853658535,
+            40493.14024390244,
+            40537.19512195122,
+            40549.84756097561,
+            40471.189024390245,
+            40595.12195121951
+          ]
+        ]
+      },
+      "pid_L0": 423955021306055134345609370564075485134678159014933556751630401409739399657250114080650939511867903051467995526778417193136188891017608082303522697406047069084251426276300289134818427898899273926355474787101543315830459504993481239888036425443321108849384340250456755527125609495838482713543091618508401954785517515222753327644654516537324270064929811675860066183522215864317322503257949639579552339534648304418386065718354669138273960385127376129947803011227252461086450521004158154056918094813557069673130652068922260982451535585003199541951734035116929615031344515562494125623803756724320616278,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 502,
+      "warm_first_zero": {
+        "baseline_ns": 57460.35856573705,
+        "current_ns": 49573.30677290836,
+        "ratio": 0.862739252074009,
+        "samples_ns": [
+          [
+            57413.944223107566,
+            57460.35856573705,
+            57640.6374501992,
+            57654.38247011952,
+            58346.812749003984,
+            56455.17928286853,
+            56350.796812749
+          ],
+          [
+            49635.458167330675,
+            49493.02788844622,
+            49583.46613545817,
+            49481.87250996016,
+            49564.342629482075,
+            49622.31075697211,
+            49573.30677290836
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 194392,
+          "peak_bytes": 250289
+        },
+        {
+          "retained_bytes": 195684,
+          "peak_bytes": 250297
+        }
+      ]
+    },
+    {
+      "name": "sparse_finite_delta_256",
+      "kind": "program",
+      "width": 258,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 1785900.0,
+          "structure": 1748200.0,
+          "first_apply": 347200.0
+        },
+        {
+          "cook": 1753200.0,
+          "structure": 1747400.0,
+          "first_apply": 337400.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 515,
+      "warm_apply": {
+        "baseline_ns": 58016.69902912621,
+        "current_ns": 40505.04854368932,
+        "ratio": 0.698161895135649,
+        "samples_ns": [
+          [
+            58101.35922330097,
+            58181.35922330097,
+            58046.40776699029,
+            57991.26213592233,
+            57977.087378640776,
+            58016.69902912621,
+            57991.06796116505
+          ],
+          [
+            40505.04854368932,
+            40542.1359223301,
+            40526.01941747573,
+            40308.93203883495,
+            40457.669902912625,
+            40314.7572815534,
+            40529.12621359223
+          ]
+        ]
+      },
+      "pid_L0": 780529520413593252475229541528296144041242057056376488117946911888743772703458656195504534515242600097151384321123410288600985285606811485374364002297861411556230637437316351213239764760924762261578157598022602794825656435629739032151794575050036672787972123444938007388090249542396743995428190381208126578734089623507865086735274508553579611356869803190493690872516310796493461373138042725107962857038130956221149262536556036539654753823021138493011421736259292230311505133046146273893785347244126981675478835764634094757670072408424195927605595134531443243496466703316996210380579054317480208106852221617513927421328928506133068321995820744350513266139928315754531178933344903784632012217957185120566413667905999427398825694380692662792385584236269145635249534941405624322672427217425457936436750113497937965413945936128145567853611415278369066662806021579882470699634484514144137087158716606492256255164733501911103537717963388444351083767757920576155528934019938335648772501034608736753759234202447260696877492164430991360452511805631633535417919866086481714328657759421261058955095535281976785121541732245734943382499002114113422871011570353527197502563005787077767383385519939957003925061789302733003816456028290274545697191995858636279668813509759716522802526817379655403199541951734035116929615031344515562494125623803756724320616278,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 519,
+      "warm_first_zero": {
+        "baseline_ns": 55264.35452793834,
+        "current_ns": 28609.248554913294,
+        "ratio": 0.5176799548151816,
+        "samples_ns": [
+          [
+            55257.41811175337,
+            55285.54913294798,
+            55326.204238921004,
+            55300.19267822736,
+            55223.69942196532,
+            55257.225433526015,
+            55264.35452793834
+          ],
+          [
+            28612.52408477842,
+            28528.131021194604,
+            28656.26204238921,
+            28602.697495183045,
+            28713.29479768786,
+            28601.34874759152,
+            28609.248554913294
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 360428,
+          "peak_bytes": 463749
+        },
+        {
+          "retained_bytes": 365032,
+          "peak_bytes": 463757
+        }
+      ]
+    },
+    {
+      "name": "forward_finite_delta_256",
+      "kind": "program",
+      "width": 258,
+      "T": 101,
+      "cold_ns": [
+        {
+          "cook": 1799400.0,
+          "structure": 1750400.0,
+          "first_apply": 377400.0
+        },
+        {
+          "cook": 1785700.0,
+          "structure": 1741400.0,
+          "first_apply": 383600.0
+        }
+      ],
+      "warm_apply_iterations_per_sample": 447,
+      "warm_apply": {
+        "baseline_ns": 67897.09172259508,
+        "current_ns": 57504.026845637585,
+        "ratio": 0.8469291598023064,
+        "samples_ns": [
+          [
+            67897.09172259508,
+            68012.30425055929,
+            68061.52125279642,
+            67931.7673378076,
+            67821.02908277405,
+            67389.93288590603,
+            67321.70022371365
+          ],
+          [
+            57504.026845637585,
+            57572.93064876957,
+            57713.64653243848,
+            57483.66890380313,
+            57424.60850111857,
+            57539.37360178971,
+            57416.10738255033
+          ]
+        ]
+      },
+      "pid_L0": 80645867023946374897565906171713819618946439468925918459968667833757615315014014748539433443311883256110447976158789835271786031621676961122791311751288134506415203162197124110356235750300260564029203766742629585361639065837703772734166138369898063563299208747589093709139405017308917091394598116841220187943551698749256579726825578812535461143278689812383133479418620806997646396726409479449872260632142274326057879464729368292459145298167359621456112169611254168619113111554439672636466259340994551133013339716483545723416358393551511833059195350066674927608274647492964907977034621684830393156268713963033045317723833665628932294127942728371409456983100779700392245024998753763365847912436797197979750515621463267891964141373251724952784261190453946283958657679578855516023748952385520445996648438537796049367938908420632847479323377784791468684335752084923756010686141356033155091544278883356993840111471998492327823138670171243389374789657689957104184807731733277492090354646030326647622262773644197019439587215303168694193586912335025206091440341494603351202206313460417032417962269274631104337473785409030837153960853561931460240508530909028795234534803596067823087044567246610081300413175794376840949106775380961502009756461773122267040897031896706543883292798961151457520477136932868253486306693756749663916153630443565376589396753862,
+      "stop_variable": 0,
+      "warm_first_zero_iterations_per_sample": 325,
+      "warm_first_zero": {
+        "baseline_ns": 88038.76923076923,
+        "current_ns": 73516.61538461539,
+        "ratio": 0.8350481955502121,
+        "samples_ns": [
+          [
+            87970.76923076923,
+            88110.76923076923,
+            88134.46153846153,
+            88112.92307692308,
+            88038.76923076923,
+            87780.30769230769,
+            87829.84615384616
+          ],
+          [
+            73643.07692307692,
+            73486.46153846153,
+            73714.15384615384,
+            73516.61538461539,
+            73788.30769230769,
+            73271.69230769231,
+            73303.38461538461
+          ]
+        ]
+      },
+      "retained": [
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        },
+        {
+          "numeric_array_bytes": 0,
+          "scatter_index_container_bytes": 0
+        }
+      ],
+      "tracemalloc": [
+        {
+          "retained_bytes": 360428,
+          "peak_bytes": 463749
+        },
+        {
+          "retained_bytes": 365032,
+          "peak_bytes": 463757
+        }
+      ]
+    }
+  ]
+}

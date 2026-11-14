@@ -1,0 +1,7130 @@
+{
+  "format": "pid-l0-census-two-intervals-v1",
+  "created_utc": "2026-10-18T23:18:56.481794+00:00",
+  "coverage_certificate": "D0 / strict NR / original finite delta closure / each delta at least one finitely supplied source / original-cut dead rows then synchronized-pair quotient followed by that same certificate",
+  "source_sha256": "860278b07f34100a91157187fb00f8f02dcf2cb1dcb4bab863795a7ac739f3c9",
+  "total": 33554431,
+  "intervals": [
+    {
+      "format": "pid-l0-structural-census-v2",
+      "namespace": "L0 unlimited deltas/variables, depth=0",
+      "interval": {
+        "start_inclusive": 1,
+        "stop_exclusive": 16777216
+      },
+      "total": 16777215,
+      "seconds": 4.88781,
+      "programs_per_second": 3432460.0,
+      "programs": {
+        "complete_D0": 1586827,
+        "complete_NR": 7015012,
+        "complete_extended": 8000499,
+        "partial": 41917,
+        "pending": 132960
+      },
+      "complete": 16602338,
+      "not_complete": 174877,
+      "components": {
+        "D0": 6409699,
+        "strict_NR": 9370365,
+        "finite_delta": 6652085,
+        "resources": 1223402,
+        "reduced": 125071,
+        "pending": 174877
+      },
+      "pending_component_groups": {
+        "raw_resources": 0,
+        "pair_to_D0": 0,
+        "pair_to_resources": 0,
+        "finite_supply_resources": 0,
+        "residual_one_delta": 49247,
+        "residual_multiple_deltas": 125630
+      },
+      "programs_with_multiple_components": 6443938,
+      "programs_with_conditions": 16472639,
+      "D0_unconditional_programs": 16402,
+      "D0_conditional_programs": 1570425,
+      "instruction_shapes": [
+        4519456,
+        3735376,
+        3457954,
+        3279135,
+        3189181,
+        3107257,
+        3072157,
+        3025954,
+        3006791,
+        2971242,
+        2962569,
+        2931885,
+        2923936,
+        2916873,
+        2905146,
+        2893581,
+        2885743,
+        2872594
+      ],
+      "pending_component_flags": {
+        "all_deltas_at_least_one_finite_source": 0,
+        "all_deltas_at_least_one_unproduced_source": 0,
+        "some_delta_self_feedback_numeric": 154335,
+        "some_numeric_cycle_upstream_of_delta": 174877
+      },
+      "pending_delta_finite_source_counts": [
+        193676,
+        146026,
+        1807
+      ],
+      "not_complete_programs_becoming_complete_with_RF": 0,
+      "not_complete_programs_becoming_complete_with_RF_and_pairs": 0,
+      "pending_feedback_cycle": [
+        0,
+        0,
+        20542,
+        154335
+      ],
+      "residual_dead_cut_study": [
+        174757,
+        0,
+        0,
+        120
+      ],
+      "row_counts": {
+        "1": 18,
+        "2": 30105,
+        "3": 10421566,
+        "4": 6295726,
+        "5": 29800
+      },
+      "width_counts": {
+        "1": 5,
+        "2": 1451,
+        "3": 32353,
+        "4": 308773,
+        "5": 1283807,
+        "6": 2746698,
+        "7": 3732612,
+        "8": 3577223,
+        "9": 2582296,
+        "10": 1475841,
+        "11": 682058,
+        "12": 255397,
+        "13": 76869,
+        "14": 18118,
+        "15": 3259,
+        "16": 420,
+        "17": 34,
+        "18": 1
+      },
+      "delta_counts": {
+        "0": 1586827,
+        "1": 5660502,
+        "2": 6667865,
+        "3": 2710422,
+        "4": 151596,
+        "5": 3
+      },
+      "not_complete_delta_counts": {
+        "1": 43279,
+        "2": 84019,
+        "3": 45614,
+        "4": 1965
+      },
+      "pending_program_group_masks": {
+        "0": 16602338,
+        "16": 49247,
+        "32": 125630
+      },
+      "pending_examples": {
+        "raw_resources": [],
+        "pair_to_D0": [],
+        "pair_to_resources": [],
+        "finite_supply_resources": [],
+        "residual_one_delta": [
+          {
+            "pid": 154142,
+            "code": 4,
+            "width": 3,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 155324,
+            "code": 4,
+            "width": 2,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 166988,
+            "code": 4,
+            "width": 3,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 169694,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 1,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  3
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 185246,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  3,
+                  4
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 189992,
+            "code": 4,
+            "width": 2,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 190424,
+            "code": 4,
+            "width": 3,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  0,
+                  2
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 196501,
+            "code": 4,
+            "width": 3,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 196609,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0,
+                  3
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 200798,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  3
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 201656,
+            "code": 4,
+            "width": 3,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  0,
+                  2
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 202088,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  0,
+                  2
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  3
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 206869,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 1,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [
+                  3
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 206977,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 1,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0,
+                  3
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [
+                  4
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 216350,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 1,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  3
+                ],
+                [
+                  4
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 217237,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [
+                  3,
+                  4
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 217345,
+            "code": 4,
+            "width": 6,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0,
+                  3
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [
+                  4,
+                  5
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 225092,
+            "code": 4,
+            "width": 3,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 227605,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  3
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 227713,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 1,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0,
+                  3
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  4
+                ]
+              ]
+            ]
+          }
+        ],
+        "residual_multiple_deltas": [
+          {
+            "pid": 154160,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 161918,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0,
+                  3
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 161936,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 3,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              2,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0,
+                  4
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 169712,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 1,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  4
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 177470,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 1,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0,
+                  3
+                ],
+                [
+                  4
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 177488,
+            "code": 4,
+            "width": 6,
+            "rows": 3,
+            "deltas": 3,
+            "conditions": 1,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              2,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0,
+                  4
+                ],
+                [
+                  5
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 180619,
+            "code": 4,
+            "width": 3,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 184507,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 1,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  3
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 185264,
+            "code": 4,
+            "width": 6,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  4,
+                  5
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 188395,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  3,
+                  4
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 190334,
+            "code": 4,
+            "width": 3,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 191936,
+            "code": 4,
+            "width": 3,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 192283,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  3
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 193022,
+            "code": 4,
+            "width": 6,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0,
+                  3
+                ],
+                [
+                  4,
+                  5
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 193040,
+            "code": 4,
+            "width": 7,
+            "rows": 3,
+            "deltas": 3,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              2,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0,
+                  4
+                ],
+                [
+                  5,
+                  6
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 196171,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 1,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  3
+                ],
+                [
+                  4
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 200059,
+            "code": 4,
+            "width": 6,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  3,
+                  4
+                ],
+                [
+                  5
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 200816,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  4
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 201685,
+            "code": 4,
+            "width": 4,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  1,
+                  3
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 201793,
+            "code": 4,
+            "width": 5,
+            "rows": 3,
+            "deltas": 2,
+            "conditions": 0,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0,
+                  3
+                ]
+              ],
+              [
+                [
+                  1,
+                  4
+                ],
+                [],
+                []
+              ]
+            ]
+          }
+        ]
+      },
+      "map": {
+        "bytes": 4194304,
+        "encoding": "2-bit little-order slots: 0=complete, 1=partial, 2=pending; unused tail slots zero",
+        "sha256": "3ae489c11b0a58a934aebffecdd2ffeefa392655058c3aa9eba6b5392a6d394c"
+      },
+      "native_peak_working_set_bytes": 7028736,
+      "unconditional_grammar_DP_crosscheck": {
+        "status": "PASS",
+        "total": 16777215,
+        "covered": 16402,
+        "d0_unconditional": 16402,
+        "other": 16760813,
+        "dp_states": 2807,
+        "cache_hits": 1762,
+        "alphabet_size": 18
+      },
+      "sqlite_one_byte_query_checks": 130
+    },
+    {
+      "format": "pid-l0-structural-census-v2",
+      "namespace": "L0 unlimited deltas/variables, depth=0",
+      "interval": {
+        "start_inclusive": 4278190080,
+        "stop_exclusive": 4294967296
+      },
+      "total": 16777216,
+      "seconds": 6.63643,
+      "programs_per_second": 2528050.0,
+      "programs": {
+        "complete_D0": 839290,
+        "complete_NR": 5026113,
+        "complete_extended": 10448637,
+        "partial": 153210,
+        "pending": 309966
+      },
+      "complete": 16314040,
+      "not_complete": 463176,
+      "components": {
+        "D0": 4877996,
+        "strict_NR": 7682033,
+        "finite_delta": 8416535,
+        "resources": 1824510,
+        "reduced": 214737,
+        "pending": 463176
+      },
+      "pending_component_groups": {
+        "raw_resources": 0,
+        "pair_to_D0": 0,
+        "pair_to_resources": 0,
+        "finite_supply_resources": 0,
+        "residual_one_delta": 70531,
+        "residual_multiple_deltas": 392645
+      },
+      "programs_with_multiple_components": 6160734,
+      "programs_with_conditions": 16677327,
+      "D0_unconditional_programs": 1986,
+      "D0_conditional_programs": 837304,
+      "instruction_shapes": [
+        5011201,
+        4454123,
+        4158959,
+        3950302,
+        3959983,
+        4083604,
+        3829309,
+        3666615,
+        3835687,
+        3673028,
+        3833210,
+        3850403,
+        3747761,
+        3784575,
+        3636335,
+        3737890,
+        3683281,
+        3837348
+      ],
+      "pending_component_flags": {
+        "all_deltas_at_least_one_finite_source": 0,
+        "all_deltas_at_least_one_unproduced_source": 0,
+        "some_delta_self_feedback_numeric": 417239,
+        "some_numeric_cycle_upstream_of_delta": 463176
+      },
+      "pending_delta_finite_source_counts": [
+        554591,
+        492413,
+        47625
+      ],
+      "not_complete_programs_becoming_complete_with_RF": 0,
+      "not_complete_programs_becoming_complete_with_RF_and_pairs": 0,
+      "pending_feedback_cycle": [
+        0,
+        0,
+        45937,
+        417239
+      ],
+      "residual_dead_cut_study": [
+        450728,
+        0,
+        0,
+        12448
+      ],
+      "row_counts": {
+        "3": 320518,
+        "4": 12537575,
+        "5": 3892979,
+        "6": 26143,
+        "7": 1
+      },
+      "width_counts": {
+        "3": 134,
+        "4": 55712,
+        "5": 553746,
+        "6": 1432776,
+        "7": 2676395,
+        "8": 3229633,
+        "9": 3124476,
+        "10": 2383399,
+        "11": 1610844,
+        "12": 1001351,
+        "13": 464005,
+        "14": 182535,
+        "15": 49299,
+        "16": 10706,
+        "17": 1939,
+        "18": 250,
+        "19": 16
+      },
+      "delta_counts": {
+        "0": 839290,
+        "1": 3809433,
+        "2": 6378745,
+        "3": 4559183,
+        "4": 1159409,
+        "5": 31156
+      },
+      "not_complete_delta_counts": {
+        "1": 57800,
+        "2": 170828,
+        "3": 175757,
+        "4": 57611,
+        "5": 1180
+      },
+      "pending_program_group_masks": {
+        "0": 16314040,
+        "16": 70531,
+        "32": 392645
+      },
+      "pending_examples": {
+        "raw_resources": [],
+        "pair_to_D0": [],
+        "pair_to_resources": [],
+        "finite_supply_resources": [],
+        "residual_one_delta": [
+          {
+            "pid": 4278190353,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 5,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  2
+                ],
+                []
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190592,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  2,
+                  3
+                ],
+                [
+                  1,
+                  4
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [
+                  3,
+                  4
+                ],
+                [
+                  0,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190623,
+            "code": 4,
+            "width": 7,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  0,
+                  2
+                ],
+                [
+                  1,
+                  3
+                ],
+                [
+                  4,
+                  5
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  5
+                ],
+                [
+                  6
+                ],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190638,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  2,
+                  3
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190642,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  2
+                ],
+                [
+                  3,
+                  4
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190677,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 5,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [
+                  2
+                ],
+                []
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190749,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190831,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [
+                  3,
+                  4
+                ],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [
+                  3,
+                  4
+                ],
+                [
+                  0,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190863,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                []
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  3,
+                  4
+                ]
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190903,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [
+                  3
+                ],
+                [
+                  0,
+                  4
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [
+                  3,
+                  4
+                ],
+                [
+                  0,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190962,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  2,
+                  3
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190966,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  2
+                ],
+                [
+                  3,
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191001,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 5,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  1
+                ],
+                []
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191325,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 5,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  3
+                ],
+                [
+                  1
+                ],
+                []
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191417,
+            "code": 4,
+            "width": 9,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1,
+                  2
+                ],
+                [
+                  3,
+                  4
+                ]
+              ],
+              [
+                [
+                  3,
+                  4
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  5
+                ],
+                [],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  6
+                ],
+                [
+                  0
+                ],
+                [
+                  7,
+                  8
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191475,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 5,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                []
+              ],
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  2,
+                  3
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191547,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                []
+              ],
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  2
+                ],
+                [
+                  3,
+                  4
+                ]
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191564,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  1,
+                  2
+                ],
+                [
+                  3,
+                  4
+                ]
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191799,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 5,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                []
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191839,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 1,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 1,
+              "residual_multiple_deltas": 0
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  0,
+                  3
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  4,
+                  5
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  6
+                ],
+                [
+                  3,
+                  7
+                ],
+                []
+              ]
+            ]
+          }
+        ],
+        "residual_multiple_deltas": [
+          {
+            "pid": 4278190136,
+            "code": 4,
+            "width": 9,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  2
+                ],
+                [
+                  3
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  4,
+                  5
+                ],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  6
+                ],
+                [
+                  7,
+                  8
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190334,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 3,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              2,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  0,
+                  2
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190335,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 0,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              2,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              1,
+              0
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  0,
+                  2
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190352,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  2
+                ],
+                []
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190526,
+            "code": 3,
+            "width": 6,
+            "rows": 5,
+            "deltas": 2,
+            "conditions": 1,
+            "components": {
+              "D0": 1,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0,
+                  1
+                ]
+              ],
+              [
+                [
+                  0,
+                  3
+                ],
+                [],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  1
+                ],
+                []
+              ],
+              [
+                [
+                  5
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 4278190616,
+            "code": 4,
+            "width": 6,
+            "rows": 4,
+            "deltas": 4,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              2,
+              2,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  5
+                ]
+              ],
+              [
+                [
+                  2,
+                  4
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  4,
+                  5
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 4278190617,
+            "code": 4,
+            "width": 6,
+            "rows": 4,
+            "deltas": 3,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              2,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1
+                ],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  5
+                ]
+              ],
+              [
+                [
+                  2,
+                  4
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  4,
+                  5
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 4278190622,
+            "code": 4,
+            "width": 7,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  0,
+                  2
+                ],
+                [
+                  1,
+                  3
+                ],
+                [
+                  4,
+                  5
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  5
+                ],
+                [
+                  6
+                ],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190676,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [
+                  2
+                ],
+                []
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190748,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190862,
+            "code": 4,
+            "width": 5,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              2,
+              0,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                []
+              ],
+              [
+                [
+                  1,
+                  2
+                ],
+                [],
+                [
+                  3,
+                  4
+                ]
+              ],
+              [
+                [
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  2
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [],
+                [
+                  0
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190942,
+            "code": 3,
+            "width": 10,
+            "rows": 4,
+            "deltas": 3,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 1,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  2
+                ],
+                [
+                  3
+                ]
+              ],
+              [
+                [
+                  1,
+                  4
+                ],
+                [
+                  2,
+                  3
+                ],
+                [
+                  0,
+                  5
+                ]
+              ],
+              [
+                [
+                  3
+                ],
+                [
+                  4
+                ],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  6,
+                  7
+                ],
+                [],
+                [
+                  8,
+                  9
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278190946,
+            "code": 3,
+            "width": 10,
+            "rows": 4,
+            "deltas": 3,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 1,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  1,
+                  4
+                ],
+                [
+                  2,
+                  3
+                ],
+                [
+                  0,
+                  5
+                ]
+              ],
+              [
+                [
+                  3
+                ],
+                [
+                  4
+                ],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  6,
+                  7
+                ],
+                [],
+                [
+                  8,
+                  9
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191000,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  1
+                ],
+                []
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  0
+                ],
+                [
+                  4
+                ]
+              ],
+              [
+                [
+                  2
+                ],
+                [
+                  5,
+                  6
+                ],
+                [
+                  0,
+                  7
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191155,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 6,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  1,
+                  4
+                ],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  2,
+                  4
+                ],
+                [
+                  3,
+                  5
+                ]
+              ],
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  6,
+                  7
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 4278191162,
+            "code": 4,
+            "width": 6,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2,
+                  3
+                ]
+              ],
+              [
+                [
+                  2,
+                  4
+                ],
+                [
+                  0,
+                  3
+                ],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  1
+                ],
+                [
+                  4
+                ],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  5
+                ]
+              ]
+            ]
+          },
+          {
+            "pid": 4278191227,
+            "code": 4,
+            "width": 8,
+            "rows": 4,
+            "deltas": 2,
+            "conditions": 5,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [],
+                [
+                  1
+                ]
+              ],
+              [
+                [
+                  2,
+                  3
+                ],
+                [
+                  1
+                ],
+                [
+                  0,
+                  4
+                ]
+              ],
+              [
+                [
+                  0
+                ],
+                [
+                  2,
+                  4
+                ],
+                [
+                  3,
+                  5
+                ]
+              ],
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  6,
+                  7
+                ],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 4278191260,
+            "code": 4,
+            "width": 6,
+            "rows": 4,
+            "deltas": 4,
+            "conditions": 3,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              3,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [
+                  2
+                ],
+                []
+              ],
+              [
+                [
+                  0,
+                  2
+                ],
+                [
+                  1,
+                  3
+                ],
+                [
+                  4,
+                  5
+                ]
+              ],
+              [
+                [
+                  2,
+                  4
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  4,
+                  5
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 4278191261,
+            "code": 4,
+            "width": 6,
+            "rows": 4,
+            "deltas": 3,
+            "conditions": 4,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              1,
+              2,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0
+                ],
+                [
+                  1,
+                  2
+                ],
+                []
+              ],
+              [
+                [
+                  0,
+                  2
+                ],
+                [
+                  1,
+                  3
+                ],
+                [
+                  4,
+                  5
+                ]
+              ],
+              [
+                [
+                  2,
+                  4
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  4,
+                  5
+                ],
+                [],
+                []
+              ]
+            ]
+          },
+          {
+            "pid": 4278191264,
+            "code": 4,
+            "width": 6,
+            "rows": 4,
+            "deltas": 4,
+            "conditions": 2,
+            "components": {
+              "D0": 0,
+              "strict_NR": 0,
+              "finite_delta": 0,
+              "resources": 0,
+              "reduced": 0,
+              "pending": 1
+            },
+            "pending_groups": {
+              "raw_resources": 0,
+              "pair_to_D0": 0,
+              "pair_to_resources": 0,
+              "finite_supply_resources": 0,
+              "residual_one_delta": 0,
+              "residual_multiple_deltas": 1
+            },
+            "pending_all_finite_reserve": 0,
+            "pending_raw_reserve": 0,
+            "pending_self_feedback": 1,
+            "pending_upstream_cycle": 1,
+            "pending_delta_finite_sources": [
+              3,
+              1,
+              0
+            ],
+            "pending_feedback_cycle": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "residual_dead_cut_study": [
+              1,
+              0,
+              0,
+              0
+            ],
+            "program": [
+              [
+                [
+                  0,
+                  1
+                ],
+                [],
+                [
+                  2
+                ]
+              ],
+              [
+                [
+                  0,
+                  2
+                ],
+                [
+                  1,
+                  3
+                ],
+                [
+                  4,
+                  5
+                ]
+              ],
+              [
+                [
+                  2,
+                  4
+                ],
+                [],
+                [
+                  0
+                ]
+              ],
+              [
+                [
+                  4,
+                  5
+                ],
+                [],
+                []
+              ]
+            ]
+          }
+        ]
+      },
+      "map": {
+        "bytes": 4194304,
+        "encoding": "2-bit little-order slots: 0=complete, 1=partial, 2=pending; unused tail slots zero",
+        "sha256": "7bedb39f365cf7a9f5f155fd7843f7cd07f48f4a3986b6742cca00e5800c575c"
+      },
+      "native_peak_working_set_bytes": 7028736,
+      "unconditional_grammar_DP_crosscheck": {
+        "status": "PASS",
+        "total": 16777216,
+        "covered": 1986,
+        "d0_unconditional": 1986,
+        "other": 16775230,
+        "dp_states": 10893,
+        "cache_hits": 3274,
+        "alphabet_size": 18
+      },
+      "sqlite_one_byte_query_checks": 130
+    }
+  ],
+  "additional_boundary_pid_2pow24": {
+    "pid": 16777216,
+    "code": 2,
+    "width": 8,
+    "rows": 3,
+    "deltas": 1,
+    "conditions": 4,
+    "components": {
+      "D0": 0,
+      "strict_NR": 0,
+      "finite_delta": 1,
+      "resources": 0,
+      "reduced": 0,
+      "pending": 0
+    },
+    "pending_groups": {
+      "raw_resources": 0,
+      "pair_to_D0": 0,
+      "pair_to_resources": 0,
+      "finite_supply_resources": 0,
+      "residual_one_delta": 0,
+      "residual_multiple_deltas": 0
+    },
+    "pending_all_finite_reserve": 0,
+    "pending_raw_reserve": 0,
+    "pending_self_feedback": 0,
+    "pending_upstream_cycle": 0,
+    "pending_delta_finite_sources": [
+      0,
+      0,
+      0
+    ],
+    "pending_feedback_cycle": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "residual_dead_cut_study": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "program": [
+      [
+        [
+          0,
+          1
+        ],
+        [
+          2
+        ],
+        [
+          3
+        ]
+      ],
+      [
+        [
+          0
+        ],
+        [
+          4
+        ],
+        [
+          1
+        ]
+      ],
+      [
+        [
+          4
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          0,
+          7
+        ]
+      ]
+    ]
+  },
+  "first_positive_2pow24_count": 16777216,
+  "main_interval_convention": "[1,2^24) and [2^32-2^24,2^32); PID0 is invalid",
+  "disjoint_pending_order": [
+    "raw_resources",
+    "pair_to_D0",
+    "pair_to_resources",
+    "finite_supply_resources",
+    "residual_one_delta",
+    "residual_multiple_deltas"
+  ],
+  "current_evaluator_coverage_changed": true,
+  "prospective_program_counter_definitions": {
+    "RF": "Every currently pending component has at least one originally finite-supplied source in every delta",
+    "RF_and_pairs": "Union per component of original RF, synchronized-pair quotient to D0, or synchronized-pair quotient to unproduced-resources; conservative, does not exhaust quotient followed by recomputed RF"
+  },
+  "finite_source_definition": "a variable is structurally finitely supplied iff all its producers belong to the least all-source producer closure in the original word",
+  "pending_feedback_cycle_order": [
+    "no self-feedback, no upstream cycle",
+    "self-feedback, no upstream cycle (impossible)",
+    "no delta self-feedback, external upstream cycle",
+    "delta self-feedback and upstream cycle"
+  ],
+  "residual_dead_cut_study_order": [
+    "no delta proved dead at original cut",
+    "dead delta removed: current engine sufficient",
+    "dead delta removed: RF or pairs sufficient",
+    "dead delta removed: still residual"
+  ],
+  "map_encoding": "Two bits per PID; least significant slot first. 0 complete, 1 partial, 2 no supported component. Trailing slots zero.",
+  "sqlite_path": "build\\census_l0.sqlite3",
+  "sqlite_rows": 2,
+  "sqlite_bytes": 8552448,
+  "sqlite_shared_engine_file": "Initialize with Pool.save first, then add census table; engine save/load preserves the extra table. A standalone census-only database is not an engine snapshot.",
+  "limitations": [
+    "Structural certification, not a decision that rejected components have infinite activity",
+    "Remaining pending-family labels are diagnostic; they do not assert infinite activity",
+    "Finite closure is sufficient and conservative; finite activity can exist outside it",
+    "Per-component counts and per-program counts have different denominators"
+  ]
+}

@@ -1,0 +1,226 @@
+ESTUDIO DEL SOLVER GENÉRICO EN EL CENSO L0 DE 64 BITS
+2026-11-05. Estudio y prototipos; el motor de producción no se modifica.
+
+Rango: [18446744073675997184, 18446744073709551616), exactamente 2^25 PID.
+Los datos exhaustivos del censo y las garantías de cobertura se informan por
+separado. Un caso rápido para una entrada no certifica todas las demás; un
+certificado global de terminación tampoco implica tiempo logarítmico en T.
+
+DATOS Y ALCANCE
+
+Se extrajeron 4.096 offsets uniformes sin reemplazo, semilla 20261105.
+Contenían 235 PID históricamente incompletos y 235 componentes distintos.
+Estas cifras describen la muestra; no sustituyen el censo completo.
+
+Se añadieron 160 componentes de la base exhaustiva: un reservorio uniforme de
+32 por cada clase NONE/TOTAL_FLOW/CORE_BOUNDED/RATE/LADDER, semilla 202611052345.
+La selección recorre toda la tabla, no su prefijo. Cada registro conserva el ID
+de la base, PID de ejemplo, multiplicidad PID y hash de la palabra. Los cinco
+estratos se publican separados; sobrerrepresentar clases raras no autoriza una
+media poblacional simple. En estos 160 registros la multiplicidad seleccionada
+resultó ser uno en todos los casos.
+NONE significa que el analizador actual no encontró un certificado con su
+presupuesto; no demuestra que el programa carezca de otros certificados.
+
+Los perfiles usan componentes crudos, el mismo kernel que recibe el dispatcher
+cuando una parte carece de solución histórica. No miden el Pool entero ni el
+sistema jerárquico. Se contrastan estado completo sin STOP, estado con STOP y
+primer cero acotado con un intérprete independiente de las instrucciones en su
+orden original. STOP se observa en t=0 y al finalizar una pasada completa.
+
+Las entradas incluyen ceros, enteros pequeños, enteros de 257 bits, mínimos
+casi empatados y bancos grandes. Una búsqueda de entradas persistentes evita
+considerar difícil un programa sólo porque su topología tiene bucles: muchas
+entradas positivas se fijan en dos a cinco pasadas. De las 235 palabras, 129
+tuvieron al menos una entrada explorada sin repetir su núcleo en 96 pasadas.
+
+PERFIL DEL ESTRATO DE LA BASE COMPLETA
+
+T=1.025, cuatro entradas candidatas por palabra; CPU14, Python y C++/GMP.
+4.000 consultas contrastadas con el oráculo, sin discrepancias. La clasificación
+de proveedor coincide entre lenguajes en las 160 palabras al normalizar método
+y alcance. En Python RATE y LADDER se expresan como TOTAL_FLOW con método
+rate/ladder y global_bound=False: el nombre TOTAL_FLOW por sí solo no basta.
+
+Medianas por estrato, primera consulta / consulta caliente SIN STOP:
+  Clase          Python (ms / us)       C++ (ms / us)
+  NONE           3,774 / 147,6          0,537 / 9,13
+  TOTAL_FLOW     0,778 / 43,3           0,210 / 4,26
+  CORE_BOUNDED   0,408 / 25,9           0,144 / 2,15
+  RATE          13,645 / 108,3          0,295 / 8,02
+  LADDER         8,182 / 77,0           0,317 / 6,56
+
+Dentro de cada estrato de 32 palabras hubo respectivamente 12/6/3/7/4 con
+alguna entrada que necesitó >=128 pasadas literales a T=1.025. Sobre las 128
+entradas de cada estrato, esas cantidades fueron 43/9/9/16/11. Las masas PID
+del estrato están en stratified_pressure.json. No se extrapolan esas fracciones
+al universo: las entradas se buscaron deliberadamente para mantener actividad.
+El contador Ledger no creció durante las series calientes en ninguna de las
+160 palabras. Ledger usa bytes normalizados; no son RSS ni toda la RAM retenida.
+
+PRIORIDAD 1: EVITAR COCCIÓN QUE NO PUEDE SER ADMITIDA
+
+prepare_flat construye el grafo y el candidato antes de pedir su reserva al
+Ledger. Con el presupuesto agotado puede pagar decenas de milisegundos para
+un candidato que necesariamente será rechazado. Ya existe una prueba mínima
+de admisión para otras rutas: al menos un nodo y 128 bytes libres.
+
+Prototipo: comprobar ese mínimo DESPUÉS de respetar un Flat ya preparado o un
+rechazo ya recordado y ANTES de clasificar/cocinar un Flat nuevo. El rechazo
+es operativo, no una prueba matemática de que el programa no sea plano.
+No se eliminan pruebas admitidas cuando otro programa llena el Ledger.
+
+Ensayo pareado: 40 palabras (24 persistentes y 16 controles), cuatro perfiles,
+nueve pares de planes/procesos nuevos, orden alternado, oráculo PC exacto.
+Ratios suma de tiempos nuevos / suma de tiempos anteriores:
+                    0 bytes     64 bytes    64 KiB      8 MiB
+  Python            0,0254       0,0254      1,0007      0,9998
+  C++/GMP           0,00290      0,00288     0,9913      1,0056
+
+El enorme ahorro sólo corresponde a esa cocción inútil sin admisión. No es
+una aceleración de todas las consultas. Con memoria libre el cambio es neutro.
+Se comprobó además que un Flat admitido sigue siendo el mismo objeto después
+de llenar el Ledger compartido. Las copias C++ experimentales están congeladas;
+el archivo l0_generic.cpp de producción no se editó.
+
+Se repitió el A/B en los 160 registros del censo completo, cinco pares frescos,
+CPU14. Dentro de cada estrato se ponderan las sumas de latencias por la
+multiplicidad PID de cada palabra; no se mezclan los cinco estratos con el
+mismo peso para presentar una cifra total. Ratios nuevo/anterior:
+  Clase          Sin admisión Py / C++      Con 8MiB Py / C++
+  NONE              0,223 / 0,986              1,000 / 0,990
+  TOTAL_FLOW        0,0236 / 0,00223            1,000 / 0,997
+  CORE_BOUNDED      0,0356 / 0,00852            1,001 / 0,997
+  RATE              0,0521 / 0,0113             1,002 / 0,995
+  LADDER            0,0913 / 0,0245             1,001 / 0,997
+En NONE nativo no se gana el coste del grafo: la ausencia de proveedor ya evita
+cocinarlo. El beneficio depende de llegar al intento frío con Ledger agotado;
+las entradas que se fijan o terminan antes no pagan ese intento.
+
+PRIORIDAD 2: ELEGIR UN CALENDARIO POR EL PROGRESO CERTIFICADO
+
+El mecanismo de bloques ya existe. l0_calendar.compile_policies compone varias
+políticas originales, conserva lectores de cada PC y STOP de cada fase. El
+problema observado es de selección: _run_abstract acepta el PRIMER bloque que
+tiene certificado, antes de comprobar cuánto puede avanzar. En C++ también se
+abandona la búsqueda al obtener el primer calendario válido, aunque avance una
+sola repetición. Una fase corta puede impedir que se pruebe una fase útil.
+
+Testigo: PID 18446744073689374622, TOTAL_FLOW, entrada (4,0,3,6,2,N,1).
+En su régimen posterior al prefijo se alternan dos políticas. La fase1 está
+certificada pero su guarda del PC2 cambia en la repetición1. Fase2 está
+certificada y permite saltar un millón de pasadas. H tiene 258 bits, no hay
+coordenadas BIG; los dos calendarios juntos caben en 35.756 bytes. Por tanto
+no fallan el proveedor, el horizonte ni la memoria: fase1 impide llegar a fase2.
+
+Diagnóstico C++: una copia BUILD que cambia únicamente el orden 2,1,3,...
+resuelve T=10^18, T=2^128 y T=2^20000 en 0,53--0,66 ms en frío usando los
+calendarios EXISTENTES, 53.008 bytes normalizados y tres registros. La versión
+actual no acabó T=10^18 en 30 segundos y su proceso se cerró por plazo.
+El resultado enorme se comprobó con una recurrencia de dos fases derivada
+independientemente y contrastada PC a PC para cada T=1..257.
+La copia C++ pasó también 25.200 consultas completas y 20.565 acotadas tanto
+en release como con AddressSanitizer. Es validación del diagnóstico, no una
+recomendación de cambiar el orden de fases en producción sin el selector.
+
+No se propone fijar siempre fase2 primero: eso desplazaría el problema a otros
+periodos. La propuesta general es probar el periodo observado cuando el bloque
+actual certifica una ventana demasiado corta, con un presupuesto de intentos,
+memoria de rechazos estructurales y reutilización de las palabras ya cocinadas.
+Nunca se extrapola una traza por el mero hecho de repetirse: todos los lectores
+de guardas, mínimos y STOP deben certificar la ventana que se quiere saltar.
+
+El estado completo con T<=16.383 usa hoy la ruta numérica de una sola cara.
+Así, estos mismos periodos 2--4 pueden consumir T pasadas aunque el calendario
+ya sepa saltarlos. Después de fallos persistentes de esa ruta conviene reutilizar
+el calendario existente, en vez de introducir un segundo backend equivalente.
+Para casos sin proveedor H se puede extender su compilador de políticas a un
+modo cuantitativo exacto, sin lectores de promoción BIG que no necesita ese modo.
+
+UN PROTOTIPO NO DEBE PORTARSE PORQUE RESUELVA EL TESTIGO
+
+Se construyó un prototipo independiente de bloques exactos con STOP en todas
+las fases. Pasó 48.860 consultas en las 235 palabras, cuatro entradas candidatas,
+todos los STOP y T=0/1/17/129/1.025, más enteros grandes. El contador local de
+admisión de pruebas llegó como máximo a 39.604 bytes, con límite de 64 KiB.
+
+La primera versión intentaba muchos periodos y repetía certificados fallidos:
+resultó 10,1 veces PEOR en la suma de doce casos persistentes. Recordar sólo
+fallos no bastó: la segunda aún fue 1,52 veces peor. La tercera selecciona un
+periodo observado, recuerda resultados positivos y negativos y usa el kernel
+literal existente; obtuvo ratio agregado 0,814 en esos doce casos. Persisten
+regresiones locales. Los tres resultados se conservan, incluidos los negativos.
+
+Por ello la futura integración debe llegar DESPUÉS de Brent, los saltos actuales
+y las salidas tempranas, sin añadir trabajo a los casos que ya terminan en pocas
+pasadas. Su unidad de caché es una secuencia de decisiones PC, no los valores de
+una entrada. Un fallo de reloj es estructural y puede recordarse por esa secuencia;
+una ventana corta depende de los valores y no puede convertirse en rechazo global.
+
+OTRAS MEJORAS GENERALES QUE MERECEN MEDIRSE
+
+1. Rechazar Flat con un testigo no plano antes de completar todo el grafo.
+   Un SCC con bifurcación recurrente, formado por hojas PC completas y aristas
+   certificadas, conserva su no planitud al añadir más regiones/aristas.
+   Eso sólo autoriza rechazar Flat; no declarar cerrado el grafo parcial.
+
+2. Separar la validez de las decisiones del cálculo de las salidas. Hoy una
+   cara numérica se rechaza si cualquiera de sus salidas carece de un reloj
+   escalar. Para el estado completo, una vez certificadas todas las decisiones,
+   se puede aplicar la potencia exacta de la matriz. Para STOP sí hacen falta
+   los lectores de sus fronteras. Esta idea es correcta como diseño, pero en
+   la muestra inicial no apareció un caso que fallara EXCLUSIVAMENTE por una
+   salida: no se le asigna ganancia censal ni prioridad por encima de fase1.
+
+3. Cociente numérico de las fuentes delta más máscara del exterior D0.
+   El cierre hacia atrás de los productores ordinarios de todas las fuentes
+   delta contiene toda realimentación numérica relevante. Fuera quedan sólo
+   transferencias D0 sin camino numérico de vuelta, aunque sus guardas sí puedan
+   controlar el núcleo. Sus máscaras completas bastan para ese control.
+   Repetir (núcleo exacto, máscara exterior), o encontrar una escala positiva
+   del núcleo con la misma máscara exterior, puede evitar que observadores D0
+   crecientes oculten un ciclo. La salida cuantitativa exterior requiere después
+   potenciar su transformación por bloque. Es una optimización estructural
+   general; sus ganancias de cobertura y coste deben contarse por separado.
+
+4. Conservar PCs y parámetros originales al eliminar operaciones universalmente
+   inactivas. La detección existente no siempre llega al genérico si no completa
+   una reducción histórica entera. Debe reutilizarse como normalización de
+   ejecución, con pruebas en el orden original y sin cambiar PID ni claves de
+   las instantáneas anteriores. No basta que una operación sea inactiva para una
+   sola entrada.
+
+ORDEN DE IMPLEMENTACIÓN PROPUESTO
+
+A. Guardia de admisión y testigo temprano no plano; cocción fría y RAM de trabajo.
+B. Selección de calendario por ventana útil, periodos observados y memo; validar
+   también ventanas cortas, cambios de guarda/min y STOP dentro del bloque.
+C. Compartir esa palabra de políticas con la ruta numérica; mantener las rutas
+   actuales para consultas cortas y los límites de memoria/coeficientes.
+D. Cociente del núcleo delta y exterior D0, aprovechando las mismas palabras
+   para reconstruir las salidas y las mismas cachés para guardar sus pruebas.
+E. Medir nuevamente por clase de proveedor y modo de consulta; después estudiar
+   los contratos de entrada/salida del sistema jerárquico. No se optimizó aquí
+   ningún evaluador jerárquico.
+
+Nada de este estudio demuestra una solución óptima para todas las entradas ni
+decide sin límite todos los L0. El fallback exacto hasta T sigue siendo la salida
+necesaria. Los presupuestos deben hacer que un intento fallido cueste poco una
+sola vez, en lugar de convertir una entrada trivial en un problema de cocción.
+
+EVIDENCIA LOCAL
+
+build/study_generic64_20261105/:
+  sample.json, profile*.py, profile.jsonl, profile_summary.json
+  persistent_inputs.json, persistent_profile.jsonl
+  stratified_sample.json, stratified_profile.jsonl, stratified_pressure.json
+  stratified_gate.json (160 palabras, cinco pares, peso PID por estrato)
+  budget_gate.json, native_budget_gate.json (nueve pares, cuatro presupuestos)
+  block_scan.json (146 bloques certificados contra PC)
+  block_validation.json (48.860 consultas), block_benchmark*.json (incluye fallos)
+  block_runtime_v1.py, block_runtime_v2.py, block_runtime.py (prototipos aislados)
+  calendar_phase_diagnostic.json, native_phase2_first_huge.json
+  block_huge_formula.json (recurrencia independiente y horizontes de 20.001 bits)
+
+Los perfiles guardan hashes de fuentes, ejecutables y palabras. Los presupuestos
+y los tamaños de prototipo no son medidas de RSS ni del archivo SQLite entero.

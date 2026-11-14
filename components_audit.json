@@ -1,0 +1,98 @@
+{
+  "status": "PASS",
+  "date_utc": "2026-10-18T14:53:02.062324+00:00",
+  "seed": 2026101811,
+  "tree_programs": 400,
+  "random_l0_programs": 120,
+  "tree_depths": {
+    "0": 100,
+    "1": 100,
+    "2": 100,
+    "3": 100
+  },
+  "layouts_checked": 1773,
+  "components_checked": 2631,
+  "component_families": {
+    "D0": 1181,
+    "delta": 550,
+    "call": 900
+  },
+  "literal_evaluations": 17492,
+  "full_evaluations": 6323,
+  "pending_rejections": 11169,
+  "child_plans_checked": 733,
+  "first_zero_checks": 1608,
+  "sqlite_roundtrips": 25,
+  "sqlite_warm_queries": 72,
+  "source_sha256": {
+    "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+    "d0.py": "b99859b5b67858c84b1d70ba0eda302d4febc08abb2abf520cb59f07fb5ccf41",
+    "d0_guarded.py": "a8e3524f5603f2426d74c9b0e9ba8bfe0f29b58ed28c5fa30b091f1ac89cc624",
+    "d0_binary.py": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790",
+    "d0_sqlite.py": "4067e6097251b7b48401b7c4b29b93507b19320cda23ab1cf0c54b47a9ea5f30",
+    "components.py": "35f9639444b2b39b5e49baff90b8276fbdd3b0f4ef67e024ad21c5a9b492a221",
+    "validate_components.py": "e3e03f993ac9dfa6068759ba993a43a5fca3638a31bb9274b6e89ecf0a111b4a"
+  },
+  "python": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+  "numpy": "2.4.6",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "environment": {
+    "executable": "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+    "sqlite": "3.43.1",
+    "logical_cpus": 16,
+    "machine": "AMD64"
+  },
+  "command": [
+    "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+    "validate_components.py",
+    "--programs",
+    "400",
+    "--l0-programs",
+    "120",
+    "--seed",
+    "2026101811",
+    "--output",
+    "components_audit.json"
+  ],
+  "scope": "Python components, tree projections, explicit child BODY clocks and SQLite; no native execution",
+  "method": {
+    "oracle": "independent full literal tree interpreter and independent adjacency/BFS layout",
+    "root_horizons": [
+      0,
+      1,
+      2,
+      5
+    ],
+    "explicit_body_horizons": [
+      0,
+      1,
+      2,
+      5
+    ],
+    "inputs_per_tree": 6,
+    "positive_data_bits": [
+      65,
+      194
+    ],
+    "tree_max_depth": 3,
+    "timer_labels": [
+      0,
+      1,
+      2
+    ],
+    "timer_values": [
+      0,
+      3
+    ],
+    "timers_replenished": false,
+    "readonly_label": 10,
+    "root_only_d0_labels": [
+      11,
+      12
+    ],
+    "persistence": "every seventeenth tree (rotating all depths) and final L0: fresh Pool, decoding/split/compile/symbolic replay blocked",
+    "native_sources": "not executed or hashed"
+  },
+  "elapsed_seconds": 0.948014,
+  "hash_capture": "all executed project Python sources unchanged throughout the audit"
+}

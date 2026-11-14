@@ -1,0 +1,743 @@
+{
+  "status": "PASS",
+  "created_utc": "2026-10-21T01:31:38.557460+00:00",
+  "python": {
+    "status": "PASS",
+    "records": [
+      {
+        "h": 1,
+        "n": 1,
+        "order": 1,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 13100,
+        "old_ns": 38000.0,
+        "new_ns": 33566.666666666664,
+        "ratio": 0.8833333333333333,
+        "answer": "64"
+      },
+      {
+        "h": 1,
+        "n": 1,
+        "order": 1,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 13100,
+        "old_ns": 60466.666666666664,
+        "new_ns": 62433.333333333336,
+        "ratio": 1.0325248070562294,
+        "answer": "2048"
+      },
+      {
+        "h": 1,
+        "n": 2,
+        "order": 1,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 19100,
+        "old_ns": 41133.333333333336,
+        "new_ns": 33166.666666666664,
+        "ratio": 0.806320907617504,
+        "answer": "64"
+      },
+      {
+        "h": 1,
+        "n": 2,
+        "order": 1,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 19100,
+        "old_ns": 80733.33333333333,
+        "new_ns": 62833.333333333336,
+        "ratio": 0.7782824112303882,
+        "answer": "2048"
+      },
+      {
+        "h": 2,
+        "n": 2,
+        "order": 2,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 17000,
+        "old_ns": 325166.6666666667,
+        "new_ns": 3666.6666666666665,
+        "ratio": 0.011276268580215272,
+        "answer": "6148914691236517206"
+      },
+      {
+        "h": 2,
+        "n": 2,
+        "order": 2,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 17000,
+        "old_ns": 11288333.333333334,
+        "new_ns": 5633.333333333333,
+        "ratio": 0.0004990403071017274,
+        "answer": "10772335357103669100238292229556650653481367556571828010710115142508218379622630297732400470507637821229572653640632673164706519716830307031696050795482761040210292455766998697250065916796550702265352546128022522758930739547539918720612698112825390156860548617345435014295858630513688602869184133041310128507304777796556114140228324928854856498285392011775440686025935219777008730902820104716752864288059038908647867906153952452532783717433881968134565871077762410409041894903606736575052367242310441156559514193552232645015332422784332879405175055463145778514534045144409868215106159534984049397851951203686532076886"
+      },
+      {
+        "h": 2,
+        "n": 4,
+        "order": 2,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 16500,
+        "old_ns": 466966.6666666667,
+        "new_ns": 3666.6666666666665,
+        "ratio": 0.00785209508173317,
+        "answer": "6148914691236517206"
+      },
+      {
+        "h": 2,
+        "n": 4,
+        "order": 2,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 16500,
+        "old_ns": 37852766.666666664,
+        "new_ns": 5366.666666666667,
+        "ratio": 0.0001417773953995437,
+        "answer": "10772335357103669100238292229556650653481367556571828010710115142508218379622630297732400470507637821229572653640632673164706519716830307031696050795482761040210292455766998697250065916796550702265352546128022522758930739547539918720612698112825390156860548617345435014295858630513688602869184133041310128507304777796556114140228324928854856498285392011775440686025935219777008730902820104716752864288059038908647867906153952452532783717433881968134565871077762410409041894903606736575052367242310441156559514193552232645015332422784332879405175055463145778514534045144409868215106159534984049397851951203686532076886"
+      },
+      {
+        "h": 3,
+        "n": 3,
+        "order": 3,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 18400,
+        "old_ns": 70633.33333333333,
+        "new_ns": 65300.0,
+        "ratio": 0.9244926852288816,
+        "answer": "48"
+      },
+      {
+        "h": 3,
+        "n": 3,
+        "order": 3,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 18400,
+        "old_ns": 208833.33333333334,
+        "new_ns": 190733.33333333334,
+        "ratio": 0.9133280127693536,
+        "answer": "1519"
+      },
+      {
+        "h": 3,
+        "n": 6,
+        "order": 3,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 15000,
+        "old_ns": 107366.66666666667,
+        "new_ns": 65066.666666666664,
+        "ratio": 0.606022974231605,
+        "answer": "48"
+      },
+      {
+        "h": 3,
+        "n": 6,
+        "order": 3,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 15000,
+        "old_ns": 365466.6666666667,
+        "new_ns": 190333.33333333334,
+        "ratio": 0.5207953301714703,
+        "answer": "1519"
+      },
+      {
+        "h": 4,
+        "n": 4,
+        "order": 4,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 18600,
+        "old_ns": 92433.33333333333,
+        "new_ns": 75866.66666666667,
+        "ratio": 0.8207717273710784,
+        "answer": "33"
+      },
+      {
+        "h": 4,
+        "n": 4,
+        "order": 4,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 18600,
+        "old_ns": 525033.3333333334,
+        "new_ns": 332233.3333333333,
+        "ratio": 0.6327852199860325,
+        "answer": "1042"
+      },
+      {
+        "h": 4,
+        "n": 8,
+        "order": 4,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 35800,
+        "old_ns": 153100.0,
+        "new_ns": 77000.0,
+        "ratio": 0.5029392553886349,
+        "answer": "33"
+      },
+      {
+        "h": 4,
+        "n": 8,
+        "order": 4,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 35800,
+        "old_ns": 971666.6666666666,
+        "new_ns": 333366.6666666667,
+        "ratio": 0.3430874785591767,
+        "answer": "1042"
+      },
+      {
+        "h": 8,
+        "n": 8,
+        "order": 8,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 35300,
+        "old_ns": 282466.6666666667,
+        "new_ns": 154366.66666666666,
+        "ratio": 0.5464951616709935,
+        "answer": "33"
+      },
+      {
+        "h": 8,
+        "n": 8,
+        "order": 8,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 35300,
+        "old_ns": 2685033.3333333335,
+        "new_ns": 1066133.3333333333,
+        "ratio": 0.39706521334309935,
+        "answer": "1119"
+      },
+      {
+        "h": 8,
+        "n": 16,
+        "order": 8,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 47700,
+        "old_ns": 521400.0,
+        "new_ns": 151933.33333333334,
+        "ratio": 0.29139496228103823,
+        "answer": "33"
+      },
+      {
+        "h": 8,
+        "n": 16,
+        "order": 8,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 47700,
+        "old_ns": 5213366.666666667,
+        "new_ns": 1061400.0,
+        "ratio": 0.20359204864419025,
+        "answer": "1119"
+      },
+      {
+        "h": 16,
+        "n": 16,
+        "order": 16,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 67600,
+        "old_ns": 1673000.0,
+        "new_ns": 410300.0,
+        "ratio": 0.2452480573819486,
+        "answer": "33"
+      },
+      {
+        "h": 16,
+        "n": 16,
+        "order": 16,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 67600,
+        "old_ns": 19438000.0,
+        "new_ns": 3842500.0,
+        "ratio": 0.19767980244881161,
+        "answer": "1105"
+      },
+      {
+        "h": 16,
+        "n": 32,
+        "order": 16,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 75400,
+        "old_ns": 3297500.0,
+        "new_ns": 412000.0,
+        "ratio": 0.12494313874147081,
+        "answer": "33"
+      },
+      {
+        "h": 16,
+        "n": 32,
+        "order": 16,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 75400,
+        "old_ns": 39070900.0,
+        "new_ns": 3838100.0,
+        "ratio": 0.09823423570995293,
+        "answer": "1105"
+      },
+      {
+        "h": 32,
+        "n": 32,
+        "order": 32,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 159800,
+        "old_ns": 11068300.0,
+        "new_ns": 954600.0,
+        "ratio": 0.08624630702095172,
+        "answer": "33"
+      },
+      {
+        "h": 32,
+        "n": 32,
+        "order": 32,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 159800,
+        "old_ns": 135408000.0,
+        "new_ns": 13394700.0,
+        "ratio": 0.09892103863878057,
+        "answer": "1143"
+      },
+      {
+        "h": 32,
+        "n": 64,
+        "order": 32,
+        "offset": 0,
+        "fuel_bits": 64,
+        "cook_ns": 177500,
+        "old_ns": 28512500.0,
+        "new_ns": 960900.0,
+        "ratio": 0.03370100832967996,
+        "answer": "33"
+      },
+      {
+        "h": 32,
+        "n": 64,
+        "order": 32,
+        "offset": 0,
+        "fuel_bits": 2048,
+        "cook_ns": 177500,
+        "old_ns": 268337600.0,
+        "new_ns": 13353400.0,
+        "ratio": 0.049763432333001414,
+        "answer": "1143"
+      }
+    ],
+    "scope": "actual current _cycle_event, cap-local ladders, immutable recipe cooked separately; no transport, no exact observer state"
+  },
+  "gmp": {
+    "status": "PASS",
+    "records": [
+      {
+        "h": 1,
+        "n": 1,
+        "bits": 64,
+        "profile_cook_ns": 600,
+        "old_ns": 5531.25,
+        "new_ns": 4157.5,
+        "ratio": 0.751638
+      },
+      {
+        "h": 1,
+        "n": 1,
+        "bits": 2048,
+        "profile_cook_ns": 600,
+        "old_ns": 10257.5,
+        "new_ns": 7495,
+        "ratio": 0.730685
+      },
+      {
+        "h": 1,
+        "n": 2,
+        "bits": 64,
+        "profile_cook_ns": 600,
+        "old_ns": 7756.25,
+        "new_ns": 3938.75,
+        "ratio": 0.507816
+      },
+      {
+        "h": 1,
+        "n": 2,
+        "bits": 2048,
+        "profile_cook_ns": 600,
+        "old_ns": 14920,
+        "new_ns": 7505,
+        "ratio": 0.503016
+      },
+      {
+        "h": 2,
+        "n": 2,
+        "bits": 64,
+        "profile_cook_ns": 1200,
+        "old_ns": 11811.2,
+        "new_ns": 8703.75,
+        "ratio": 0.736903
+      },
+      {
+        "h": 2,
+        "n": 2,
+        "bits": 2048,
+        "profile_cook_ns": 1200,
+        "old_ns": 22650,
+        "new_ns": 17685,
+        "ratio": 0.780795
+      },
+      {
+        "h": 2,
+        "n": 4,
+        "bits": 64,
+        "profile_cook_ns": 1300,
+        "old_ns": 13628.8,
+        "new_ns": 6967.5,
+        "ratio": 0.511235
+      },
+      {
+        "h": 2,
+        "n": 4,
+        "bits": 2048,
+        "profile_cook_ns": 1300,
+        "old_ns": 35863.8,
+        "new_ns": 17270,
+        "ratio": 0.481545
+      },
+      {
+        "h": 3,
+        "n": 3,
+        "bits": 64,
+        "profile_cook_ns": 1600,
+        "old_ns": 18265,
+        "new_ns": 16928.8,
+        "ratio": 0.926841
+      },
+      {
+        "h": 3,
+        "n": 3,
+        "bits": 2048,
+        "profile_cook_ns": 1600,
+        "old_ns": 29305,
+        "new_ns": 28972.5,
+        "ratio": 0.988654
+      },
+      {
+        "h": 3,
+        "n": 6,
+        "bits": 64,
+        "profile_cook_ns": 1600,
+        "old_ns": 26696.2,
+        "new_ns": 10743.8,
+        "ratio": 0.402444
+      },
+      {
+        "h": 3,
+        "n": 6,
+        "bits": 2048,
+        "profile_cook_ns": 1600,
+        "old_ns": 80792.5,
+        "new_ns": 28688.8,
+        "ratio": 0.355092
+      },
+      {
+        "h": 4,
+        "n": 4,
+        "bits": 64,
+        "profile_cook_ns": 1900,
+        "old_ns": 18783.8,
+        "new_ns": 14456.2,
+        "ratio": 0.769615
+      },
+      {
+        "h": 4,
+        "n": 4,
+        "bits": 2048,
+        "profile_cook_ns": 1900,
+        "old_ns": 57547.5,
+        "new_ns": 50065,
+        "ratio": 0.869977
+      },
+      {
+        "h": 4,
+        "n": 8,
+        "bits": 64,
+        "profile_cook_ns": 2000,
+        "old_ns": 36138.8,
+        "new_ns": 14320,
+        "ratio": 0.396251
+      },
+      {
+        "h": 4,
+        "n": 8,
+        "bits": 2048,
+        "profile_cook_ns": 2000,
+        "old_ns": 124112,
+        "new_ns": 50151.2,
+        "ratio": 0.404079
+      },
+      {
+        "h": 8,
+        "n": 8,
+        "bits": 64,
+        "profile_cook_ns": 3300,
+        "old_ns": 57885,
+        "new_ns": 33395,
+        "ratio": 0.57692
+      },
+      {
+        "h": 8,
+        "n": 8,
+        "bits": 2048,
+        "profile_cook_ns": 3300,
+        "old_ns": 183135,
+        "new_ns": 126250,
+        "ratio": 0.689382
+      },
+      {
+        "h": 8,
+        "n": 16,
+        "bits": 64,
+        "profile_cook_ns": 3400,
+        "old_ns": 129475,
+        "new_ns": 31365,
+        "ratio": 0.242248
+      },
+      {
+        "h": 8,
+        "n": 16,
+        "bits": 2048,
+        "profile_cook_ns": 3400,
+        "old_ns": 425470,
+        "new_ns": 126150,
+        "ratio": 0.296496
+      },
+      {
+        "h": 16,
+        "n": 16,
+        "bits": 64,
+        "profile_cook_ns": 6500,
+        "old_ns": 245320,
+        "new_ns": 81715,
+        "ratio": 0.333096
+      },
+      {
+        "h": 16,
+        "n": 16,
+        "bits": 2048,
+        "profile_cook_ns": 6500,
+        "old_ns": 1116380.0,
+        "new_ns": 442630,
+        "ratio": 0.396487
+      },
+      {
+        "h": 16,
+        "n": 32,
+        "bits": 64,
+        "profile_cook_ns": 6700,
+        "old_ns": 510925,
+        "new_ns": 80515,
+        "ratio": 0.157587
+      },
+      {
+        "h": 16,
+        "n": 32,
+        "bits": 2048,
+        "profile_cook_ns": 6700,
+        "old_ns": 2220100.0,
+        "new_ns": 447900,
+        "ratio": 0.201748
+      },
+      {
+        "h": 32,
+        "n": 32,
+        "bits": 64,
+        "profile_cook_ns": 16700,
+        "old_ns": 1216700.0,
+        "new_ns": 213575,
+        "ratio": 0.175536
+      },
+      {
+        "h": 32,
+        "n": 32,
+        "bits": 2048,
+        "profile_cook_ns": 16700,
+        "old_ns": 8407050.0,
+        "new_ns": 1888980.0,
+        "ratio": 0.224689
+      },
+      {
+        "h": 32,
+        "n": 64,
+        "bits": 64,
+        "profile_cook_ns": 17300,
+        "old_ns": 2192300.0,
+        "new_ns": 211900,
+        "ratio": 0.0966565
+      },
+      {
+        "h": 32,
+        "n": 64,
+        "bits": 2048,
+        "profile_cook_ns": 17300,
+        "old_ns": 14240000.0,
+        "new_ns": 1868580.0,
+        "ratio": 0.131221
+      }
+    ]
+  },
+  "native_memory": {
+    "status": "PASS",
+    "records": [
+      {
+        "h": 4,
+        "n": 4,
+        "old_query_peak_gmp": 27480,
+        "old_query_peak_cpp": 9664,
+        "new_profile_gmp": 104,
+        "new_profile_cpp": 408,
+        "new_profile_plus_query_peak_gmp": 13792,
+        "new_profile_plus_query_peak_cpp": 4728,
+        "repeat_retained_growth": 0
+      },
+      {
+        "h": 4,
+        "n": 8,
+        "old_query_peak_gmp": 64408,
+        "old_query_peak_cpp": 22304,
+        "new_profile_gmp": 104,
+        "new_profile_cpp": 408,
+        "new_profile_plus_query_peak_gmp": 13792,
+        "new_profile_plus_query_peak_cpp": 4728,
+        "repeat_retained_growth": 0
+      },
+      {
+        "h": 8,
+        "n": 8,
+        "old_query_peak_gmp": 65456,
+        "old_query_peak_cpp": 22304,
+        "new_profile_gmp": 168,
+        "new_profile_cpp": 824,
+        "new_profile_plus_query_peak_gmp": 23312,
+        "new_profile_plus_query_peak_cpp": 8200,
+        "repeat_retained_growth": 0
+      },
+      {
+        "h": 8,
+        "n": 16,
+        "old_query_peak_gmp": 181408,
+        "old_query_peak_cpp": 69634,
+        "new_profile_gmp": 168,
+        "new_profile_cpp": 824,
+        "new_profile_plus_query_peak_gmp": 23312,
+        "new_profile_plus_query_peak_cpp": 8200,
+        "repeat_retained_growth": 0
+      },
+      {
+        "h": 16,
+        "n": 16,
+        "old_query_peak_gmp": 273168,
+        "old_query_peak_cpp": 73281,
+        "new_profile_gmp": 296,
+        "new_profile_cpp": 1656,
+        "new_profile_plus_query_peak_gmp": 50040,
+        "new_profile_plus_query_peak_cpp": 16440,
+        "repeat_retained_growth": 0
+      },
+      {
+        "h": 16,
+        "n": 32,
+        "old_query_peak_gmp": 797048,
+        "old_query_peak_cpp": 266177,
+        "new_profile_gmp": 296,
+        "new_profile_cpp": 1656,
+        "new_profile_plus_query_peak_gmp": 50040,
+        "new_profile_plus_query_peak_cpp": 16440,
+        "repeat_retained_growth": 0
+      },
+      {
+        "h": 32,
+        "n": 32,
+        "old_query_peak_gmp": 1186376,
+        "old_query_peak_cpp": 283640,
+        "new_profile_gmp": 552,
+        "new_profile_cpp": 3416,
+        "new_profile_plus_query_peak_gmp": 106992,
+        "new_profile_plus_query_peak_cpp": 33800,
+        "repeat_retained_growth": 0
+      },
+      {
+        "h": 32,
+        "n": 64,
+        "old_query_peak_gmp": 3548744,
+        "old_query_peak_cpp": 1088248,
+        "new_profile_gmp": 552,
+        "new_profile_cpp": 3416,
+        "new_profile_plus_query_peak_gmp": 106992,
+        "new_profile_plus_query_peak_cpp": 33800,
+        "repeat_retained_growth": 0
+      }
+    ],
+    "measurement": "requested allocation payload, excluding existing Matrix/inputs/RSS; new peak includes retained profile; each scope frees all query allocations"
+  },
+  "final_gmp_oracle": {
+    "result": {
+      "status": "PASS",
+      "cases": 600,
+      "checks": 26401
+    },
+    "command": "build/hot_plan/build_coex_msvc.ps1 -Entry positive_fir_native",
+    "compiler": "MSVC /O2 /W4 /WX /MD, standalone GMP oracle",
+    "binary_sha256": "3fdfc7461392eed72607a69e7f408e2551e81c27b57fc952ce7add5df430cb79",
+    "source_sha256": "bf6b7d210de1e4cd73d7014f5a0ff737148dbdb2c72dbaf9590cc8073c3f785e",
+    "header_sha256": "1b21bd94dbf2691a6248815d3f330274621c69a122f39c6c3fbc02c68fbfe237"
+  },
+  "selection": "Single delta, history present, generic event fallback; exact rank-one nonnegative/DAG certificate and recurrence order >=4. Other cases retain existing methods. Python also preserves its existing cheap observer recipes.",
+  "proof": [
+    "Let l be a chosen q-flow row of A. Set v_i=min_j floor(A_ij/l_j) on its nonzero support and Q=A-v*l. Reject unless Q is nonnegative and its directed graph acyclic.",
+    "With k ancestor coordinates, Q^k=0. The determinant lemma gives det(XI-A)=X^k-sum_j(l*Q^j*v)*X^(k-1-j), with every coefficient nonnegative.",
+    "Factor X^offset only after retaining the first offset scalar observations. The following h observations seed the positive order-h recurrence.",
+    "Truncated addition and multiplication are a semiring homomorphism for nonnegative integers. Polynomial products and reductions can therefore be clipped at fuel exactly.",
+    "Queries retain only positive scalar seed windows and polynomial power/sum ladders; neither uncapped observer matrices nor numeric caps are persisted."
+  ],
+  "validation": {
+    "python_random_certificates": 600,
+    "gmp_random_certificates": 600,
+    "gmp_literal_checks": 26401,
+    "public_program_orders": [
+      4,
+      8
+    ],
+    "public_horizons": "Every T=0..100 including all adjacent barriers; exact first-zero on original banks.",
+    "native_public": "The standalone actual Plan fixture counts a nonempty Clock profile with 2048-bit fuel; root-agent report.",
+    "huge_scalar_horizon_bits": 8192,
+    "huge_scalar_fuel_bits": 4096
+  },
+  "limits": [
+    "Benchmarks measure a deterministic family, not universal speed/optimality.",
+    "Recipe recognition is timed separately; query benchmarks reuse the immutable profile and allocate a fresh cap-local ladder.",
+    "Baseline is the current _cycle_event / Plan::Capped generic event fallback, not transport time or already specialized geometric/periodic recipes.",
+    "Native memory counts requested allocation payload, excludes existing matrices/inputs and RSS, and includes retained new profiles in new peak totals.",
+    "Persistent profile storage is O(nnz of debit ancestors + recurrence order); temporary polynomial ladders use O(order*log(event)) scalar slots."
+  ],
+  "source_sha256": {
+    "positive_fir.py": "1de23fce5a888f0f18d41ab4cbd1ecfd24028694a364c952ac170863761d56f2",
+    "positive_fir.hpp": "1b21bd94dbf2691a6248815d3f330274621c69a122f39c6c3fbc02c68fbfe237",
+    "test_positive_fir.py": "468915ea63e349edf844fe28c9a739230e554d148967302a225887041db97022",
+    "test_positive_fir_native.cpp": "b19753dcfa6a3dd4bf6d1ad8c8aafd7dc952429ba51e9c83f14c834fbc89e9dd"
+  }
+}

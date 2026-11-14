@@ -1,0 +1,3796 @@
+{
+  "status": "PASS",
+  "format": "pid-resources-native-memory-v1",
+  "created_utc": "2026-10-18T23:36:51.020427+00:00",
+  "source_sha256": {
+    "d0.cpp": "2a9aecdf208143af9f60bd181f0a92fe46e7bf9774bbe269d58dffed494ea340",
+    "d0.hpp": "0adb928a6bcf04f5bebceeda71efb971a501b828b454823ecafeb5110312f68b",
+    "pid.c": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc",
+    "pid.h": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c",
+    "build.ps1": "cab7061535bdd06b069479aea778e6ff66c2c50e500e5b976bdcb8fa07ede001"
+  },
+  "method": {
+    "compiler": "MSVC /O2, same frozen engine sources and SQLite configuration as production",
+    "gmp": "mp_set_memory_functions hooks: requested payload sizes including reallocations",
+    "cpp": "global new/delete hooks: requested payload sizes, allocator header bytes excluded",
+    "excluded": [
+      "Input vectors and PID/horizon integers are in the per-case baseline",
+      "malloc metadata, Windows heap rounding, iostream buffers not allocated with new, SQLite internals without SQLite queries, executable/runtime code, stack memory; this is not RSS"
+    ],
+    "lifecycle": "Cook, cold apply, cold first_zero, warm apply, warm first_zero, 32 warm pairs, release entire Engine and returned analysis",
+    "learned_retained": "Engine caches plus the returned Analysis caller metadata; measured after results are released",
+    "warm_peak": "Additional live requested payload above the fully populated cache",
+    "probe": "build\\resources_memory\\build\\resources-memory.exe",
+    "inputs": "build\\resources_memory\\cases.txt"
+  },
+  "records": [
+    {
+      "name": "division_1771",
+      "cook": {
+        "gmp": {
+          "live_before": 80,
+          "live_with_result": 88,
+          "live_after_result_release": 88,
+          "peak": 96,
+          "peak_above_before": 16,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 32
+        },
+        "cpp_payload": {
+          "live_before": 64,
+          "live_with_result": 6312,
+          "live_after_result_release": 6312,
+          "peak": 6392,
+          "peak_above_before": 6328,
+          "allocations": 117,
+          "reallocations": 0,
+          "frees_during_query": 58,
+          "requested_positive_bytes": 7459
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 88,
+          "live_with_result": 688,
+          "live_after_result_release": 680,
+          "peak": 840,
+          "peak_above_before": 752,
+          "allocations": 143,
+          "reallocations": 17,
+          "frees_during_query": 83,
+          "requested_positive_bytes": 1504
+        },
+        "cpp_payload": {
+          "live_before": 6312,
+          "live_with_result": 16120,
+          "live_after_result_release": 16072,
+          "peak": 16696,
+          "peak_above_before": 10384,
+          "allocations": 149,
+          "reallocations": 0,
+          "frees_during_query": 44,
+          "requested_positive_bytes": 11344
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 680,
+          "live_with_result": 688,
+          "live_after_result_release": 680,
+          "peak": 784,
+          "peak_above_before": 104,
+          "allocations": 10,
+          "reallocations": 3,
+          "frees_during_query": 9,
+          "requested_positive_bytes": 128
+        },
+        "cpp_payload": {
+          "live_before": 16072,
+          "live_with_result": 16072,
+          "live_after_result_release": 16072,
+          "peak": 16168,
+          "peak_above_before": 96,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 4,
+          "requested_positive_bytes": 144
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 680,
+          "live_with_result": 688,
+          "live_after_result_release": 680,
+          "peak": 840,
+          "peak_above_before": 160,
+          "allocations": 58,
+          "reallocations": 7,
+          "frees_during_query": 57,
+          "requested_positive_bytes": 568
+        },
+        "cpp_payload": {
+          "live_before": 16072,
+          "live_with_result": 16120,
+          "live_after_result_release": 16072,
+          "peak": 16696,
+          "peak_above_before": 624,
+          "allocations": 36,
+          "reallocations": 0,
+          "frees_during_query": 35,
+          "requested_positive_bytes": 1256
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 680,
+          "live_with_result": 688,
+          "live_after_result_release": 680,
+          "peak": 784,
+          "peak_above_before": 104,
+          "allocations": 10,
+          "reallocations": 3,
+          "frees_during_query": 9,
+          "requested_positive_bytes": 128
+        },
+        "cpp_payload": {
+          "live_before": 16072,
+          "live_with_result": 16072,
+          "live_after_result_release": 16072,
+          "peak": 16168,
+          "peak_above_before": 96,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 4,
+          "requested_positive_bytes": 144
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 680,
+          "live_with_result": 680,
+          "live_after_result_release": 680,
+          "peak": 840,
+          "peak_above_before": 160,
+          "allocations": 2176,
+          "reallocations": 320,
+          "frees_during_query": 2176,
+          "requested_positive_bytes": 22272
+        },
+        "cpp_payload": {
+          "live_before": 16072,
+          "live_with_result": 16072,
+          "live_after_result_release": 16072,
+          "peak": 16696,
+          "peak_above_before": 624,
+          "allocations": 1280,
+          "reallocations": 0,
+          "frees_during_query": 1280,
+          "requested_positive_bytes": 44800
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 600,
+        "cpp": 16008
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "division_1771",
+        "pid": "1771",
+        "width": 3,
+        "rows": 2,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          2,
+          5
+        ]
+      }
+    },
+    {
+      "name": "division_2402",
+      "cook": {
+        "gmp": {
+          "live_before": 80,
+          "live_with_result": 88,
+          "live_after_result_release": 88,
+          "peak": 96,
+          "peak_above_before": 16,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 32
+        },
+        "cpp_payload": {
+          "live_before": 64,
+          "live_with_result": 6312,
+          "live_after_result_release": 6312,
+          "peak": 6392,
+          "peak_above_before": 6328,
+          "allocations": 117,
+          "reallocations": 0,
+          "frees_during_query": 58,
+          "requested_positive_bytes": 7467
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 88,
+          "live_with_result": 512,
+          "live_after_result_release": 504,
+          "peak": 656,
+          "peak_above_before": 568,
+          "allocations": 118,
+          "reallocations": 13,
+          "frees_during_query": 75,
+          "requested_positive_bytes": 1232
+        },
+        "cpp_payload": {
+          "live_before": 6312,
+          "live_with_result": 13712,
+          "live_after_result_release": 13664,
+          "peak": 14232,
+          "peak_above_before": 7920,
+          "allocations": 118,
+          "reallocations": 0,
+          "frees_during_query": 38,
+          "requested_positive_bytes": 8768
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 504,
+          "live_with_result": 520,
+          "live_after_result_release": 504,
+          "peak": 688,
+          "peak_above_before": 184,
+          "allocations": 39,
+          "reallocations": 9,
+          "frees_during_query": 38,
+          "requested_positive_bytes": 480
+        },
+        "cpp_payload": {
+          "live_before": 13664,
+          "live_with_result": 13664,
+          "live_after_result_release": 13664,
+          "peak": 14168,
+          "peak_above_before": 504,
+          "allocations": 17,
+          "reallocations": 0,
+          "frees_during_query": 17,
+          "requested_positive_bytes": 656
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 504,
+          "live_with_result": 512,
+          "live_after_result_release": 504,
+          "peak": 664,
+          "peak_above_before": 160,
+          "allocations": 53,
+          "reallocations": 7,
+          "frees_during_query": 52,
+          "requested_positive_bytes": 528
+        },
+        "cpp_payload": {
+          "live_before": 13664,
+          "live_with_result": 13712,
+          "live_after_result_release": 13664,
+          "peak": 14232,
+          "peak_above_before": 568,
+          "allocations": 32,
+          "reallocations": 0,
+          "frees_during_query": 31,
+          "requested_positive_bytes": 1112
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 504,
+          "live_with_result": 520,
+          "live_after_result_release": 504,
+          "peak": 688,
+          "peak_above_before": 184,
+          "allocations": 39,
+          "reallocations": 9,
+          "frees_during_query": 38,
+          "requested_positive_bytes": 480
+        },
+        "cpp_payload": {
+          "live_before": 13664,
+          "live_with_result": 13664,
+          "live_after_result_release": 13664,
+          "peak": 14168,
+          "peak_above_before": 504,
+          "allocations": 17,
+          "reallocations": 0,
+          "frees_during_query": 17,
+          "requested_positive_bytes": 656
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 504,
+          "live_with_result": 504,
+          "live_after_result_release": 504,
+          "peak": 696,
+          "peak_above_before": 192,
+          "allocations": 2944,
+          "reallocations": 512,
+          "frees_during_query": 2944,
+          "requested_positive_bytes": 32256
+        },
+        "cpp_payload": {
+          "live_before": 13664,
+          "live_with_result": 13664,
+          "live_after_result_release": 13664,
+          "peak": 14232,
+          "peak_above_before": 568,
+          "allocations": 1568,
+          "reallocations": 0,
+          "frees_during_query": 1568,
+          "requested_positive_bytes": 56576
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 424,
+        "cpp": 13600
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "division_2402",
+        "pid": "2402",
+        "width": 3,
+        "rows": 2,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          5,
+          2
+        ]
+      }
+    },
+    {
+      "name": "exchange_2420",
+      "cook": {
+        "gmp": {
+          "live_before": 80,
+          "live_with_result": 96,
+          "live_after_result_release": 96,
+          "peak": 96,
+          "peak_above_before": 16,
+          "allocations": 5,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 40
+        },
+        "cpp_payload": {
+          "live_before": 80,
+          "live_with_result": 6432,
+          "live_after_result_release": 6432,
+          "peak": 6512,
+          "peak_above_before": 6432,
+          "allocations": 128,
+          "reallocations": 0,
+          "frees_during_query": 69,
+          "requested_positive_bytes": 7908
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 808,
+          "live_after_result_release": 792,
+          "peak": 992,
+          "peak_above_before": 896,
+          "allocations": 157,
+          "reallocations": 11,
+          "frees_during_query": 84,
+          "requested_positive_bytes": 1600
+        },
+        "cpp_payload": {
+          "live_before": 6432,
+          "live_with_result": 16696,
+          "live_after_result_release": 16632,
+          "peak": 17288,
+          "peak_above_before": 10856,
+          "allocations": 158,
+          "reallocations": 0,
+          "frees_during_query": 53,
+          "requested_positive_bytes": 12076
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 792,
+          "live_with_result": 808,
+          "live_after_result_release": 792,
+          "peak": 1032,
+          "peak_above_before": 240,
+          "allocations": 48,
+          "reallocations": 12,
+          "frees_during_query": 47,
+          "requested_positive_bytes": 608
+        },
+        "cpp_payload": {
+          "live_before": 16632,
+          "live_with_result": 16632,
+          "live_after_result_release": 16632,
+          "peak": 17224,
+          "peak_above_before": 592,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 848
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 792,
+          "live_with_result": 808,
+          "live_after_result_release": 792,
+          "peak": 1008,
+          "peak_above_before": 216,
+          "allocations": 64,
+          "reallocations": 8,
+          "frees_during_query": 62,
+          "requested_positive_bytes": 648
+        },
+        "cpp_payload": {
+          "live_before": 16632,
+          "live_with_result": 16696,
+          "live_after_result_release": 16632,
+          "peak": 17288,
+          "peak_above_before": 656,
+          "allocations": 29,
+          "reallocations": 0,
+          "frees_during_query": 28,
+          "requested_positive_bytes": 1320
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 792,
+          "live_with_result": 808,
+          "live_after_result_release": 792,
+          "peak": 1032,
+          "peak_above_before": 240,
+          "allocations": 48,
+          "reallocations": 12,
+          "frees_during_query": 47,
+          "requested_positive_bytes": 608
+        },
+        "cpp_payload": {
+          "live_before": 16632,
+          "live_with_result": 16632,
+          "live_after_result_release": 16632,
+          "peak": 17224,
+          "peak_above_before": 592,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 848
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 792,
+          "live_with_result": 792,
+          "live_after_result_release": 792,
+          "peak": 1048,
+          "peak_above_before": 256,
+          "allocations": 3584,
+          "reallocations": 640,
+          "frees_during_query": 3584,
+          "requested_positive_bytes": 40192
+        },
+        "cpp_payload": {
+          "live_before": 16632,
+          "live_with_result": 16632,
+          "live_after_result_release": 16632,
+          "peak": 17288,
+          "peak_above_before": 656,
+          "allocations": 1504,
+          "reallocations": 0,
+          "frees_during_query": 1504,
+          "requested_positive_bytes": 69376
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 712,
+        "cpp": 16552
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "exchange_2420",
+        "pid": "2420",
+        "width": 4,
+        "rows": 2,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          6,
+          0,
+          6
+        ]
+      }
+    },
+    {
+      "name": "exchange_second_dies",
+      "cook": {
+        "gmp": {
+          "live_before": 80,
+          "live_with_result": 96,
+          "live_after_result_release": 96,
+          "peak": 96,
+          "peak_above_before": 16,
+          "allocations": 5,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 40
+        },
+        "cpp_payload": {
+          "live_before": 112,
+          "live_with_result": 6464,
+          "live_after_result_release": 6464,
+          "peak": 6544,
+          "peak_above_before": 6432,
+          "allocations": 128,
+          "reallocations": 0,
+          "frees_during_query": 69,
+          "requested_positive_bytes": 7908
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 816,
+          "live_after_result_release": 800,
+          "peak": 1008,
+          "peak_above_before": 912,
+          "allocations": 157,
+          "reallocations": 14,
+          "frees_during_query": 79,
+          "requested_positive_bytes": 1576
+        },
+        "cpp_payload": {
+          "live_before": 6464,
+          "live_with_result": 17088,
+          "live_after_result_release": 17024,
+          "peak": 17768,
+          "peak_above_before": 11304,
+          "allocations": 146,
+          "reallocations": 0,
+          "frees_during_query": 43,
+          "requested_positive_bytes": 12208
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 800,
+          "live_with_result": 808,
+          "live_after_result_release": 800,
+          "peak": 1024,
+          "peak_above_before": 224,
+          "allocations": 55,
+          "reallocations": 11,
+          "frees_during_query": 54,
+          "requested_positive_bytes": 656
+        },
+        "cpp_payload": {
+          "live_before": 17024,
+          "live_with_result": 17024,
+          "live_after_result_release": 17024,
+          "peak": 17640,
+          "peak_above_before": 616,
+          "allocations": 26,
+          "reallocations": 0,
+          "frees_during_query": 26,
+          "requested_positive_bytes": 1152
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 800,
+          "live_with_result": 816,
+          "live_after_result_release": 800,
+          "peak": 1008,
+          "peak_above_before": 208,
+          "allocations": 67,
+          "reallocations": 10,
+          "frees_during_query": 65,
+          "requested_positive_bytes": 688
+        },
+        "cpp_payload": {
+          "live_before": 17024,
+          "live_with_result": 17088,
+          "live_after_result_release": 17024,
+          "peak": 17768,
+          "peak_above_before": 744,
+          "allocations": 32,
+          "reallocations": 0,
+          "frees_during_query": 31,
+          "requested_positive_bytes": 1424
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 800,
+          "live_with_result": 808,
+          "live_after_result_release": 800,
+          "peak": 1024,
+          "peak_above_before": 224,
+          "allocations": 55,
+          "reallocations": 11,
+          "frees_during_query": 54,
+          "requested_positive_bytes": 656
+        },
+        "cpp_payload": {
+          "live_before": 17024,
+          "live_with_result": 17024,
+          "live_after_result_release": 17024,
+          "peak": 17640,
+          "peak_above_before": 616,
+          "allocations": 26,
+          "reallocations": 0,
+          "frees_during_query": 26,
+          "requested_positive_bytes": 1152
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 800,
+          "live_with_result": 800,
+          "live_after_result_release": 800,
+          "peak": 1040,
+          "peak_above_before": 240,
+          "allocations": 3904,
+          "reallocations": 672,
+          "frees_during_query": 3904,
+          "requested_positive_bytes": 43008
+        },
+        "cpp_payload": {
+          "live_before": 17024,
+          "live_with_result": 17024,
+          "live_after_result_release": 17024,
+          "peak": 17768,
+          "peak_above_before": 744,
+          "allocations": 1856,
+          "reallocations": 0,
+          "frees_during_query": 1856,
+          "requested_positive_bytes": 82432
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 720,
+        "cpp": 16912
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "exchange_second_dies",
+        "pid": "2420",
+        "width": 4,
+        "rows": 2,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          7,
+          0,
+          4
+        ]
+      }
+    },
+    {
+      "name": "geometric",
+      "cook": {
+        "gmp": {
+          "live_before": 64,
+          "live_with_result": 72,
+          "live_after_result_release": 72,
+          "peak": 80,
+          "peak_above_before": 16,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 32
+        },
+        "cpp_payload": {
+          "live_before": 112,
+          "live_with_result": 6508,
+          "live_after_result_release": 6508,
+          "peak": 6652,
+          "peak_above_before": 6540,
+          "allocations": 135,
+          "reallocations": 0,
+          "frees_during_query": 76,
+          "requested_positive_bytes": 8376
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 72,
+          "live_with_result": 984,
+          "live_after_result_release": 976,
+          "peak": 1144,
+          "peak_above_before": 1072,
+          "allocations": 180,
+          "reallocations": 20,
+          "frees_during_query": 80,
+          "requested_positive_bytes": 1816
+        },
+        "cpp_payload": {
+          "live_before": 6508,
+          "live_with_result": 19236,
+          "live_after_result_release": 19172,
+          "peak": 19780,
+          "peak_above_before": 13272,
+          "allocations": 174,
+          "reallocations": 0,
+          "frees_during_query": 48,
+          "requested_positive_bytes": 14472
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 976,
+          "live_with_result": 992,
+          "live_after_result_release": 976,
+          "peak": 1640,
+          "peak_above_before": 664,
+          "allocations": 102,
+          "reallocations": 18,
+          "frees_during_query": 101,
+          "requested_positive_bytes": 1192
+        },
+        "cpp_payload": {
+          "live_before": 19172,
+          "live_with_result": 19172,
+          "live_after_result_release": 19172,
+          "peak": 25852,
+          "peak_above_before": 6680,
+          "allocations": 80,
+          "reallocations": 0,
+          "frees_during_query": 80,
+          "requested_positive_bytes": 7616
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 976,
+          "live_with_result": 984,
+          "live_after_result_release": 976,
+          "peak": 1208,
+          "peak_above_before": 232,
+          "allocations": 66,
+          "reallocations": 9,
+          "frees_during_query": 65,
+          "requested_positive_bytes": 712
+        },
+        "cpp_payload": {
+          "live_before": 19172,
+          "live_with_result": 19236,
+          "live_after_result_release": 19172,
+          "peak": 19780,
+          "peak_above_before": 608,
+          "allocations": 34,
+          "reallocations": 0,
+          "frees_during_query": 33,
+          "requested_positive_bytes": 1248
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 976,
+          "live_with_result": 992,
+          "live_after_result_release": 976,
+          "peak": 1640,
+          "peak_above_before": 664,
+          "allocations": 102,
+          "reallocations": 18,
+          "frees_during_query": 101,
+          "requested_positive_bytes": 1192
+        },
+        "cpp_payload": {
+          "live_before": 19172,
+          "live_with_result": 19172,
+          "live_after_result_release": 19172,
+          "peak": 25852,
+          "peak_above_before": 6680,
+          "allocations": 80,
+          "reallocations": 0,
+          "frees_during_query": 80,
+          "requested_positive_bytes": 7616
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 976,
+          "live_with_result": 976,
+          "live_after_result_release": 976,
+          "peak": 1648,
+          "peak_above_before": 672,
+          "allocations": 5376,
+          "reallocations": 864,
+          "frees_during_query": 5376,
+          "requested_positive_bytes": 60928
+        },
+        "cpp_payload": {
+          "live_before": 19172,
+          "live_with_result": 19172,
+          "live_after_result_release": 19172,
+          "peak": 25916,
+          "peak_above_before": 6744,
+          "allocations": 3648,
+          "reallocations": 0,
+          "frees_during_query": 3648,
+          "requested_positive_bytes": 283648
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 912,
+        "cpp": 19060
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "geometric",
+        "pid": "1097852",
+        "width": 4,
+        "rows": 3,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          1,
+          5,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "name": "shared_reserve",
+      "cook": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 104,
+          "live_after_result_release": 104,
+          "peak": 112,
+          "peak_above_before": 16,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 32
+        },
+        "cpp_payload": {
+          "live_before": 112,
+          "live_with_result": 6508,
+          "live_after_result_release": 6508,
+          "peak": 6652,
+          "peak_above_before": 6540,
+          "allocations": 136,
+          "reallocations": 0,
+          "frees_during_query": 77,
+          "requested_positive_bytes": 8384
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 104,
+          "live_with_result": 816,
+          "live_after_result_release": 800,
+          "peak": 984,
+          "peak_above_before": 880,
+          "allocations": 177,
+          "reallocations": 19,
+          "frees_during_query": 104,
+          "requested_positive_bytes": 1792
+        },
+        "cpp_payload": {
+          "live_before": 6508,
+          "live_with_result": 16748,
+          "live_after_result_release": 16684,
+          "peak": 17356,
+          "peak_above_before": 10848,
+          "allocations": 166,
+          "reallocations": 0,
+          "frees_during_query": 61,
+          "requested_positive_bytes": 12500
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 800,
+          "live_with_result": 816,
+          "live_after_result_release": 800,
+          "peak": 1016,
+          "peak_above_before": 216,
+          "allocations": 44,
+          "reallocations": 11,
+          "frees_during_query": 43,
+          "requested_positive_bytes": 536
+        },
+        "cpp_payload": {
+          "live_before": 16684,
+          "live_with_result": 16684,
+          "live_after_result_release": 16684,
+          "peak": 17260,
+          "peak_above_before": 576,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 800
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 800,
+          "live_with_result": 816,
+          "live_after_result_release": 800,
+          "peak": 1008,
+          "peak_above_before": 208,
+          "allocations": 67,
+          "reallocations": 7,
+          "frees_during_query": 65,
+          "requested_positive_bytes": 648
+        },
+        "cpp_payload": {
+          "live_before": 16684,
+          "live_with_result": 16748,
+          "live_after_result_release": 16684,
+          "peak": 17380,
+          "peak_above_before": 696,
+          "allocations": 35,
+          "reallocations": 0,
+          "frees_during_query": 34,
+          "requested_positive_bytes": 1448
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 800,
+          "live_with_result": 816,
+          "live_after_result_release": 800,
+          "peak": 1016,
+          "peak_above_before": 216,
+          "allocations": 44,
+          "reallocations": 11,
+          "frees_during_query": 43,
+          "requested_positive_bytes": 536
+        },
+        "cpp_payload": {
+          "live_before": 16684,
+          "live_with_result": 16684,
+          "live_after_result_release": 16684,
+          "peak": 17260,
+          "peak_above_before": 576,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 800
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 800,
+          "live_with_result": 800,
+          "live_after_result_release": 800,
+          "peak": 1032,
+          "peak_above_before": 232,
+          "allocations": 3552,
+          "reallocations": 576,
+          "frees_during_query": 3552,
+          "requested_positive_bytes": 37888
+        },
+        "cpp_payload": {
+          "live_before": 16684,
+          "live_with_result": 16684,
+          "live_after_result_release": 16684,
+          "peak": 17380,
+          "peak_above_before": 696,
+          "allocations": 1696,
+          "reallocations": 0,
+          "frees_during_query": 1696,
+          "requested_positive_bytes": 71936
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 704,
+        "cpp": 16572
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "shared_reserve",
+        "pid": "2577248",
+        "width": 4,
+        "rows": 3,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          5,
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "resource_barrier",
+      "cook": {
+        "gmp": {
+          "live_before": 80,
+          "live_with_result": 88,
+          "live_after_result_release": 88,
+          "peak": 96,
+          "peak_above_before": 16,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 32
+        },
+        "cpp_payload": {
+          "live_before": 128,
+          "live_with_result": 6660,
+          "live_after_result_release": 6660,
+          "peak": 6805,
+          "peak_above_before": 6677,
+          "allocations": 145,
+          "reallocations": 0,
+          "frees_during_query": 79,
+          "requested_positive_bytes": 8753
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 88,
+          "live_with_result": 664,
+          "live_after_result_release": 640,
+          "peak": 856,
+          "peak_above_before": 768,
+          "allocations": 113,
+          "reallocations": 9,
+          "frees_during_query": 49,
+          "requested_positive_bytes": 1096
+        },
+        "cpp_payload": {
+          "live_before": 6660,
+          "live_with_result": 14692,
+          "live_after_result_release": 14612,
+          "peak": 15380,
+          "peak_above_before": 8720,
+          "allocations": 102,
+          "reallocations": 0,
+          "frees_during_query": 30,
+          "requested_positive_bytes": 9184
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 640,
+          "live_with_result": 648,
+          "live_after_result_release": 640,
+          "peak": 776,
+          "peak_above_before": 136,
+          "allocations": 14,
+          "reallocations": 4,
+          "frees_during_query": 13,
+          "requested_positive_bytes": 160
+        },
+        "cpp_payload": {
+          "live_before": 14612,
+          "live_with_result": 14612,
+          "live_after_result_release": 14612,
+          "peak": 14788,
+          "peak_above_before": 176,
+          "allocations": 6,
+          "reallocations": 0,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 336
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 640,
+          "live_with_result": 664,
+          "live_after_result_release": 640,
+          "peak": 856,
+          "peak_above_before": 216,
+          "allocations": 39,
+          "reallocations": 6,
+          "frees_during_query": 36,
+          "requested_positive_bytes": 376
+        },
+        "cpp_payload": {
+          "live_before": 14612,
+          "live_with_result": 14692,
+          "live_after_result_release": 14612,
+          "peak": 15380,
+          "peak_above_before": 768,
+          "allocations": 21,
+          "reallocations": 0,
+          "frees_during_query": 20,
+          "requested_positive_bytes": 1008
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 640,
+          "live_with_result": 648,
+          "live_after_result_release": 640,
+          "peak": 776,
+          "peak_above_before": 136,
+          "allocations": 14,
+          "reallocations": 4,
+          "frees_during_query": 13,
+          "requested_positive_bytes": 160
+        },
+        "cpp_payload": {
+          "live_before": 14612,
+          "live_with_result": 14612,
+          "live_after_result_release": 14612,
+          "peak": 14788,
+          "peak_above_before": 176,
+          "allocations": 6,
+          "reallocations": 0,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 336
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 640,
+          "live_with_result": 640,
+          "live_after_result_release": 640,
+          "peak": 856,
+          "peak_above_before": 216,
+          "allocations": 1696,
+          "reallocations": 320,
+          "frees_during_query": 1696,
+          "requested_positive_bytes": 17152
+        },
+        "cpp_payload": {
+          "live_before": 14612,
+          "live_with_result": 14612,
+          "live_after_result_release": 14612,
+          "peak": 15380,
+          "peak_above_before": 768,
+          "allocations": 864,
+          "reallocations": 0,
+          "frees_during_query": 864,
+          "requested_positive_bytes": 43008
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 560,
+        "cpp": 14484
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "resource_barrier",
+        "pid": "177362",
+        "width": 5,
+        "rows": 3,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          4,
+          0,
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "name": "mutable_guard",
+      "cook": {
+        "gmp": {
+          "live_before": 80,
+          "live_with_result": 88,
+          "live_after_result_release": 88,
+          "peak": 96,
+          "peak_above_before": 16,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 32
+        },
+        "cpp_payload": {
+          "live_before": 128,
+          "live_with_result": 6719,
+          "live_after_result_release": 6719,
+          "peak": 6928,
+          "peak_above_before": 6800,
+          "allocations": 151,
+          "reallocations": 0,
+          "frees_during_query": 92,
+          "requested_positive_bytes": 9480
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 88,
+          "live_with_result": 1200,
+          "live_after_result_release": 1184,
+          "peak": 1424,
+          "peak_above_before": 1336,
+          "allocations": 210,
+          "reallocations": 15,
+          "frees_during_query": 99,
+          "requested_positive_bytes": 2096
+        },
+        "cpp_payload": {
+          "live_before": 6719,
+          "live_with_result": 19959,
+          "live_after_result_release": 19879,
+          "peak": 20623,
+          "peak_above_before": 13904,
+          "allocations": 211,
+          "reallocations": 0,
+          "frees_during_query": 81,
+          "requested_positive_bytes": 15960
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 1184,
+          "live_with_result": 1200,
+          "live_after_result_release": 1184,
+          "peak": 1432,
+          "peak_above_before": 248,
+          "allocations": 49,
+          "reallocations": 13,
+          "frees_during_query": 48,
+          "requested_positive_bytes": 592
+        },
+        "cpp_payload": {
+          "live_before": 19879,
+          "live_with_result": 19879,
+          "live_after_result_release": 19879,
+          "peak": 20543,
+          "peak_above_before": 664,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 19,
+          "requested_positive_bytes": 976
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 1184,
+          "live_with_result": 1200,
+          "live_after_result_release": 1184,
+          "peak": 1424,
+          "peak_above_before": 240,
+          "allocations": 68,
+          "reallocations": 6,
+          "frees_during_query": 66,
+          "requested_positive_bytes": 648
+        },
+        "cpp_payload": {
+          "live_before": 19879,
+          "live_with_result": 19959,
+          "live_after_result_release": 19879,
+          "peak": 20623,
+          "peak_above_before": 744,
+          "allocations": 32,
+          "reallocations": 0,
+          "frees_during_query": 31,
+          "requested_positive_bytes": 1536
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 1184,
+          "live_with_result": 1200,
+          "live_after_result_release": 1184,
+          "peak": 1432,
+          "peak_above_before": 248,
+          "allocations": 49,
+          "reallocations": 13,
+          "frees_during_query": 48,
+          "requested_positive_bytes": 592
+        },
+        "cpp_payload": {
+          "live_before": 19879,
+          "live_with_result": 19879,
+          "live_after_result_release": 19879,
+          "peak": 20543,
+          "peak_above_before": 664,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 19,
+          "requested_positive_bytes": 976
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 1184,
+          "live_with_result": 1184,
+          "live_after_result_release": 1184,
+          "peak": 1448,
+          "peak_above_before": 264,
+          "allocations": 3744,
+          "reallocations": 608,
+          "frees_during_query": 3744,
+          "requested_positive_bytes": 39680
+        },
+        "cpp_payload": {
+          "live_before": 19879,
+          "live_with_result": 19879,
+          "live_after_result_release": 19879,
+          "peak": 20623,
+          "peak_above_before": 744,
+          "allocations": 1632,
+          "reallocations": 0,
+          "frees_during_query": 1632,
+          "requested_positive_bytes": 80384
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 1104,
+        "cpp": 19751
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "mutable_guard",
+        "pid": "3002711932",
+        "width": 5,
+        "rows": 4,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          5,
+          1,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "name": "finite_refill_same_pass",
+      "cook": {
+        "gmp": {
+          "live_before": 80,
+          "live_with_result": 96,
+          "live_after_result_release": 96,
+          "peak": 112,
+          "peak_above_before": 32,
+          "allocations": 6,
+          "reallocations": 0,
+          "frees_during_query": 4,
+          "requested_positive_bytes": 56
+        },
+        "cpp_payload": {
+          "live_before": 112,
+          "live_with_result": 6508,
+          "live_after_result_release": 6508,
+          "peak": 6652,
+          "peak_above_before": 6540,
+          "allocations": 137,
+          "reallocations": 0,
+          "frees_during_query": 78,
+          "requested_positive_bytes": 8400
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 488,
+          "live_after_result_release": 480,
+          "peak": 640,
+          "peak_above_before": 544,
+          "allocations": 101,
+          "reallocations": 11,
+          "frees_during_query": 57,
+          "requested_positive_bytes": 992
+        },
+        "cpp_payload": {
+          "live_before": 6508,
+          "live_with_result": 13828,
+          "live_after_result_release": 13764,
+          "peak": 14372,
+          "peak_above_before": 7864,
+          "allocations": 97,
+          "reallocations": 0,
+          "frees_during_query": 25,
+          "requested_positive_bytes": 8480
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 480,
+          "live_with_result": 496,
+          "live_after_result_release": 480,
+          "peak": 632,
+          "peak_above_before": 152,
+          "allocations": 19,
+          "reallocations": 4,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 232
+        },
+        "cpp_payload": {
+          "live_before": 13764,
+          "live_with_result": 13764,
+          "live_after_result_release": 13764,
+          "peak": 14092,
+          "peak_above_before": 328,
+          "allocations": 8,
+          "reallocations": 0,
+          "frees_during_query": 8,
+          "requested_positive_bytes": 424
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 480,
+          "live_with_result": 488,
+          "live_after_result_release": 480,
+          "peak": 640,
+          "peak_above_before": 160,
+          "allocations": 34,
+          "reallocations": 5,
+          "frees_during_query": 33,
+          "requested_positive_bytes": 336
+        },
+        "cpp_payload": {
+          "live_before": 13764,
+          "live_with_result": 13828,
+          "live_after_result_release": 13764,
+          "peak": 14372,
+          "peak_above_before": 608,
+          "allocations": 20,
+          "reallocations": 0,
+          "frees_during_query": 19,
+          "requested_positive_bytes": 792
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 480,
+          "live_with_result": 496,
+          "live_after_result_release": 480,
+          "peak": 632,
+          "peak_above_before": 152,
+          "allocations": 19,
+          "reallocations": 4,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 232
+        },
+        "cpp_payload": {
+          "live_before": 13764,
+          "live_with_result": 13764,
+          "live_after_result_release": 13764,
+          "peak": 14092,
+          "peak_above_before": 328,
+          "allocations": 8,
+          "reallocations": 0,
+          "frees_during_query": 8,
+          "requested_positive_bytes": 424
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 480,
+          "live_with_result": 480,
+          "live_after_result_release": 480,
+          "peak": 640,
+          "peak_above_before": 160,
+          "allocations": 1696,
+          "reallocations": 288,
+          "frees_during_query": 1696,
+          "requested_positive_bytes": 18176
+        },
+        "cpp_payload": {
+          "live_before": 13764,
+          "live_with_result": 13764,
+          "live_after_result_release": 13764,
+          "peak": 14372,
+          "peak_above_before": 608,
+          "allocations": 896,
+          "reallocations": 0,
+          "frees_during_query": 896,
+          "requested_positive_bytes": 38912
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 400,
+        "cpp": 13652
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "finite_refill_same_pass",
+        "pid": "589490",
+        "width": 4,
+        "rows": 3,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          1,
+          1,
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "name": "finite_refill_before",
+      "cook": {
+        "gmp": {
+          "live_before": 80,
+          "live_with_result": 96,
+          "live_after_result_release": 96,
+          "peak": 112,
+          "peak_above_before": 32,
+          "allocations": 6,
+          "reallocations": 0,
+          "frees_during_query": 4,
+          "requested_positive_bytes": 56
+        },
+        "cpp_payload": {
+          "live_before": 112,
+          "live_with_result": 6508,
+          "live_after_result_release": 6508,
+          "peak": 6652,
+          "peak_above_before": 6540,
+          "allocations": 137,
+          "reallocations": 0,
+          "frees_during_query": 78,
+          "requested_positive_bytes": 8392
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 792,
+          "live_after_result_release": 784,
+          "peak": 984,
+          "peak_above_before": 888,
+          "allocations": 168,
+          "reallocations": 11,
+          "frees_during_query": 95,
+          "requested_positive_bytes": 1648
+        },
+        "cpp_payload": {
+          "live_before": 6508,
+          "live_with_result": 18620,
+          "live_after_result_release": 18556,
+          "peak": 19164,
+          "peak_above_before": 12656,
+          "allocations": 187,
+          "reallocations": 0,
+          "frees_during_query": 60,
+          "requested_positive_bytes": 14244
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 784,
+          "live_with_result": 800,
+          "live_after_result_release": 784,
+          "peak": 1000,
+          "peak_above_before": 216,
+          "allocations": 44,
+          "reallocations": 9,
+          "frees_during_query": 43,
+          "requested_positive_bytes": 520
+        },
+        "cpp_payload": {
+          "live_before": 18556,
+          "live_with_result": 18556,
+          "live_after_result_release": 18556,
+          "peak": 19132,
+          "peak_above_before": 576,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 800
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 784,
+          "live_with_result": 792,
+          "live_after_result_release": 784,
+          "peak": 1032,
+          "peak_above_before": 248,
+          "allocations": 65,
+          "reallocations": 8,
+          "frees_during_query": 64,
+          "requested_positive_bytes": 632
+        },
+        "cpp_payload": {
+          "live_before": 18556,
+          "live_with_result": 18620,
+          "live_after_result_release": 18556,
+          "peak": 19212,
+          "peak_above_before": 656,
+          "allocations": 34,
+          "reallocations": 0,
+          "frees_during_query": 33,
+          "requested_positive_bytes": 1320
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 784,
+          "live_with_result": 800,
+          "live_after_result_release": 784,
+          "peak": 1000,
+          "peak_above_before": 216,
+          "allocations": 44,
+          "reallocations": 9,
+          "frees_during_query": 43,
+          "requested_positive_bytes": 520
+        },
+        "cpp_payload": {
+          "live_before": 18556,
+          "live_with_result": 18556,
+          "live_after_result_release": 18556,
+          "peak": 19132,
+          "peak_above_before": 576,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 800
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 784,
+          "live_with_result": 784,
+          "live_after_result_release": 784,
+          "peak": 1032,
+          "peak_above_before": 248,
+          "allocations": 3488,
+          "reallocations": 544,
+          "frees_during_query": 3488,
+          "requested_positive_bytes": 36864
+        },
+        "cpp_payload": {
+          "live_before": 18556,
+          "live_with_result": 18556,
+          "live_after_result_release": 18556,
+          "peak": 19212,
+          "peak_above_before": 656,
+          "allocations": 1664,
+          "reallocations": 0,
+          "frees_during_query": 1664,
+          "requested_positive_bytes": 67840
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 704,
+        "cpp": 18444
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "finite_refill_before",
+        "pid": "679255",
+        "width": 4,
+        "rows": 3,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          4,
+          1,
+          2,
+          0
+        ]
+      }
+    },
+    {
+      "name": "finite_refill_guard_late",
+      "cook": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 112,
+          "live_after_result_release": 112,
+          "peak": 128,
+          "peak_above_before": 32,
+          "allocations": 6,
+          "reallocations": 0,
+          "frees_during_query": 4,
+          "requested_positive_bytes": 56
+        },
+        "cpp_payload": {
+          "live_before": 144,
+          "live_with_result": 6800,
+          "live_after_result_release": 6800,
+          "peak": 7026,
+          "peak_above_before": 6882,
+          "allocations": 156,
+          "reallocations": 0,
+          "frees_during_query": 96,
+          "requested_positive_bytes": 9746
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 112,
+          "live_with_result": 1496,
+          "live_after_result_release": 1480,
+          "peak": 1696,
+          "peak_above_before": 1584,
+          "allocations": 265,
+          "reallocations": 16,
+          "frees_during_query": 115,
+          "requested_positive_bytes": 2544
+        },
+        "cpp_payload": {
+          "live_before": 6800,
+          "live_with_result": 23752,
+          "live_after_result_release": 23656,
+          "peak": 24440,
+          "peak_above_before": 17640,
+          "allocations": 216,
+          "reallocations": 0,
+          "frees_during_query": 69,
+          "requested_positive_bytes": 20140
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 1480,
+          "live_with_result": 1488,
+          "live_after_result_release": 1480,
+          "peak": 1632,
+          "peak_above_before": 152,
+          "allocations": 16,
+          "reallocations": 3,
+          "frees_during_query": 15,
+          "requested_positive_bytes": 176
+        },
+        "cpp_payload": {
+          "live_before": 23656,
+          "live_with_result": 23656,
+          "live_after_result_release": 23656,
+          "peak": 23848,
+          "peak_above_before": 192,
+          "allocations": 6,
+          "reallocations": 0,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 352
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 1480,
+          "live_with_result": 1496,
+          "live_after_result_release": 1480,
+          "peak": 1736,
+          "peak_above_before": 256,
+          "allocations": 76,
+          "reallocations": 9,
+          "frees_during_query": 74,
+          "requested_positive_bytes": 736
+        },
+        "cpp_payload": {
+          "live_before": 23656,
+          "live_with_result": 23752,
+          "live_after_result_release": 23656,
+          "peak": 24440,
+          "peak_above_before": 784,
+          "allocations": 31,
+          "reallocations": 0,
+          "frees_during_query": 30,
+          "requested_positive_bytes": 1632
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 1480,
+          "live_with_result": 1488,
+          "live_after_result_release": 1480,
+          "peak": 1632,
+          "peak_above_before": 152,
+          "allocations": 16,
+          "reallocations": 3,
+          "frees_during_query": 15,
+          "requested_positive_bytes": 176
+        },
+        "cpp_payload": {
+          "live_before": 23656,
+          "live_with_result": 23656,
+          "live_after_result_release": 23656,
+          "peak": 23848,
+          "peak_above_before": 192,
+          "allocations": 6,
+          "reallocations": 0,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 352
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 1480,
+          "live_with_result": 1480,
+          "live_after_result_release": 1480,
+          "peak": 1736,
+          "peak_above_before": 256,
+          "allocations": 2944,
+          "reallocations": 384,
+          "frees_during_query": 2944,
+          "requested_positive_bytes": 29184
+        },
+        "cpp_payload": {
+          "live_before": 23656,
+          "live_with_result": 23656,
+          "live_after_result_release": 23656,
+          "peak": 24440,
+          "peak_above_before": 784,
+          "allocations": 1184,
+          "reallocations": 0,
+          "frees_during_query": 1184,
+          "requested_positive_bytes": 63488
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 1384,
+        "cpp": 23512
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "finite_refill_guard_late",
+        "pid": "2452276754",
+        "width": 6,
+        "rows": 4,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          1,
+          0,
+          3,
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "name": "finite_shared_supplier",
+      "cook": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 128,
+          "live_after_result_release": 128,
+          "peak": 136,
+          "peak_above_before": 40,
+          "allocations": 7,
+          "reallocations": 0,
+          "frees_during_query": 4,
+          "requested_positive_bytes": 64
+        },
+        "cpp_payload": {
+          "live_before": 128,
+          "live_with_result": 6668,
+          "live_after_result_release": 6668,
+          "peak": 6813,
+          "peak_above_before": 6685,
+          "allocations": 151,
+          "reallocations": 0,
+          "frees_during_query": 92,
+          "requested_positive_bytes": 8977
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 128,
+          "live_with_result": 1048,
+          "live_after_result_release": 1032,
+          "peak": 1248,
+          "peak_above_before": 1120,
+          "allocations": 234,
+          "reallocations": 18,
+          "frees_during_query": 136,
+          "requested_positive_bytes": 2352
+        },
+        "cpp_payload": {
+          "live_before": 6668,
+          "live_with_result": 20140,
+          "live_after_result_release": 20060,
+          "peak": 20788,
+          "peak_above_before": 14120,
+          "allocations": 201,
+          "reallocations": 0,
+          "frees_during_query": 72,
+          "requested_positive_bytes": 16572
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 1032,
+          "live_with_result": 1048,
+          "live_after_result_release": 1032,
+          "peak": 1304,
+          "peak_above_before": 272,
+          "allocations": 53,
+          "reallocations": 12,
+          "frees_during_query": 52,
+          "requested_positive_bytes": 648
+        },
+        "cpp_payload": {
+          "live_before": 20060,
+          "live_with_result": 20060,
+          "live_after_result_release": 20060,
+          "peak": 20740,
+          "peak_above_before": 680,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 19,
+          "requested_positive_bytes": 1024
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 1032,
+          "live_with_result": 1048,
+          "live_after_result_release": 1032,
+          "peak": 1344,
+          "peak_above_before": 312,
+          "allocations": 83,
+          "reallocations": 12,
+          "frees_during_query": 81,
+          "requested_positive_bytes": 848
+        },
+        "cpp_payload": {
+          "live_before": 20060,
+          "live_with_result": 20140,
+          "live_after_result_release": 20060,
+          "peak": 20852,
+          "peak_above_before": 792,
+          "allocations": 34,
+          "reallocations": 0,
+          "frees_during_query": 33,
+          "requested_positive_bytes": 1728
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 1032,
+          "live_with_result": 1048,
+          "live_after_result_release": 1032,
+          "peak": 1304,
+          "peak_above_before": 272,
+          "allocations": 53,
+          "reallocations": 12,
+          "frees_during_query": 52,
+          "requested_positive_bytes": 648
+        },
+        "cpp_payload": {
+          "live_before": 20060,
+          "live_with_result": 20060,
+          "live_after_result_release": 20060,
+          "peak": 20740,
+          "peak_above_before": 680,
+          "allocations": 19,
+          "reallocations": 0,
+          "frees_during_query": 19,
+          "requested_positive_bytes": 1024
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 1032,
+          "live_with_result": 1032,
+          "live_after_result_release": 1032,
+          "peak": 1344,
+          "peak_above_before": 312,
+          "allocations": 4352,
+          "reallocations": 768,
+          "frees_during_query": 4352,
+          "requested_positive_bytes": 47872
+        },
+        "cpp_payload": {
+          "live_before": 20060,
+          "live_with_result": 20060,
+          "live_after_result_release": 20060,
+          "peak": 20852,
+          "peak_above_before": 792,
+          "allocations": 1696,
+          "reallocations": 0,
+          "frees_during_query": 1696,
+          "requested_positive_bytes": 88064
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 936,
+        "cpp": 19932
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "finite_shared_supplier",
+        "pid": "4252004",
+        "width": 5,
+        "rows": 3,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          3,
+          0,
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "name": "finite_chain",
+      "cook": {
+        "gmp": {
+          "live_before": 112,
+          "live_with_result": 144,
+          "live_after_result_release": 144,
+          "peak": 160,
+          "peak_above_before": 48,
+          "allocations": 10,
+          "reallocations": 0,
+          "frees_during_query": 6,
+          "requested_positive_bytes": 104
+        },
+        "cpp_payload": {
+          "live_before": 144,
+          "live_with_result": 6927,
+          "live_after_result_release": 6927,
+          "peak": 7389,
+          "peak_above_before": 7245,
+          "allocations": 173,
+          "reallocations": 0,
+          "frees_during_query": 112,
+          "requested_positive_bytes": 10857
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 144,
+          "live_with_result": 704,
+          "live_after_result_release": 696,
+          "peak": 888,
+          "peak_above_before": 744,
+          "allocations": 203,
+          "reallocations": 22,
+          "frees_during_query": 138,
+          "requested_positive_bytes": 1968
+        },
+        "cpp_payload": {
+          "live_before": 6927,
+          "live_with_result": 16231,
+          "live_after_result_release": 16135,
+          "peak": 16887,
+          "peak_above_before": 9960,
+          "allocations": 125,
+          "reallocations": 0,
+          "frees_during_query": 45,
+          "requested_positive_bytes": 12840
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 696,
+          "live_with_result": 712,
+          "live_after_result_release": 696,
+          "peak": 968,
+          "peak_above_before": 272,
+          "allocations": 48,
+          "reallocations": 10,
+          "frees_during_query": 47,
+          "requested_positive_bytes": 584
+        },
+        "cpp_payload": {
+          "live_before": 16135,
+          "live_with_result": 16135,
+          "live_after_result_release": 16135,
+          "peak": 16759,
+          "peak_above_before": 624,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 848
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 696,
+          "live_with_result": 704,
+          "live_after_result_release": 696,
+          "peak": 920,
+          "peak_above_before": 224,
+          "allocations": 62,
+          "reallocations": 10,
+          "frees_during_query": 61,
+          "requested_positive_bytes": 632
+        },
+        "cpp_payload": {
+          "live_before": 16135,
+          "live_with_result": 16231,
+          "live_after_result_release": 16135,
+          "peak": 16887,
+          "peak_above_before": 752,
+          "allocations": 27,
+          "reallocations": 0,
+          "frees_during_query": 26,
+          "requested_positive_bytes": 1264
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 696,
+          "live_with_result": 712,
+          "live_after_result_release": 696,
+          "peak": 968,
+          "peak_above_before": 272,
+          "allocations": 48,
+          "reallocations": 10,
+          "frees_during_query": 47,
+          "requested_positive_bytes": 584
+        },
+        "cpp_payload": {
+          "live_before": 16135,
+          "live_with_result": 16135,
+          "live_after_result_release": 16135,
+          "peak": 16759,
+          "peak_above_before": 624,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 848
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 696,
+          "live_with_result": 696,
+          "live_after_result_release": 696,
+          "peak": 976,
+          "peak_above_before": 280,
+          "allocations": 3520,
+          "reallocations": 640,
+          "frees_during_query": 3520,
+          "requested_positive_bytes": 38912
+        },
+        "cpp_payload": {
+          "live_before": 16135,
+          "live_with_result": 16135,
+          "live_after_result_release": 16135,
+          "peak": 16887,
+          "peak_above_before": 752,
+          "allocations": 1440,
+          "reallocations": 0,
+          "frees_during_query": 1440,
+          "requested_positive_bytes": 67584
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 584,
+        "cpp": 15991
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "finite_chain",
+        "pid": "276036521138",
+        "width": 6,
+        "rows": 5,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          1,
+          0,
+          2,
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "name": "two_pairs",
+      "cook": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 96,
+          "live_after_result_release": 96,
+          "peak": 112,
+          "peak_above_before": 16,
+          "allocations": 3,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 24
+        },
+        "cpp_payload": {
+          "live_before": 112,
+          "live_with_result": 6144,
+          "live_after_result_release": 6144,
+          "peak": 6224,
+          "peak_above_before": 6112,
+          "allocations": 141,
+          "reallocations": 0,
+          "frees_during_query": 85,
+          "requested_positive_bytes": 8556
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 304,
+          "live_after_result_release": 264,
+          "peak": 400,
+          "peak_above_before": 304,
+          "allocations": 58,
+          "reallocations": 4,
+          "frees_during_query": 37,
+          "requested_positive_bytes": 552
+        },
+        "cpp_payload": {
+          "live_before": 6144,
+          "live_with_result": 12176,
+          "live_after_result_release": 12112,
+          "peak": 12460,
+          "peak_above_before": 6316,
+          "allocations": 168,
+          "reallocations": 0,
+          "frees_during_query": 93,
+          "requested_positive_bytes": 8710
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 264,
+          "live_with_result": 264,
+          "live_after_result_release": 264,
+          "peak": 360,
+          "peak_above_before": 96,
+          "allocations": 14,
+          "reallocations": 0,
+          "frees_during_query": 14,
+          "requested_positive_bytes": 136
+        },
+        "cpp_payload": {
+          "live_before": 12112,
+          "live_with_result": 12496,
+          "live_after_result_release": 12496,
+          "peak": 13016,
+          "peak_above_before": 904,
+          "allocations": 22,
+          "reallocations": 0,
+          "frees_during_query": 17,
+          "requested_positive_bytes": 1144
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 264,
+          "live_with_result": 304,
+          "live_after_result_release": 264,
+          "peak": 400,
+          "peak_above_before": 136,
+          "allocations": 22,
+          "reallocations": 1,
+          "frees_during_query": 19,
+          "requested_positive_bytes": 208
+        },
+        "cpp_payload": {
+          "live_before": 12496,
+          "live_with_result": 12560,
+          "live_after_result_release": 12496,
+          "peak": 12816,
+          "peak_above_before": 320,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 17,
+          "requested_positive_bytes": 584
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 264,
+          "live_with_result": 264,
+          "live_after_result_release": 264,
+          "peak": 352,
+          "peak_above_before": 88,
+          "allocations": 11,
+          "reallocations": 0,
+          "frees_during_query": 11,
+          "requested_positive_bytes": 88
+        },
+        "cpp_payload": {
+          "live_before": 12496,
+          "live_with_result": 12496,
+          "live_after_result_release": 12496,
+          "peak": 12840,
+          "peak_above_before": 344,
+          "allocations": 13,
+          "reallocations": 0,
+          "frees_during_query": 13,
+          "requested_positive_bytes": 552
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 264,
+          "live_with_result": 264,
+          "live_after_result_release": 264,
+          "peak": 400,
+          "peak_above_before": 136,
+          "allocations": 1056,
+          "reallocations": 32,
+          "frees_during_query": 1056,
+          "requested_positive_bytes": 9472
+        },
+        "cpp_payload": {
+          "live_before": 12496,
+          "live_with_result": 12496,
+          "live_after_result_release": 12496,
+          "peak": 12904,
+          "peak_above_before": 408,
+          "allocations": 992,
+          "reallocations": 0,
+          "frees_during_query": 992,
+          "requested_positive_bytes": 36352
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 168,
+        "cpp": 12384
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "two_pairs",
+        "pid": "15818",
+        "width": 4,
+        "rows": 2,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          4,
+          3,
+          3,
+          2
+        ]
+      }
+    },
+    {
+      "name": "pair_resource",
+      "cook": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 96,
+          "live_after_result_release": 96,
+          "peak": 112,
+          "peak_above_before": 16,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 4,
+          "requested_positive_bytes": 32
+        },
+        "cpp_payload": {
+          "live_before": 112,
+          "live_with_result": 6128,
+          "live_after_result_release": 6128,
+          "peak": 6968,
+          "peak_above_before": 6856,
+          "allocations": 169,
+          "reallocations": 0,
+          "frees_during_query": 113,
+          "requested_positive_bytes": 9744
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 720,
+          "live_after_result_release": 696,
+          "peak": 944,
+          "peak_above_before": 848,
+          "allocations": 154,
+          "reallocations": 16,
+          "frees_during_query": 92,
+          "requested_positive_bytes": 1592
+        },
+        "cpp_payload": {
+          "live_before": 6128,
+          "live_with_result": 17760,
+          "live_after_result_release": 17696,
+          "peak": 18576,
+          "peak_above_before": 12448,
+          "allocations": 260,
+          "reallocations": 0,
+          "frees_during_query": 132,
+          "requested_positive_bytes": 15599
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 696,
+          "live_with_result": 712,
+          "live_after_result_release": 696,
+          "peak": 944,
+          "peak_above_before": 248,
+          "allocations": 45,
+          "reallocations": 8,
+          "frees_during_query": 44,
+          "requested_positive_bytes": 496
+        },
+        "cpp_payload": {
+          "live_before": 17696,
+          "live_with_result": 17696,
+          "live_after_result_release": 17696,
+          "peak": 18344,
+          "peak_above_before": 648,
+          "allocations": 30,
+          "reallocations": 0,
+          "frees_during_query": 30,
+          "requested_positive_bytes": 1112
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 696,
+          "live_with_result": 720,
+          "live_after_result_release": 696,
+          "peak": 944,
+          "peak_above_before": 248,
+          "allocations": 68,
+          "reallocations": 6,
+          "frees_during_query": 66,
+          "requested_positive_bytes": 648
+        },
+        "cpp_payload": {
+          "live_before": 17696,
+          "live_with_result": 17760,
+          "live_after_result_release": 17696,
+          "peak": 18576,
+          "peak_above_before": 880,
+          "allocations": 46,
+          "reallocations": 0,
+          "frees_during_query": 45,
+          "requested_positive_bytes": 1680
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 696,
+          "live_with_result": 712,
+          "live_after_result_release": 696,
+          "peak": 944,
+          "peak_above_before": 248,
+          "allocations": 45,
+          "reallocations": 8,
+          "frees_during_query": 44,
+          "requested_positive_bytes": 496
+        },
+        "cpp_payload": {
+          "live_before": 17696,
+          "live_with_result": 17696,
+          "live_after_result_release": 17696,
+          "peak": 18344,
+          "peak_above_before": 648,
+          "allocations": 30,
+          "reallocations": 0,
+          "frees_during_query": 30,
+          "requested_positive_bytes": 1112
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 696,
+          "live_with_result": 696,
+          "live_after_result_release": 696,
+          "peak": 968,
+          "peak_above_before": 272,
+          "allocations": 3616,
+          "reallocations": 448,
+          "frees_during_query": 3616,
+          "requested_positive_bytes": 36608
+        },
+        "cpp_payload": {
+          "live_before": 17696,
+          "live_with_result": 17696,
+          "live_after_result_release": 17696,
+          "peak": 18576,
+          "peak_above_before": 880,
+          "allocations": 2432,
+          "reallocations": 0,
+          "frees_during_query": 2432,
+          "requested_positive_bytes": 89344
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 600,
+        "cpp": 17584
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "pair_resource",
+        "pid": "6416",
+        "width": 4,
+        "rows": 2,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          4,
+          3,
+          2,
+          5
+        ]
+      }
+    },
+    {
+      "name": "dead_delta",
+      "cook": {
+        "gmp": {
+          "live_before": 64,
+          "live_with_result": 64,
+          "live_after_result_release": 64,
+          "peak": 80,
+          "peak_above_before": 16,
+          "allocations": 3,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 24
+        },
+        "cpp_payload": {
+          "live_before": 80,
+          "live_with_result": 5996,
+          "live_after_result_release": 5996,
+          "peak": 6122,
+          "peak_above_before": 6042,
+          "allocations": 130,
+          "reallocations": 0,
+          "frees_during_query": 74,
+          "requested_positive_bytes": 8334
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 64,
+          "live_with_result": 240,
+          "live_after_result_release": 232,
+          "peak": 352,
+          "peak_above_before": 288,
+          "allocations": 52,
+          "reallocations": 3,
+          "frees_during_query": 33,
+          "requested_positive_bytes": 472
+        },
+        "cpp_payload": {
+          "live_before": 5996,
+          "live_with_result": 11996,
+          "live_after_result_release": 11964,
+          "peak": 12232,
+          "peak_above_before": 6236,
+          "allocations": 168,
+          "reallocations": 0,
+          "frees_during_query": 93,
+          "requested_positive_bytes": 8502
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 232,
+          "live_with_result": 240,
+          "live_after_result_release": 232,
+          "peak": 312,
+          "peak_above_before": 80,
+          "allocations": 13,
+          "reallocations": 0,
+          "frees_during_query": 12,
+          "requested_positive_bytes": 128
+        },
+        "cpp_payload": {
+          "live_before": 11964,
+          "live_with_result": 12348,
+          "live_after_result_release": 12348,
+          "peak": 12820,
+          "peak_above_before": 856,
+          "allocations": 20,
+          "reallocations": 0,
+          "frees_during_query": 15,
+          "requested_positive_bytes": 968
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 232,
+          "live_with_result": 240,
+          "live_after_result_release": 232,
+          "peak": 352,
+          "peak_above_before": 120,
+          "allocations": 16,
+          "reallocations": 0,
+          "frees_during_query": 15,
+          "requested_positive_bytes": 128
+        },
+        "cpp_payload": {
+          "live_before": 12348,
+          "live_with_result": 12380,
+          "live_after_result_release": 12348,
+          "peak": 12588,
+          "peak_above_before": 240,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 17,
+          "requested_positive_bytes": 408
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 232,
+          "live_with_result": 240,
+          "live_after_result_release": 232,
+          "peak": 304,
+          "peak_above_before": 72,
+          "allocations": 10,
+          "reallocations": 0,
+          "frees_during_query": 9,
+          "requested_positive_bytes": 80
+        },
+        "cpp_payload": {
+          "live_before": 12348,
+          "live_with_result": 12348,
+          "live_after_result_release": 12348,
+          "peak": 12644,
+          "peak_above_before": 296,
+          "allocations": 11,
+          "reallocations": 0,
+          "frees_during_query": 11,
+          "requested_positive_bytes": 376
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 232,
+          "live_with_result": 232,
+          "live_after_result_release": 232,
+          "peak": 352,
+          "peak_above_before": 120,
+          "allocations": 832,
+          "reallocations": 0,
+          "frees_during_query": 832,
+          "requested_positive_bytes": 6656
+        },
+        "cpp_payload": {
+          "live_before": 12348,
+          "live_with_result": 12348,
+          "live_after_result_release": 12348,
+          "peak": 12676,
+          "peak_above_before": 328,
+          "allocations": 928,
+          "reallocations": 0,
+          "frees_during_query": 928,
+          "requested_positive_bytes": 25088
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 168,
+        "cpp": 12268
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "dead_delta",
+        "pid": "145609",
+        "width": 2,
+        "rows": 3,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "name": "dead_condition",
+      "cook": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 96,
+          "live_after_result_release": 96,
+          "peak": 112,
+          "peak_above_before": 16,
+          "allocations": 3,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 24
+        },
+        "cpp_payload": {
+          "live_before": 112,
+          "live_with_result": 6172,
+          "live_after_result_release": 6172,
+          "peak": 6316,
+          "peak_above_before": 6204,
+          "allocations": 146,
+          "reallocations": 0,
+          "frees_during_query": 90,
+          "requested_positive_bytes": 9008
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 96,
+          "live_with_result": 448,
+          "live_after_result_release": 432,
+          "peak": 640,
+          "peak_above_before": 544,
+          "allocations": 102,
+          "reallocations": 5,
+          "frees_during_query": 66,
+          "requested_positive_bytes": 960
+        },
+        "cpp_payload": {
+          "live_before": 6172,
+          "live_with_result": 13044,
+          "live_after_result_release": 12980,
+          "peak": 13496,
+          "peak_above_before": 7324,
+          "allocations": 201,
+          "reallocations": 0,
+          "frees_during_query": 125,
+          "requested_positive_bytes": 11152
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 432,
+          "live_with_result": 432,
+          "live_after_result_release": 432,
+          "peak": 560,
+          "peak_above_before": 128,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 168
+        },
+        "cpp_payload": {
+          "live_before": 12980,
+          "live_with_result": 13364,
+          "live_after_result_release": 13364,
+          "peak": 13948,
+          "peak_above_before": 968,
+          "allocations": 24,
+          "reallocations": 0,
+          "frees_during_query": 19,
+          "requested_positive_bytes": 1288
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 432,
+          "live_with_result": 448,
+          "live_after_result_release": 432,
+          "peak": 632,
+          "peak_above_before": 200,
+          "allocations": 27,
+          "reallocations": 0,
+          "frees_during_query": 25,
+          "requested_positive_bytes": 216
+        },
+        "cpp_payload": {
+          "live_before": 13364,
+          "live_with_result": 13428,
+          "live_after_result_release": 13364,
+          "peak": 13844,
+          "peak_above_before": 480,
+          "allocations": 20,
+          "reallocations": 0,
+          "frees_during_query": 19,
+          "requested_positive_bytes": 880
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 432,
+          "live_with_result": 432,
+          "live_after_result_release": 432,
+          "peak": 552,
+          "peak_above_before": 120,
+          "allocations": 15,
+          "reallocations": 0,
+          "frees_during_query": 15,
+          "requested_positive_bytes": 120
+        },
+        "cpp_payload": {
+          "live_before": 13364,
+          "live_with_result": 13364,
+          "live_after_result_release": 13364,
+          "peak": 13772,
+          "peak_above_before": 408,
+          "allocations": 15,
+          "reallocations": 0,
+          "frees_during_query": 15,
+          "requested_positive_bytes": 696
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 432,
+          "live_with_result": 432,
+          "live_after_result_release": 432,
+          "peak": 632,
+          "peak_above_before": 200,
+          "allocations": 1344,
+          "reallocations": 0,
+          "frees_during_query": 1344,
+          "requested_positive_bytes": 10752
+        },
+        "cpp_payload": {
+          "live_before": 13364,
+          "live_with_result": 13364,
+          "live_after_result_release": 13364,
+          "peak": 13844,
+          "peak_above_before": 480,
+          "allocations": 1120,
+          "reallocations": 0,
+          "frees_during_query": 1120,
+          "requested_positive_bytes": 50432
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 336,
+        "cpp": 13252
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "dead_condition",
+        "pid": "3439123",
+        "width": 4,
+        "rows": 3,
+        "horizon_bits": 5,
+        "stop_variable": 3,
+        "input_bits": [
+          3,
+          1,
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "name": "division_1771_fuel5000",
+      "cook": {
+        "gmp": {
+          "live_before": 1432,
+          "live_with_result": 1440,
+          "live_after_result_release": 1440,
+          "peak": 1448,
+          "peak_above_before": 16,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 32
+        },
+        "cpp_payload": {
+          "live_before": 2770,
+          "live_with_result": 9018,
+          "live_after_result_release": 9018,
+          "peak": 9098,
+          "peak_above_before": 6328,
+          "allocations": 117,
+          "reallocations": 0,
+          "frees_during_query": 58,
+          "requested_positive_bytes": 7459
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 1440,
+          "live_with_result": 2176,
+          "live_after_result_release": 2168,
+          "peak": 8232,
+          "peak_above_before": 6792,
+          "allocations": 146,
+          "reallocations": 10,
+          "frees_during_query": 74,
+          "requested_positive_bytes": 12592
+        },
+        "cpp_payload": {
+          "live_before": 9018,
+          "live_with_result": 20746,
+          "live_after_result_release": 20698,
+          "peak": 21322,
+          "peak_above_before": 12304,
+          "allocations": 183,
+          "reallocations": 0,
+          "frees_during_query": 54,
+          "requested_positive_bytes": 13276
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 2168,
+          "live_with_result": 2808,
+          "live_after_result_release": 2168,
+          "peak": 6104,
+          "peak_above_before": 3936,
+          "allocations": 37,
+          "reallocations": 9,
+          "frees_during_query": 36,
+          "requested_positive_bytes": 10472
+        },
+        "cpp_payload": {
+          "live_before": 20698,
+          "live_with_result": 20698,
+          "live_after_result_release": 20698,
+          "peak": 21202,
+          "peak_above_before": 504,
+          "allocations": 17,
+          "reallocations": 0,
+          "frees_during_query": 17,
+          "requested_positive_bytes": 656
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 2168,
+          "live_with_result": 2176,
+          "live_after_result_release": 2168,
+          "peak": 8584,
+          "peak_above_before": 6416,
+          "allocations": 54,
+          "reallocations": 3,
+          "frees_during_query": 53,
+          "requested_positive_bytes": 11608
+        },
+        "cpp_payload": {
+          "live_before": 20698,
+          "live_with_result": 20746,
+          "live_after_result_release": 20698,
+          "peak": 21322,
+          "peak_above_before": 624,
+          "allocations": 35,
+          "reallocations": 0,
+          "frees_during_query": 34,
+          "requested_positive_bytes": 1192
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 2168,
+          "live_with_result": 2808,
+          "live_after_result_release": 2168,
+          "peak": 6104,
+          "peak_above_before": 3936,
+          "allocations": 37,
+          "reallocations": 9,
+          "frees_during_query": 36,
+          "requested_positive_bytes": 10472
+        },
+        "cpp_payload": {
+          "live_before": 20698,
+          "live_with_result": 20698,
+          "live_after_result_release": 20698,
+          "peak": 21202,
+          "peak_above_before": 504,
+          "allocations": 17,
+          "reallocations": 0,
+          "frees_during_query": 17,
+          "requested_positive_bytes": 656
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 2168,
+          "live_with_result": 2168,
+          "live_after_result_release": 2168,
+          "peak": 8584,
+          "peak_above_before": 6416,
+          "allocations": 2912,
+          "reallocations": 384,
+          "frees_during_query": 2912,
+          "requested_positive_bytes": 706560
+        },
+        "cpp_payload": {
+          "live_before": 20698,
+          "live_with_result": 20698,
+          "live_after_result_release": 20698,
+          "peak": 21322,
+          "peak_above_before": 624,
+          "allocations": 1664,
+          "reallocations": 0,
+          "frees_during_query": 1664,
+          "requested_positive_bytes": 59136
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 736,
+        "cpp": 17928
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "division_1771_fuel5000",
+        "pid": "1771",
+        "width": 3,
+        "rows": 2,
+        "horizon_bits": 6001,
+        "stop_variable": 2,
+        "input_bits": [
+          2,
+          0,
+          5001
+        ]
+      }
+    },
+    {
+      "name": "exchange_2420_fuel5000",
+      "cook": {
+        "gmp": {
+          "live_before": 2072,
+          "live_with_result": 2088,
+          "live_after_result_release": 2088,
+          "peak": 2088,
+          "peak_above_before": 16,
+          "allocations": 5,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 40
+        },
+        "cpp_payload": {
+          "live_before": 2786,
+          "live_with_result": 9138,
+          "live_after_result_release": 9138,
+          "peak": 9218,
+          "peak_above_before": 6432,
+          "allocations": 128,
+          "reallocations": 0,
+          "frees_during_query": 69,
+          "requested_positive_bytes": 7908
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 2088,
+          "live_with_result": 2800,
+          "live_after_result_release": 2784,
+          "peak": 10896,
+          "peak_above_before": 8808,
+          "allocations": 156,
+          "reallocations": 10,
+          "frees_during_query": 83,
+          "requested_positive_bytes": 15808
+        },
+        "cpp_payload": {
+          "live_before": 9138,
+          "live_with_result": 19402,
+          "live_after_result_release": 19338,
+          "peak": 19994,
+          "peak_above_before": 10856,
+          "allocations": 158,
+          "reallocations": 0,
+          "frees_during_query": 53,
+          "requested_positive_bytes": 12076
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 2784,
+          "live_with_result": 3424,
+          "live_after_result_release": 2784,
+          "peak": 9280,
+          "peak_above_before": 6496,
+          "allocations": 46,
+          "reallocations": 11,
+          "frees_during_query": 45,
+          "requested_positive_bytes": 14352
+        },
+        "cpp_payload": {
+          "live_before": 19338,
+          "live_with_result": 19338,
+          "live_after_result_release": 19338,
+          "peak": 19930,
+          "peak_above_before": 592,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 848
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 2784,
+          "live_with_result": 2800,
+          "live_after_result_release": 2784,
+          "peak": 11112,
+          "peak_above_before": 8328,
+          "allocations": 63,
+          "reallocations": 7,
+          "frees_during_query": 61,
+          "requested_positive_bytes": 14856
+        },
+        "cpp_payload": {
+          "live_before": 19338,
+          "live_with_result": 19402,
+          "live_after_result_release": 19338,
+          "peak": 19994,
+          "peak_above_before": 656,
+          "allocations": 29,
+          "reallocations": 0,
+          "frees_during_query": 28,
+          "requested_positive_bytes": 1320
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 2784,
+          "live_with_result": 3424,
+          "live_after_result_release": 2784,
+          "peak": 9280,
+          "peak_above_before": 6496,
+          "allocations": 46,
+          "reallocations": 11,
+          "frees_during_query": 45,
+          "requested_positive_bytes": 14352
+        },
+        "cpp_payload": {
+          "live_before": 19338,
+          "live_with_result": 19338,
+          "live_after_result_release": 19338,
+          "peak": 19930,
+          "peak_above_before": 592,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 848
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 2784,
+          "live_with_result": 2784,
+          "live_after_result_release": 2784,
+          "peak": 11112,
+          "peak_above_before": 8328,
+          "allocations": 3488,
+          "reallocations": 576,
+          "frees_during_query": 3488,
+          "requested_positive_bytes": 934656
+        },
+        "cpp_payload": {
+          "live_before": 19338,
+          "live_with_result": 19338,
+          "live_after_result_release": 19338,
+          "peak": 19994,
+          "peak_above_before": 656,
+          "allocations": 1504,
+          "reallocations": 0,
+          "frees_during_query": 1504,
+          "requested_positive_bytes": 69376
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 712,
+        "cpp": 16552
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "exchange_2420_fuel5000",
+        "pid": "2420",
+        "width": 4,
+        "rows": 2,
+        "horizon_bits": 6001,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          5001,
+          0,
+          5001
+        ]
+      }
+    },
+    {
+      "name": "geometric_fuel300",
+      "cook": {
+        "gmp": {
+          "live_before": 136,
+          "live_with_result": 144,
+          "live_after_result_release": 144,
+          "peak": 152,
+          "peak_above_before": 16,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 32
+        },
+        "cpp_payload": {
+          "live_before": 2786,
+          "live_with_result": 9182,
+          "live_after_result_release": 9182,
+          "peak": 9326,
+          "peak_above_before": 6540,
+          "allocations": 135,
+          "reallocations": 0,
+          "frees_during_query": 76,
+          "requested_positive_bytes": 8376
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 144,
+          "live_with_result": 3128,
+          "live_after_result_release": 3080,
+          "peak": 3560,
+          "peak_above_before": 3416,
+          "allocations": 358,
+          "reallocations": 36,
+          "frees_during_query": 117,
+          "requested_positive_bytes": 6280
+        },
+        "cpp_payload": {
+          "live_before": 9182,
+          "live_with_result": 44476,
+          "live_after_result_release": 44412,
+          "peak": 45020,
+          "peak_above_before": 35838,
+          "allocations": 465,
+          "reallocations": 0,
+          "frees_during_query": 150,
+          "requested_positive_bytes": 43356
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 3080,
+          "live_with_result": 3096,
+          "live_after_result_release": 3080,
+          "peak": 5560,
+          "peak_above_before": 2480,
+          "allocations": 288,
+          "reallocations": 34,
+          "frees_during_query": 287,
+          "requested_positive_bytes": 5216
+        },
+        "cpp_payload": {
+          "live_before": 44412,
+          "live_with_result": 44412,
+          "live_after_result_release": 44412,
+          "peak": 65652,
+          "peak_above_before": 21240,
+          "allocations": 250,
+          "reallocations": 0,
+          "frees_during_query": 250,
+          "requested_positive_bytes": 26184
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 3080,
+          "live_with_result": 3128,
+          "live_after_result_release": 3080,
+          "peak": 3616,
+          "peak_above_before": 536,
+          "allocations": 89,
+          "reallocations": 4,
+          "frees_during_query": 88,
+          "requested_positive_bytes": 2440
+        },
+        "cpp_payload": {
+          "live_before": 44412,
+          "live_with_result": 44476,
+          "live_after_result_release": 44412,
+          "peak": 45020,
+          "peak_above_before": 608,
+          "allocations": 51,
+          "reallocations": 0,
+          "frees_during_query": 50,
+          "requested_positive_bytes": 1632
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 3080,
+          "live_with_result": 3096,
+          "live_after_result_release": 3080,
+          "peak": 5560,
+          "peak_above_before": 2480,
+          "allocations": 288,
+          "reallocations": 34,
+          "frees_during_query": 287,
+          "requested_positive_bytes": 5216
+        },
+        "cpp_payload": {
+          "live_before": 44412,
+          "live_with_result": 44412,
+          "live_after_result_release": 44412,
+          "peak": 65652,
+          "peak_above_before": 21240,
+          "allocations": 250,
+          "reallocations": 0,
+          "frees_during_query": 250,
+          "requested_positive_bytes": 26184
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 3080,
+          "live_with_result": 3080,
+          "live_after_result_release": 3080,
+          "peak": 5608,
+          "peak_above_before": 2528,
+          "allocations": 12064,
+          "reallocations": 1216,
+          "frees_during_query": 12064,
+          "requested_positive_bytes": 244992
+        },
+        "cpp_payload": {
+          "live_before": 44412,
+          "live_with_result": 44412,
+          "live_after_result_release": 44412,
+          "peak": 65716,
+          "peak_above_before": 21304,
+          "allocations": 9632,
+          "reallocations": 0,
+          "frees_during_query": 9632,
+          "requested_positive_bytes": 890112
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 2944,
+        "cpp": 41626
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "geometric_fuel300",
+        "pid": "1097852",
+        "width": 4,
+        "rows": 3,
+        "horizon_bits": 333,
+        "stop_variable": 1,
+        "input_bits": [
+          1,
+          300,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "name": "readonly_guard100000",
+      "cook": {
+        "gmp": {
+          "live_before": 12576,
+          "live_with_result": 12584,
+          "live_after_result_release": 12584,
+          "peak": 12592,
+          "peak_above_before": 16,
+          "allocations": 4,
+          "reallocations": 0,
+          "frees_during_query": 3,
+          "requested_positive_bytes": 32
+        },
+        "cpp_payload": {
+          "live_before": 2786,
+          "live_with_result": 9154,
+          "live_after_result_release": 9154,
+          "peak": 9234,
+          "peak_above_before": 6448,
+          "allocations": 128,
+          "reallocations": 0,
+          "frees_during_query": 62,
+          "requested_positive_bytes": 7804
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 12584,
+          "live_with_result": 25752,
+          "live_after_result_release": 13232,
+          "peak": 75928,
+          "peak_above_before": 63344,
+          "allocations": 143,
+          "reallocations": 7,
+          "frees_during_query": 74,
+          "requested_positive_bytes": 113968
+        },
+        "cpp_payload": {
+          "live_before": 9154,
+          "live_with_result": 19258,
+          "live_after_result_release": 19194,
+          "peak": 19858,
+          "peak_above_before": 10704,
+          "allocations": 159,
+          "reallocations": 0,
+          "frees_during_query": 55,
+          "requested_positive_bytes": 11860
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 13232,
+          "live_with_result": 13248,
+          "live_after_result_release": 13232,
+          "peak": 38416,
+          "peak_above_before": 25184,
+          "allocations": 44,
+          "reallocations": 9,
+          "frees_during_query": 43,
+          "requested_positive_bytes": 25512
+        },
+        "cpp_payload": {
+          "live_before": 19194,
+          "live_with_result": 19194,
+          "live_after_result_release": 19194,
+          "peak": 19770,
+          "peak_above_before": 576,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 800
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 13232,
+          "live_with_result": 25752,
+          "live_after_result_release": 13232,
+          "peak": 75928,
+          "peak_above_before": 62696,
+          "allocations": 55,
+          "reallocations": 4,
+          "frees_during_query": 53,
+          "requested_positive_bytes": 113080
+        },
+        "cpp_payload": {
+          "live_before": 19194,
+          "live_with_result": 19258,
+          "live_after_result_release": 19194,
+          "peak": 19858,
+          "peak_above_before": 664,
+          "allocations": 31,
+          "reallocations": 0,
+          "frees_during_query": 30,
+          "requested_positive_bytes": 1264
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 13232,
+          "live_with_result": 13248,
+          "live_after_result_release": 13232,
+          "peak": 38416,
+          "peak_above_before": 25184,
+          "allocations": 44,
+          "reallocations": 9,
+          "frees_during_query": 43,
+          "requested_positive_bytes": 25512
+        },
+        "cpp_payload": {
+          "live_before": 19194,
+          "live_with_result": 19194,
+          "live_after_result_release": 19194,
+          "peak": 19770,
+          "peak_above_before": 576,
+          "allocations": 18,
+          "reallocations": 0,
+          "frees_during_query": 18,
+          "requested_positive_bytes": 800
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 13232,
+          "live_with_result": 13232,
+          "live_after_result_release": 13232,
+          "peak": 75928,
+          "peak_above_before": 62696,
+          "allocations": 3168,
+          "reallocations": 416,
+          "frees_during_query": 3168,
+          "requested_positive_bytes": 4434944
+        },
+        "cpp_payload": {
+          "live_before": 19194,
+          "live_with_result": 19194,
+          "live_after_result_release": 19194,
+          "peak": 19858,
+          "peak_above_before": 664,
+          "allocations": 1568,
+          "reallocations": 0,
+          "frees_during_query": 1568,
+          "requested_positive_bytes": 66048
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 656,
+        "cpp": 16408
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "readonly_guard100000",
+        "pid": "3052",
+        "width": 4,
+        "rows": 2,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          6,
+          100001,
+          0
+        ]
+      }
+    },
+    {
+      "name": "periodic_refill_11_13",
+      "cook": {
+        "gmp": {
+          "live_before": 152,
+          "live_with_result": 168,
+          "live_after_result_release": 168,
+          "peak": 208,
+          "peak_above_before": 56,
+          "allocations": 6,
+          "reallocations": 0,
+          "frees_during_query": 4,
+          "requested_positive_bytes": 136
+        },
+        "cpp_payload": {
+          "live_before": 3308,
+          "live_with_result": 14607,
+          "live_after_result_release": 14607,
+          "peak": 19755,
+          "peak_above_before": 16447,
+          "allocations": 344,
+          "reallocations": 0,
+          "frees_during_query": 283,
+          "requested_positive_bytes": 37811
+        }
+      },
+      "cold_apply": {
+        "gmp": {
+          "live_before": 168,
+          "live_with_result": 54216,
+          "live_after_result_release": 53976,
+          "peak": 54744,
+          "peak_above_before": 54576,
+          "allocations": 7644,
+          "reallocations": 74,
+          "frees_during_query": 1029,
+          "requested_positive_bytes": 62824
+        },
+        "cpp_payload": {
+          "live_before": 14607,
+          "live_with_result": 807058,
+          "live_after_result_release": 806578,
+          "peak": 812618,
+          "peak_above_before": 798011,
+          "allocations": 1347,
+          "reallocations": 0,
+          "frees_during_query": 574,
+          "requested_positive_bytes": 854874
+        }
+      },
+      "cold_first_zero": {
+        "gmp": {
+          "live_before": 53976,
+          "live_with_result": 53984,
+          "live_after_result_release": 53976,
+          "peak": 54520,
+          "peak_above_before": 544,
+          "allocations": 64,
+          "reallocations": 4,
+          "frees_during_query": 63,
+          "requested_positive_bytes": 568
+        },
+        "cpp_payload": {
+          "live_before": 806578,
+          "live_with_result": 806578,
+          "live_after_result_release": 806578,
+          "peak": 807730,
+          "peak_above_before": 1152,
+          "allocations": 11,
+          "reallocations": 0,
+          "frees_during_query": 11,
+          "requested_positive_bytes": 2512
+        }
+      },
+      "warm_apply": {
+        "gmp": {
+          "live_before": 53976,
+          "live_with_result": 54216,
+          "live_after_result_release": 53976,
+          "peak": 54744,
+          "peak_above_before": 768,
+          "allocations": 997,
+          "reallocations": 5,
+          "frees_during_query": 967,
+          "requested_positive_bytes": 8024
+        },
+        "cpp_payload": {
+          "live_before": 806578,
+          "live_with_result": 807058,
+          "live_after_result_release": 806578,
+          "peak": 812618,
+          "peak_above_before": 6040,
+          "allocations": 147,
+          "reallocations": 0,
+          "frees_during_query": 146,
+          "requested_positive_bytes": 30248
+        }
+      },
+      "warm_first_zero": {
+        "gmp": {
+          "live_before": 53976,
+          "live_with_result": 53984,
+          "live_after_result_release": 53976,
+          "peak": 54520,
+          "peak_above_before": 544,
+          "allocations": 64,
+          "reallocations": 4,
+          "frees_during_query": 63,
+          "requested_positive_bytes": 568
+        },
+        "cpp_payload": {
+          "live_before": 806578,
+          "live_with_result": 806578,
+          "live_after_result_release": 806578,
+          "peak": 807730,
+          "peak_above_before": 1152,
+          "allocations": 11,
+          "reallocations": 0,
+          "frees_during_query": 11,
+          "requested_positive_bytes": 2512
+        }
+      },
+      "warm_32_pairs": {
+        "gmp": {
+          "live_before": 53976,
+          "live_with_result": 53976,
+          "live_after_result_release": 53976,
+          "peak": 54760,
+          "peak_above_before": 784,
+          "allocations": 33952,
+          "reallocations": 288,
+          "frees_during_query": 33952,
+          "requested_positive_bytes": 274944
+        },
+        "cpp_payload": {
+          "live_before": 806578,
+          "live_with_result": 806578,
+          "live_after_result_release": 806578,
+          "peak": 812618,
+          "peak_above_before": 6040,
+          "allocations": 5056,
+          "reallocations": 0,
+          "frees_during_query": 5056,
+          "requested_positive_bytes": 1048320
+        }
+      },
+      "learned_retained_payload": {
+        "gmp": 53824,
+        "cpp": 803270
+      },
+      "engine_destroyed": {
+        "gmp_remaining_delta": 0,
+        "cpp_remaining_delta": 0,
+        "clean": true
+      },
+      "case": {
+        "name": "periodic_refill_11_13",
+        "pid": "59903057488688324813780506595330662610306855339286449718043797282191552202068711604525033512257012192370",
+        "width": 30,
+        "rows": 29,
+        "horizon_bits": 5,
+        "stop_variable": 1,
+        "input_bits": [
+          2,
+          1,
+          0,
+          3,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    }
+  ]
+}

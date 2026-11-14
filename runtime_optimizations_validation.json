@@ -1,0 +1,256 @@
+{
+  "status": "PASS_WITH_PREEXISTING_ASAN_EXCEPTION_LIMITATION",
+  "baseline_commit": "935a671e60ea89550acf9cb7eca529c79035f851",
+  "utc": "2026-10-18T21:36:43.621596+00:00",
+  "scope": "0_PID_system only; enumeration and accepted component families unchanged",
+  "final_python_suite": {
+    "tests": 310,
+    "passed": true,
+    "log": "build/runtime_optimizations_final_suite.log"
+  },
+  "current_python_sources": {
+    "pid": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+    "d0_binary": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790",
+    "d0": "8b8768f456d1b077131a9692186101261e7c5bbf9e9cbd93107e5c0d3d8a1ad2",
+    "d0_guarded": "f6b9e286b560eabfdc6a8ba620e5ee714342ae7ffac28ae504488d1c938012bb",
+    "d0_sqlite": "8bfab19ff3681447a4c8c77d51a3236895604f8a3353c04767bb4b49d665f0a2",
+    "components": "20582a1b90209fa917456b36fb786a56c8d6f25ecd1ce67676f8cb68538d07db",
+    "nonrenewable": "829c53dd5270f00beffbbaaf09397d4a34bf2fcac2344cfad5520b73b95032a7",
+    "finite_d0": "b5a4bcb87825c129c12fd98df5c8ec00e6a338682bb2d7f62b5ec1f61ae8b141",
+    "d0_hot": "dd22ec25385f40313d9dd3a3a9fe35829489c031ec10bc20fbcf6f1f9d83fea2",
+    "finite_delta": "23e189caff39f713641f397393616a4944b69ced7a4e736174dab37b0bf86f63"
+  },
+  "native_validation": {
+    "baseline_commit": "935a671",
+    "source_sha256": "e46eadffba49def29553737f76f526b286177edae2b2f318120242283bbf3d25",
+    "variants": [
+      {
+        "path": "build\\d0-opt.exe",
+        "sha256": "4278217790a45fe22abeeb6b96385b5ce5ca712f6bcc2916c1556fa3ace2acee"
+      },
+      {
+        "path": "build\\d0-opt-clang.exe",
+        "sha256": "a9b4f17fbbb1d1cce4d5e701692acb47b675c4d0feb563eefe5607d1f49e08e6"
+      },
+      {
+        "path": "build\\d0-opt-nosqlite.exe",
+        "sha256": "8dfeca747f6da560ad1b9d1e54aa52f3e5961cf9d3d324c732dfd02387dcf6e2"
+      },
+      {
+        "path": "build\\d0-opt-asan.exe",
+        "sha256": "e80bc7463a9fefd0f318f4ee88541bc59a54e9cdcf18c6a17b2ee6dc258e034b"
+      },
+      {
+        "path": "build/d0-asan-before-optimizations.exe",
+        "sha256": "72e25ca558afe1d205809a908b58012892f4644805e4f50acd45492103687314",
+        "historical": true
+      },
+      {
+        "path": "build\\opt_baseline\\build\\d0-opt-baseline.exe",
+        "sha256": "0a8b9dc36f3eb914c7febb2dae7b3abacc14512d8b79a89969f58bacfd97ed9f"
+      }
+    ],
+    "full_suites": {
+      "msvc": {
+        "tests": 310,
+        "pass": true,
+        "log": "build/opt_cpp_full_suite.log"
+      },
+      "clang": {
+        "tests": 310,
+        "pass": true,
+        "log": "build/opt_cpp_clang_suite.log"
+      },
+      "no_sqlite": {
+        "tests": 111,
+        "pass": true,
+        "log": "build/opt_cpp_nosqlite_suite.log"
+      },
+      "asan": {
+        "tests": 306,
+        "pass": false,
+        "failures": 82,
+        "log": "build/opt_cpp_asan_suite.log",
+        "failing_methods": [
+          "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_rejects_malformed_finite_records_atomically",
+          "test_finite_delta_sqlite.NativeFiniteDeltaSQLiteTests.test_native_rejects_each_corruption_without_poisoning_empty_engine",
+          "test_hot_d0_sqlite.NativeHotD0SQLiteTests.test_native_malformed_hot_records_fail_atomically",
+          "test_l0_components.NativeL0ComponentTests.test_pending_errors_do_not_return_fabricated_whole_values",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_corrupt_structural_relationships_do_not_poison_empty_engine",
+          "test_nonrenewable.NativeNonrenewableTests.test_errors_do_not_convert_unknown_masks_or_renewable_sources_to_results",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_malformed_event_background_and_observations_load_atomically",
+          "test_runtime_optimizations.RuntimeOptimizationTests.test_native_rejects_corrupt_scatter_descriptor_atomically"
+        ]
+      }
+    },
+    "prior_asan_report": {
+      "path": "build/finite_delta_asan_reproduction.json",
+      "sha256": "a4fe7aac4a05169e53e8579257c4f5c6cba6d113788eb83063866be92d82459e",
+      "prior_binary_sha256": "72e25ca558afe1d205809a908b58012892f4644805e4f50acd45492103687314",
+      "existing_prior_binary_matches": true,
+      "signature": "main+0xeef / _CxxFrameHandler3 / access 0xffffffffffffffff"
+    },
+    "next_check": "Complete; exact935a671 ASAN baseline reproduces unchanged exception-handler failure; final valid-only ASAN298 pass.",
+    "minimal_negative": {
+      "input": "matrix 1 -1\nstats\n",
+      "runs": [
+        {
+          "path": "build/opt_baseline/build/d0-opt-baseline-asan.exe",
+          "sha256": "73281e5e201fa02c96b7830ec42c99fcea4fb20bdb1fd7caeb4a087c1d4b9c01",
+          "exit": 1,
+          "stdout": "",
+          "stderr": "=================================================================\n==33968==ERROR: AddressSanitizer: access-violation on unknown address 0xffffffffffffffff (pc 0x7ff7a93be8d0 bp 0x004793effce0 sp 0x004793efa380 T0)\n==33968==The signal is caused by a READ memory access.\n    #0 0x7ff7a93be8cf in main+0xeef (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\opt_baseline\\build\\d0-opt-baseline-asan.exe+0x1402be8cf)\n    #1 0x7fffdfa6baff in _CxxFrameHandler3+0x26f (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x18001baff)\n    #2 0x7fffdfa533c6 in is_exception_typeof+0x2176 (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x1800033c6)\n    #3 0x7ffff98b1cd5 in RtlCaptureContext2+0x4a5 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x1800a1cd5)\n    #4 0x7ff7a93bde4e in main+0x46e (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\opt_baseline\\build\\d0-opt-baseline-asan.exe+0x1402bde4e)\n    #5 0x7ff7a93ddeef in __scrt_common_main_seh D:\\a\\_work\\1\\s\\src\\vctools\\crt\\vcstartup\\src\\startup\\exe_common.inl:288\n    #6 0x7ffff8887373 in BaseThreadInitThunk+0x13 (C:\\Windows\\System32\\KERNEL32.DLL+0x180017373)\n    #7 0x7ffff985cc90 in RtlUserThreadStart+0x20 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x18004cc90)\n\nAddressSanitizer can not provide additional info.\nSUMMARY: AddressSanitizer: access-violation (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\opt_baseline\\build\\d0-opt-baseline-asan.exe+0x1402be8cf) in main+0xeef\n==33968==ABORTING\n"
+        },
+        {
+          "path": "build/d0-opt-asan.exe",
+          "sha256": "e80bc7463a9fefd0f318f4ee88541bc59a54e9cdcf18c6a17b2ee6dc258e034b",
+          "exit": 1,
+          "stdout": "",
+          "stderr": "=================================================================\n==28312==ERROR: AddressSanitizer: access-violation on unknown address 0xffffffffffffffff (pc 0x7ff724be4f00 bp 0x00717117f760 sp 0x007171179e00 T0)\n==28312==The signal is caused by a READ memory access.\n    #0 0x7ff724be4eff in main+0xeef (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-opt-asan.exe+0x1402d4eff)\n    #1 0x7fffdfa6baff in _CxxFrameHandler3+0x26f (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x18001baff)\n    #2 0x7fffdfa533c6 in is_exception_typeof+0x2176 (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x1800033c6)\n    #3 0x7ffff98b1cd5 in RtlCaptureContext2+0x4a5 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x1800a1cd5)\n    #4 0x7ff724be447e in main+0x46e (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-opt-asan.exe+0x1402d447e)\n    #5 0x7ff724c0451f in __scrt_common_main_seh D:\\a\\_work\\1\\s\\src\\vctools\\crt\\vcstartup\\src\\startup\\exe_common.inl:288\n    #6 0x7ffff8887373 in BaseThreadInitThunk+0x13 (C:\\Windows\\System32\\KERNEL32.DLL+0x180017373)\n    #7 0x7ffff985cc90 in RtlUserThreadStart+0x20 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x18004cc90)\n\nAddressSanitizer can not provide additional info.\nSUMMARY: AddressSanitizer: access-violation (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-opt-asan.exe+0x1402d4eff) in main+0xeef\n==28312==ABORTING\n"
+        },
+        {
+          "path": "build/d0-opt.exe",
+          "sha256": "4278217790a45fe22abeeb6b96385b5ce5ca712f6bcc2916c1556fa3ace2acee",
+          "exit": 0,
+          "stdout": "{\"error\":\"expected nonnegative integer\"}\n{\"handles\":0,\"matrices\":0,\"supports\":0,\"nodes\":0,\"successor_computations\":0,\"matrix_products\":0,\"power_hits\":0,\"power_misses\":0,\"compiles\":0,\"cook_hits\":0,\"guarded_programs\":0,\"symbolic_states\":0,\"symbolic_advances\":0,\"words\":0,\"recipes\":0,\"analyses\":0,\"analysis_hits\":0,\"word_hits\":0,\"word_compiles\":0,\"child_analyses\":0,\"child_hits\":0,\"event_plans\":0,\"event_searches\":0,\"event_hits\":0,\"observations\":0,\"observation_hits\":0,\"event_cache_hits\":0,\"nonrenewable\":0,\"event_observations\":0,\"finite_plans\":0,\"finite_hits\":0,\"finite_observations\":0,\"finite_links\":0,\"finite_prefixes\":0,\"finite_supplies\":0,\"transient_plans\":0,\"transient_rows\":0,\"finite_fusions\":0,\"finite_zeros\":0,\"gather_graphs\":0,\"finite_delta_plans\":0,\"finite_delta_hits\":0,\"finite_delta_observations\":0,\"finite_delta_projections\":0,\"finite_delta_operators\":0,\"finite_delta_endpoints\":0}\n",
+          "stderr": ""
+        },
+        {
+          "path": "build/d0-opt-clang.exe",
+          "sha256": "a9b4f17fbbb1d1cce4d5e701692acb47b675c4d0feb563eefe5607d1f49e08e6",
+          "exit": 0,
+          "stdout": "{\"error\":\"expected nonnegative integer\"}\n{\"handles\":0,\"matrices\":0,\"supports\":0,\"nodes\":0,\"successor_computations\":0,\"matrix_products\":0,\"power_hits\":0,\"power_misses\":0,\"compiles\":0,\"cook_hits\":0,\"guarded_programs\":0,\"symbolic_states\":0,\"symbolic_advances\":0,\"words\":0,\"recipes\":0,\"analyses\":0,\"analysis_hits\":0,\"word_hits\":0,\"word_compiles\":0,\"child_analyses\":0,\"child_hits\":0,\"event_plans\":0,\"event_searches\":0,\"event_hits\":0,\"observations\":0,\"observation_hits\":0,\"event_cache_hits\":0,\"nonrenewable\":0,\"event_observations\":0,\"finite_plans\":0,\"finite_hits\":0,\"finite_observations\":0,\"finite_links\":0,\"finite_prefixes\":0,\"finite_supplies\":0,\"transient_plans\":0,\"transient_rows\":0,\"finite_fusions\":0,\"finite_zeros\":0,\"gather_graphs\":0,\"finite_delta_plans\":0,\"finite_delta_hits\":0,\"finite_delta_observations\":0,\"finite_delta_projections\":0,\"finite_delta_operators\":0,\"finite_delta_endpoints\":0}\n",
+          "stderr": ""
+        }
+      ],
+      "status": "REPRODUCED_ON_EXACT_BASELINE_AND_CURRENT"
+    },
+    "asan_valid_only": {
+      "discovered": 310,
+      "tests": 299,
+      "excluded_methods": [
+        "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+        "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+        "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file",
+        "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_rejects_malformed_finite_records_atomically",
+        "test_finite_delta_sqlite.NativeFiniteDeltaSQLiteTests.test_native_rejects_each_corruption_without_poisoning_empty_engine",
+        "test_hot_d0_sqlite.NativeHotD0SQLiteTests.test_native_malformed_hot_records_fail_atomically",
+        "test_l0_components.NativeL0ComponentTests.test_pending_errors_do_not_return_fabricated_whole_values",
+        "test_l0_sqlite.NativeComponentSQLiteTests.test_corrupt_structural_relationships_do_not_poison_empty_engine",
+        "test_nonrenewable.NativeNonrenewableTests.test_errors_do_not_convert_unknown_masks_or_renewable_sources_to_results",
+        "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_malformed_event_background_and_observations_load_atomically",
+        "test_runtime_optimizations.RuntimeOptimizationTests.test_native_rejects_corrupt_scatter_descriptor_atomically"
+      ],
+      "pass": false,
+      "log": "build/opt_cpp_asan_valid_suite.log",
+      "additional_known_negative_failure": "test_scatter_d0.NativeScatterTests.test_descriptor_edge_cases_rejected_by_both_backends",
+      "valid_tests_passed": 298,
+      "meaning": "299 tests executed; 298 valid tests passed, one newly added malformed-input test hit the baseline ASAN exception-handler limitation."
+    },
+    "asan_focused_valid": {
+      "modules": [
+        "test_runtime_optimizations",
+        "test_scatter_d0",
+        "test_finite_delta",
+        "test_finite_d0",
+        "test_nonrenewable"
+      ],
+      "tests": 72,
+      "pass": true,
+      "excluded_methods": [
+        "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+        "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+        "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file",
+        "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_rejects_malformed_finite_records_atomically",
+        "test_finite_delta_sqlite.NativeFiniteDeltaSQLiteTests.test_native_rejects_each_corruption_without_poisoning_empty_engine",
+        "test_hot_d0_sqlite.NativeHotD0SQLiteTests.test_native_malformed_hot_records_fail_atomically",
+        "test_l0_components.NativeL0ComponentTests.test_pending_errors_do_not_return_fabricated_whole_values",
+        "test_l0_sqlite.NativeComponentSQLiteTests.test_corrupt_structural_relationships_do_not_poison_empty_engine",
+        "test_nonrenewable.NativeNonrenewableTests.test_errors_do_not_convert_unknown_masks_or_renewable_sources_to_results",
+        "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_malformed_event_background_and_observations_load_atomically",
+        "test_runtime_optimizations.RuntimeOptimizationTests.test_native_rejects_corrupt_scatter_descriptor_atomically",
+        "test_scatter_d0.NativeScatterTests.test_descriptor_edge_cases_rejected_by_both_backends"
+      ],
+      "log": "build/opt_cpp_asan_focused_suite.log"
+    },
+    "final_clang_focused": {
+      "tests": 51,
+      "pass": true,
+      "log": "build/opt_cpp_clang_final_suite.log"
+    },
+    "asan_final_valid": {
+      "discovered": 310,
+      "tests": 298,
+      "pass": true,
+      "excluded_methods": [
+        "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+        "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+        "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file",
+        "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_rejects_malformed_finite_records_atomically",
+        "test_finite_delta_sqlite.NativeFiniteDeltaSQLiteTests.test_native_rejects_each_corruption_without_poisoning_empty_engine",
+        "test_hot_d0_sqlite.NativeHotD0SQLiteTests.test_native_malformed_hot_records_fail_atomically",
+        "test_l0_components.NativeL0ComponentTests.test_pending_errors_do_not_return_fabricated_whole_values",
+        "test_l0_sqlite.NativeComponentSQLiteTests.test_corrupt_structural_relationships_do_not_poison_empty_engine",
+        "test_nonrenewable.NativeNonrenewableTests.test_errors_do_not_convert_unknown_masks_or_renewable_sources_to_results",
+        "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_malformed_event_background_and_observations_load_atomically",
+        "test_runtime_optimizations.RuntimeOptimizationTests.test_native_rejects_corrupt_scatter_descriptor_atomically",
+        "test_scatter_d0.NativeScatterTests.test_descriptor_edge_cases_rejected_by_both_backends"
+      ],
+      "log": "build/opt_cpp_asan_final_valid_suite.log"
+    }
+  },
+  "coverage_census": {
+    "status": "PASS",
+    "count": 100000,
+    "categories": {
+      "D0_only": 14609,
+      "strict_NR_only": 57019,
+      "finite_not_NR": 23432,
+      "pending": 4940
+    },
+    "coverage_unchanged": true
+  },
+  "sqlite_checks": [
+    "Python/native bidirectional warm recovery",
+    "legacy database without slot 99",
+    "merge of independently learned scatter maps",
+    "atomic rejection of corrupted descriptors",
+    "full existing SQLite corruption and rollback suites"
+  ],
+  "canonical_binaries": [
+    {
+      "path": "build/d0.exe",
+      "tested_copy": "build/d0-opt.exe",
+      "sha256": "4278217790a45fe22abeeb6b96385b5ce5ca712f6bcc2916c1556fa3ace2acee",
+      "bytes": 709632
+    },
+    {
+      "path": "build/d0-clang.exe",
+      "tested_copy": "build/d0-opt-clang.exe",
+      "sha256": "a9b4f17fbbb1d1cce4d5e701692acb47b675c4d0feb563eefe5607d1f49e08e6",
+      "bytes": 1141760
+    },
+    {
+      "path": "build/d0-nosqlite.exe",
+      "tested_copy": "build/d0-opt-nosqlite.exe",
+      "sha256": "8dfeca747f6da560ad1b9d1e54aa52f3e5961cf9d3d324c732dfd02387dcf6e2",
+      "bytes": 462848
+    },
+    {
+      "path": "build/d0-asan.exe",
+      "tested_copy": "build/d0-opt-asan.exe",
+      "sha256": "e80bc7463a9fefd0f318f4ee88541bc59a54e9cdcf18c6a17b2ee6dc258e034b",
+      "bytes": 3512832
+    }
+  ],
+  "benchmark_file": "runtime_optimizations_benchmarks.json",
+  "benchmark_sha256": "c054cb141b415c776c1d154bf2b343b0ca93a843f8270419e18b185cfc3548c3",
+  "notes": [
+    "ASAN positive-path selection passes 298 tests; twelve exception-path methods are explicitly excluded.",
+    "The sanitizer exception-unwinding failure is reproduced on freshly compiled exact baseline 935a671 and current code; unsanitized MSVC and Clang correctly reject the same input and preserve engine state.",
+    "All runtime source and executable hashes match the final benchmark."
+  ]
+}

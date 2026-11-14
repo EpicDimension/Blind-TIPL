@@ -1,0 +1,558 @@
+"""Public interactive console contract for Python and the GMP executable."""
+
+from contextlib import ExitStack, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from threading import Event, Thread
+from time import monotonic
+import unittest
+from unittest.mock import patch
+
+from d0 import Pool
+from pid import Limits, decode, encode
+from test_hierarchy import NESTED_GUARD, fixture, literal_hierarchy
+
+
+HERE = Path(__file__).resolve().parent
+BUILD = HERE/'build'
+MOVE = 7
+ROTATE_ROWS = (((0,), (), (1,)), ((2,), (), (0,)), ((1,), (), (2,)))
+ROTATE = encode(ROTATE_ROWS*11)[0]
+PROMPT = re.compile(r'([0-9]+)> ')
+METRIC = re.compile(r'[0-9]+\.[0-9]{4} KB, [0-9]+\.[0-9]{4} ms')
+ZERO_METRIC = '0.0000 KB, 0.0000 ms'
+
+
+def python_command():
+    return [sys.executable, '-B', '-m', 'console']
+
+
+def native_command(name='console', variable='D0_CONSOLE_EXE'):
+    configured = os.environ.get(variable)
+    if configured is None and name == 'console':
+        configured = os.environ.get('D0_REPL_EXE')
+    if configured:
+        path = Path(configured).resolve()
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    else:
+        path = next((p for p in (BUILD/f'{name}.exe', BUILD/name) if p.is_file()), None)
+        if path is None:
+            raise unittest.SkipTest(f'compile the GMP {name} executable or set {variable}')
+    return [str(path)]
+
+
+def run_console(command, source='', folder=HERE, db=None, batch=None):
+    args = command + ([] if db is None else ['--db', str(db)])
+    if batch is not None:
+        args.extend(('--batch', str(batch)))
+    environ = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, (str(HERE), os.environ.get('PYTHONPATH')))),
+                   PYTHONIOENCODING='utf-8')
+    return subprocess.run(args, input=source, capture_output=True, cwd=folder, env=environ,
+                          text=True, encoding='utf-8', timeout=30)
+
+
+def transcript(output):
+    fields = PROMPT.split(output)
+    if fields[0].strip():
+        raise AssertionError(f'unexpected output before first prompt: {fields[0]!r}')
+    return [(int(width), content.strip().splitlines())
+            for width, content in zip(fields[1::2], fields[2::2])]
+
+
+class Terminal:
+    def __init__(self, command):
+        import pty
+        import selectors
+
+        self.master, slave = pty.openpty()
+        try:
+            self.child = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, cwd=HERE)
+        except BaseException:
+            os.close(self.master)
+            raise
+        finally:
+            os.close(slave)
+        self.reader = selectors.DefaultSelector()
+        self.reader.register(self.master, selectors.EVENT_READ)
+        self.pending = b''
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.child.poll() is None:
+            self.child.kill()
+        self.child.wait(timeout=5)
+        self.reader.close()
+        os.close(self.master)
+
+    def expect(self, token):
+        deadline = monotonic()+5
+        while token not in self.pending:
+            remaining = deadline-monotonic()
+            if remaining <= 0 or not self.reader.select(remaining):
+                raise AssertionError(f'terminal did not emit {token!r}: {self.pending[-4000:]!r}')
+            try:
+                data = os.read(self.master, 4096)
+            except OSError as error:
+                raise AssertionError(f'terminal closed before {token!r}: {self.pending[-4000:]!r}') from error
+            if not data:
+                raise AssertionError(f'terminal closed before {token!r}: {self.pending[-4000:]!r}')
+            self.pending += data
+        self.pending = self.pending[self.pending.index(token)+len(token):]
+
+    def enter(self, line, token=None):
+        os.write(self.master, line+b'\n')
+        if token is not None:
+            self.expect(token)
+
+
+class ConsoleContract:
+    def assert_console(self, source, *, db=None, folder=HERE, command=None):
+        result = run_console(self.command if command is None else command, source, folder, db)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, '')
+        return transcript(result.stdout)
+
+    def assert_event(self, event, prompt, rows=(), *, metric=False, zero=False):
+        width, lines = event
+        self.assertEqual(width, prompt)
+        if metric:
+            self.assertTrue(lines, event)
+            value = lines[-1]
+            lines = lines[:-1]
+            self.assertRegex(value, rf'^{METRIC.pattern}$')
+            if zero:
+                self.assertEqual(value, ZERO_METRIC)
+        self.assertEqual(lines, list(rows))
+
+    def test_prompts_invalid_zero_padding_and_return(self):
+        events = self.assert_console('\n'.join((
+            'bad pid', '-7', str(MOVE), '0 0', '000', 'bad state', '1 2 3',
+            '(0)', '2 3', '4', '(0) 7', '0', '0', '')))
+        self.assertEqual(len(events), 13, events)
+        for event in events[:2]:
+            self.assert_event(event, 0)
+        self.assert_event(events[2], 0, metric=True)
+        for event in events[3:8]:
+            self.assert_event(event, 2)
+        self.assert_event(events[8], 2, ('0 5',), metric=True)
+        self.assert_event(events[9], 2, ('0 4',), metric=True)
+        self.assert_event(events[10], 2, ('(0) 7',), metric=True)
+        self.assert_event(events[11], 2, metric=True, zero=True)
+        self.assert_event(events[12], 0)
+
+    def test_inclusive_range_highlights_and_skips_all_zero_sample(self):
+        events = self.assert_console('\n'.join((
+            str(MOVE), '3-1', '1-2 3-4', '(2-3', '0 (0-0)', '(0-2) 3',
+            '0 (0-2)', '1-1 (2)', '', '', '')))
+        self.assertEqual(len(events), 10, events)
+        self.assert_event(events[0], 0, metric=True)
+        for event in events[1:5]:
+            self.assert_event(event, 2)
+        self.assert_event(events[5], 2, ('(0) 3', '(0) 4', '(0) 5'), metric=True)
+        self.assert_event(events[6], 2, ('0 (1)', '0 (2)'), metric=True)
+        self.assert_event(events[7], 2, ('0 (3)',), metric=True)
+        self.assert_event(events[8], 2, metric=True, zero=True)
+        self.assert_event(events[9], 0)
+
+    def test_literal_single_pass_without_external_stop_and_arbitrary_precision(self):
+        huge = (1 << 160)+17
+        entry = (huge, 0, 9)
+        state, _, _, _ = literal_hierarchy(decode(ROTATE), entry, 1)
+        second, _, _, _ = literal_hierarchy(decode(ROTATE), entry, 2)
+        self.assertNotEqual(state, entry)
+        self.assertNotEqual(state, second)
+        events = self.assert_console(f'{ROTATE}\n{huge} 0 9\n\n\n')
+        self.assertEqual(len(events), 4, events)
+        self.assert_event(events[0], 0, metric=True)
+        self.assert_event(events[1], 3, (' '.join(map(str, state)),), metric=True)
+        self.assert_event(events[2], 3, metric=True, zero=True)
+        self.assert_event(events[3], 0)
+        long_decimal = '1'+'0'*4500
+        events = self.assert_console(f'{MOVE}\n{long_decimal}\n0\n0\n')
+        self.assert_event(events[1], 2, (f'0 {long_decimal}',), metric=True)
+
+        pid, body, entry, _ = fixture(NESTED_GUARD, (4, 2, 1, 3, 1, 0))
+        state, _, _, _ = literal_hierarchy(body, entry, 1)
+        source = ' '.join(map(str, entry))
+        events = self.assert_console(f'{pid}\n{source}\n0\n0\n')
+        self.assert_event(events[1], len(entry), (' '.join(map(str, state)),), metric=True)
+
+    def test_eof_at_root_and_no_database_by_default(self):
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            folder = Path(directory)
+            self.assertEqual(self.assert_console('', folder=folder), [(0, [])])
+            self.assertEqual(self.assert_console('\n', folder=folder), [(0, [])])
+            events = self.assert_console(f'{MOVE}\n3 4\n', folder=folder)
+            self.assert_event(events[0], 0, metric=True)
+            self.assert_event(events[1], 2, ('0 7',), metric=True)
+            self.assertEqual(list(folder.iterdir()), [])
+
+    def test_eof_persists_the_active_pid_without_explicit_return(self):
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            path = Path(directory)/'active.sqlite'
+            events = self.assert_console(f'{MOVE}\n3 4\n', db=path)
+            self.assert_event(events[1], 2, ('0 7',), metric=True)
+            restored = Pool().load(path)
+            self.assertEqual(set(restored._analyses), {(MOVE, Limits())})
+            self.assertGreater(restored.stats()['prepared'], 0)
+
+    def test_batch_echoes_input_and_restarts_once_per_group(self):
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            folder = Path(directory)
+            batch = folder/'entries with spaces.txt'
+            source = ('\r\n0\r\nPID inválido\r\n0\r\n 0007 \t\r\ninvalid\r\n0 0\r\n'
+                      ' (2-3) 4 \r\n\r\n0\r\n\r\n 0 \t\r\n7\r\n3 4')
+            batch.write_bytes(source.encode('utf-8-sig'))
+            result = run_console(self.command, 'this must not be read from stdin\n', folder=folder, batch=batch.name)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, '')
+            lines = [('<metric>' if METRIC.fullmatch(line) and line != ZERO_METRIC else line)
+                     for line in result.stdout.splitlines()]
+            restart = f'> {self.console_name}'
+            self.assertEqual(lines, [
+                '0> ', restart, '0> 0', '0> PID inválido', '0> 0',
+                '0>  0007 \t', '<metric>', '2> invalid', '2> 0 0',
+                '2>  (2-3) 4 ', '(0) 6', '(0) 7', '<metric>',
+                '2> ', ZERO_METRIC, '0> 0', restart, '0> ', '0>  0 \t',
+                '0> 7', '<metric>', '2> 3 4', '0 7', '<metric>', '2> ', ZERO_METRIC, '0> ',
+            ])
+            self.assertEqual(list(folder.iterdir()), [batch])
+
+            batch.write_bytes(b'')
+            result = run_console(self.command, '7\n3 4\n', folder=folder, batch=batch.name)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '0> \n', ''))
+
+            batch.write_bytes(b'7\n0\n')
+            result = run_console(self.command, folder=folder, batch=batch.name)
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
+            lines = result.stdout.splitlines()
+            self.assertEqual(lines[:1]+lines[2:], ['0> 7', '2> 0', ZERO_METRIC, '0> '])
+            self.assertRegex(lines[1], rf'^{METRIC.pattern}$')
+
+    def test_batch_benchmarks_cold_resident_and_sqlite_reload(self):
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            folder = Path(directory)
+            batch, db = folder/'script.txt', folder/'relative cache.sqlite'
+            batch.write_bytes(b'7\n3 4\n\n7\n3 4\n\n0\n\n0\n7\n5 0')
+            command = [*self.command, '--batch', batch.name, '--db', db.name]
+            result = run_console(command, folder=folder)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, '')
+            lines = result.stdout.splitlines()
+            restart = f'> {self.console_name} --db "{db.name}"'
+            self.assertEqual([line for line in lines if not METRIC.fullmatch(line)], [
+                '0> 7', '2> 3 4', '0 7', '2> ', '0> 7', '2> 3 4', '0 7', '2> ',
+                '0> 0', restart, '0> ', '0> 0', '0> 7', '2> 5 0', '0 5', '2> ', '0> ',
+            ])
+            metrics = [float(line.split()[0]) for line in lines if METRIC.fullmatch(line)]
+            self.assertEqual(len(metrics), 9, lines)
+            self.assertGreater(metrics[0], metrics[3], lines)
+            self.assertGreater(metrics[6], metrics[3], lines)
+            self.assertGreater(metrics[2], 0, lines)
+            self.assertGreater(metrics[8], 0, lines)
+            restored = Pool().load(db)
+            self.assertEqual(set(restored._analyses), {(MOVE, Limits())})
+            support = restored.analyze(MOVE).parts[0].word.prepared.support
+            self.assertTrue({1, 3} <= support.nodes.keys(), support.nodes.keys())
+
+    def test_batch_failed_eof_save_does_not_echo_root_exit(self):
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            folder = Path(directory)
+            batch = folder/'script.txt'
+            batch.write_bytes(b'7\n3 4')
+            result = run_console(self.command, folder=folder, batch=batch.name,
+                                 db=Path('missing')/'cache.sqlite')
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('SQLite:', result.stderr)
+            lines = result.stdout.splitlines()
+            self.assertEqual([line for line in lines if not METRIC.fullmatch(line)],
+                             ['0> 7', '2> 3 4', '0 7', '2> '])
+            self.assertEqual(sum(bool(METRIC.fullmatch(line)) for line in lines), 2)
+
+    def test_large_scalar_power_keeps_the_console_and_checkpoint_alive(self):
+        pid = 22512575
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            folder = Path(directory)
+            batch, db = folder/'script.txt', folder/'cache.sqlite'
+            batch.write_bytes(b'7\n3 4\n\n22512575\n1000000000000 1\n5 1')
+            result = run_console(self.command, folder=folder, batch=batch.name, db=db.name)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('supera el limite numerico', result.stderr)
+            self.assertEqual([line for line in result.stdout.splitlines() if not METRIC.fullmatch(line)], [
+                '0> 7', '2> 3 4', '0 7', '2> ', '0> 22512575', '4> 1000000000000 1',
+                '4> 5 1', '0 32 0 0', '4> ', '0> ',
+            ])
+            restored = Pool().load(db)
+            self.assertEqual(set(restored._analyses), {(MOVE, Limits()), (pid, Limits())})
+            self.assertEqual(restored.analyze(pid).apply((5, 1, 0, 0)), (0, 32, 0, 0))
+
+    def test_public_console_rejects_legacy_options_and_missing_batch_file(self):
+        for options in (('--batch',), ('--db',), ('--interactive',), ('stats',),
+                        ('--db', 'a', '--db', 'b'), ('--batch', 'a', '--batch', 'b')):
+            with self.subTest(options=options):
+                result = run_console([*self.command, *options])
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertTrue(result.stderr)
+
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            result = run_console(self.command, folder=Path(directory), batch='missing.txt')
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout, '')
+            self.assertTrue(result.stderr)
+
+    @unittest.skipUnless(hasattr(os, 'openpty'), 'requires an accessible POSIX pseudo-terminal')
+    def test_terminal_history_is_global_and_preserves_editing(self):
+        up, down, left = b'\x1b[A', b'\x1b[B', b'\x1b[D'
+        state, _, _, _ = literal_hierarchy(decode(ROTATE), (9, 0, 0), 1)
+        rotated = (' '.join(map(str, state))+'\r\n').encode('ascii')
+        rotate_pid = str(ROTATE).encode('ascii')
+        with Terminal(self.command) as terminal:
+            terminal.expect(b'0> ')
+            terminal.enter(b'7', b'2> ')
+            for number in range(1, 33):
+                terminal.enter(str(number).encode('ascii'), f'0 {number}\r\n'.encode('ascii'))
+            terminal.enter(b' 2 ', b'0 2\r\n')
+            terminal.enter(b'0', b'0> ')
+            terminal.enter(rotate_pid, b'3> ')
+            terminal.enter(b'9', rotated)
+            terminal.enter(b'0', b'0> ')
+            terminal.enter(b'7', b'2> ')
+            terminal.enter(up, b'0 9\r\n')
+            terminal.enter(b'33-34', b'0 34\r\n')
+            terminal.expect(b'2> ')
+            terminal.enter(b'0 (0-0)', b'2> ')
+            terminal.enter(up*64, b'0 3\r\n')
+            terminal.enter(b'91'+up+down, b'0 91\r\n')
+            terminal.enter(b'14'+left+b'2', b'0 124\r\n')
+            terminal.enter(b'0', b'0> ')
+            terminal.enter(b'0')
+            self.assertEqual(terminal.child.wait(timeout=5), 0)
+
+        pids = (ROTATE, MOVE, *(pid for pid in range(2, 66) if pid != MOVE))
+        pool = Pool()
+        with Terminal(self.command) as terminal:
+            terminal.expect(b'0> ')
+            for pid in pids:
+                width = pool.analyze(pid).width
+                terminal.enter(str(pid).encode('ascii'), f'{width}> '.encode('ascii'))
+                terminal.enter(b'0', b'0> ')
+            terminal.enter(up*70, b'2> ')
+            terminal.enter(b'0', b'0> ')
+            terminal.enter(b'0')
+            self.assertEqual(terminal.child.wait(timeout=5), 0)
+
+
+class PythonReplTests(ConsoleContract, unittest.TestCase):
+    command = python_command()
+    console_name = 'console.py'
+
+    def test_no_arguments_selects_interactive_python(self):
+        events = self.assert_console('0\n')
+        self.assertEqual(events, [(0, [])])
+
+    def test_reselect_keeps_analysis_and_loads_only_new_pid(self):
+        from console import _Session
+        import d0_sqlite
+
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            path = Path(directory)/'two roots.sqlite'
+            seed = Pool()
+            seed.analyze(MOVE).apply((3, 4))
+            seed.analyze(ROTATE).apply((3, 5, 7))
+            seed.save(path)
+
+            calls = []
+            original = d0_sqlite.load_resident
+
+            def load(source, request, **internal):
+                calls.append((source, request))
+                return original(source, request, **internal)
+
+            with patch.object(d0_sqlite, 'load_resident', load):
+                session = _Session(path)
+                first = session.select(MOVE)
+                first_pool = session.current_pool
+                second = session.select(ROTATE)
+                self.assertIsNot(session.current_pool, first_pool)
+                self.assertEqual(first.apply((3, 4)), (0, 7))
+                self.assertEqual(second.width, 3)
+                self.assertIs(session.select(MOVE), first)
+                self.assertIs(session.current_pool, first_pool)
+
+            self.assertEqual(calls, [(path, (MOVE, Limits())), (path, (ROTATE, Limits()))])
+
+    def test_history_views_cap_entries_and_pid_choices(self):
+        from console import _Session, _run
+
+        class ScriptedTerminal:
+            def __init__(self, lines):
+                self.lines = iter(lines)
+                self.views = []
+
+            def read(self, prompt, history):
+                line = next(self.lines)
+                self.views.append((prompt, tuple(history), line))
+                return line
+
+        rotate_pid = str(ROTATE)
+        entries = tuple(map(str, range(1, 33)))
+        scripted = ScriptedTerminal((
+            '0007', *entries, ' 2 ', '0', rotate_pid, '9', '0', '7', '33-34', '0 (0-0)', '0',
+            rotate_pid, '0', '0'))
+        session = _Session(None)
+        pool = session.pool
+        with patch('console._Terminal', return_value=scripted), \
+                patch('console._Session', return_value=session), redirect_stdout(io.StringIO()):
+            self.assertEqual(_run(None), 0)
+
+        views = scripted.views
+        ignored = next(i for i, (_, _, line) in enumerate(views) if line == '0 (0-0)')
+        expected = (*(number for number in entries[2:] if number != '9'), '2', '9', '33-34')
+        self.assertEqual(views[ignored], ('2> ', expected, '0 (0-0)'))
+        self.assertEqual(views[ignored+1], ('2> ', expected, '0'))
+        self.assertEqual(views[ignored+2], ('0> ', (rotate_pid, '7'), rotate_pid))
+        self.assertEqual(views[ignored+3], ('3> ', expected, '0'))
+        self.assertEqual(views[-1], ('0> ', ('7', rotate_pid), '0'))
+        self.assertIs(session.pool, pool)
+        self.assertEqual(set(pool._analyses), {(MOVE, Limits()), (ROTATE, Limits())})
+
+        selections = tuple(line for pid in range(2, 67) for line in (str(pid), '0'))
+        scripted = ScriptedTerminal((*selections, '0003', '0', '0'))
+        with patch('console._Terminal', return_value=scripted), redirect_stdout(io.StringIO()):
+            self.assertEqual(_run(None), 0)
+        self.assertEqual(scripted.views[-1], ('0> ', (*map(str, range(4, 67)), '3'), '0'))
+
+
+class NativeReplTests(ConsoleContract, unittest.TestCase):
+    console_name = 'console.exe'
+
+    @classmethod
+    def setUpClass(cls):
+        cls.command = native_command()
+
+    def assert_json_batch(self, command):
+        process = run_console(command, 'stats\nanalyze 7\n')
+        self.assertEqual(process.returncode, 0, process.stderr)
+        self.assertEqual(process.stderr, '')
+        stats, analysis = map(json.loads, process.stdout.splitlines())
+        self.assertEqual(stats['analyses'], 0)
+        self.assertEqual(analysis['width'], 2)
+
+    def test_d0_explicit_batch_retains_json_protocol(self):
+        self.assert_json_batch([*native_command('d0', 'D0_ENGINE_EXE'), '--batch'])
+
+    def test_d0_piped_default_retains_json_protocol(self):
+        self.assert_json_batch(native_command('d0', 'D0_ENGINE_EXE'))
+
+    def test_eof_saves_both_pids_and_two_way_sqlite_exchange(self):
+        BUILD.mkdir(exist_ok=True)
+        for writer, reader in ((python_command(), self.command), (self.command, python_command())):
+            with self.subTest(writer=writer[0]), tempfile.TemporaryDirectory(dir=BUILD) as directory:
+                path = Path(directory)/'interactive cache.sqlite'
+                events = self.assert_console(f'{MOVE}\n3 4\n0\n{ROTATE}\n3 5 7\n', db=path, command=writer)
+                self.assert_event(events[0], 0, metric=True)
+                self.assert_event(events[1], 2, ('0 7',), metric=True)
+                self.assert_event(events[2], 2, metric=True)
+                self.assert_event(events[3], 0, metric=True)
+                state, _, _, _ = literal_hierarchy(decode(ROTATE), (3, 5, 7), 1)
+                self.assert_event(events[4], 3, (' '.join(map(str, state)),), metric=True)
+                restored = Pool().load(path)
+                self.assertEqual(set(restored._analyses), {(MOVE, Limits()), (ROTATE, Limits())})
+                learned = restored.stats()['prepared']
+                self.assertGreater(learned, 0)
+                novel = (8, 4, 2)
+                expected, _, _, _ = literal_hierarchy(decode(ROTATE), novel, 1)
+                events = self.assert_console(f'{ROTATE}\n8 4 2\n', db=path, command=reader)
+                self.assert_event(events[1], 3, (' '.join(map(str, expected)),), metric=True)
+                after = Pool().load(path)
+                self.assertEqual(set(after._analyses), set(restored._analyses))
+                self.assertGreaterEqual(after.stats()['prepared'], learned)
+
+    def assert_concurrent_checkpoints(self, path, requests):
+        def read(process, expected, ready, output):
+            for line in process.stdout:
+                output.append(line)
+                if line.rstrip('\r\n').endswith('> '+expected):
+                    ready.set()
+
+        with ExitStack() as cleanup:
+            writers = []
+            for command, source, expected in requests:
+                process = cleanup.enter_context(subprocess.Popen(
+                    [*command, '--db', str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, cwd=HERE, text=True, encoding='utf-8'))
+                cleanup.callback(lambda p=process: p.kill() if p.poll() is None else None)
+                ready, output = Event(), []
+                thread = Thread(target=read, args=(process, expected, ready, output), daemon=True)
+                thread.start()
+                process.stdin.write(source)
+                process.stdin.flush()
+                writers.append((process, ready, output, thread))
+
+            # Both evaluations finish with stdin still open, so both writers hold
+            # their original snapshots when the checkpoints begin.
+            for _, ready, output, _ in writers:
+                self.assertTrue(ready.wait(10), ''.join(output))
+            for process, _, _, _ in writers:
+                process.stdin.close()
+            for process, _, output, thread in writers:
+                status = process.wait(timeout=15)
+                thread.join(timeout=5)
+                self.assertFalse(thread.is_alive())
+                error = process.stderr.read()
+                self.assertEqual(status, 0, ''.join(output)+error)
+                self.assertEqual(error, '')
+
+    def test_concurrent_pids_preserve_both_writers(self):
+        state, _, _, _ = literal_hierarchy(decode(ROTATE), (3, 5, 7), 1)
+        requests = ((python_command(), f'{MOVE}\n3 4\n', '0 7'),
+                    (self.command, f'{ROTATE}\n3 5 7\n', ' '.join(map(str, state))))
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            path = Path(directory)/'shared.sqlite'
+            Pool().save(path)
+            self.assert_concurrent_checkpoints(path, requests)
+            restored = Pool().load(path)
+            self.assertEqual(set(restored._analyses), {(MOVE, Limits()), (ROTATE, Limits())})
+
+    def test_concurrent_same_pid_merges_both_input_masks(self):
+        requests = ((python_command(), f'{MOVE}\n3 4\n', '0 7'),
+                    (self.command, f'{MOVE}\n9 0\n', '0 9'))
+        BUILD.mkdir(exist_ok=True)
+        for journal in ('delete', 'wal'):
+            with self.subTest(journal=journal), tempfile.TemporaryDirectory(dir=BUILD) as directory:
+                path = Path(directory)/'shared.sqlite'
+                seed = Pool()
+                seed.analyze(MOVE)
+                seed.save(path)
+                with ExitStack() as cleanup:
+                    database = sqlite3.connect(path)
+                    cleanup.callback(database.close)
+                    self.assertEqual(database.execute(f'PRAGMA journal_mode={journal}').fetchone(), (journal,))
+                self.assert_concurrent_checkpoints(path, requests)
+                restored = Pool().load(path)
+                support = restored.analyze(MOVE).parts[0].word.prepared.support
+                self.assertTrue({1, 3} <= support.nodes.keys(), support.nodes.keys())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,2067 @@
+"""Total finite-horizon L0 evaluator with bounded shared lazy acceleration.
+
+This route does not change ``Analysis.complete`` or legacy unbounded APIs.
+Every jump has an original-PC proof; a budget decline uses the same exact
+kernel.  A bounded negative answer is explicitly distinct from NEVER.
+"""
+from dataclasses import dataclass
+from functools import partial
+from operator import index
+from collections import Counter
+from sys import getsizeof
+
+from l0_clocks import dot, identity, matvec, matmul, power_apply
+from l0_dynamic import _TRACE_HORIZON, _ray_pivot, _ray_scale
+from l0_words import Limits, Store, validate
+
+_CORE_BOUND_THRESHOLD = 1 << 4095
+_LINEAR_MIN_REMAINING = 1 << 15
+_PHASE_BEFORE_DATE_RECIPE = 1 << 14
+_PHASE_PROVED = 4
+_PHASE_RETRY = 16
+_PHASE_SHORT_CYCLE = 64
+_PHASE_EARLY_RETRY = 256
+_EMPTY_STATS = dict(literal_passes=0, jumped_passes=0, regions=0, proofs=0,
+                    hits=0, declined=0, cycle_jumps=0)
+
+
+@dataclass(frozen=True, slots=True)
+class Zero:
+    status: str
+    steps: int
+    certificate: object
+    stats: dict
+
+
+@dataclass(frozen=True, slots=True)
+class Result:
+    values: tuple
+    steps: int
+    first_zero: object
+    status: str
+    stats: dict
+
+    @property
+    def terminated(self):
+        return self.first_zero is not None
+
+
+class _FlatReady(Exception):
+    pass
+
+
+def _merge_stats(first, second):
+    stats = dict(first)
+    for key, count in second.items():
+        stats[key] = stats.get(key, 0)+count
+    return {key: count for key, count in stats.items() if count > 0}
+
+
+def _natural(value, name):
+    if type(value) is int:
+        if value < 0:
+            raise ValueError(name+' must be a natural integer')
+        return value
+    if isinstance(value, bool) or type(value).__name__ in ('bool_', 'bool'):
+        raise ValueError(name+' must be a natural integer')
+    try:
+        value = index(value)
+    except TypeError as exc:
+        raise ValueError(name+' must be a natural integer') from exc
+    if value < 0:
+        raise ValueError(name+' must be a natural integer')
+    return value
+
+
+def one_pass(program, x):
+    """Validated tuple kernel; one pass always finishes before STOP is read."""
+    acted = False
+    for sources, guards, targets in program:
+        if guards and (not x[guards[0]] or len(guards) == 2 and not x[guards[1]]):
+            continue
+        a = sources[0]
+        amount = x[a]
+        if not amount:
+            continue
+        if len(sources) == 2:
+            b = sources[1]
+            other = x[b]
+            if other < amount:
+                if not other:
+                    continue
+                x[a] = amount-other
+                x[b] = 0
+                amount = other
+            else:
+                x[a] = 0
+                x[b] = other-amount
+        else:
+            x[a] = 0
+        acted = True
+        if targets:
+            x[targets[0]] += amount
+            if len(targets) == 2:
+                x[targets[1]] += amount
+    return acted
+
+
+def _lower_diagonal(program, width, variables=None):
+    """Boolean backward readers proving output[v] >= input[v] for all inputs.
+
+    Columns hold all readers in parallel. Conditional moves take the lower
+    envelope of enabled/disabled cases. A delta splits at most its two target
+    coefficients between the old bank coefficients; clipping to 0/1 is sound.
+    Failure is inconclusive and never changes coverage or bounded execution.
+    """
+    columns = [1 << variable for variable in range(width)]
+    for sources, guards, targets in reversed(program):
+        x = columns[targets[0]] if targets else 0
+        y = columns[targets[1]] if len(targets) == 2 else 0
+        a = sources[0]
+        if len(sources) == 1:
+            columns[a] = columns[a] & (x | y) if guards else x | y
+        else:
+            b = sources[1]
+            old_a, old_b = columns[a], columns[b]
+            two, one, priority_b = x & y, x ^ y, 1 << b
+            columns[a] = old_a & (two | one & (~old_b | ~priority_b))
+            columns[b] = old_b & (two | one & (~old_a | priority_b))
+    variables = range(width) if variables is None else variables
+    return sum(1 << variable for variable in variables
+               if columns[variable] >> variable & 1)
+
+
+def _core_states(fuel, weights):
+    """Exact existing min(box, simplex), avoiding a proved larger huge bound."""
+    from math import comb, factorial
+    count = len(weights)
+    fact, weighted = factorial(count), 1
+    for weight in weights:
+        weighted *= weight
+        if weighted >= 2*fact:
+            break
+    # prod(1+a/H) <= 1/(1-sum(a)/H). Both tests below therefore
+    # compare the exact bounds without constructing their larger member.
+    if 2*weighted <= fact and fuel >= count*(count+1):
+        return comb(fuel+count, count)
+    states = 1
+    for weight in weights:
+        states *= fuel//weight+1
+    if weighted >= 2*fact and fuel >= 2*sum(weights):
+        return states
+    return min(states, comb(fuel+count, count))
+
+
+def _slice_key(sliced, values):
+    core, exterior, _ = sliced
+    # BIG is positive outside, but never an exact numerical core coordinate.
+    mask = 0
+    for v in reversed(exterior):
+        mask = mask << 1 | (values[v] != 0)
+    return tuple(map(values.__getitem__, core)), mask
+
+
+def _slice_date(program, values, stop, sliced, kind):
+    """Finite quotient under a verified potential positive on the slice."""
+    coremask = sliced[2]
+    x = [value if coremask >> i & 1 else int(value != 0) for i, value in enumerate(values)]
+    checkpoint = x.copy()
+    at, period, power = 0, 0, 1
+    while True:
+        for sources, guards, targets in program:
+            if guards and (not x[guards[0]] or len(guards) == 2 and not x[guards[1]]):
+                continue
+            amount = x[sources[0]]
+            if len(sources) == 2:
+                amount = min(amount, x[sources[1]])
+            if not amount:
+                continue
+            for source in sources:
+                x[source] -= amount
+            for target in targets:
+                if coremask >> target & 1:
+                    x[target] += amount
+                else:
+                    x[target] = 1
+        at += 1
+        if not x[stop]:
+            return Zero('FOUND', at, kind, {'literal_passes': at})
+        if x == checkpoint:
+            return Zero('NEVER', at, kind, {'literal_passes': at, 'slice_proofs': 1})
+        period += 1
+        if period == power:
+            checkpoint, period, power = x.copy(), 0, power*2
+
+
+def _bounded_affine_power(matrix, count, values):
+    """Apply only the active nonnegative exterior, within the power profile."""
+    def fits(row):
+        return all(v.bit_length() <= 1 << 20 for v in row)
+
+    if not fits(values) or not all(map(fits, matrix)):
+        return None
+    following = matvec(matrix, values)
+    difference = tuple(b-a for a, b in zip(values, following))
+    if not any(difference):
+        return values
+    if matvec(matrix, difference) == difference:
+        # Fixed increment on this orbit, even when an unused source makes a
+        # generic duplication bound exponential in T.
+        if count.bit_length()+max(v.bit_length() for v in difference)-1 > 1 << 20:
+            return None
+        result = tuple(a+count*b for a, b in zip(values, difference))
+        return result if fits(result) else None
+    while count:
+        if count & 1:
+            values = matvec(matrix, values)
+            if not fits(values):
+                return None
+        count >>= 1
+        if count:
+            matrix = matmul(matrix, matrix)
+            if not all(map(fits, matrix)):
+                return None
+    return values
+
+
+def _replay_slice(program, values, period, repetitions, limits, sliced):
+    """The repeated exact slice proves the same original-PC policies forever."""
+    width = len(values)
+    if (width > 16 or width**2 > limits.cells or
+            period*width**2*(width+len(program)) > limits.work):
+        return None
+    from l0_words import compile_leaf
+    matrix, current = identity(width), values
+    try:
+        for _ in range(period):
+            leaf = compile_leaf(program, width, values=current, limits=limits)
+            matrix = matmul(leaf.matrix, matrix)
+            if any(abs(v).bit_length() > limits.coefficient_bits for row in matrix for v in row):
+                return None
+            current = matvec(leaf.matrix, current)
+    except OverflowError:
+        return None
+    core, exterior, _ = sliced
+    active = tuple(v for v in exterior if values[v])
+    # The core is fixed at block boundaries. Its contribution is a constant;
+    # zero exterior coordinates stay zero there. The remaining D0 operator
+    # is nonnegative and every input is positive, so unexcited signed core
+    # modes cannot inflate the temporary powers.
+    affine = tuple(tuple(matrix[i][j] for j in active)+
+                   (sum(matrix[i][j]*values[j] for j in core),) for i in active)
+    if any(value < 0 for row in affine for value in row):
+        return None
+    out = list(values)
+    transformed = _bounded_affine_power((*affine, (0,)*len(active)+(1,)), repetitions,
+                                        tuple(values[v] for v in active)+(1,))
+    if transformed is None:
+        return None
+    for v, value in zip(active, transformed):
+        out[v] = value
+    return out
+
+
+class GenericPlan:
+    dynamic = True
+
+    __slots__ = ('program', 'width', 'pool', 'limits', '_store', 'consumed',
+                 'outside', '_flags', '_certificate', '_classified',
+                 'calls', 'literal_passes', 'jumped_passes', '_calendar', '_ledger', '_flat', '_slice',
+                 '_linear', '_linear_tried', '_phase', '_phase_tried',
+                 '_quadratic', '_geometric', '_extended_tried', '_next', '_next_tried', '_phase_seen', '_ray_hint',
+                 '_word')
+
+    def __init__(self, program, width, *, pool=None, ledger=None, limits=None):
+        self.program = validate(program, width)
+        self.width, self.pool = width, pool
+        self.limits = limits or Limits()
+        self._store = None
+        self._ledger, self._calendar = ledger, None
+        self._flat = self._linear = None
+        self._linear_tried = 0
+        self._phase = self._quadratic = self._geometric = None
+        self._phase_tried = self._extended_tried = 0
+        self._next, self._next_tried = None, 0
+        self._phase_seen = 0
+        self._ray_hint = None
+        self._word = None
+        self._slice = None
+        self.consumed = tuple(sorted({v for sources, _, _ in self.program for v in sources}))
+        selected = set(self.consumed)
+        self.outside = tuple(sorted({v for _, _, targets in self.program for v in targets}-selected))
+        self._flags = tuple(sorted({v for _, guards, _ in self.program for v in guards}-selected))
+        self._certificate = None
+        # bit0: classified; bit1: lower readers ready; bits2+: proved readers.
+        # Ordinary/small queries keep the original singleton bool. Huge global
+        # queries allocate only one integer, not a slot or per-input cache.
+        self._classified = False
+        self.calls = self.literal_passes = self.jumped_passes = 0
+
+    @property
+    def store(self):
+        if self._store is None:
+            self._store = Store(self.program, self.width, self.limits, self._ledger)
+            if self._word is not None:
+                self._store.changed = self._record
+                self._record(512, persisted=False)
+        return self._store
+
+    def bind_word(self, word):
+        self._word = word
+        for cache in (self._store, self._calendar, self._flat):
+            if cache:
+                cache.changed = self._record
+
+    def _record(self, size=0, *, persisted=True):
+        if self._word is not None and (journal := self.pool._journal) is not None:
+            journal.generic(self._word, size, persisted=persisted)
+
+    def _counters(self):
+        store = self._store
+        return (0, 0, 0) if store is None else (store.proof_calls, store.hits, store.declined)
+
+    def _admission(self):
+        ledger = self._ledger
+        return ledger is None or (ledger.nodes < ledger.max_nodes and ledger.bytes+128 <= ledger.max_bytes)
+
+    def certificate(self):
+        if not self._classified:
+            from l0_bounds import classify
+            self._certificate = classify(self.program, self.width, max_work=self.limits.work,
+                                         max_bits=self.limits.coefficient_bits)
+            self._classified = True
+            self._record(0 if self._certificate is None else 128+8*len(self._certificate.weights))
+        return self._certificate
+
+    def prepare_flat(self, force=False, *, _control=None):
+        """Cold all-input proof, retained only after shared ledger admission."""
+        if self._flat is not None and not (force and self._flat is False):
+            return self._flat is not False
+        if self._flat is None:
+            self._flat = False
+            self._record()
+        if not self._admission():
+            return False
+        cert = self.certificate()
+        if cert is None:
+            return False
+        from l0_flat import FlatPlan, FlatUnavailable
+        try:
+            report = None
+            if _control is not None:
+                from l0_classify import ControlLimits
+                if (self.width+1)**2 > ControlLimits().cells:
+                    return False
+                report = _control(True)
+            prepared = FlatPlan(self.program, self.width, certificate=cert, control=report)
+        except FlatUnavailable:
+            return False
+        nodes = len(prepared.nodes)+len(prepared.control.regions)+len(prepared.cycles)
+        size = _retained_size(prepared, (self.program, self._certificate, self.limits))
+        if self._ledger is not None and not self._ledger.reserve(nodes, size):
+            return False
+        prepared.bind_ledger(self._ledger)
+        if self._word is not None:
+            prepared.changed = self._record
+        self._flat = prepared
+        self._record(size)
+        return True
+
+    def prepare_linear(self, force=False, *, depth=None, _control=None):
+        """Admit an exact all-input linear calendar, once per structural Word."""
+        if depth is not None and (type(depth) is not int or depth not in (1, 2)):
+            raise ValueError('invalid linear control depth')
+        if self._linear:
+            return depth is None or depth == self._linear.depth
+        attempted = 3 if depth is None else 1 << (depth-1)
+        if self._linear_tried & attempted == attempted and not force:
+            return False
+        self._linear_tried |= attempted
+        limits = self.limits
+        if (not limits.nodes or not limits.bytes or not limits.cells or not limits.work or
+                not self._admission() or not any(len(s) == 2 for s, _, _ in self.program)):
+            return False
+        from l0_linear import LinearFlatPlan, LinearUnavailable
+        try:
+            prepared = LinearFlatPlan(self.program, self.width, depth=depth,
+                                      control=None if _control is None else _control())
+        except LinearUnavailable:
+            return False
+        size = _retained_size(prepared, (self.program,)) if self._ledger is not None else 0
+        if self._ledger is not None and not self._ledger.reserve(prepared.node_count, size):
+            return False
+        self._linear = prepared
+        self._record(size)
+        return True
+
+    def _control_attempt(self):
+        from l0_classify import classify_control
+
+        report = None
+
+        def get(reject_nonflat=False):
+            nonlocal report
+            if report is not None:
+                return report
+            following = classify_control(self.program, self.width, _reject_nonflat=reject_nonflat)
+            # A partial witness is sufficient only for rejecting Flat.
+            if following.reason != 'CONTROL_NONFLAT_WITNESS':
+                report = following
+            return following
+
+        return get
+
+    def _prepare_accelerator(self, allow_linear, date_only=False):
+        control = self._control_attempt() if allow_linear else None
+        if self._flat is None and self.prepare_flat(_control=control):
+            return self._flat
+        if allow_linear:
+            cert = self._certificate
+            if self._flat or cert is not None and cert.global_bound:
+                return None
+            if self._linear_tried != 3 and self.prepare_linear(_control=control):
+                return self._linear
+            if self.prepare_extended(kind=None if date_only else 2, _control=control):
+                return self._quadratic or self._geometric
+        return None
+
+    def prepare_phase(self, kind, *, stored=None):
+        """Admit a strict (1) or projected weak (2) original-PC potential."""
+        if type(kind) is not int or kind not in (1, 2):
+            raise ValueError('invalid L0 phase proof kind')
+        if self._phase is not None and self._phase.kind == kind:
+            return True
+        # A strict proof subsumes the weak global decision route.
+        if self._phase is not None and self._phase.kind == 1:
+            return False
+        flag = 1 << (kind-1)
+        limits = self.limits
+        if (self._phase_tried & flag or not self._admission() or not limits.nodes or
+                not limits.bytes or not limits.cells or not limits.work):
+            return False
+        self._phase_tried |= flag
+        from l0_phase import phase_proof
+        proof = phase_proof(self.program, self.width, kind, work=limits.work, stored=stored)
+        if proof is None:
+            return False
+        size = _retained_size(proof, (self.program,)) if self._ledger is not None else 0
+        if self._ledger is not None and not self._ledger.reserve(int(self._phase is None), size):
+            return False
+        self._phase = proof
+        self._record(size)
+        return True
+
+    def prepare_extended(self, depth=None, kind=None, *, _control=None):
+        """Admit a quadratic state (2) or terminal geometric date (3) plan."""
+        if depth is not None and (type(depth) is not int or depth not in (1, 2)):
+            raise ValueError('invalid extended L0 control depth')
+        if kind is not None and (type(kind) is not int or kind not in (2, 3)):
+            raise ValueError('invalid extended L0 control kind')
+        choices = (2, 3) if kind is None else (kind,)
+        missing, attempts = [], 0
+        for variant in choices:
+            current = self._quadratic if variant == 2 else self._geometric
+            if current is not None:
+                if depth is None or current.depth == depth:
+                    return True
+                continue
+            mask = (3 if depth is None else 1 << (depth-1)) << (2*(variant-2))
+            if self._extended_tried & mask != mask:
+                missing.append(variant)
+                attempts |= mask
+        limits = self.limits
+        if (not missing or not self._admission() or not limits.nodes or not limits.bytes or
+                not limits.cells or not limits.work or not any(len(s) == 2 for s, _, _ in self.program)):
+            return False
+        self._extended_tried |= attempts
+        from l0_linear import LinearFlatPlan, LinearUnavailable
+        try:
+            plan = LinearFlatPlan(self.program, self.width, depth=depth,
+                                  kind=missing[0] if len(missing) == 1 else None,
+                                  control=None if _control is None else _control())
+        except LinearUnavailable:
+            return False
+        size = _retained_size(plan, (self.program,)) if self._ledger is not None else 0
+        if self._ledger is not None and not self._ledger.reserve(plan.node_count, size):
+            return False
+        if plan.kind == 2:
+            self._quadratic = plan
+        else:
+            self._geometric = plan
+        self._record(size)
+        return True
+
+    @property
+    def next_stage(self):
+        return self._next.stage if self._next else 0
+
+    @property
+    def next_depth(self):
+        return self._next.depth if self._next else 0
+
+    def prepare_next(self, stage=0, depth=0, *, _control=None):
+        """Admit one shared recipe in priority order, or recheck a specified recipe."""
+        if (type(stage) is not int or not 0 <= stage <= 4 or
+                type(depth) is not int or not 0 <= depth <= 3):
+            raise ValueError('invalid L0 next stage or depth')
+        if self._next:
+            return self._next.kind if ((not stage or stage == self._next.stage) and
+                                       (not depth or depth == self._next.depth)) else 0
+        mask = 1 << (stage-1) if stage else 15
+        limits = self.limits
+        if (self._next_tried & mask == mask or not self._admission() or
+                self.width > 64 or not limits.nodes or not limits.bytes or not limits.cells or not limits.work or
+                not any(len(s) == 2 for s, _, _ in self.program)):
+            return 0
+        from l0_linear import cook_next, LinearUnavailable
+        choices = (stage,) if stage or not self._next_tried else tuple(
+            index for index in range(1, 5) if not self._next_tried >> (index-1) & 1)
+        for choice in choices:
+            if not depth:
+                self._next_tried |= 1 << (choice-1) if choice else 15
+            try:
+                report = None if _control is None or choice == 2 else _control()
+                plan = cook_next(self.program, self.width, choice, depth=depth or None, control=report)
+            except LinearUnavailable:
+                continue
+            size = _retained_size(plan, (self.program,)) if self._ledger is not None else 0
+            if self._ledger is not None and not self._ledger.reserve(plan.node_count, size):
+                continue
+            self._next = plan
+            self._record(size)
+            return plan.kind
+        return 0
+
+    def _next_run(self, values, horizon, stop, dates):
+        plan = self._next
+        if dates:
+            zero = plan.run_bounded(values, horizon, stop)
+            return Result(values, zero.steps, zero.steps if zero.status == 'FOUND' else None,
+                          zero.status, zero.stats)
+        if not plan.date_only:
+            return plan.run(values, horizon, stop)
+        return plan.try_full(values, horizon, stop)
+
+    def _phase_answer(self, values, horizon, stop, full=False):
+        """Run the mandatory original prefix and start a proved suffix."""
+        proof = self._phase
+        prefix = proof.prefix if horizon is None else min(proof.prefix, horizon)
+        x = list(values)
+        label = 'phase-strict' if proof.kind == 1 else 'phase-weak'
+        for at in range(1, prefix+1):
+            one_pass(self.program, x)
+            if stop is not None and not x[stop]:
+                stats = {'literal_passes': at}
+                return (Result(tuple(x), at, at, 'FOUND', stats) if full else
+                        Zero('FOUND', at, label, stats))
+        if horizon == prefix:
+            stats = {'literal_passes': prefix}
+            return (Result(tuple(x), prefix, None, 'UP_TO', stats) if full else
+                    Zero('UP_TO', prefix, None, stats))
+        x = tuple(x)
+        if proof.kind == 2:
+            assert horizon is None and not full
+            sliced = (proof.core, (), proof.mask)
+            answer = _slice_date(proof.live, x, stop, sliced, label)
+        else:
+            from l0_bounds import Certificate
+            cert = Certificate('TOTAL_FLOW', proof.weights[0], 'phase')
+            fuel = cert.initial(x)
+            remaining = ((fuel+sum(not v for v in x)-sum(not x[v] for v in self.consumed)+1)
+                         << len(self.consumed)) if horizon is None else horizon-prefix
+            if full:
+                answer, abstract, replay = self._run_abstract(
+                    x, remaining, stop, cert, details=True, try_accelerator=False)
+                if None not in abstract:
+                    state = abstract
+                elif replay is not None:
+                    origin, matrices, threshold = replay
+                    state = _replay_live(origin, abstract, matrices, threshold)
+                else:
+                    return None
+            else:
+                answer = self._run_abstract(x, remaining, stop, cert, try_accelerator=False)
+        status = 'NEVER' if horizon is None and answer.status == 'UP_TO' else answer.status
+        at = answer.steps+prefix
+        stats = dict(answer.stats)
+        stats['literal_passes'] = stats.get('literal_passes', 0)+prefix
+        return (Result(state, at, at if status == 'FOUND' else None, status, stats) if full else
+                Zero(status, at, None if status == 'UP_TO' else label, stats))
+
+    def _accelerator_pending(self, horizon, date_only=False):
+        mask = 15 if date_only else 3
+        return (self._flat is None or horizon >= _LINEAR_MIN_REMAINING and
+                (self._linear_tried != 3 or self._extended_tried & mask != mask) and not self._flat and
+                (self._certificate is None or not self._certificate.global_bound))
+
+    def _accelerated_run(self, plan, values, horizon, stop, termination_only):
+        if termination_only and (plan is self._linear or plan is self._quadratic or plan is self._geometric):
+            zero = plan.run_bounded(values, horizon, stop)
+            return Result(values, zero.steps, zero.steps if zero.status == 'FOUND' else None,
+                          zero.status, zero.stats)
+        return plan.run(values, horizon, stop)
+
+    def describe(self):
+        cert = self.certificate()
+        store = self._store
+        linear = self._linear
+        extended = self._quadratic or self._geometric
+        upcoming = self._next
+        return dict(finite_T=True, global_cell=(cert.kind if cert is not None and cert.global_bound else
+                                               'CLOSED_LINEAR' if linear else extended.acceleration if extended else
+                                               'PHASE' if self._phase else upcoming.acceleration if upcoming else 'DEFERRED'),
+                    domain=None if cert is None else cert.kind+('' if cert.global_bound else '_T'),
+                    certificate=None if cert is None else (cert.kind, cert.weights, cert.method),
+                    acceleration=linear.acceleration if linear else self._quadratic.acceleration if self._quadratic else
+                    'closed-flat-calendar' if self._flat else upcoming.acceleration if upcoming else 'lazy-local',
+                    complete=False, accelerated_certificate=bool(self._flat or linear or self._quadratic or
+                                                                upcoming and not upcoming.date_only),
+                    flat_attempted=self._flat is not None, linear_attempted=bool(self._linear_tried),
+                    linear_depth=linear.depth if linear else 0,
+                    linear_cycles=len(linear.cycles) if linear else 0,
+                    phase_kind=self._phase.kind if self._phase else 0,
+                    quadratic_depth=self._quadratic.depth if self._quadratic else 0,
+                    geometric_depth=self._geometric.depth if self._geometric else 0,
+                    next_stage=self.next_stage, next_depth=self.next_depth,
+                    next_kind=upcoming.kind if upcoming else 0,
+                    program_bytes=getsizeof(self)+_retained_size((self.program, self.consumed, self.outside, self._flags,
+                                                                self._certificate, self.limits, self._classified,
+                                                                self._slice)),
+                    nodes=0 if store is None else len(store.nodes), leaves=0 if store is None else len(store.leaves),
+                    cache_bytes=(0 if store is None else store.bytes)+(0 if self._calendar is None else self._calendar.bytes)+
+                    (0 if not self._flat else _retained_size(self._flat, (self.program, self._certificate,
+                                                                          self.limits, self._ledger)))+
+                    (0 if not linear else _retained_size(linear, (self.program,)))+
+                    sum(_retained_size(plan, (self.program,)) for plan in
+                        (self._phase, self._quadratic, self._geometric, upcoming) if plan),
+                    calendar_records=0 if self._calendar is None else len(self._calendar.records),
+                    blocked=0 if store is None else len(store.blocked))
+
+    def _input(self, values, horizon, stop):
+        horizon = _natural(horizon, 'horizon')
+        if type(values) is not tuple or not all(type(v) is int and v >= 0 for v in values):
+            values = tuple(_natural(v, 'value') for v in values)
+        if len(values) != self.width:
+            raise ValueError('L0 input width mismatch')
+        if stop is not None:
+            stop = _natural(stop, 'termination variable')
+            if stop >= self.width:
+                raise ValueError('invalid termination variable')
+        return values, horizon, stop
+
+    def _key(self, values):
+        # Outside variables are never sources and only accumulate. Their
+        # positivity is all a future guard or zero test can observe.
+        core = tuple(map(values.__getitem__, self.consumed))
+        if not self._flags:
+            return core
+        mask = 0
+        for v in reversed(self._flags):
+            mask = mask << 1 | bool(values[v])
+        return core, mask
+
+    def _delta_slice(self):
+        if self._slice is None:
+            if self.width > 64 or len(self.program) > self.limits.work:
+                self._slice = False
+                return False
+            core = {v for s, _, _ in self.program if len(s) == 2 for v in s}
+            if not core or len(core) == len(self.consumed):
+                self._slice = False
+                return False
+            parents = {}
+            for source, _, targets in self.program:
+                if len(source) == 1:
+                    for v in targets:
+                        parents.setdefault(v, []).append(source[0])
+            pending = list(core)
+            for v in pending:
+                for source in parents.get(v, ()):
+                    if source not in core:
+                        core.add(source)
+                        pending.append(source)
+            if len(core) == len(self.consumed):
+                self._slice = False
+            else:
+                exterior = {v for row in self.program for role in row for v in role}-core
+                self._slice = tuple(sorted(core)), tuple(sorted(exterior)), sum(1 << v for v in core)
+        return self._slice
+
+    def _jump(self, leaf, values, horizon, stop, termination_only=False):
+        clocks = self.store.clocks_for(leaf)
+        if clocks is None:
+            return None
+        warm = leaf.warm
+        if horizon <= max(2, 2*warm):
+            return None
+        current = values
+        for j in range(warm):
+            if any((dot(row, current) > 0) != expected for row, expected in leaf.predicates):
+                return None
+            current = matvec(leaf.matrix, current)
+            if stop is not None and not current[stop]:
+                return j+1, current, True
+        count = horizon
+        for clock, (_, positive) in zip(clocks, leaf.predicates):
+            date = clock.first_exit(values, positive, count-1)
+            if date is not None and date >= warm:
+                count = date
+                if count <= max(1, warm):
+                    return None
+        found = False
+        if stop is not None:
+            date = leaf.outputs[stop].first_zero(values, count)
+            if date is not None and warm <= date <= count:
+                count, found = date, True
+        if count <= max(1, warm):
+            return None
+        if termination_only and stop is not None and (found or count == horizon):
+            return count, None, found
+        result = tuple(clock.value(values, count) for clock in leaf.outputs)
+        if any(v < 0 for v in result):
+            raise AssertionError('negative value after certified L0 jump')
+        return count, result, found
+
+    def _calendar_candidate(self, abstract, threshold, stop, remaining, stats,
+                            preferred=1, minimum=0):
+        """First useful certified window, not merely the first certified word."""
+        from l0_calendar import BIG, PHASES, Store, calendar, observed_phase
+        store = self._calendar
+        if store is None and not self._admission():
+            return None
+        synthetic = tuple(0 if v is BIG else v for v in abstract)+(threshold,)
+        mask = sum(1 << i for i, v in enumerate(abstract) if v is BIG)
+        context = mask, synthetic
+        # In the numeric caller, a one-face attempt already failed. Only
+        # cook a genuinely observed candidate, and reuse any existing proof.
+        primary = () if minimum else (1,) if preferred == 1 else (preferred, 1)
+        alternatives = tuple(p for p in PHASES if p not in primary)
+        weak, seen = None, 0
+        for i, p in enumerate((*primary, *alternatives, 0)):
+            cooking = i < len(primary) or not p
+            if not p:
+                # A transient can have a one-word exit without any recurring
+                # period. Don't fill the cache with every length at that cut.
+                if (self.width > 16 or len(self.program) > 64 or not self._admission() or
+                        stats.get('calendar_lookaheads', 0) >= 4 or store is not None and
+                        (store.bytes+128 > self.limits.bytes or
+                         len(store.nodes)+len(store.roots)+store.orbit_nodes >= self.limits.nodes)):
+                    continue
+                stats['calendar_lookaheads'] = stats.get('calendar_lookaheads', 0)+1
+                p = observed_phase(self.program, abstract, threshold, alternatives)
+                if p is None or seen >> p & 1:
+                    continue
+            words = remaining//p
+            if words < 2:
+                continue
+            if store is None:
+                if not cooking:
+                    continue
+                store = self._calendar = Store(self.program, self.width, self.limits, self._ledger)
+                if self._word is not None:
+                    store.changed = self._record
+                    self._record(512)
+            record = store.lookup(abstract, threshold, stop, p, prepare_missing=cooking, _context=context)
+            if record is None:
+                continue
+            seen |= 1 << p
+            if record.certificate is None:
+                continue
+            next_mask, terminal, cost = calendar(
+                record.word, mask, synthetic, words, stop,
+                orbit_buffer=self.limits.cycle_states, certificate=record.certificate,
+                orbit_cache=lambda signs: store.orbit(record, signs))
+            for name, value in cost.items():
+                stats[name] = stats.get(name, 0)+value
+            count = words if terminal is None else terminal[0]
+            candidate = record, synthetic, next_mask, terminal, count
+            # A PC policy exit on the first repetition is not a reason to
+            # starve another period. A real STOP, however, is useful directly.
+            stopped = terminal is not None and terminal[1][0] == 'stop'
+            if stopped or (terminal is None or count >= 2) and count*p >= max(8, minimum):
+                return candidate
+            if weak is None:
+                weak = candidate
+        return weak if not minimum else None
+
+    def _numeric_calendar(self, values, remaining, stop, stats, termination_only):
+        """Try one certified macro at the current numeric boundary."""
+        if self.width > 16 or not (self._calendar is not None or self._admission()):
+            return None
+        cert = self.certificate()
+        if cert is None or cert.kind != 'TOTAL_FLOW':
+            return None
+        from l0_calendar import BIG, recover_finites
+        threshold = cert.initial(values, remaining, self.program)
+        abstract = tuple(BIG if v > threshold else v for v in values)
+        candidate = self._calendar_candidate(abstract, threshold, stop, remaining,
+                                             stats, minimum=16)
+        if candidate is None:
+            return None
+        record, synthetic, mask, terminal, count = candidate
+        word = record.word
+        advanced = count*word.phases
+        found = terminal is not None and terminal[1][0] == 'stop'
+        tail = terminal[1][1]+1 if found else 0
+        if termination_only and (found or advanced == remaining):
+            following = None
+        else:
+            if count:
+                # An actual full output can be large. Limit speculative exact
+                # replay; rejecting this macro keeps the old numeric path.
+                if mask and (sum(len(s) == 1 and len(t) == 2 for s, _, t in self.program)*advanced +
+                             sum(values).bit_length() > 1 << 20):
+                    return None
+                recovery = Counter()
+                following = recover_finites(word, synthetic, count, mask, threshold,
+                                             recovery, record.outputs)
+                for name, value in recovery.items():
+                    stats[name] = stats.get(name, 0)+value
+                if mask:
+                    following = _replay_live(values, following, ((word.matrix, count, record.outputs),), threshold)
+            else:
+                following = values
+            if tail:
+                following = list(following)
+                for _ in range(tail):
+                    one_pass(self.program, following)
+                stats['literal_passes'] += tail
+        stats['numeric_calendar_jumps'] = stats.get('numeric_calendar_jumps', 0)+1
+        if word.phases > 1:
+            stats['calendar_phase_jumps'] = stats.get('calendar_phase_jumps', 0)+1
+        return advanced+tail, following, found, tail if following is not None else 0
+
+    def _probe_phase(self, values, horizon, stop, dates, *, ray_only=False):
+        from l0_dynamic import DynamicLimits, advance
+
+        result = advance(self.program, values, horizon, stop, date_only=dates,
+                         layout=(self.consumed, self.outside, self._flags),
+                         limits=DynamicLimits(work=self.limits.work),
+                         ray_hint=self._ray_hint, ray_only=ray_only)
+        if result.complete and result.stats.get('dynamic_ray'):
+            self._ray_hint = (result.stats['dynamic_ray_prefix'], result.stats['dynamic_ray_period'])
+        elif horizon is None or horizon >= _PHASE_BEFORE_DATE_RECIPE:
+            self._ray_hint = None
+        self.literal_passes += result.stats['literal_passes']
+        self.jumped_passes += result.stats['jumped_passes']
+        if horizon is not None and horizon < _PHASE_BEFORE_DATE_RECIPE:
+            flag = 2 if dates else 1
+            stats = result.stats
+            prior_retry = self._phase_seen & flag*(_PHASE_RETRY | _PHASE_EARLY_RETRY)
+            self._phase_seen &= ~(flag*_PHASE_EARLY_RETRY)
+            if result.complete and (stats['jumped_passes'] >= 8 or stats.get('dynamic_jumps') or
+                                    stats.get('dynamic_cycles')):
+                bits = _PHASE_PROVED
+                literal = stats['literal_passes']
+                if stats.get('dynamic_cycles') and not stats.get('dynamic_jumps') and literal <= 3:
+                    bits |= _PHASE_SHORT_CYCLE
+                if (horizon >= _TRACE_HORIZON and literal > 32 and stats.get('dynamic_jumps') and
+                        stats['jumped_passes'] >= 32*literal):
+                    bits |= _PHASE_EARLY_RETRY
+                self._phase_seen = (self._phase_seen & ~(flag*_PHASE_SHORT_CYCLE)) | flag*bits
+            elif prior_retry:
+                self._phase_seen &= ~(flag*(_PHASE_PROVED | _PHASE_RETRY | _PHASE_SHORT_CYCLE))
+        return result
+
+    def _phase_admitted(self, horizon):
+        return (self.dynamic and self.limits.work and self.width <= 64 and len(self.program) <= 256 and
+                (horizon is None or horizon >= 64))
+
+    def _retry_phase(self, horizon, flag):
+        # A strongly amortized long trace earns a new bounded proof before
+        # cooking another route. A prepared phase still has first refusal.
+        return (self._phase_seen & flag*_PHASE_RETRY or
+                horizon >= _TRACE_HORIZON and self._phase is None and
+                self._phase_seen & flag*_PHASE_EARLY_RETRY)
+
+    def _take_phase(self, horizon, dates):
+        if not self._phase_admitted(horizon):
+            return False
+        if horizon is None or horizon >= _PHASE_BEFORE_DATE_RECIPE:
+            return True
+        flag = 2 if dates else 1
+        if self._retry_phase(horizon, flag):
+            return True
+        if self._phase_seen & flag:
+            return False
+        self._phase_seen |= flag
+        return True
+
+    def _phase_static_cost(self, stats, flag):
+        # A cold clock proof is paid once. Revisit an inferred recurrence only
+        # after substantial literal work; a short direct cycle is cheap enough
+        # to retry even when the alternative only incurs proof work.
+        literal = stats.get('literal_passes', 0)
+        if not stats.get('dynamic_completed') and (
+                literal >= 64 or self._phase_seen & flag*_PHASE_SHORT_CYCLE and
+                literal+8*stats.get('proofs', 0)+16*stats.get('calendar_lookaheads', 0) >= 32):
+            self._phase_seen |= flag*_PHASE_RETRY
+
+    def run(self, values, horizon, stop=None, _termination_only=False):
+        values, horizon, stop = self._input(values, horizon, stop)
+        self.calls += 1
+        result = self._run(values, horizon, stop, _termination_only)
+        if self._phase_seen >= _PHASE_PROVED and 64 <= horizon < _PHASE_BEFORE_DATE_RECIPE:
+            flag = 2 if _termination_only else 1
+            if self._phase_seen & flag*_PHASE_PROVED and not self._phase_seen & flag*_PHASE_RETRY:
+                self._phase_static_cost(result.stats, flag)
+        return result
+
+    def _run(self, values, horizon, stop, _termination_only, *, probe=True, warm=0):
+        if stop is not None and not values[stop]:
+            return Result(values, 0, 0, 'FOUND', _EMPTY_STATS.copy())
+        if horizon < 2:
+            stats = _EMPTY_STATS.copy()
+            if not horizon:
+                return Result(values, 0, None, 'UP_TO', stats)
+            x = list(values)
+            acted = one_pass(self.program, x)
+            self.literal_passes += 1
+            stats['literal_passes'] = 1
+            output = tuple(x) if acted else values
+            if stop is None:
+                return Result(output, 1, None, 'UP_TO', stats)
+            if not output[stop]:
+                return Result(output, 1, 1, 'FOUND', stats)
+            status = 'NEVER' if not acted or self._key(output) == self._key(values) else 'UP_TO'
+            return Result(output, 1, None, status, stats)
+        if self._linear and horizon >= 64:
+            return self._accelerated_run(self._linear, values, horizon, stop, _termination_only)
+        if self._flat and horizon >= 64:
+            return self._flat.run(values, horizon, stop)
+        extended = self._quadratic or (self._geometric if _termination_only else None)
+        if extended and horizon >= 64:
+            return self._accelerated_run(extended, values, horizon, stop, _termination_only)
+        date_recipe_state = (self._next is not None and self._next.date_only and
+                             not _termination_only and horizon >= _PHASE_BEFORE_DATE_RECIPE)
+        retry = self._retry_phase(horizon, 2 if _termination_only else 1)
+        known_ray = self._ray_hint is not None and horizon >= _PHASE_BEFORE_DATE_RECIPE
+        try_probe = (probe and (date_recipe_state or known_ray or retry and horizon < _PHASE_BEFORE_DATE_RECIPE or
+                                self._next is None and self._store is None and
+                                self._calendar is None and self._phase is None) and
+                     self._take_phase(horizon, _termination_only))
+        if self._next and horizon >= 64 and not (try_probe and date_recipe_state):
+            result = self._next_run(values, horizon, stop, _termination_only)
+            if result is not None:
+                return result
+        stats = _EMPTY_STATS.copy()
+        if try_probe:
+            attempt = self._probe_phase(values, horizon, stop, _termination_only)
+            if attempt.complete:
+                stats.update(attempt.stats)
+                stats['dynamic_completed'] = 1
+                at = horizon if _termination_only and attempt.status == 'NEVER' else attempt.steps
+                return Result(values if attempt.values is None else attempt.values, at,
+                              at if attempt.status == 'FOUND' else None, attempt.status, stats)
+            result = self._run(attempt.values, horizon-attempt.steps, stop, _termination_only,
+                               probe=False, warm=attempt.stats['literal_passes'])
+            combined = dict(result.stats)
+            for name, amount in attempt.stats.items():
+                combined[name] = combined.get(name, 0)+amount
+            status = 'NEVER' if attempt.status == 'NEVER' and result.status == 'UP_TO' else result.status
+            return Result(result.values, result.steps+attempt.steps,
+                          None if result.first_zero is None else result.first_zero+attempt.steps,
+                          status, combined)
+        calendar_tried = False
+        if horizon.bit_length() > 14:
+            cert = self.certificate()
+            if cert is not None and cert.kind in ('TOTAL_FLOW', 'D0'):
+                calendar_tried = True
+                try:
+                    answer, abstract, replay = self._run_abstract(values, horizon, stop, cert, details=True,
+                                                                  warm=warm)
+                except _FlatReady as ready:
+                    return self._accelerated_run(ready.args[0], values, horizon, stop, _termination_only)
+                if None not in abstract:
+                    found = answer.steps if answer.status == 'FOUND' else None
+                    return Result(abstract, answer.steps, found, answer.status, answer.stats)
+                if replay is not None:
+                    origin, matrices, threshold = replay
+                    exact = _replay_live(origin, abstract, matrices, threshold)
+                    found = answer.steps if answer.status == 'FOUND' else None
+                    return Result(exact, answer.steps, found, answer.status, answer.stats)
+        x, t = list(values), 0
+        # Brent on the exact consumed core + exterior flags uses O(width)
+        # memory, including when an exterior observer grows without bound.
+        checkpoint = tuple(x)
+        read_key, ray_flags, sliced = self._key, self._flags, None
+        checkpoint_key = read_key(x)
+        key = checkpoint_key
+        ray_pivot = None
+        witness = None
+        witness_columns = self.consumed if horizon >= 256 else ()
+        ray_enabled = _termination_only and stop is not None and horizon > 256
+        power, period = (32 if ray_enabled else 1), 0
+        cooldown = 0
+        proofs, hits, declines = self._counters()
+        try_accelerator = self._accelerator_pending(horizon, _termination_only)
+        # A phase proof is a decision guarantee. On bounded requests, keep the
+        # already-warm local paths until they have demonstrably failed.
+        try_phase = horizon >= _LINEAR_MIN_REMAINING and (
+            not self._phase_tried & 1 or self._phase is not None and self._phase.kind == 1)
+        try_next = not self._next and self._next_tried != 15 and horizon >= _LINEAR_MIN_REMAINING
+
+        def update_stats():
+            after = self._counters()
+            stats.update(proofs=after[0]-proofs, hits=after[1]-hits, declined=after[2]-declines)
+        status = 'UP_TO'
+        while t < horizon:
+            remaining = horizon-t
+            if try_accelerator and t+warm >= 32 and remaining >= 256:
+                try_accelerator = False
+                plan = self._prepare_accelerator(remaining >= _LINEAR_MIN_REMAINING, _termination_only)
+                if plan is not None:
+                    return self._accelerated_run(plan, values, horizon, stop, _termination_only)
+            if remaining >= 64 and not cooldown:
+                leaf = self.store.lookup(x) if self._store is not None or self._admission() else None
+                jumped, scalar_tail = None, 0
+                if leaf is not None:
+                    stats['regions'] += 1
+                    jumped = self._jump(leaf, tuple(x), remaining, stop, _termination_only)
+                # A repeated homogeneous core repeats every original PC. An
+                # exact exterior mask is sufficient even for consumed D0
+                # observers whose magnitudes do not scale with the core.
+                if key is None and jumped is None and ray_enabled and period and t+warm >= 32 and remaining >= 256:
+                    key = read_key(x)
+                if (jumped is None and ray_enabled and t+warm >= 32 and remaining >= 256 and period and
+                        (ray_pivot is not None or (ray_pivot := _ray_pivot(checkpoint_key, ray_flags)) >= 0) and
+                        ray_pivot >= 0 and _ray_scale(key, checkpoint_key, ray_flags, ray_pivot)):
+                    stats['ray_proofs'] = stats.get('ray_proofs', 0)+1
+                    if sliced:
+                        stats['slice_proofs'] = 1
+                    stats['jumped_passes'] += remaining
+                    update_stats()
+                    self.literal_passes += stats['literal_passes']
+                    self.jumped_passes += stats['jumped_passes']
+                    return Result(tuple(x), horizon, None, 'NEVER', stats)
+                if (jumped is None and not calendar_tried and remaining >= 256 and
+                        stats['literal_passes']+warm >= 32):
+                    calendar_tried = True
+                    candidate = self._numeric_calendar(tuple(x), remaining, stop, stats, _termination_only)
+                    if candidate is not None:
+                        count, following, found, scalar_tail = candidate
+                        jumped = count, following, found
+                if (jumped is None and try_phase and remaining >= _LINEAR_MIN_REMAINING and
+                        stats['literal_passes']+warm >= 32):
+                    try_phase = False
+                    cert = self.certificate()
+                    if (cert is None or not cert.global_bound) and self.prepare_phase(1):
+                        phase_answer = self._phase_answer(tuple(x), remaining, stop, full=not _termination_only)
+                        if phase_answer is not None:
+                            found = t+phase_answer.steps if phase_answer.status == 'FOUND' else None
+                            state = tuple(x) if _termination_only else phase_answer.values
+                            stats.update(_merge_stats(stats, phase_answer.stats))
+                            update_stats()
+                            self.literal_passes += stats['literal_passes']
+                            self.jumped_passes += stats['jumped_passes']
+                            return Result(state, t+phase_answer.steps, found, phase_answer.status, stats)
+                if (jumped is None and try_next and remaining >= _LINEAR_MIN_REMAINING and
+                        stats['literal_passes']+warm >= 32):
+                    try_next = False
+                    cert = self.certificate()
+                    if (cert is None or not cert.global_bound) and self.prepare_next():
+                        result = self._next_run(values, horizon, stop, _termination_only)
+                        if result is not None:
+                            return result
+                if jumped is not None:
+                    count, following, found = jumped
+                    t += count
+                    stats['jumped_passes'] += count-scalar_tail
+                    if following is None or found:
+                        update_stats()
+                        self.literal_passes += stats['literal_passes']
+                        self.jumped_passes += stats['jumped_passes']
+                        return Result(tuple(x) if following is None else tuple(following), t,
+                                      t if found else None, 'FOUND' if found else 'UP_TO', stats)
+                    x = list(following)
+                    # A new checkpoint must follow a macro jump: elapsed
+                    # scalar transitions between checkpoints remain exact.
+                    checkpoint, checkpoint_key = tuple(x), read_key(x)
+                    key, ray_pivot = checkpoint_key, None
+                    power, period = (32 if ray_enabled else 1), 0
+                    continue
+                if sliced is None and t+warm >= 32 and remaining >= 256 and (_termination_only or self.width <= 16):
+                    sliced = self._delta_slice()
+                    if sliced:
+                        read_key = partial(_slice_key, sliced)
+                        ray_flags, ray_pivot = sliced[1], None
+                        witness, witness_columns = None, sliced[0]
+                        checkpoint_key, key = read_key(checkpoint), read_key(x)
+                cooldown = 32
+            acted = one_pass(self.program, x)
+            t += 1
+            stats['literal_passes'] += 1
+            cooldown = max(0, cooldown-1)
+            if stop is not None and not x[stop]:
+                update_stats()
+                self.literal_passes += stats['literal_passes']
+                self.jumped_passes += stats['jumped_passes']
+                return Result(tuple(x), t, t, 'FOUND', stats)
+            if not acted:
+                stats['jumped_passes'] += horizon-t
+                t = horizon
+                status = 'NEVER' if stop is not None else 'UP_TO'
+                break
+            period += 1
+            # One differing exact coordinate excludes a repeated state.
+            if witness is not None and x[witness] != checkpoint[witness]:
+                key = None
+            else:
+                key = read_key(x)
+                if witness_columns and key != checkpoint_key:
+                    witness = next((v for v in witness_columns if x[v] != checkpoint[v]), None)
+            if key == checkpoint_key:
+                repetitions = (horizon-t)//period
+                if sliced and _termination_only:
+                    stats['slice_proofs'] = 1
+                    stats['jumped_passes'] += horizon-t
+                    t, status = horizon, 'NEVER'
+                    break
+                if repetitions and sliced:
+                    following = _replay_slice(self.program, tuple(x), period, repetitions, self.limits, sliced)
+                    if following is None:
+                        # The slice still proves the dates. Only quantitative
+                        # replay was rejected by the temporary work profile.
+                        sliced, read_key, ray_flags = False, self._key, self._flags
+                        witness, witness_columns = None, self.consumed
+                        key = read_key(x)
+                    else:
+                        x = list(following)
+                        skipped = repetitions*period
+                        t += skipped
+                        stats['jumped_passes'] += skipped
+                        stats['slice_jumps'] = stats.get('slice_jumps', 0)+1
+                elif repetitions:
+                    for v in self.outside:
+                        x[v] += repetitions*(x[v]-checkpoint[v])
+                    skipped = repetitions*period
+                    t += skipped
+                    stats['jumped_passes'] += skipped
+                    stats['cycle_jumps'] += 1
+                if stop is not None:
+                    status = 'NEVER'
+                checkpoint, checkpoint_key = tuple(x), key
+                ray_pivot = None
+                power, period = (32 if ray_enabled else 1), 0
+            elif period == power:
+                checkpoint = tuple(x)
+                key = checkpoint_key = read_key(x) if key is None else key
+                ray_pivot = None
+                power *= 2
+                period = 0
+        update_stats()
+        self.literal_passes += stats['literal_passes']
+        self.jumped_passes += stats['jumped_passes']
+        return Result(tuple(x), t, None, status, stats)
+
+    evaluate = run
+
+    def run_bounded(self, values, horizon, stop, *, _reuse_dynamic=False):
+        values, horizon, stop = self._input(values, horizon, stop)
+        if stop is None:
+            raise ValueError('a termination variable is required')
+        if not values[stop]:
+            return Zero('FOUND', 0, 'initial-zero', {})
+        if stop not in self.consumed:
+            return Zero('NEVER', 0, 'nonconsumed-positive', {})
+        if not horizon:
+            return Zero('UP_TO', 0, None, {})
+        if self._linear and horizon >= 64:
+            return self._linear.run_bounded(values, horizon, stop)
+        if self._flat and horizon >= 64:
+            return self._flat.run_bounded(values, horizon, stop)
+        extended = self._quadratic or self._geometric
+        if extended and horizon >= 64:
+            return extended.run_bounded(values, horizon, stop)
+        if self._next and horizon >= 64:
+            return self._next.run_bounded(values, horizon, stop)
+        offset = warm = 0
+        prefix_stats = None
+        if horizon >= 64:
+            following = list(values)
+            one_pass(self.program, following)
+            if not following[stop]:
+                return Zero('FOUND', 1, 'original-pass', {'literal_passes': 1})
+            if self._key(following) == self._key(values):
+                return Zero('NEVER', 1, 'core-cycle', {'literal_passes': 1})
+            # Every structural certificate applies to every initial state.
+            # Start at the completed probe boundary instead of paying for the
+            # same pass twice; scoped fuel bounds use this remaining horizon.
+            values, horizon, offset = tuple(following), horizon-1, 1
+            prefix_stats = {'literal_passes': 1}
+
+        if ((self._ray_hint is not None and horizon >= _PHASE_BEFORE_DATE_RECIPE or
+                self._retry_phase(horizon, 2) and horizon < _PHASE_BEFORE_DATE_RECIPE or
+                self._phase is None and self._store is None and self._calendar is None) and
+                self._take_phase(horizon, True)):
+            attempt = self._probe_phase(values, horizon, stop, True)
+            prefix_stats = _merge_stats(prefix_stats, attempt.stats)
+            if attempt.complete:
+                if (_reuse_dynamic and attempt.status != 'UP_TO' and
+                        self._phase_seen & 2*_PHASE_PROVED):
+                    self._phase_seen |= 2*_PHASE_RETRY
+                prefix_stats['dynamic_completed'] = 1
+                at = horizon if attempt.status == 'NEVER' else attempt.steps
+                return Zero(attempt.status, offset+at,
+                            'dynamic-policy' if attempt.status != 'UP_TO' else None, prefix_stats)
+            offset += attempt.steps
+            horizon -= attempt.steps
+            values = attempt.values
+            warm = prefix_stats.get('literal_passes', 0)
+
+        def finish(result):
+            if (self._phase_seen & 2*_PHASE_PROVED and not self._phase_seen & 2*_PHASE_RETRY and
+                    64 <= horizon < _PHASE_BEFORE_DATE_RECIPE):
+                self._phase_static_cost(result.stats, 2)
+            if prefix_stats is None:
+                return result
+            stats = _merge_stats(result.stats, prefix_stats)
+            if (offset == 1 and not warm and horizon >= 64 and self._phase_seen & (3*_PHASE_SHORT_CYCLE) and
+                    result.status == 'UP_TO' and result.certificate == 'TOTAL_FLOW' and
+                    not result.stats.get('literal_passes', 0)):
+                # A cached total-flow jump may skip the original boundaries
+                # that establish an already observed short numeric cycle.
+                x, previous = list(values), self._key(values)
+                for at in (2, 3):
+                    one_pass(self.program, x)
+                    stats['literal_passes'] += 1
+                    if not x[stop]:
+                        return Zero('FOUND', at, 'original-pass', stats)
+                    key = self._key(x)
+                    if key == previous:
+                        return Zero('NEVER', at, 'core-cycle', stats)
+                    previous = key
+            return Zero(result.status, result.steps+offset, result.certificate, stats)
+
+        if horizon < 64 and not self._classified:
+            self.calls += 1
+            result = self._run(values, horizon, stop, True, probe=False, warm=warm)
+            return finish(Zero(result.status, result.first_zero if result.terminated else result.steps,
+                               'core-cycle' if result.status == 'NEVER' else None, result.stats))
+        cert = self.certificate()
+        if cert is not None:
+            try:
+                return finish(self._run_abstract(values, horizon, stop, cert, warm=warm))
+            except _FlatReady as ready:
+                return finish(ready.args[0].run_bounded(values, horizon, stop))
+        self.calls += 1
+        result = self._run(values, horizon, stop, True, probe=False, warm=warm)
+        proof = ('slice' if result.stats.get('slice_proofs') else
+                 'core-ray' if result.stats.get('ray_proofs') else 'core-cycle') if result.status == 'NEVER' else None
+        return finish(Zero(result.status, result.first_zero if result.terminated else result.steps,
+                           proof, result.stats))
+
+    first_zero_until = run_bounded
+
+    def first_zero_global(self, values, variable):
+        """Exact global date/NEVER with a certified finite quotient, else None.
+
+        This is a decision guarantee; the finite bound is not a speed bound.
+        Finite-horizon rate and ladder certificates do not justify this API.
+        """
+        values, _, variable = self._input(values, 0, variable)
+        if variable is None:
+            raise ValueError('a termination variable is required')
+        if not values[variable]:
+            return Zero('FOUND', 0, 'initial-zero', {})
+        if variable not in self.consumed:
+            return Zero('NEVER', 0, 'nonconsumed-positive', {})
+        if self._linear:
+            return self._linear.first_zero_global(values, variable)
+        extended = self._quadratic or self._geometric
+        if extended:
+            return extended.first_zero_global(values, variable)
+        if self._next:
+            return self._next.first_zero_global(values, variable)
+        cert = self.certificate()
+        if cert is None:
+            return self._new_global(values, variable)
+        if not cert.global_bound:
+            sliced = self._delta_slice()
+            weights = cert.weights[0] if cert.method == 'ladder' else cert.weights
+            if not sliced or any(not weights[v] for v in sliced[0]):
+                return self._new_global(values, variable)
+            # The existing first potential is nonincreasing and positive on
+            # every numerical coordinate. Outside it, all quantities have
+            # the exact D0 Boolean transition, including nonmonotone masks.
+            # The finite quotient need not be enumerated or sized in advance.
+            return _slice_date(self.program, values, variable, sliced, 'CORE_BOUNDED')
+        if self._classified > 3 and self._classified >> (variable+2) & 1:
+            return Zero('NEVER', int(cert.kind == 'CORE_BOUNDED'), cert.kind,
+                        {'literal_passes': 0})
+        following = None
+        if cert.kind == 'CORE_BOUNDED':
+            following = list(values)
+            one_pass(self.program, following)
+            if not following[variable]:
+                return Zero('FOUND', 1, cert.kind, {'literal_passes': 1})
+            if self._key(following) == self._key(values):
+                return Zero('NEVER', 1, cert.kind, {'literal_passes': 1})
+        count = len(self.consumed)
+        fuel = sum(cert.weights[v]*values[v] for v in self.consumed)
+        large = self.width <= 64 and fuel.bit_length() > 128
+        if large:
+            if not self._classified & 2:
+                self._classified = 3 | _lower_diagonal(self.program, self.width, self.consumed) << 2
+            if self._classified >> (variable+2) & 1:
+                passes = int(following is not None)
+                return Zero('NEVER', passes, cert.kind, {'literal_passes': passes})
+        outside_zero = (sum(value == 0 for value in values)-
+                        sum(values[v] == 0 for v in self.consumed))
+        if cert.kind == 'CORE_BOUNDED':
+            from math import comb
+            if large and fuel >= _CORE_BOUND_THRESHOLD and count >= 3:
+                bound = (outside_zero+1)*_core_states(fuel, tuple(cert.weights[v] for v in self.consumed))
+            else:
+                states = 1
+                for v in self.consumed:
+                    states *= fuel//cert.weights[v]+1
+                bound = (outside_zero+1)*min(states, comb(fuel+count, count))
+        else:
+            bound = (fuel+outside_zero+1) << count
+        if following is None:
+            result = self.run_bounded(values, bound, variable)
+        else:
+            result = self.run_bounded(tuple(following), bound-1, variable)
+            stats = dict(result.stats)
+            stats['literal_passes'] = stats.get('literal_passes', 0)+1
+            result = Zero(result.status, result.steps+1, result.certificate, stats)
+        return (Zero('NEVER', bound, cert.kind, result.stats)
+                if result.status == 'UP_TO' else result)
+
+    def _new_global(self, values, stop):
+        if self._phase is not None and self._phase.kind == 1:
+            return self._phase_answer(values, None, stop)
+        if self._phase_admitted(None) and self._phase is None and self._store is None:
+            attempt = self._probe_phase(values, None, stop, True)
+            if attempt.complete and attempt.status != 'UP_TO':
+                return Zero(attempt.status, attempt.steps, 'dynamic-policy', attempt.stats)
+            if attempt.values is None:
+                return self._new_global_static(values, stop)
+            answer = self._new_global_static(attempt.values, stop)
+            if answer is None:
+                return None
+            return Zero(answer.status, attempt.steps+answer.steps, answer.certificate,
+                        _merge_stats(attempt.stats, answer.stats))
+        answer = self._new_global_static(values, stop)
+        if answer is None and len(self.program) <= 64 and self._phase_admitted(None):
+            attempt = self._probe_phase(values, None, stop, True, ray_only=True)
+            if attempt.complete and attempt.status != 'UP_TO':
+                return Zero(attempt.status, attempt.steps, 'dynamic-policy', attempt.stats)
+        return answer
+
+    def _new_global_static(self, values, stop):
+        control = self._control_attempt()
+        if self.prepare_linear(_control=control):
+            solver = self._linear
+        elif self.prepare_phase(1):
+            solver = None
+        elif self.prepare_extended(_control=control):
+            solver = self._quadratic or self._geometric
+        elif self.prepare_phase(2):
+            solver = None
+        elif self.prepare_next(_control=control):
+            solver = self._next
+        else:
+            return None
+        del control
+        if solver is None:
+            return self._phase_answer(values, None, stop)
+        return solver.first_zero_global(values, stop)
+
+    def _run_abstract(self, values, horizon, stop, cert, details=False, *, try_accelerator=True, warm=0):
+        from l0_calendar import BIG, abstract_pass, recover_finites, compile_word
+        core = cert.kind == 'CORE_BOUNDED'
+        threshold = cert.initial(values, horizon, self.program)
+        consumed = frozenset(self.consumed) if core else None
+        abstract = tuple((BIG if v not in consumed and value else value) if core else
+                         BIG if value > threshold else value for v, value in enumerate(values))
+        checkpoint, power, period = abstract, 1, 0
+        at = 0
+        stats = Counter()
+        previous = ((0, 0, 0) if self._calendar is None else
+                    (self._calendar.hits, self._calendar.proof_calls, self._calendar.declined))
+        try_next = (try_accelerator and not self._next and self._next_tried != 15 and
+                    not cert.global_bound and horizon >= _LINEAR_MIN_REMAINING)
+        try_accelerator = try_accelerator and self._accelerator_pending(horizon, not details)
+        cooldown = 0
+        preferred = 1
+        sliced, checkpoint_slice = None, None
+        track = details and self.width <= 16 and (self.width+1)**2 <= self.limits.cells
+        recipes = [] if track else None
+        origin = values if track and BIG in abstract else None
+        checkpoint_recipe = 0
+
+        def push(matrix, count, outputs=()):
+            nonlocal recipes
+            if recipes is None or not count:
+                return
+            if recipes and len(recipes) > checkpoint_recipe and recipes[-1][0] == matrix:
+                old = recipes[-1]
+                recipes[-1] = (matrix, old[1]+count, old[2] or outputs)
+            elif len(recipes) < 128:
+                recipes.append((matrix, count, outputs))
+            else:
+                recipes = None
+
+        def track_transition(before):
+            nonlocal origin
+            if origin is None:
+                if BIG not in abstract:
+                    return False
+                # Every coordinate of the preceding state is still exact.
+                origin = before
+            return True
+
+        def scalar_recipe(before):
+            if track_transition(before):
+                word = compile_word(self.program, before, threshold, stop)
+                push(word.matrix, 1)
+
+        def finish(status, date, proof):
+            if self._calendar is not None:
+                stats['hits'] += self._calendar.hits-previous[0]
+                stats['proofs'] += self._calendar.proof_calls-previous[1]
+                stats['declined'] += self._calendar.declined-previous[2]
+            result = Zero(status, date, proof, dict(stats))
+            if not details:
+                return result
+            replay = (origin, recipes, threshold) if origin is not None and recipes is not None else None
+            return result, abstract, replay
+        while at < horizon:
+            remaining = horizon-at
+            if try_accelerator and at+warm >= 32 and remaining >= 256:
+                try_accelerator = False
+                plan = self._prepare_accelerator(remaining >= _LINEAR_MIN_REMAINING, not details)
+                if plan is not None:
+                    raise _FlatReady(plan)
+            if try_next and stats['literal_passes'] >= 32 and remaining >= _LINEAR_MIN_REMAINING:
+                try_next = False
+                if self.prepare_next():
+                    if not details:
+                        raise _FlatReady(self._next)
+                    result = self._next_run(values, horizon, stop, False)
+                    if result is not None:
+                        return Zero(result.status, result.steps, None, result.stats), result.values, None
+            # A scalar small query should not pay symbolic cooking. The core
+            # route already discards every irrelevant exterior magnitude.
+            if not core and remaining >= 64 and not cooldown and (self._calendar is not None or self._admission()):
+                candidate = self._calendar_candidate(abstract, threshold, stop, remaining,
+                                                     stats, preferred)
+                if candidate is not None:
+                    record, synthetic, mask, terminal, count = candidate
+                    word = record.word
+                    if not details:
+                        if terminal is not None and terminal[1][0] == 'stop':
+                            advanced = count*word.phases+terminal[1][1]+1
+                            stats['jumped_passes'] += advanced
+                            return finish('FOUND', at+advanced, cert.kind)
+                        if terminal is None and count*word.phases == remaining:
+                            stats['jumped_passes'] += remaining
+                            return finish('UP_TO', horizon, cert.kind)
+                    if count:
+                        before = abstract
+                        abstract = recover_finites(word, synthetic, count, mask, threshold,
+                                                   stats, record.outputs)
+                        advanced = count*word.phases
+                        at += advanced
+                        if recipes is not None and track_transition(before):
+                            push(word.matrix, count, record.outputs)
+                        stats['jumped_passes'] += advanced
+                        if count >= 2:
+                            preferred = word.phases
+                            if preferred > 1:
+                                stats['calendar_phase_jumps'] += 1
+                        checkpoint, power, period = abstract, 1, 0
+                        checkpoint_slice = None
+                        checkpoint_recipe = 0 if recipes is None else len(recipes)
+                    if terminal is None:
+                        # A tail shorter than this word is processed freshly.
+                        if at == horizon:
+                            break
+                        cooldown = 1
+                        continue
+                    # Replay complete critical phases using the actual policy;
+                    # tag_step returned the mask at START of this word.
+                    for _ in range(terminal[1][1]+1):
+                        before = abstract
+                        abstract = abstract_pass(self.program, abstract, threshold)
+                        if recipes is not None:
+                            scalar_recipe(before)
+                        at += 1
+                        stats['literal_passes'] += 1
+                        if stop is not None and abstract[stop] == 0:
+                            return finish('FOUND', at, cert.kind)
+                    checkpoint, power, period = abstract, 1, 0
+                    checkpoint_slice = None
+                    checkpoint_recipe = 0 if recipes is None else len(recipes)
+                    cooldown = 0 if count > 8 else 32
+                    continue
+                cooldown = 32
+            before = abstract
+            abstract = abstract_pass(self.program, abstract, threshold, consumed)
+            if recipes is not None:
+                scalar_recipe(before)
+            at += 1
+            stats['literal_passes'] += 1
+            cooldown = max(0, cooldown-1)
+            if stop is not None and abstract[stop] == 0:
+                return finish('FOUND', at, cert.kind)
+            period += 1
+            if not details and at+warm >= 32 and horizon-at >= 256:
+                if sliced is None:
+                    sliced = self._delta_slice()
+                if sliced:
+                    if checkpoint_slice is None:
+                        checkpoint_slice = _slice_key(sliced, checkpoint)
+                    current = _slice_key(sliced, abstract)
+                    if all(v is not BIG for v in (*checkpoint_slice[0], *current[0])):
+                        repeated = current == checkpoint_slice
+                        if not repeated and at & 31 == 0:
+                            pivot = _ray_pivot(checkpoint_slice, sliced[1])
+                            repeated = pivot >= 0 and _ray_scale(current, checkpoint_slice, sliced[1], pivot)
+                        if repeated:
+                            stats['slice_proofs'] += 1
+                            return finish('NEVER', at, cert.kind+'-slice')
+            if abstract == checkpoint:
+                # A repeated exact numeric core also proves an unbounded
+                # cycle under a horizon-scoped threshold. Any remaining BIG
+                # values are never consumed, so only their permanent positive
+                # guard flags can affect this deterministic core.
+                proved_cycle = (cert.global_bound or
+                                all(abstract[v] is not BIG for v in self.consumed))
+                if not details:
+                    return finish('NEVER' if proved_cycle else 'UP_TO',
+                                  at if proved_cycle else horizon, cert.kind+'-cycle')
+                skipped = ((horizon-at)//period)*period
+                if skipped and track and BIG not in abstract:
+                    recipes, origin = [], None
+                elif skipped and recipes is not None:
+                    try:
+                        product = identity(self.width+1)
+                        for matrix, count, _ in recipes[checkpoint_recipe:]:
+                            power_matrix = _small_matrix_power(matrix, count, self.limits)
+                            product = matmul(power_matrix, product)
+                            if any(abs(v).bit_length() > self.limits.coefficient_bits
+                                   for row in product for v in row):
+                                raise OverflowError
+                        push(product, skipped//period)
+                    except OverflowError:
+                        recipes = None
+                at += skipped
+                stats['jumped_passes'] += skipped
+                # Only exact finite final states are consumed by full-state
+                # callers today. BIG survivors request the exact main kernel.
+                checkpoint, power, period = abstract, 1, 0
+                checkpoint_slice = None
+                checkpoint_recipe = 0 if recipes is None else len(recipes)
+                if at == horizon:
+                    return finish('NEVER' if stop is not None and proved_cycle else 'UP_TO',
+                                  at, cert.kind+'-cycle')
+            if period == power:
+                checkpoint, power, period = abstract, power*2, 0
+                checkpoint_slice = None
+                checkpoint_recipe = 0 if recipes is None else len(recipes)
+        return finish('UP_TO', horizon, cert.kind)
+
+    def export(self):
+        if not self._classified:
+            bounds = (0,)
+        elif self._certificate is None:
+            bounds = (1,)
+        else:
+            cert = self._certificate
+            kind = 3 if cert.method == 'rate' else 4 if cert.method == 'ladder' else (
+                'D0', 'TOTAL_FLOW', 'CORE_BOUNDED').index(cert.kind)
+            bounds = (2, kind, cert.weights,
+                      ('structural', 'OR', 'integer', 'rate', 'ladder').index(cert.method))
+        calendar = (1, (), (), ()) if self._calendar is None else self._calendar.export()
+        numeric = ((2, self.width, self.limits.tuple(), (), (), ())
+                   if self._store is None else self._store.export())
+        flat = (0,) if self._flat is None else (1,) if self._flat is False else (2, self._flat.export())
+        if self._phase or self._quadratic or self._geometric or self._next:
+            phase = ((self._phase.kind, self._phase.prefix, self._phase.weights)
+                     if self._phase else (0, 0, ()))
+            payload = (numeric, bounds, calendar, flat, (self._linear.depth if self._linear else 0,),
+                       (*phase, self._quadratic.depth if self._quadratic else 0,
+                        self._geometric.depth if self._geometric else 0))
+            if self._next:
+                return (7, *payload, (self.next_stage, self.next_depth, self._next.kind))
+            return (6, *payload)
+        if self._linear:
+            return (5, numeric, bounds, calendar, flat, (self._linear.depth,))
+        return (4, numeric, bounds, calendar, flat)
+
+    def load(self, data):
+        if ((self._store is not None and (self._store.root or self._store.nodes or self._store.leaves)) or
+                self._calendar is not None or self._flat is not None or self._linear_tried or
+                self._phase_tried or self._extended_tried or self._next or self._next_tried):
+            raise ValueError('L0 snapshot requires an empty plan')
+        ledger = self._ledger
+        staged = None if ledger is None else ledger.stage()
+        prepared = type(self)(self.program, self.width, pool=self.pool,
+                              ledger=staged, limits=self.limits)
+        prepared._load(data)
+        if ledger is not None:
+            ledger.commit_stage(staged)
+            prepared._ledger = ledger
+            if prepared._store is not None:
+                prepared._store.ledger = ledger
+                prepared._store.proofs = ledger.proofs
+                prepared._store._intern = ledger._intern
+            if prepared._calendar is not None:
+                prepared._calendar.ledger = ledger
+            if prepared._flat:
+                prepared._flat._ledger = ledger
+        for name in self.__slots__:
+            setattr(self, name, getattr(prepared, name))
+        return self
+
+    def _load(self, data):
+        if isinstance(data, (tuple, list)) and data and (len(data), data[0]) in (
+                (4, 3), (5, 4), (6, 5), (7, 6), (8, 7)):
+            self._load_numeric(data[1])
+            bounds = data[2]
+            if bounds == (0,):
+                pass
+            elif bounds == (1,):
+                self._classified = True
+            elif len(bounds) == 4 and bounds[0] == 2:
+                from l0_bounds import Certificate, check
+                if (type(bounds[1]) is not int or not 0 <= bounds[1] <= 4 or
+                        type(bounds[3]) is not int or not 0 <= bounds[3] <= 4 or
+                        (bounds[1] == 4 and (len(bounds[2]) != 2 or any(len(w) != self.width for w in bounds[2]))) or
+                        (bounds[1] != 4 and len(bounds[2]) != self.width)):
+                    raise ValueError('invalid persisted L0 domain')
+                kind = ('D0', 'TOTAL_FLOW', 'CORE_BOUNDED', 'TOTAL_FLOW', 'TOTAL_FLOW')[bounds[1]]
+                method = ('structural', 'OR', 'integer', 'rate', 'ladder')[bounds[3]]
+                if (bounds[1] in (3, 4) and bounds[3] != bounds[1] or
+                        bounds[1] not in (3, 4) and bounds[3] in (3, 4)):
+                    raise ValueError('L0 domain and flow scope disagree')
+                weights = tuple(map(tuple, bounds[2])) if bounds[1] == 4 else tuple(bounds[2])
+                if (kind == 'D0' and (any(weights) or any(len(s) == 2 for s, _, _ in self.program)) or
+                        kind != 'D0' and not check(self.program, weights, kind, method)):
+                    raise ValueError('invalid persisted L0 potential')
+                self._certificate, self._classified = Certificate(kind, weights, method), True
+            else:
+                raise ValueError('invalid persisted L0 analysis state')
+            from l0_calendar import Store as CalendarStore
+            if data[3] != (1, (), (), ()):
+                self._calendar = CalendarStore(self.program, self.width, self.limits, self._ledger)
+                self._calendar.restore(data[3])
+            if data[0] >= 4:
+                flat = data[4]
+                if flat == (0,):
+                    pass
+                elif flat == (1,):
+                    self._flat = False
+                elif len(flat) == 2 and flat[0] == 2:
+                    from l0_flat import FlatPlan
+                    prepared = FlatPlan.restore(self.program, self.width, flat[1])
+                    if prepared.certificate == self._certificate:
+                        prepared.certificate = self._certificate
+                    nodes = len(prepared.nodes)+len(prepared.control.regions)+len(prepared.cycles)
+                    if self._ledger is not None and not self._ledger.reserve(nodes, _retained_size(
+                            prepared, (self.program, self._certificate, self.limits))):
+                        raise ValueError('flat L0 snapshot exceeds shared memory budget')
+                    prepared.bind_ledger(self._ledger)
+                    self._flat = prepared
+                else:
+                    raise ValueError('invalid flat L0 cache state')
+            if data[0] >= 5:
+                depth = _linear_depth(data)
+                if depth and not self.prepare_linear(depth=depth):
+                    raise ValueError('linear L0 proof no longer admitted within the profile')
+            if data[0] >= 6:
+                kind, prefix, weights, quadratic, geometric = _extensions(data)
+                if kind and not self.prepare_phase(kind, stored=(prefix, weights)):
+                    raise ValueError('invalid or unaffordable L0 phase proof')
+                for variant, depth in ((2, quadratic), (3, geometric)):
+                    if depth and not self.prepare_extended(depth, variant):
+                        raise ValueError('extended L0 proof no longer admitted within the profile')
+            if data[0] == 7:
+                stage, depth, kind = _next_recipe(data)
+                if self.prepare_next(stage, depth) != kind:
+                    raise ValueError('L0 next proof no longer admitted within the profile')
+        else:
+            self._load_numeric(data)
+        cert = self._certificate
+        if (self.width <= 64 and cert is not None and cert.global_bound and
+                cert.kind in ('TOTAL_FLOW', 'CORE_BOUNDED')):
+            # Optional metadata is reconstructed from the checked Word and
+            # potential, not trusted from the unchanged snapshot format.
+            self._classified = 3 | _lower_diagonal(self.program, self.width, self.consumed) << 2
+        return self
+
+    def _load_numeric(self, data):
+        if (len(data) == 6 and data[0] == 2 and data[1] == self.width and
+                tuple(data[2]) == self.limits.tuple() and not data[3] and not data[4] and not data[5]):
+            return
+        self.store.restore(data)
+
+    @classmethod
+    def restore(cls, program, width, snapshot, *, pool=None, ledger=None):
+        numeric = snapshot[1] if (len(snapshot), snapshot[0]) in (
+            (4, 3), (5, 4), (6, 5), (7, 6), (8, 7)) else snapshot
+        try:
+            limits = Limits(*numeric[2])
+        except (TypeError, IndexError) as exc:
+            raise ValueError('invalid L0 snapshot profile') from exc
+        return cls(program, width, pool=pool, ledger=ledger, limits=limits).load(snapshot)
+
+
+Plan = GenericPlan
+
+
+def _retained_size(value, exclude=()):
+    """Conservative unique Python graph size, excluding code and class globals."""
+    seen, total = set(), 0
+    for charging, roots in ((False, exclude), (True, (value,))):
+        todo = list(roots)
+        while todo:
+            item = todo.pop()
+            at = id(item)
+            if at in seen or callable(item):
+                continue
+            seen.add(at)
+            if charging:
+                total += getsizeof(item)
+            if isinstance(item, dict):
+                todo.extend(item.keys())
+                todo.extend(item.values())
+            elif isinstance(item, (tuple, list, set, frozenset)):
+                todo.extend(item)
+            else:
+                slots = getattr(type(item), '__slots__', ())
+                if isinstance(slots, str):
+                    slots = (slots,)
+                todo.extend(getattr(item, name) for name in slots if hasattr(item, name))
+    return total
+
+
+def _small_matrix_power(matrix, count, limits):
+    result = identity(len(matrix))
+    work = 0
+    while count:
+        work += len(matrix)**3
+        if work > limits.work:
+            raise OverflowError
+        if count & 1:
+            result = matmul(matrix, result)
+            if any(abs(v).bit_length() > limits.coefficient_bits for row in result for v in row):
+                raise OverflowError
+        count >>= 1
+        if count:
+            matrix = matmul(matrix, matrix)
+            if any(abs(v).bit_length() > limits.coefficient_bits for row in matrix for v in row):
+                raise OverflowError
+    return result
+
+
+def _replay_live(initial, abstract, recipes, threshold):
+    """Reconstruct surviving BIG outputs after discarding dead ancestors.
+
+    A single matrix pass or a scalar clock has known input readers. Only
+    outputs that require matrix powering need the conservative support closure.
+    """
+    desired = tuple(i for i, value in enumerate(abstract) if value is None)
+    slices = []
+    for matrix, count, outputs in reversed(recipes):
+        if count == 1:
+            slices.append((desired, (), ()))
+            desired = tuple(sorted({j for i in desired for j, coefficient in enumerate(matrix[i])
+                                    if coefficient}))
+            continue
+        missing, inputs = [], set()
+        for i in desired:
+            clock = outputs[i] if outputs and i < len(outputs) else None
+            if clock is None or count < clock.warm:
+                missing.append(i)
+                continue
+            blocks, phase = divmod(count-clock.warm, clock.period)
+            inputs.update(j for j, coefficient in enumerate(clock.bases[phase]) if coefficient)
+            if blocks:
+                inputs.update(j for j, coefficient in enumerate(clock.drifts[phase]) if coefficient)
+        live = set(missing)
+        todo = missing.copy()
+        for target in todo:
+            for source, value in enumerate(matrix[target]):
+                if value and source not in live:
+                    live.add(source)
+                    todo.append(source)
+        slices.append((desired, tuple(missing), tuple(sorted(live))))
+        desired = tuple(sorted(live | inputs))
+    current = (*initial, threshold)
+    for (matrix, count, outputs), (desired, missing, columns) in zip(recipes, reversed(slices)):
+        following = [0]*len(matrix)
+        if count == 1:
+            for i in desired:
+                following[i] = dot(matrix[i], current)
+        else:
+            if missing:
+                projected = tuple(tuple(matrix[i][j] for j in columns) for i in columns)
+                values = power_apply(projected, count, tuple(current[v] for v in columns))
+                for i in missing:
+                    following[i] = values[columns.index(i)]
+            if len(missing) < len(desired):
+                for i in desired:
+                    if i not in missing:
+                        following[i] = outputs[i].value(current, count)
+        current = following
+    result = tuple(current[i] if value is None else value for i, value in enumerate(abstract))
+    if any(v < 0 for v in result):
+        raise AssertionError('negative exact L0 replay output')
+    return result
+
+
+def _version3(data):
+    if (len(data), data[0]) in ((7, 6), (8, 7)):
+        _linear_depth(data)
+        _extensions(data)
+        _next_recipe(data)
+        return data
+    if len(data) == 6 and data[0] == 5:
+        _linear_depth(data)
+        return data
+    if len(data) == 5 and data[0] == 4:
+        return data
+    if len(data) == 4 and data[0] == 3:
+        return (4, *data[1:], (0,))
+    if data[0] == 1 and len(data) == 5:
+        data = (2, *data[1:], (0,)*len(data[3]))
+    if data[0] != 2 or len(data) != 6:
+        raise ValueError('unknown L0 snapshot version')
+    return (4, data, (0,), (1, (), (), ()), (0,))
+
+
+def _linear_depth(data):
+    linear = data[5]
+    if (not isinstance(linear, (tuple, list)) or len(linear) != 1 or
+            type(linear[0]) is not int or linear[0] not in ((0, 1, 2) if data[0] >= 6 else (1, 2))):
+        raise ValueError('invalid linear L0 cache state')
+    return linear[0]
+
+
+def _extensions(data):
+    if data[0] < 6:
+        return (0, 0, (), 0, 0)
+    extension = data[6]
+    if not isinstance(extension, (tuple, list)) or len(extension) != 5:
+        raise ValueError('invalid L0 extended cache state')
+    kind, prefix, weights, quadratic, geometric = extension
+    if (any(type(v) is not int for v in (kind, prefix, quadratic, geometric)) or
+            kind not in (0, 1, 2) or prefix < 0 or quadratic not in (0, 1, 2) or
+            geometric not in (0, 1, 2) or type(weights) is not tuple or
+            (not kind and (prefix or weights)) or (kind and not weights) or
+            (data[0] == 6 and not (kind or quadratic or geometric))):
+        raise ValueError('invalid L0 extended cache state')
+    if any(type(row) is not tuple or any(type(w) is not int or not 0 <= w <= 16 for w in row)
+           for row in weights):
+        raise ValueError('invalid L0 phase weights')
+    return tuple(extension)
+
+
+def _next_recipe(data):
+    if data[0] < 7:
+        return ()
+    recipe = data[7]
+    if (not isinstance(recipe, (tuple, list)) or len(recipe) != 3 or
+            any(type(value) is not int for value in recipe)):
+        raise ValueError('invalid L0 next cache state')
+    stage, depth, kind = recipe
+    if (stage not in (1, 2, 3, 4) or kind not in (1, 2, 3) or
+            depth not in ((3,) if stage == 4 else (1, 2)) or stage in (1, 3) and kind != 3):
+        raise ValueError('invalid L0 next cache recipe')
+    return tuple(recipe)
+
+
+def _remaining_blocks(blocks, leaves):
+    """Subtract known leaves from negative prefixes, retaining all other holes."""
+    leaves = set(leaves)
+    prefixes = {leaf[:i] for leaf in leaves for i in range(len(leaf)+1)}
+    out = set()
+    for block in blocks:
+        if any(block[:i] in leaves for i in range(len(block)+1)):
+            continue
+        todo = [block]
+        while todo:
+            prefix = todo.pop()
+            if prefix in leaves:
+                continue
+            if prefix not in prefixes:
+                out.add(prefix)
+                continue
+            todo.extend((prefix+(False,), prefix+(True,)))
+    result = []
+    for prefix in sorted(out, key=lambda x: (len(x), x)):
+        if not any(prefix[:len(previous)] == previous for previous in result):
+            result.append(prefix)
+    return tuple(result)
+
+
+def _calendar_flatten(data):
+    if (len(data), data[0]) not in ((4, 1), (5, 2)):
+        raise ValueError('invalid calendar snapshot')
+    roots, nodes, records = data[1:4]
+    out = {}
+    identities = {}
+    for key, root in roots:
+        key = tuple(key)
+        forms, leaves, blocked = {}, {}, set()
+        todo = [(root, ())]
+        seen = set()
+        while todo:
+            link, prefix = todo.pop()
+            if link == 0:
+                continue
+            if link == -1:
+                blocked.add(prefix)
+            elif link < -1:
+                if -link-2 >= len(records):
+                    raise ValueError('invalid calendar leaf link')
+                choices, proof = records[-link-2]
+                leaves[prefix] = tuple(choices), int(proof)
+                identities[-link-2] = key, prefix
+            else:
+                if link > len(nodes) or link in seen:
+                    raise ValueError('cyclic calendar snapshot')
+                seen.add(link)
+                form, left, right = nodes[link-1]
+                forms[prefix] = tuple(form)
+                todo.extend(((left, prefix+(False,)), (right, prefix+(True,))))
+        if key in out:
+            raise ValueError('duplicate calendar context')
+        out[key] = forms, leaves, blocked
+    orbits = {}
+    if data[0] == 2:
+        for ident, signs, graph in data[4]:
+            if ident not in identities:
+                raise ValueError('unknown calendar orbit word')
+            key, prefix = identities[ident]
+            orbit_key = key, prefix, tuple(signs)
+            if orbit_key in orbits:
+                raise ValueError('duplicate calendar orbit')
+            orbits[orbit_key] = graph
+    return out, orbits
+
+
+def _merge_calendars(left, right):
+    contexts, orbits = _calendar_flatten(left)
+    right_contexts, right_orbits = _calendar_flatten(right)
+    from l0_orbits import merge_snapshots as merge_orbits
+    for key, graph in right_orbits.items():
+        orbits[key] = merge_orbits(orbits[key], graph) if key in orbits else graph
+    for key, (forms, leaves, blocked) in right_contexts.items():
+        if key not in contexts:
+            contexts[key] = forms, leaves, blocked
+            continue
+        old_forms, old_leaves, old_blocks = contexts[key]
+        for prefix, form in forms.items():
+            if prefix in old_forms and old_forms[prefix] != form:
+                raise ValueError('conflicting calendar decision forms')
+            old_forms[prefix] = form
+        for prefix, record in leaves.items():
+            if prefix in old_leaves:
+                previous = old_leaves[prefix]
+                if previous[0] != record[0]:
+                    raise ValueError('conflicting original calendar PCs')
+                record = record[0], max(previous[1], record[1])
+            old_leaves[prefix] = record
+        old_blocks.update(blocked)
+    roots, nodes, records, identities = [], [], [], {}
+    for key, (forms, leaves, blocked) in sorted(contexts.items()):
+        if any(prefix in forms for prefix in leaves):
+            raise ValueError('calendar leaf conflicts with a branch')
+        blocked = _remaining_blocks(blocked, leaves)
+        links = {prefix: -1 for prefix in blocked}
+        for prefix, record in sorted(leaves.items()):
+            identities[key, prefix] = len(records)
+            records.append(record)
+            links[prefix] = -len(records)-1
+        for prefix in sorted(forms, key=lambda x: (-len(x), x)):
+            nodes.append((forms[prefix], links.get(prefix+(False,), 0), links.get(prefix+(True,), 0)))
+            links[prefix] = len(nodes)
+        roots.append((key, links.get((), 0)))
+    epochs = tuple((identities[key, prefix], signs, graph)
+                   for (key, prefix, signs), graph in sorted(orbits.items()))
+    return (2, tuple(roots), tuple(nodes), tuple(records), epochs)
+
+
+def merge_snapshots(left, right, program=None, width=None):
+    """Lossless declarative union. Optional original word validates all proofs.
+
+    A union that exceeds its admission profile is rejected, rather than
+    silently dropping accepted knowledge. SQLite can then roll back atomically.
+    """
+    left, right = _version3(left), _version3(right)
+    a, b = left[1], right[1]
+    if a[1:3] != b[1:3]:
+        raise ValueError('incompatible L0 snapshot profiles')
+    leaves = {}
+    for data in (a, b):
+        if len(data[3]) != len(data[5]):
+            raise ValueError('invalid L0 proof-state count')
+        for choices, state in zip(data[3], data[5]):
+            if (type(state) is not int or state not in (0, 1, 2) or
+                    any(type(v) not in (int, bool) or v not in (0, 1) for v in choices)):
+                raise ValueError('invalid merged L0 decision or proof state')
+            choices = tuple(bool(v) for v in choices)
+            previous = leaves.get(choices, 0)
+            leaves[choices] = 1 if 1 in (state, previous) else max(state, previous)
+    choices = tuple(sorted(leaves))
+    if any(leaf[:i] in leaves for leaf in choices for i in range(len(leaf))):
+        raise ValueError('L0 leaf is also a branch')
+    blocked = _remaining_blocks((*a[4], *b[4]), choices)
+    numeric = (2, a[1], a[2], choices, blocked, tuple(leaves[x] for x in choices))
+    bounds = left[2]
+    if bounds[0] in (0, 1):
+        bounds = right[2] if right[2][0] >= bounds[0] else bounds
+    elif right[2][0] == 2 and bounds != right[2]:
+        other = right[2]
+        if not bounds[1] or not other[1]:
+            raise ValueError('conflicting D0 domain')
+        bounds = min(bounds, other)
+    flat = left[4]
+    other = right[4]
+    if flat[0] < other[0]:
+        flat = other
+    elif flat[0] == other[0] == 2 and flat != other:
+        a_flat, b_flat = flat[1], other[1]
+        if a_flat[0] not in (2, 3) or b_flat[0] not in (2, 3) or a_flat[1:3] != b_flat[1:3]:
+            raise ValueError('incompatible flat L0 cache profiles')
+        leaf_ids = tuple(sorted(set(a_flat[3]) | set(b_flat[3])))
+        cycle_ids = tuple(sorted(set(a_flat[4]) | set(b_flat[4])))
+        leaf_mask = (0 if a_flat[0] == 2 else a_flat[5]) | (0 if b_flat[0] == 2 else b_flat[5])
+        cycle_mask = (0 if a_flat[0] == 2 else a_flat[6]) | (0 if b_flat[0] == 2 else b_flat[6])
+        for at in leaf_ids:
+            leaf_mask &= ~(1 << at)
+        for at in cycle_ids:
+            cycle_mask &= ~(1 << at)
+        flat = (2, (3, a_flat[1], a_flat[2], leaf_ids, cycle_ids, leaf_mask, cycle_mask))
+    a_linear = _linear_depth(left) if left[0] >= 5 else 0
+    b_linear = _linear_depth(right) if right[0] >= 5 else 0
+    if a_linear and b_linear and a_linear != b_linear:
+        raise ValueError('conflicting linear L0 control depth')
+    linear = a_linear or b_linear
+    calendar = _merge_calendars(left[3], right[3])
+    ext_l, ext_r = _extensions(left), _extensions(right)
+    phase = min((ext[:3] for ext in (ext_l, ext_r) if ext[0]), default=(0, 0, ()))
+    depths = []
+    for a_depth, b_depth in zip(ext_l[3:], ext_r[3:]):
+        if a_depth and b_depth and a_depth != b_depth:
+            raise ValueError('conflicting extended L0 control depth')
+        depths.append(a_depth or b_depth)
+    recipe = min(filter(None, (_next_recipe(left), _next_recipe(right))), default=())
+    if recipe:
+        result = (7, numeric, bounds, calendar, flat, (linear,), (*phase, *depths), recipe)
+    elif phase[0] or any(depths):
+        result = (6, numeric, bounds, calendar, flat, (linear,), (*phase, *depths))
+    else:
+        result = (5, numeric, bounds, calendar, flat, (linear,)) if linear else (4, numeric, bounds, calendar, flat)
+    if program is not None:
+        GenericPlan.restore(program, a[1] if width is None else width, result)
+    else:
+        prefixes = {leaf[:i] for leaf in choices for i in range(len(leaf))}
+        if len(prefixes) > a[2][0]:
+            raise ValueError('merged L0 snapshot exceeds node budget')
+    return result

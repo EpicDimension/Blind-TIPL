@@ -1,0 +1,148 @@
+{
+  "status": "PASS",
+  "created_utc": "2026-10-21T01:12:25.174934+00:00",
+  "native_memory": {
+    "status": "PASS",
+    "PairPhasePlan_bytes": 176,
+    "PairPhase_bytes": 128,
+    "PairPhaseNode_bytes": 72,
+    "records": [
+      {
+        "name": "pair",
+        "cook_ns": 149800,
+        "first_ns": 143700,
+        "hot_ns": 3521.2,
+        "hot_firstzero_ns": 5059,
+        "cook_gmp": 0,
+        "cook_cpp": 6855,
+        "warm_gmp": 1064,
+        "warm_cpp": 21772,
+        "hot_temporary_gmp": 464,
+        "hot_temporary_cpp": 1616,
+        "repeat_growth": false
+      },
+      {
+        "name": "exceptions_shared_R",
+        "cook_ns": 73000,
+        "first_ns": 43700,
+        "hot_ns": 6161.2,
+        "hot_firstzero_ns": 9420.6,
+        "cook_gmp": 8,
+        "cook_cpp": 9496,
+        "warm_gmp": 1536,
+        "warm_cpp": 26018,
+        "hot_temporary_gmp": 848,
+        "hot_temporary_cpp": 2472,
+        "repeat_growth": false
+      },
+      {
+        "name": "lower_unary",
+        "cook_ns": 40100,
+        "first_ns": 61200,
+        "hot_ns": 1610.8,
+        "hot_firstzero_ns": 1099.8,
+        "cook_gmp": 16,
+        "cook_cpp": 7613,
+        "warm_gmp": 176,
+        "warm_cpp": 13821,
+        "hot_temporary_gmp": 224,
+        "hot_temporary_cpp": 600,
+        "repeat_growth": false
+      },
+      {
+        "name": "crossed",
+        "cook_ns": 25700,
+        "first_ns": 70200,
+        "hot_ns": 1864,
+        "hot_firstzero_ns": 1547.2,
+        "cook_gmp": 56,
+        "cook_cpp": 8074,
+        "warm_gmp": 992,
+        "warm_cpp": 21565,
+        "hot_temporary_gmp": 240,
+        "hot_temporary_cpp": 920,
+        "repeat_growth": false
+      },
+      {
+        "name": "control_D0",
+        "cook_ns": 14800,
+        "first_ns": 32000,
+        "hot_ns": 457.6,
+        "hot_firstzero_ns": 143,
+        "cook_gmp": 0,
+        "cook_cpp": 5924,
+        "warm_gmp": 184,
+        "warm_cpp": 10252,
+        "hot_temporary_gmp": 104,
+        "hot_temporary_cpp": 296,
+        "repeat_growth": false
+      }
+    ],
+    "measurement": "requested C++/GMP allocation payload, not RSS; all Engine state freed; 7 rounds x500 hot queries"
+  },
+  "forced_backend_campaign": {
+    "status": "PASS",
+    "words": 600,
+    "coordinate_comparisons": 59520,
+    "firstzeros": 3720,
+    "seconds": 1.709234399982961,
+    "force_pair_backend": true
+  },
+  "tracked_tests": {
+    "file": "test_pair_phases_cpp.py",
+    "tests": 3,
+    "random_words": 480,
+    "directed_huge_fixtures": 2,
+    "compilers": [
+      "Clang /O2, forced pair backend",
+      "MSVC /O2, normal dispatch"
+    ],
+    "invariants": [
+      "all original output coordinates at T=0,1,2,7,17,51,100 versus literal",
+      "exact first zero in every named coordinate versus Python pair engine",
+      "guarded lower unary, crossed pairs, finite lower exceptions, shared physical resources and finite resource replenishments",
+      "4096-bit horizons/fuel and 2048-bit virtual gaps"
+    ]
+  },
+  "coexistence_regression": {
+    "file": "test_hot_coexistence.py",
+    "pids": [
+      1039958,
+      5535814
+    ],
+    "result": "PASS MSVC /O2 actual Engine",
+    "membership_oracles": {
+      "msvc": {
+        "status": "PASS",
+        "checks": 1051575,
+        "oracle": "literal low-bit membership"
+      },
+      "clang": {
+        "status": "PASS",
+        "checks": 1051575,
+        "oracle": "literal low-bit membership"
+      }
+    },
+    "fix": "First missing retained-PC bit, with explicit mp_bitcnt_t bound; cook only sets bits below program.size.",
+    "diagnosis": "Instrumented Engine reached valid keep=7 (GMP alloc=1,size=1) and failed in mpz_popcount. mpz_scan0 removes that call. Exact compiler/ABI cause is not established."
+  },
+  "limits": [
+    "Memory counts requested C++ and GMP payload; excludes allocator headers, DLLs and RSS.",
+    "The allocation-hook helper timings are diagnostic, not baseline comparisons or production latency claims.",
+    "Cold and first helper timings are single samples; use benchmark_feedback_plan.py for repeated public timings.",
+    "7x500 repeated apply and first-zero queries retained no extra bytes in these fixtures; query outputs and Analysis values were treated identically.",
+    "No universal speed or optimality claim follows from these fixtures."
+  ],
+  "source_sha256": {
+    "pair_phases.hpp": "778840d14b581f0325759ddb8ee22eb40e42763f60c0c50d00f9983dbd9140d4",
+    "pair_phases.inc": "1612a4fec61555adb010a5a23c1289c7a587c6fb79fad30a64e8d72580576142",
+    "test_pair_phases_cpp.py": "6fe20e23a81fe37944f77213113c993d60c192eb2a186ee46ddcc48bfb4037fd",
+    "coexistence.hpp": "c20f7ce23df86f5e148ba3bb63969cefc07245a602dfb2c62f5d92380ec7ce8c",
+    "test_hot_coexistence.py": "85a65cd150d9ac2006d5684705e883ad02ac084071b7706c64b1c78a9f8fe76b"
+  },
+  "artifact_sha256": {
+    "pair_memory.cpp": "8456777b809344267a272642a0419f95f9d6a66923c51f744b8918445f422b49",
+    "pair_memory_engine.cpp": "e1bee953d5df1fa829fb8d4d50106734020df02e1d1c1581e42c64c072508107",
+    "pair_tester.cpp": "8968fcaa26a1d1225dbe83f6e043544badd64b0c4041a7c21c2ed189479651e4"
+  }
+}

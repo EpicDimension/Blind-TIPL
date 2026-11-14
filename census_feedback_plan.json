@@ -1,0 +1,978 @@
+{
+  "format": "pid-feedback-production-delta-v1",
+  "created_utc": "2026-10-21T01:33:04.111663+00:00",
+  "baseline": {
+    "path": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\census_l0.sqlite3",
+    "sha256": "452867f2e61ab601bd359420259549d1be94589ede00dcf8325df5653f4c0527"
+  },
+  "source_sha256": {
+    "d0.py": "100258012e8c7226522bc69961c18f63dbdc99485c9f01adefdac62fa1629ad6",
+    "components.py": "3a5a2ac645956d63bea40b0874543a5379593878083ca416dc638edc4833db96",
+    "extensions.py": "3a837214434128ec077bb29e12bb30df44a97c3bce3f2e03d06cbdc43bdd674f",
+    "coexistence.py": "74f6c3c40c44177ced384b159cd819c69d26d6a131ba29bd1b5cfbe53b20a610",
+    "pair_phases.py": "09b22527117764b2cf0cabed4bfb95e9c4d2df976727a873913c492caa4f4f5d",
+    "finite_returns.py": "ae7860109f41b5891d957ff3779804c1fb2782b81609d7737647d6cf01fe3c73",
+    "resources.py": "f65c8d97de7c5b11b1fa9119d90b43c6cc800090b9f90fcf3f67a7cde0bae89a",
+    "reductions.py": "f52fd7de2bfdcf4b387a18f5f77ddd1af6cef517790d85984a07c461600a6225",
+    "finite_delta.py": "7bde9f3fec2112160f6af24c05e2b8e188333c657506c3a40edb71badf48d79b",
+    "nonrenewable.py": "b104c8408ebe797d7bf2931e2c340f77e8ac61d8cfa2a405f57ce0b10a251cb8",
+    "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0"
+  },
+  "source_scope": "source_sha256 covers the Python classification path; runtime adjuncts are separate.",
+  "intervals": [
+    {
+      "start_inclusive": 1,
+      "stop_exclusive": 16777216,
+      "baseline_total": 16777215,
+      "baseline_complete": 16602338,
+      "baseline_not_complete": 174877,
+      "reanalysed": 174877,
+      "gained_complete": 86603,
+      "gained_by_certificate": {
+        "comparable_private_returns": 474,
+        "euclidean": 381,
+        "one_age_gain_delay": 67,
+        "one_age_monotone_guards": 1783,
+        "pair_dominance": 3645,
+        "pair_finite_exceptions": 203,
+        "pair_lower_unary": 23630,
+        "prefix_to_euclidean": 40,
+        "prefix_to_old_engine": 56217,
+        "prefix_to_pair_lower_unary": 163
+      },
+      "complete": 16688941,
+      "not_complete": 88274,
+      "observed_remaining": {
+        "pending": 69074,
+        "partial": 19200
+      },
+      "status_transitions": {
+        "2->0": 63886,
+        "2->2": 69074,
+        "1->0": 22717,
+        "1->1": 19200
+      },
+      "seconds": 25.06330429998343,
+      "map": {
+        "path": "build\\census_feedback_1_16777216.2bit",
+        "sha256": "51e96c0e5824cd1d420223d60598a176f55ce8da5ad228660d51cb19d9169fce",
+        "bytes": 4194304,
+        "baseline_sha256": "3ae489c11b0a58a934aebffecdd2ffeefa392655058c3aa9eba6b5392a6d394c"
+      }
+    },
+    {
+      "start_inclusive": 4278190080,
+      "stop_exclusive": 4294967296,
+      "baseline_total": 16777216,
+      "baseline_complete": 16314040,
+      "baseline_not_complete": 463176,
+      "reanalysed": 463176,
+      "gained_complete": 236777,
+      "gained_by_certificate": {
+        "comparable_private_returns": 74,
+        "euclidean": 43,
+        "one_age_gain_delay": 15,
+        "one_age_monotone_guards": 1166,
+        "pair_dominance": 9181,
+        "pair_finite_exceptions": 1748,
+        "pair_lower_unary": 16420,
+        "prefix_to_comparable_private_returns": 470,
+        "prefix_to_euclidean": 654,
+        "prefix_to_old_engine": 183868,
+        "prefix_to_one_age_gain_delay": 87,
+        "prefix_to_one_age_monotone_guards": 1592,
+        "prefix_to_pair_dominance": 3301,
+        "prefix_to_pair_finite_exceptions": 356,
+        "prefix_to_pair_lower_unary": 17802
+      },
+      "complete": 16550817,
+      "not_complete": 226399,
+      "observed_remaining": {
+        "pending": 149367,
+        "partial": 77032
+      },
+      "status_transitions": {
+        "2->0": 160599,
+        "2->2": 149367,
+        "1->0": 76178,
+        "1->1": 77032
+      },
+      "seconds": 80.29789509999682,
+      "map": {
+        "path": "build\\census_feedback_4278190080_4294967296.2bit",
+        "sha256": "70fe36ce922b2c6e38a699f4b4f2874f284c57fa03ac2dc30598dfec92d1c9ab",
+        "bytes": 4194304,
+        "baseline_sha256": "7bedb39f365cf7a9f5f155fd7843f7cd07f48f4a3986b6742cca00e5800c575c"
+      }
+    }
+  ],
+  "first_ten_pending": [
+    {
+      "pid": 180619,
+      "width": 3,
+      "program": [
+        [
+          [
+            0
+          ],
+          [],
+          [
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            2
+          ],
+          [],
+          [
+            0
+          ]
+        ],
+        [
+          [
+            0,
+            1
+          ],
+          [],
+          []
+        ]
+      ],
+      "pending_components": [
+        {
+          "width": 3,
+          "deltas": 2,
+          "program": [
+            [
+              [
+                0
+              ],
+              [],
+              [
+                1
+              ]
+            ],
+            [
+              [
+                1,
+                2
+              ],
+              [],
+              [
+                0
+              ]
+            ],
+            [
+              [
+                0,
+                1
+              ],
+              [],
+              []
+            ]
+          ],
+          "local_to_global": [
+            0,
+            1,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "pid": 184507,
+      "width": 4,
+      "program": [
+        [
+          [
+            0
+          ],
+          [],
+          [
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            2
+          ],
+          [],
+          [
+            0
+          ]
+        ],
+        [
+          [
+            0,
+            1
+          ],
+          [
+            3
+          ],
+          []
+        ]
+      ],
+      "pending_components": [
+        {
+          "width": 4,
+          "deltas": 2,
+          "program": [
+            [
+              [
+                0
+              ],
+              [],
+              [
+                1
+              ]
+            ],
+            [
+              [
+                1,
+                2
+              ],
+              [],
+              [
+                0
+              ]
+            ],
+            [
+              [
+                0,
+                1
+              ],
+              [
+                3
+              ],
+              []
+            ]
+          ],
+          "local_to_global": [
+            0,
+            1,
+            2,
+            3
+          ]
+        }
+      ]
+    },
+    {
+      "pid": 188395,
+      "width": 5,
+      "program": [
+        [
+          [
+            0
+          ],
+          [],
+          [
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            2
+          ],
+          [],
+          [
+            0
+          ]
+        ],
+        [
+          [
+            0,
+            1
+          ],
+          [
+            3,
+            4
+          ],
+          []
+        ]
+      ],
+      "pending_components": [
+        {
+          "width": 5,
+          "deltas": 2,
+          "program": [
+            [
+              [
+                0
+              ],
+              [],
+              [
+                1
+              ]
+            ],
+            [
+              [
+                1,
+                2
+              ],
+              [],
+              [
+                0
+              ]
+            ],
+            [
+              [
+                0,
+                1
+              ],
+              [
+                3,
+                4
+              ],
+              []
+            ]
+          ],
+          "local_to_global": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        }
+      ]
+    },
+    {
+      "pid": 191936,
+      "width": 3,
+      "program": [
+        [
+          [
+            0,
+            1
+          ],
+          [],
+          []
+        ],
+        [
+          [
+            0
+          ],
+          [],
+          [
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            2
+          ],
+          [],
+          [
+            0
+          ]
+        ]
+      ],
+      "pending_components": [
+        {
+          "width": 3,
+          "deltas": 2,
+          "program": [
+            [
+              [
+                0,
+                1
+              ],
+              [],
+              []
+            ],
+            [
+              [
+                0
+              ],
+              [],
+              [
+                1
+              ]
+            ],
+            [
+              [
+                1,
+                2
+              ],
+              [],
+              [
+                0
+              ]
+            ]
+          ],
+          "local_to_global": [
+            0,
+            1,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "pid": 192283,
+      "width": 4,
+      "program": [
+        [
+          [
+            0
+          ],
+          [],
+          [
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            2
+          ],
+          [],
+          [
+            0
+          ]
+        ],
+        [
+          [
+            0,
+            1
+          ],
+          [],
+          [
+            3
+          ]
+        ]
+      ],
+      "pending_components": [
+        {
+          "width": 4,
+          "deltas": 2,
+          "program": [
+            [
+              [
+                0
+              ],
+              [],
+              [
+                1
+              ]
+            ],
+            [
+              [
+                1,
+                2
+              ],
+              [],
+              [
+                0
+              ]
+            ],
+            [
+              [
+                0,
+                1
+              ],
+              [],
+              [
+                3
+              ]
+            ]
+          ],
+          "local_to_global": [
+            0,
+            1,
+            2,
+            3
+          ]
+        }
+      ]
+    },
+    {
+      "pid": 193040,
+      "width": 7,
+      "program": [
+        [
+          [
+            0,
+            1
+          ],
+          [],
+          [
+            2
+          ]
+        ],
+        [
+          [
+            2,
+            3
+          ],
+          [],
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          [
+            0,
+            4
+          ],
+          [
+            5,
+            6
+          ],
+          []
+        ]
+      ],
+      "pending_components": [
+        {
+          "width": 7,
+          "deltas": 3,
+          "program": [
+            [
+              [
+                0,
+                1
+              ],
+              [],
+              [
+                2
+              ]
+            ],
+            [
+              [
+                2,
+                3
+              ],
+              [],
+              [
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                0,
+                4
+              ],
+              [
+                5,
+                6
+              ],
+              []
+            ]
+          ],
+          "local_to_global": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        }
+      ]
+    },
+    {
+      "pid": 196171,
+      "width": 5,
+      "program": [
+        [
+          [
+            0
+          ],
+          [],
+          [
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            2
+          ],
+          [],
+          [
+            0
+          ]
+        ],
+        [
+          [
+            0,
+            1
+          ],
+          [
+            3
+          ],
+          [
+            4
+          ]
+        ]
+      ],
+      "pending_components": [
+        {
+          "width": 5,
+          "deltas": 2,
+          "program": [
+            [
+              [
+                0
+              ],
+              [],
+              [
+                1
+              ]
+            ],
+            [
+              [
+                1,
+                2
+              ],
+              [],
+              [
+                0
+              ]
+            ],
+            [
+              [
+                0,
+                1
+              ],
+              [
+                3
+              ],
+              [
+                4
+              ]
+            ]
+          ],
+          "local_to_global": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        }
+      ]
+    },
+    {
+      "pid": 200059,
+      "width": 6,
+      "program": [
+        [
+          [
+            0
+          ],
+          [],
+          [
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            2
+          ],
+          [],
+          [
+            0
+          ]
+        ],
+        [
+          [
+            0,
+            1
+          ],
+          [
+            3,
+            4
+          ],
+          [
+            5
+          ]
+        ]
+      ],
+      "pending_components": [
+        {
+          "width": 6,
+          "deltas": 2,
+          "program": [
+            [
+              [
+                0
+              ],
+              [],
+              [
+                1
+              ]
+            ],
+            [
+              [
+                1,
+                2
+              ],
+              [],
+              [
+                0
+              ]
+            ],
+            [
+              [
+                0,
+                1
+              ],
+              [
+                3,
+                4
+              ],
+              [
+                5
+              ]
+            ]
+          ],
+          "local_to_global": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        }
+      ]
+    },
+    {
+      "pid": 201685,
+      "width": 4,
+      "program": [
+        [
+          [
+            0
+          ],
+          [],
+          [
+            1,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            2
+          ],
+          [],
+          [
+            0
+          ]
+        ],
+        [
+          [
+            1,
+            3
+          ],
+          [],
+          []
+        ]
+      ],
+      "pending_components": [
+        {
+          "width": 4,
+          "deltas": 2,
+          "program": [
+            [
+              [
+                0
+              ],
+              [],
+              [
+                1,
+                2
+              ]
+            ],
+            [
+              [
+                1,
+                2
+              ],
+              [],
+              [
+                0
+              ]
+            ],
+            [
+              [
+                1,
+                3
+              ],
+              [],
+              []
+            ]
+          ],
+          "local_to_global": [
+            0,
+            1,
+            2,
+            3
+          ]
+        }
+      ]
+    },
+    {
+      "pid": 201793,
+      "width": 5,
+      "program": [
+        [
+          [
+            0
+          ],
+          [],
+          [
+            1,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            2
+          ],
+          [],
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          [
+            1,
+            4
+          ],
+          [],
+          []
+        ]
+      ],
+      "pending_components": [
+        {
+          "width": 5,
+          "deltas": 2,
+          "program": [
+            [
+              [
+                0
+              ],
+              [],
+              [
+                1,
+                2
+              ]
+            ],
+            [
+              [
+                1,
+                2
+              ],
+              [],
+              [
+                0,
+                3
+              ]
+            ],
+            [
+              [
+                1,
+                4
+              ],
+              [],
+              []
+            ]
+          ],
+          "local_to_global": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        }
+      ]
+    }
+  ],
+  "scope": "Production Pool.analyze; old incomplete PIDs only.",
+  "total": 33554431,
+  "reanalysed": 638053,
+  "gained_complete": 323380,
+  "complete": 33239758,
+  "not_complete": 314673,
+  "seconds": 105.37546070001554,
+  "source_changed_during_run": {},
+  "runtime_sha256_before": {
+    "finite_returns_monomial.py": "520e14293d4e48786377515457c1088949fd0cc959782eb319952f663cb5bfca",
+    "finite_returns_monomial.hpp": "039555676ba865658d66da271623f9e6b9dbeb33f785f2e4f30e12bf5d6a5785",
+    "finite_returns.hpp": "829edcda85bc2eedea8e22b5cb16bc4024ba596de82276b4d11a7e35bfa0f6c8",
+    "finite_returns_plan.hpp": "5a099ebb1a569d073d6ec9717aa0e0de3395b2fb7686e719a26e177bb3c6ce79",
+    "finite_returns_recognize.hpp": "ed92c8ac67cef2b6c40ac36c6b3cb121a96f1b01f3968302992a79dc56bd243f",
+    "finite_returns_detail.hpp": "8f34e2b542c3a0765accb5709a64a015c81cae001e6d9bcf396e56352fe772a1",
+    "finite_returns_sqlite.inc": "b7e0d55e05ef2dd11d8bc229116ccaeaeab8d5cc2cfa1468b49fe9cd437a5bf4",
+    "positive_fir.py": "1de23fce5a888f0f18d41ab4cbd1ecfd24028694a364c952ac170863761d56f2",
+    "positive_fir.hpp": "1b21bd94dbf2691a6248815d3f330274621c69a122f39c6c3fbc02c68fbfe237",
+    "d0.cpp": "1df09e30da6e6640e13c116776f6dac40e41ad87133e96b86256e4d581143ea6",
+    "d0.hpp": "4ce0c39d6bb46884b9ca65a6cf2356e3403d1ed86fee564ec8fbcd143cf421f8",
+    "d0_activity.py": "ab3bb6b2476d1f017f816f9d7d01dfcfc9a1ab250806354ae75ff30cac0b7b3c",
+    "d0_activity.hpp": "b5edece1efbe0803a4df0ee81f52e63dff2e17fedf3a1e0e06971f52bb7f6c3f",
+    "coexistence.hpp": "c20f7ce23df86f5e148ba3bb63969cefc07245a602dfb2c62f5d92380ec7ce8c",
+    "pair_phases.hpp": "778840d14b581f0325759ddb8ee22eb40e42763f60c0c50d00f9983dbd9140d4",
+    "pair_phases.inc": "1612a4fec61555adb010a5a23c1289c7a587c6fb79fad30a64e8d72580576142",
+    "extensions_sqlite.inc": "239b4fce859a8ebf8f2be6e9be304116e17ca6c391d8e9d50978c31707a40d48",
+    "d0_sqlite.py": "06f25cf31efdb250e5e720980cefb48f2eef3aec1cd82ab42b8dce5be428065a",
+    "d0_binary.py": "de37a9f6a4f07d86cd5a677c513cc80442f705813c45799ea406c1e373359f14"
+  },
+  "runtime_sha256_after": {
+    "finite_returns_monomial.py": "520e14293d4e48786377515457c1088949fd0cc959782eb319952f663cb5bfca",
+    "finite_returns_monomial.hpp": "039555676ba865658d66da271623f9e6b9dbeb33f785f2e4f30e12bf5d6a5785",
+    "finite_returns.hpp": "829edcda85bc2eedea8e22b5cb16bc4024ba596de82276b4d11a7e35bfa0f6c8",
+    "finite_returns_plan.hpp": "5a099ebb1a569d073d6ec9717aa0e0de3395b2fb7686e719a26e177bb3c6ce79",
+    "finite_returns_recognize.hpp": "ed92c8ac67cef2b6c40ac36c6b3cb121a96f1b01f3968302992a79dc56bd243f",
+    "finite_returns_detail.hpp": "8f34e2b542c3a0765accb5709a64a015c81cae001e6d9bcf396e56352fe772a1",
+    "finite_returns_sqlite.inc": "b7e0d55e05ef2dd11d8bc229116ccaeaeab8d5cc2cfa1468b49fe9cd437a5bf4",
+    "positive_fir.py": "1de23fce5a888f0f18d41ab4cbd1ecfd24028694a364c952ac170863761d56f2",
+    "positive_fir.hpp": "1b21bd94dbf2691a6248815d3f330274621c69a122f39c6c3fbc02c68fbfe237",
+    "d0.cpp": "1df09e30da6e6640e13c116776f6dac40e41ad87133e96b86256e4d581143ea6",
+    "d0.hpp": "4ce0c39d6bb46884b9ca65a6cf2356e3403d1ed86fee564ec8fbcd143cf421f8",
+    "d0_activity.py": "ab3bb6b2476d1f017f816f9d7d01dfcfc9a1ab250806354ae75ff30cac0b7b3c",
+    "d0_activity.hpp": "b5edece1efbe0803a4df0ee81f52e63dff2e17fedf3a1e0e06971f52bb7f6c3f",
+    "coexistence.hpp": "c20f7ce23df86f5e148ba3bb63969cefc07245a602dfb2c62f5d92380ec7ce8c",
+    "pair_phases.hpp": "778840d14b581f0325759ddb8ee22eb40e42763f60c0c50d00f9983dbd9140d4",
+    "pair_phases.inc": "1612a4fec61555adb010a5a23c1289c7a587c6fb79fad30a64e8d72580576142",
+    "extensions_sqlite.inc": "239b4fce859a8ebf8f2be6e9be304116e17ca6c391d8e9d50978c31707a40d48",
+    "d0_sqlite.py": "06f25cf31efdb250e5e720980cefb48f2eef3aec1cd82ab42b8dce5be428065a",
+    "d0_binary.py": "de37a9f6a4f07d86cd5a677c513cc80442f705813c45799ea406c1e373359f14"
+  },
+  "runtime_changed_during_run": [],
+  "baseline_unchanged": true,
+  "partial_run": false,
+  "status": "PASS",
+  "native_validation": {
+    "status": "PASS",
+    "executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+    "executable_sha256_before": "3d5f96190e937b2bf41bd5882c43c903f445758fcac559453943f6a9c37affde",
+    "executable_sha256_after": "3d5f96190e937b2bf41bd5882c43c903f445758fcac559453943f6a9c37affde",
+    "samples": 10009,
+    "batch_size": 1000,
+    "worker_processes": 11,
+    "categories": {
+      "previously_complete": 4000,
+      "first_ten_pending": 10,
+      "newly_complete": 3000,
+      "still_not_complete": 2999
+    },
+    "mismatches": [],
+    "seconds": 0.7204446999821812,
+    "check": "Native analyze.complete equals updated production map status == 0.",
+    "protocol": "Only classification equality is checked; protocol latency is not a hot benchmark."
+  }
+}

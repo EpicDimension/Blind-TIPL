@@ -1,0 +1,1880 @@
+"""Transactional D0/component/nonrenewable snapshots shared with C++."""
+
+from itertools import islice
+from pathlib import Path
+import sqlite3
+
+import d0_binary as binary
+from d0_sqlite_selection import prepare_plan_owner_index
+
+
+_META = {"format": "pid-d0-sqlite-v1", "enumeration": "pid-tree-v1"}
+_DDL = (
+    "CREATE TABLE d0_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID",
+    "CREATE TABLE d0_objects(id INTEGER PRIMARY KEY,kind INTEGER NOT NULL,hash BLOB NOT NULL,data BLOB NOT NULL)",
+    "CREATE INDEX d0_object_hash ON d0_objects(kind,hash)",
+    "CREATE TABLE d0_entries(owner INTEGER NOT NULL,slot INTEGER NOT NULL,key BLOB NOT NULL,value BLOB NOT NULL,PRIMARY KEY(owner,slot,key)) WITHOUT ROWID",
+    "CREATE TABLE d0_programs(key BLOB PRIMARY KEY,value INTEGER NOT NULL) WITHOUT ROWID",
+)
+_GUARD_DDL = "CREATE TABLE IF NOT EXISTS d0_guard_programs(key BLOB PRIMARY KEY,value INTEGER NOT NULL) WITHOUT ROWID"
+_COMPONENT_DDL = "CREATE TABLE IF NOT EXISTS l0_programs(key BLOB PRIMARY KEY,value INTEGER NOT NULL) WITHOUT ROWID"
+_RUNTIME_DDL = "CREATE TABLE IF NOT EXISTS l0_runtime(key TEXT PRIMARY KEY,value BLOB NOT NULL) WITHOUT ROWID"
+
+
+def _merge_l0_proofs(left, right, profile):
+    from l0_words import merge_proof_snapshots
+    return merge_proof_snapshots(left, right, profile=profile)
+
+
+def _write_l0_runtime(connection, ledger, counters, *, start=None):
+    connection.execute(_RUNTIME_DDL)
+    previous = dict(connection.execute("SELECT key,value FROM l0_runtime WHERE key IN ('ledger','proofs')"))
+    old_profile, old_proofs = previous.get('ledger'), previous.get('proofs')
+    profile = (1, ledger.max_nodes, ledger.max_bytes)
+    if old_profile is not None:
+        old = binary.tree_unpack(_blob(old_profile))
+        if not isinstance(old, tuple) or len(old) != 3 or old[0] != 1:
+            raise ValueError('invalid L0 ledger profile')
+        profile = (1, max(old[1], profile[1]), max(old[2], profile[2]))
+    profile_blob = binary.tree_pack(profile)
+    if start == ledger.proof_count and old_proofs is not None and old_profile == profile_blob:
+        return
+    proofs = ledger.snapshot(start=start if old_proofs is not None else None)
+    if old_proofs is not None:
+        proofs = _merge_l0_proofs(binary.tree_unpack(_blob(old_proofs)), proofs, profile)
+    elif proofs[1:3] != profile[1:3]:
+        proofs = (proofs[0], *profile[1:3], *proofs[3:])
+    for key, value in (('ledger', profile_blob), ('proofs', binary.tree_pack(proofs))):
+        if previous.get(key) != value:
+            connection.execute('INSERT OR REPLACE INTO l0_runtime VALUES(?,?)', (key, value))
+            counters['written_bytes'] += len(key)+len(value)
+
+
+def _merge_activity(previous, current):
+    left, right = binary.tree_unpack(previous), binary.tree_unpack(current)
+    if any(not isinstance(item, tuple) or len(item) != 3 or item[0] != 1 for item in (left, right)):
+        raise ValueError('invalid activity snapshot')
+    cycles, supplies = {}, {}
+    for snapshot in (left, right):
+        for mask, bits in snapshot[1]:
+            if mask in cycles and cycles[mask] != bits:
+                raise ValueError('conflicting cycle activity')
+            cycles[mask] = bits
+        for mask, variable, step, pc in snapshot[2]:
+            key = mask, variable
+            if key in supplies and supplies[key] != (step, pc):
+                raise ValueError('conflicting last activity')
+            supplies[key] = step, pc
+    return binary.tree_pack((1, tuple(sorted(cycles.items())),
+                             tuple((mask, var, step, pc) for (mask, var), (step, pc) in sorted(supplies.items()))))
+
+
+def _restore_resource_tail(plan, record, recipes, slot=104):
+    """Prove a saved D0 subrecipe against the original instruction cuts."""
+    if not isinstance(record, tuple) or len(record) != 3 or record[0] != 1:
+        raise ValueError("invalid zero-potential tail")
+    _, rid, mapping = record
+    rows = plan._tail_rows() if slot == 104 else plan._calendar_rows()
+    expected_mapping = tuple(sorted({v for row in rows for role in row for v in role}))
+    if mapping != expected_mapping or (rid is None) != (not rows):
+        raise ValueError("invalid zero-potential tail coordinates")
+    recipe = None if rid is None else recipes.get(rid)
+    if rid is not None:
+        if (recipe is None or recipe.width != len(mapping) or not recipe.complete or
+                any(part.word.deltas or part.word.calls for part in recipe.parts)):
+            raise ValueError("zero-potential tail requires a complete D0 recipe")
+        owners = {mapping[part.local_to_global[v]]: i
+                  for i, part in enumerate(recipe.parts) for v in part.word.owned}
+        expected = [[] for _ in recipe.parts]
+        for row in rows:
+            owner = owners.get(row[0][0])
+            if owner is None:
+                raise ValueError("zero-potential tail misses an instruction")
+            expected[owner].append(row)
+        for part, wanted in zip(recipe.parts, expected):
+            coordinates = tuple(mapping[v] for v in part.local_to_global)
+            actual = tuple(tuple(tuple(sorted(coordinates[v] for v in role)) for role in row)
+                           for row in part.word.program)
+            if actual != tuple(wanted):
+                raise ValueError("zero-potential tail differs from its original word")
+            from components import _normalize
+            normalized, canonical = _normalize(tuple((0, row) for row in wanted))
+            if (coordinates != canonical or part.word.program != tuple(row for _, row in normalized) or
+                    part.word.kind != (5 if any(row[1] for row in wanted) else 6)):
+                raise ValueError("noncanonical resource D0 subrecipe")
+            # A saved part must be one maximal component, rather than an
+            # arbitrary merge of independent rows with a different cache key.
+            parent = {coordinates[v]: coordinates[v] for v in part.word.owned}
+            def find(variable):
+                while parent[variable] != variable:
+                    parent[variable] = parent[parent[variable]]
+                    variable = parent[variable]
+                return variable
+            for row in wanted:
+                touched = tuple(v for role in row for v in role if v in parent)
+                first = find(touched[0])
+                for variable in touched[1:]:
+                    parent[find(variable)] = first
+            if len({find(variable) for variable in parent}) != 1:
+                raise ValueError("disconnected resource D0 subrecipe")
+    if slot == 104:
+        plan._tail = recipe, mapping
+    else:
+        plan._calendar = recipe, mapping
+
+
+def _metadata(connection, create=False, *, accept_empty=False):
+    names = {row[0] for row in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    if not names and create:
+        for statement in _DDL:
+            connection.execute(statement)
+        connection.executemany("INSERT INTO d0_meta VALUES(?,?)", _META.items())
+        return
+    if not names and accept_empty:
+        return False
+    if not {"d0_meta", "d0_objects", "d0_entries", "d0_programs"} <= names:
+        raise ValueError("not a D0 SQLite cache")
+    values = dict(connection.execute("SELECT key,value FROM d0_meta"))
+    if (values.get('enumeration') != _META['enumeration'] or
+            values.get('format') not in (_META['format'], 'pid-d0-sqlite-v2', 'pid-d0-sqlite-v3')):
+        raise ValueError("incompatible D0 cache metadata")
+    return True
+
+
+def _blob(value):
+    if type(value) is not bytes:
+        raise ValueError("expected a D0 cache BLOB")
+    return value
+
+
+def _read_uint(blob):
+    reader = binary.Reader(_blob(blob))
+    value = reader.u()
+    reader.end()
+    return value
+
+
+def _read_natural(blob):
+    reader = binary.Reader(_blob(blob))
+    value = reader.n()
+    reader.end()
+    return value
+
+
+def _matrix_blob(matrix):
+    return (matrix.blob if hasattr(matrix, "blob") else
+            binary.matrix_pack(tuple(tuple(map(int, row)) for row in matrix.array)))
+
+
+def _support_blob(support):
+    return binary.support_pack(support.columns)
+
+
+def _program_key(pid, limits):
+    values = (limits.max_depth, limits.max_deltas,
+              limits.max_variables, limits.max_children)
+    mask = sum(1 << i for i, value in enumerate(values) if value is not None)
+    return binary.natural(pid)+binary.uint(mask)+b"".join(
+        binary.uint(value) for value in values if value is not None)
+
+
+def _read_program_key(key):
+    from pid import Limits
+    reader = binary.Reader(_blob(key))
+    pid, mask = reader.n(), reader.u()
+    if pid <= 0 or mask > 15:
+        raise ValueError("invalid D0 program key")
+    bounds = tuple(reader.u() if mask & (1 << i) else None for i in range(4))
+    reader.end()
+    return pid, Limits(*bounds)
+
+
+def contains_program(path, pid, limits):
+    """Check the exact PID namespace without hydrating a snapshot."""
+    path = Path(path)
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    connection = sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, isolation_level=None)
+    try:
+        connection.execute('BEGIN')
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        if not tables:
+            return False
+        _metadata(connection)
+        key = _program_key(pid, limits)
+        return any(connection.execute(f'SELECT 1 FROM {table} WHERE key=?', (key,)).fetchone()
+                   for table in ('l0_programs', 'd0_programs', 'd0_guard_programs') if table in tables)
+    finally:
+        connection.close()
+
+
+def _coefficient_role(matrix, values):
+    if isinstance(values, int):
+        return 0, (values,)
+    values = tuple(values)
+    return (1 if matrix.diagonal else len(values)), values
+
+
+def _read_coefficients(blob):
+    reader = binary.Reader(_blob(blob))
+    role, values = reader.u(), binary.read_vector(reader)
+    reader.end()
+    return role, values
+
+
+def _merge_coefficients(matrix, previous, incoming):
+    """Keep diagonal knowledge even when backends choose different recipes."""
+    old_role, old = _read_coefficients(previous)
+    role, new = _read_coefficients(incoming)
+    if old_role == role:
+        if len(old) != len(new):
+            raise ValueError("incompatible cached D0 coefficient lengths")
+        if role != 1:
+            if old != new:
+                raise ValueError("conflicting D0 polynomial coefficients")
+            return previous
+    elif matrix.diagonal:
+        def diagonal(kind, values):
+            if kind == 0 and len(values) == 1 and values[0] is not None:
+                return values if matrix.size == 1 else tuple(
+                    values[0]*int(matrix.array[i, i]) for i in range(matrix.size))
+            if kind == 1 and len(values) == matrix.size:
+                return values
+            if kind == 2 and len(values) == 2 and None not in values:
+                return tuple(values[0]*int(matrix.array[i, i])+values[1]
+                             for i in range(matrix.size))
+            if kind == 3 and len(values) == 3 and None not in values:
+                return tuple(values[0]+values[1]*int(matrix.array[i, i])+
+                             values[2]*int(matrix.array[i, i])**2 for i in range(matrix.size))
+            raise ValueError("incompatible D0 diagonal coefficient recipe")
+        old, new = diagonal(old_role, old), diagonal(role, new)
+    elif matrix.rank_factor is not None:
+        def factor(kind, values):
+            if kind == 0 and len(values) == 1:
+                return values[0]
+            if kind == 3 and len(values) == 3 and values[0] == 0:
+                return values[1]+values[2]*matrix.rank_factor
+            raise ValueError("incompatible D0 rank-one coefficient recipe")
+        if factor(old_role, old) != factor(role, new):
+            raise ValueError("conflicting D0 rank-one coefficient")
+        return previous
+    else:
+        raise ValueError("incompatible cached D0 coefficient roles")
+    merged = []
+    for known, learned in zip(old, new):
+        if known is not None and learned is not None and known != learned:
+            raise ValueError("conflicting D0 diagonal coefficient")
+        merged.append(known if learned is None else learned)
+    if tuple(merged) == old:
+        return previous
+    return binary.uint(1)+binary.vector(merged)
+
+
+def _merge_children(previous, incoming):
+    records = {}
+    for blob in (previous, incoming):
+        tree = binary.tree_unpack(blob)
+        if not isinstance(tree, tuple) or len(tree) != 2 or tree[0] != 1:
+            raise ValueError("invalid child analysis snapshot")
+        for index, recipe, mapping in tree[1]:
+            value = recipe, mapping
+            if index in records and records[index] != value:
+                raise ValueError("conflicting child analysis")
+            records[index] = value
+    return binary.tree_pack((1, tuple((i, *v) for i, v in sorted(records.items()))))
+
+
+def _merge_event(previous, incoming):
+    """An exact first hit supersedes a compatible partial successor."""
+    old, new = binary.tree_unpack(previous), binary.tree_unpack(incoming)
+    for value in (old, new):
+        if (not isinstance(value, tuple) or not value or
+                type(value[0]) is not int or value[0] not in (0, 1, 2) or
+                len(value) != (1, 3, 2)[value[0]] or
+                any(type(v) is not int or v < 0 for v in value[1:])):
+            raise ValueError("invalid nonrenewable event knowledge")
+    if old == new:
+        return previous
+    if old[0] == 2 and new[0] != 2:
+        if new[0] == 1 and not new[1]:
+            raise ValueError("a partial successor contradicts an immediate event")
+        return incoming
+    if new[0] == 2 and old[0] != 2:
+        if old[0] == 1 and not old[1]:
+            raise ValueError("an immediate event contradicts a partial successor")
+        return previous
+    raise ValueError("conflicting nonrenewable event knowledge")
+
+
+def _merge_transient(previous, incoming):
+    """A numeric prefix adds to its input-independent support descriptor."""
+    old, new = binary.tree_unpack(previous), binary.tree_unpack(incoming)
+    if any(not isinstance(v, tuple) or len(v) != 5 or v[0] != 1
+           for v in (old, new)) or old[:3] != new[:3]:
+        raise ValueError("conflicting D0 transient descriptor")
+    if old == new:
+        return previous
+    if old[3:] == (None, None):
+        return incoming
+    if new[3:] == (None, None):
+        return previous
+    raise ValueError("conflicting D0 transient prefix")
+
+
+def _merge_scatter(previous, incoming):
+    old, new = binary.tree_unpack(previous), binary.tree_unpack(incoming)
+    if (any(not isinstance(v, tuple) or len(v) != 4 or v[0] != 1 for v in (old, new))
+            or old[:2] != new[:2]):
+        raise ValueError("conflicting D0 scatter descriptor")
+    if old == new:
+        return previous
+    if old[1] is None:
+        raise ValueError("conflicting rejected D0 scatter descriptor")
+    a, b = old[2], new[2]
+    if a[:len(b)] != b[:len(a)]:
+        raise ValueError("conflicting D0 scatter squares")
+    powers = dict(old[3])
+    for steps, mapping in new[3]:
+        if steps in powers and powers[steps] != mapping:
+            raise ValueError("conflicting D0 scatter powers")
+        powers[steps] = mapping
+    return binary.tree_pack((1, old[1], a if len(a) >= len(b) else b,
+                             tuple(sorted(powers.items()))))
+
+
+_EVENT_FIELDS = {
+    9: {83: 'hits', 84: 'observations'},
+    10: {85: 'hits', 86: 'observations', 87: 'links', 88: 'prefixes',
+         89: 'supplies', 91: 'fusions', 94: 'zeros'},
+    11: {95: 'hits', 97: 'observations', 96: 'projections', 98: 'endpoints'},
+}
+
+
+def _event_identity(plan, word_id, recipe_id):
+    record = (1, word_id(plan.word),
+              None if plan.background is None else recipe_id(plan.background), plan.mapping)
+    return binary.tree_pack(record if plan._storage_kind == 9 else record+(plan.finite,))
+
+
+def _event_key(key):
+    return binary.natural(key) if type(key) is int else binary.tree_pack(key)
+
+
+def _event_value(slot, value, matrix_id, projected_id):
+    if slot == 88:
+        steps, terminal, matrix = value
+        value = steps, terminal, matrix_id(matrix)
+    elif slot == 91 and value is not None:
+        blocks, predecessor = value
+        value = (1, tuple((part, local, active, matrix_id(matrix))
+                          for part, local, active, matrix in blocks), predecessor)
+    elif slot == 96:
+        return binary.uint(projected_id(value))
+    elif slot == 98:
+        return binary.natural(value)
+    return binary.tree_pack(value)
+
+
+def _reduction_identity(plan, word_id):
+    return binary.tree_pack((1, word_id(plan.word), plan.spec.dead, plan.spec.pairs))
+
+
+def _resource_identity(plan, word_id):
+    return binary.tree_pack((1, word_id(plan.word), plan.resources, plan.weights))
+
+
+def _operator_identity(operator, matrix_id):
+    return binary.tree_pack((1, matrix_id(operator.m), operator.b))
+
+
+def _subrecipe_value(record, recipe_id):
+    recipe, mapping = record
+    return binary.tree_pack((1, None if recipe is None else recipe_id(recipe), mapping))
+
+
+def _resource_edge_value(edge, operator_id):
+    return binary.tree_pack((1, edge.next, 0 if edge.barrier is None else edge.barrier+1,
+                             operator_id(edge.op)))
+
+
+def _extension_identity(plan, word_id, recipe_id):
+    from extensions import identity
+
+    return binary.tree_pack(identity(plan, word_id, recipe_id))
+
+
+def _extension_entries(connection, plan, owner, operator_id, entry):
+    if plan.word._strategy == 'pair':
+        from extensions import pair_records
+
+        records = pair_records(plan, operator_id)
+    elif plan.word._strategy == 'return':
+        from finite_returns import merge_topology, records as return_records
+
+        def load_topology():
+            rows = connection.execute("SELECT slot,key,value FROM d0_entries "
+                                      "WHERE owner=? AND slot IN (123,124)", (owner,))
+            for slot, key, value in rows:
+                yield slot, binary.tree_unpack(_blob(key)), binary.tree_unpack(_blob(value))
+
+        records = merge_topology(return_records(plan, operator_id), load_topology)
+    else:
+        return
+    for slot, key, value in records:
+        entry(owner, slot, binary.tree_pack(key), binary.tree_pack(value))
+
+
+def _activity_identity(word, word_id):
+    return binary.tree_pack((1, word_id(word)))
+
+
+def _small_power_value(plan, matrix_id, representative):
+    snapshot = plan.snapshot(matrix_id)
+    if not representative and snapshot[3]:
+        snapshot = snapshot[:3]+(snapshot[3][:1],)
+    return binary.tree_pack(snapshot)
+
+
+def _write_journal(connection, pool, journal, object_id, entry, bind, matrix_by_sql, counters):
+    """Encode only pending facts and the objects referenced by those facts."""
+    identifiers = {}
+
+    def object_for(kind, value, encode):
+        token = kind, value
+        if token not in identifiers:
+            identifiers[token] = object_id(kind, encode(value))
+        return identifiers[token]
+
+    def matrix_id(matrix):
+        identifier = object_for(1, matrix, _matrix_blob)
+        matrix_by_sql[identifier] = matrix
+        return identifier
+
+    def support_id(support):
+        return object_for(2, support, _support_blob)
+
+    def prepared_id(program):
+        return object_for(3, program, lambda p:
+                          binary.uint(p.width)+binary.uint(len(p.active))+
+                          b''.join(map(binary.uint, p.active))+
+                          binary.uint(matrix_id(p.kernel))+binary.uint(support_id(p.support)))
+
+    def flow_id(flow):
+        return object_for(5, flow, lambda f: binary.tree_pack(f.object_identity))
+
+    def word_id(word):
+        return (flow_id(word.prepared.flow) if word.kind == 5 else
+                object_for(word.kind, word, lambda w: binary.tree_pack(w.object_identity)))
+
+    def recipe_id(recipe):
+        return object_for(7, recipe, lambda r: binary.tree_pack((1, r.width, tuple(
+            (word_id(p.word), p.local_to_global) for p in r.parts))))
+
+    def cycle_id(support, cycle):
+        return object_for(4, (support, id(cycle)), lambda _:
+                          binary.uint(support_id(support))+binary.uint(len(cycle.states))+
+                          b''.join(map(binary.natural, cycle.states)))
+
+    def event_id(plan):
+        return object_for(plan._storage_kind, plan, lambda value: _event_identity(value, word_id, recipe_id))
+
+    def projected_id(operator):
+        return object_for(12, operator, lambda op: binary.tree_pack((1, op.width, op.rows)))
+
+    def reduction_id(plan):
+        return object_for(13, plan, lambda p: _reduction_identity(p, word_id))
+
+    def resource_id(plan):
+        return object_for(14, plan, lambda p: _resource_identity(p, word_id))
+
+    def operator_id(operator):
+        return object_for(15, operator, lambda op: _operator_identity(op, matrix_id))
+
+    def fact(owner, slot, key, value):
+        counters['facts_visited'] += 1
+        entry(owner, slot, key, value)
+
+    def matrix_fact(matrix, slot, key):
+        owner = matrix_id(matrix)
+        if slot == 1:
+            result = matrix if key == 1 else matrix.powers[key]
+            fact(owner, slot, binary.natural(key), binary.uint(matrix_id(result)))
+        elif slot == 2:
+            fact(owner, slot, binary.uint(key), binary.uint(matrix_id(matrix.squares[key])))
+        elif slot == 3:
+            role, values = _coefficient_role(matrix, matrix.coefficients[key])
+            fact(owner, slot, binary.natural(key), binary.uint(role)+binary.vector(values))
+        elif slot == 8:
+            fact(owner, slot, b'', binary.uint(matrix_id(matrix.live_kernel)))
+        elif slot == 32:
+            indices, result = matrix.projections[key]
+            fact(owner, slot, binary.natural(key), binary.uint(len(indices))+
+                 b''.join(map(binary.uint, indices))+binary.uint(matrix_id(result)))
+        elif slot == 90:
+            length, indices, kernel, rows = matrix.transient
+            fact(owner, slot, b'', binary.tree_pack(
+                 (1, length, indices, None if kernel is None else matrix_id(kernel), rows)))
+        elif slot == 99:
+            if matrix.scatter is not None and len(matrix.live) < matrix.size:
+                record = ((1, None, (), ()) if matrix.scatter is False else matrix.scatter.snapshot())
+                fact(owner, slot, b'', binary.tree_pack(record))
+        else:
+            raise AssertionError('unknown matrix journal slot')
+
+    new_matrices = journal.objects.get(1, ())
+    for matrix in new_matrices:
+        matrix_fact(matrix, 1, 1)
+        matrix_fact(matrix, 2, 0)
+    for support in journal.objects.get(2, ()):
+        support_id(support)
+    for program in journal.objects.get(3, ()):
+        prepared_id(program)
+    for recipe in journal.objects.get(7, ()):
+        recipe_id(recipe)
+    for kind in (9, 10, 11):
+        for plan in journal.objects.get(kind, ()):
+            event_id(plan)
+    for operator in journal.objects.get(12, ()):
+        projected_id(operator)
+    for kind, identify in ((13, reduction_id), (14, resource_id), (15, operator_id)):
+        for owner in journal.objects.get(kind, ()):
+            identify(owner)
+    for kind in (6, 8):
+        for word in journal.objects.get(kind, ()):
+            owner = word_id(word)
+            if kind == 6 and word.prepared is not None:
+                fact(owner, 81, b'', binary.uint(prepared_id(word.prepared)))
+    legacy_ladders, small_ladders = set(), {}
+    for (kind, owner), changes in journal.facts.items():
+        if kind == 1:
+            for slot, key in changes:
+                if slot == 4:
+                    legacy_ladders.add(owner)
+                elif slot == 141:
+                    small_ladders[owner] = small_ladders.get(owner, False) or key == 1
+                elif owner not in new_matrices or (slot, key) not in ((1, 1), (2, 0)):
+                    matrix_fact(owner, slot, key)
+        elif kind == 2:
+            identifier = support_id(owner)
+            for slot, key in changes:
+                if slot == 5:
+                    node = owner.nodes[key]
+                    fact(identifier, slot, binary.natural(key), binary.natural(node.successor)+
+                         binary.uint(node.distance)+binary.uint(cycle_id(owner, node.cycle))+
+                         binary.uint(node.phase))
+                else:
+                    mask, variable = key
+                    steps = owner.zeros[key]
+                    fact(identifier, slot, binary.uint(variable)+binary.natural(mask),
+                         b'\0' if steps is None else b'\1'+binary.natural(steps))
+        elif kind == 5:
+            continue  # Guarded facts share one snapshot below.
+        elif kind == 6:
+            if owner not in journal.objects.get(6, ()):
+                fact(word_id(owner), 81, b'', binary.uint(prepared_id(owner.prepared)))
+        elif kind in (9, 10, 11):
+            identifier = event_id(owner)
+            for slot, key in changes:
+                value = getattr(owner, _EVENT_FIELDS[kind][slot])[key]
+                fact(identifier, slot, _event_key(key), _event_value(slot, value, matrix_id, projected_id))
+        elif kind == 13:
+            identifier = reduction_id(owner)
+            for slot, key in changes:
+                fact(identifier, slot, binary.tree_pack(key), _subrecipe_value(owner.modes[key], recipe_id))
+        elif kind == 14:
+            identifier = resource_id(owner)
+            for slot, key in changes:
+                if slot == 101:
+                    fact(identifier, slot, binary.tree_pack(key),
+                         _resource_edge_value(owner.edges[key], operator_id))
+                elif slot == 103:
+                    fact(identifier, slot, binary.tree_pack((key[0], tuple(key[1]))),
+                         binary.uint(operator_id(owner.blocks[key])))
+                else:
+                    record = owner._tail if slot == 104 else owner._calendar
+                    fact(identifier, slot, b'', _subrecipe_value(record, recipe_id))
+        elif kind == 15:
+            identifier = operator_id(owner)
+            for slot, key in changes:
+                fact(identifier, slot, binary.uint(key), binary.uint(operator_id(owner.squares[key])))
+        else:
+            raise AssertionError('unknown checkpoint journal owner')
+    if new_matrices or legacy_ladders or small_ladders:
+        from d0_small_power import ladder_updates
+
+        legacy, small = ladder_updates(pool, new_matrices, legacy_ladders, small_ladders)
+        for matrix, ladder in legacy.items():
+            identifier = matrix_id(matrix)
+            for bit, values in enumerate(ladder):
+                if matrix.size in (2, 3) and len(values) == matrix.size:
+                    fact(identifier, 4, binary.uint(bit), binary.vector(values))
+        for matrix, (plan, representative) in small.items():
+            fact(matrix_id(matrix), 141, b'', _small_power_value(plan, matrix_id, representative))
+    guarded = set(journal.objects.get(5, ()))
+    guarded.update(owner for kind, owner in journal.facts if kind == 5)
+    if guarded or journal.bindings.get('d0_guard_programs'):
+        connection.execute(_GUARD_DDL)
+    for flow in guarded:
+        fact(flow_id(flow), 80, b'', binary.tree_pack(flow.snapshot(matrix_id)))
+    for left, right in journal.products:
+        result = pool._products[left.identity, right.identity]
+        fact(matrix_id(left), 7, binary.uint(matrix_id(right)), binary.uint(matrix_id(result)))
+    for word, indexes in journal.children.items():
+        records = []
+        for index in sorted(indexes):
+            recipe, mapping = pool._child_plans[word, index]
+            records.append((index, recipe_id(recipe), tuple(mapping)))
+        fact(word_id(word), 82, b'', binary.tree_pack((1, tuple(records))))
+    for word in journal.generic_words:
+        fact(word_id(word), 140, b'', binary.tree_pack(pool._l0_generic[word].export()))
+    for word in journal.extension_words:
+        plan = pool._extension_plans[word]
+        owner = object_for(16, plan, lambda p: _extension_identity(p, word_id, recipe_id))
+        _extension_entries(connection, plan, owner, operator_id, fact)
+    for word in journal.activity_words:
+        owner = object_for(17, word, lambda w: _activity_identity(w, word_id))
+        fact(owner, 112, b'', binary.tree_pack(pool._activities[word].snapshot()))
+    for table, values in journal.bindings.items():
+        if table == 'l0_programs':
+            connection.execute(_COMPONENT_DDL)
+            identifier = lambda analysis: recipe_id(analysis.recipe)
+        elif table == 'd0_guard_programs':
+            identifier = lambda program: flow_id(program.flow)
+        else:
+            identifier = prepared_id
+        bind(table, ((_program_key(pid, limits), identifier(value))
+                     for (pid, limits), value in values.items()))
+    counters['objects_visited'] = len(identifiers)
+
+
+def _database_identity(path):
+    try:
+        status = Path(path).stat()
+    except FileNotFoundError:
+        return None
+    return status.st_dev, status.st_ino
+
+
+def checkpoint(pool, path, *, force=False):
+    """Commit the interactive journal and keep it intact after a failed write."""
+    journal = pool._journal
+    if journal is None:
+        raise ValueError('interactive checkpoint requires a journal')
+    before = _database_identity(path)
+    force = force or (journal.database is not None and journal.database != before)
+    ledger = getattr(pool, '_l0_ledger', None)
+    if not journal and not force and (ledger is None or ledger.proof_count == journal.proofs_saved):
+        return dict(written_bytes=0, objects_visited=0, facts_visited=0, fallback=False)
+    counters = save(pool, path, _journal=journal, _force=force, _expected_file=before)
+    journal.clear()
+    return counters
+
+
+def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
+    """Merge an explicit snapshot, committing all objects and facts atomically."""
+    connection = sqlite3.connect(path, isolation_level=None)
+    counters = dict(inserted_objects=0, written_entries=0, written_programs=0, written_bytes=0)
+    if _journal is not None:
+        counters.update(objects_visited=0, facts_visited=0, fallback=_force or _journal.full)
+    try:
+        opened = None
+        if _journal is not None:
+            opened = _database_identity(path)
+            if opened is None or (_expected_file is not None and opened != _expected_file):
+                raise RuntimeError('SQLite file changed during checkpoint')
+
+        def verify_file():
+            if _journal is not None and _database_identity(path) != opened:
+                raise RuntimeError('SQLite file changed during checkpoint')
+
+        connection.execute("BEGIN IMMEDIATE")
+        verify_file()
+        _metadata(connection, create=True)
+        extensions = getattr(pool, '_extension_plans', {})
+        activities = getattr(pool, '_activities', {})
+        generic = getattr(pool, '_l0_generic', {})
+        ledger = getattr(pool, '_l0_ledger', None) if generic else None
+        runtime_written = False
+        small_powers = getattr(pool, '_small_powers', {})
+        if generic or small_powers:
+            connection.execute("UPDATE d0_meta SET value='pid-d0-sqlite-v3' WHERE key='format' "
+                               "AND value<>'pid-d0-sqlite-v3'")
+        elif extensions or activities:
+            connection.execute("UPDATE d0_meta SET value='pid-d0-sqlite-v2' WHERE key='format' AND value='pid-d0-sqlite-v1'")
+
+        first_writes = (set() if connection.execute('SELECT 1 FROM d0_entries LIMIT 1').fetchone() is None
+                        else None)
+
+        def object_id(kind, data):
+            if _journal is not None:
+                counters['objects_visited'] += 1
+            digest = binary.fingerprint(data)
+            for identifier, previous in connection.execute(
+                    "SELECT id,data FROM d0_objects WHERE kind=? AND hash=?", (kind, digest)):
+                if _blob(previous) == data:  # A hash is only an index.
+                    return identifier
+            identifier = connection.execute(
+                "INSERT INTO d0_objects(kind,hash,data) VALUES(?,?,?)",
+                (kind, digest, data)).lastrowid
+            counters["inserted_objects"] += 1
+            counters['written_bytes'] += len(digest)+len(data)
+            return identifier
+
+        def merged(owner, slot, value, previous):
+            if previous is not None:
+                if previous == value:
+                    return previous
+                if slot == 3:
+                    value = _merge_coefficients(matrix_by_sql[owner], previous, value)
+                elif slot == 80:
+                    from d0_guarded import merge_snapshots
+                    value = binary.tree_pack(merge_snapshots(
+                        binary.tree_unpack(previous), binary.tree_unpack(value)))
+                elif slot == 82:
+                    value = _merge_children(previous, value)
+                elif slot in (83, 85, 95):
+                    value = _merge_event(previous, value)
+                elif slot == 90:
+                    value = _merge_transient(previous, value)
+                elif slot == 99:
+                    value = _merge_scatter(previous, value)
+                elif slot == 112:
+                    value = _merge_activity(previous, value)
+                elif slot == 140:
+                    from l0_generic import merge_snapshots
+                    value = binary.tree_pack(merge_snapshots(
+                        binary.tree_unpack(previous), binary.tree_unpack(value)))
+                elif slot == 141:
+                    from d0_small_power import merge_snapshots
+                    value = binary.tree_pack(merge_snapshots(
+                        binary.tree_unpack(previous), binary.tree_unpack(value)))
+                if previous != value and slot not in (3, 80, 82, 83, 85, 90, 95, 99, 112, 140, 141):
+                    raise ValueError("conflicting D0 cache knowledge")
+            return value
+
+        pending_owner, pending_entries, pending_bytes = None, [], 0
+
+        def flush_entries():
+            nonlocal pending_bytes, first_writes
+            if not pending_entries:
+                return
+            owner = pending_owner
+            if first_writes is not None and owner not in first_writes:
+                first_writes.add(owner)
+                if len(first_writes) == 4096:
+                    first_writes = None
+                old = {}
+            elif len(pending_entries) == 1:
+                slot, key, _ = pending_entries[0]
+                row = connection.execute("SELECT value FROM d0_entries WHERE owner=? AND slot=? AND key=?",
+                                         (owner, slot, key)).fetchone()
+                old = {} if row is None else {(slot, key): _blob(row[0])}
+            else:
+                wanted = dict.fromkeys((slot, key) for slot, key, _ in pending_entries)
+                placeholders = ','.join(['(?,?)']*len(wanted))
+                args = (*[v for key in wanted for v in key], owner)
+                old = {(slot, key): _blob(value) for slot, key, value in connection.execute(
+                    f'WITH wanted(slot,key) AS (VALUES {placeholders}) '
+                    'SELECT e.slot,e.key,e.value FROM wanted CROSS JOIN d0_entries e '
+                    'WHERE e.owner=? AND e.slot=wanted.slot AND e.key=wanted.key', args)}
+            changes = {}
+            for slot, key, value in pending_entries:
+                index = slot, key
+                previous = changes.get(index, old.get(index))
+                value = merged(owner, slot, value, previous)
+                if value != previous:
+                    changes[index] = value
+            if changes:
+                connection.executemany("INSERT OR REPLACE INTO d0_entries VALUES(?,?,?,?)",
+                                       ((owner, slot, key, value) for (slot, key), value in changes.items()))
+                counters['written_entries'] += len(changes)
+                counters['written_bytes'] += sum(len(key)+len(value) for (_, key), value in changes.items())
+            pending_entries.clear()
+            pending_bytes = 0
+
+        def entry(owner, slot, key, value):
+            nonlocal pending_owner, pending_bytes
+            size = len(key)+len(value)
+            if (owner != pending_owner or len(pending_entries) == 256 or pending_bytes+size > 1 << 20):
+                flush_entries()
+            pending_owner = owner
+            pending_entries.append((slot, key, value))
+            pending_bytes += size
+            if _journal is not None and counters['fallback']:
+                counters['facts_visited'] += 1
+
+        def bind(table, records):
+            records = iter(records)
+            while batch := tuple(islice(records, 256)):
+                keys = tuple(key for key, _ in batch)
+                query = ','.join('?' for _ in keys)
+                previous = dict(connection.execute(
+                    f'SELECT key,value FROM {table} WHERE key IN ({query})', keys))
+                changes = []
+                for key, identifier in batch:
+                    if key not in previous:
+                        changes.append((key, identifier))
+                    elif previous[key] != identifier:
+                        raise ValueError('conflicting PID binding')
+                if changes:
+                    connection.executemany(f'INSERT INTO {table} VALUES(?,?)', changes)
+                    counters['written_programs'] += len(changes)
+                    counters['written_bytes'] += sum(len(key) for key, _ in changes)
+
+        def commit():
+            if counters['written_bytes']:
+                prepare_plan_owner_index(connection)
+            verify_file()
+            connection.commit()
+            if _journal is not None:
+                verify_file()
+                _journal.database = opened
+                if runtime_written:
+                    _journal.proofs_saved = ledger.proof_count
+                    _journal.runtime_saved = True
+
+        if _journal is not None and not counters['fallback']:
+            matrix_by_sql = {}
+            if ledger is not None and (not _journal.runtime_saved or ledger.proof_count != _journal.proofs_saved):
+                _write_l0_runtime(connection, ledger, counters, start=_journal.proofs_saved)
+                runtime_written = True
+            _write_journal(connection, pool, _journal, object_id, entry, bind, matrix_by_sql, counters)
+            flush_entries()
+            commit()
+            return counters
+
+        matrix_ids = {}
+        def matrix_id(matrix):
+            token = id(matrix)
+            if token not in matrix_ids:
+                matrix_ids[token] = object_id(1, _matrix_blob(matrix))
+            return matrix_ids[token]
+        guard_ids, guard_snapshots = {}, {}
+        for flow in pool._guard_flows.values():
+            identifier = object_id(5, binary.tree_pack(flow.object_identity))
+            guard_ids[id(flow)] = identifier
+            guard_snapshots[identifier] = binary.tree_pack(flow.snapshot(matrix_id))
+        matrices = tuple(pool._matrices.values())
+        from d0_small_power import legacy_representatives, legacy_saved_ladder
+        legacy_context = legacy_representatives(pool)
+        small_representatives = {}
+        for matrix in matrices:
+            matrix_id(matrix)
+            small = small_powers.get(matrix.identity)
+            if small is not None and len(small.modulus) > 1:
+                known = small_representatives.get(small.modulus)
+                if known is None or matrix.blob < known:
+                    small_representatives[small.modulus] = matrix.blob
+        matrix_by_sql = {matrix_ids[id(matrix)]: matrix for matrix in matrices}
+        identities = {matrix.identity: matrix_ids[id(matrix)] for matrix in matrices}
+        supports = tuple(pool._supports.values())
+        support_ids = {id(support): object_id(2, _support_blob(support)) for support in supports}
+        for matrix in matrices:
+            owner = matrix_ids[id(matrix)]
+            if 1 not in matrix.powers:
+                entry(owner, 1, binary.natural(1), binary.uint(owner))
+            for steps, result in matrix.powers.items():
+                entry(owner, 1, binary.natural(steps), binary.uint(matrix_ids[id(result)]))
+            for bit, result in enumerate(matrix.squares):
+                entry(owner, 2, binary.uint(bit), binary.uint(matrix_ids[id(result)]))
+            for steps, values in matrix.coefficients.items():
+                role, values = _coefficient_role(matrix, values)
+                entry(owner, 3, binary.natural(steps), binary.uint(role)+binary.vector(values))
+            for bit, values in enumerate(legacy_saved_ladder(matrix, legacy_context)):
+                if matrix.size in (2, 3) and len(values) == matrix.size:
+                    entry(owner, 4, binary.uint(bit), binary.vector(values))
+            small = small_powers.get(matrix.identity)
+            if small is not None:
+                # Scalar squares depend only on the polynomial. The other
+                # owners retain their bases; LOAD reunites the shared table.
+                representative = (len(small.modulus) <= 1 or matrix.blob == small_representatives[small.modulus])
+                entry(owner, 141, b'', _small_power_value(small, matrix_id, representative))
+            if matrix.live_kernel is not None:
+                entry(owner, 8, b"", binary.uint(matrix_ids[id(matrix.live_kernel)]))
+            if matrix.transient is not None:
+                length, indices, kernel, rows = matrix.transient
+                entry(owner, 90, b"", binary.tree_pack((1, length, indices,
+                      None if kernel is None else matrix_id(kernel), rows)))
+            if matrix.scatter is not None and len(matrix.live) < matrix.size:
+                record = ((1, None, (), ()) if matrix.scatter is False
+                          else matrix.scatter.snapshot())
+                entry(owner, 99, b"", binary.tree_pack(record))
+            for mask, (indices, result) in matrix.projections.items():
+                entry(owner, 32, binary.natural(mask), binary.uint(len(indices))+
+                      b"".join(map(binary.uint, indices))+binary.uint(matrix_ids[id(result)]))
+        for (left, right), result in pool._products.items():
+            entry(identities[left], 7, binary.uint(identities[right]),
+                  binary.uint(matrix_ids[id(result)]))
+        for (owner, mask), reached in pool._native_reaches.items():
+            entry(identities[owner], 64, binary.natural(mask), binary.natural(reached))
+        for (owner, mask), (indices, result) in pool._native_plans.items():
+            entry(identities[owner], 65, binary.natural(mask), binary.uint(len(indices))+
+                  b"".join(map(binary.uint, indices))+binary.uint(matrix_ids[id(result)]))
+        for support in supports:
+            owner = support_ids[id(support)]
+            cycles = {}
+            for mask, node in support.nodes.items():
+                token = id(node.cycle)
+                if token not in cycles:
+                    states = node.cycle.states
+                    cycles[token] = object_id(4, binary.uint(owner)+binary.uint(len(states))+
+                                              b"".join(map(binary.natural, states)))
+                entry(owner, 5, binary.natural(mask), binary.natural(node.successor)+
+                      binary.uint(node.distance)+binary.uint(cycles[token])+binary.uint(node.phase))
+            for (mask, variable), steps in support.zeros.items():
+                entry(owner, 6, binary.uint(variable)+binary.natural(mask),
+                      b"\0" if steps is None else b"\1"+binary.natural(steps))
+        prepared_ids = {}
+        def prepared_id(program):
+            data = (binary.uint(program.width)+binary.uint(len(program.active))+
+                b"".join(map(binary.uint, program.active))+
+                binary.uint(matrix_ids[id(program.kernel)])+binary.uint(support_ids[id(program.support)]))
+            if data not in prepared_ids:
+                prepared_ids[data] = object_id(3, data)
+            return prepared_ids[data]
+        for program in pool._prepared.values():
+            prepared_id(program)
+        if guard_ids:
+            connection.execute(_GUARD_DDL)
+        for identifier, snapshot in guard_snapshots.items():
+            entry(identifier, 80, b"", snapshot)
+        bind('d0_programs', ((_program_key(pid, limits), prepared_id(program))
+             for (pid, limits), program in pool._programs.items() if not hasattr(program, 'flow')))
+        bind('d0_guard_programs', ((_program_key(pid, limits), guard_ids[id(program.flow)])
+             for (pid, limits), program in pool._programs.items() if hasattr(program, 'flow')))
+        # Structural recipes reference the same numeric/guarded owners above.
+        # Saving never prepares a pending word or expands a child.
+        word_ids = {}
+        for word in pool._words.values():
+            identifier = (guard_ids[id(word.prepared.flow)] if word.kind == 5 else
+                          object_id(word.kind, binary.tree_pack(word.object_identity)))
+            word_ids[word] = identifier
+            if word.kind == 6 and word.prepared is not None:
+                entry(identifier, 81, b"", binary.uint(prepared_id(word.prepared)))
+        if generic:
+            if ledger is not None:
+                _write_l0_runtime(connection, ledger, counters)
+                runtime_written = True
+            for word, plan in generic.items():
+                entry(word_ids[word], 140, b'', binary.tree_pack(plan.export()))
+        recipe_ids = {}
+        for recipe in pool._recipes.values():
+            data = (1, recipe.width, tuple((word_ids[p.word], p.local_to_global)
+                                          for p in recipe.parts))
+            recipe_ids[recipe] = object_id(7, binary.tree_pack(data))
+        children = {}
+        for (word, index), (recipe, mapping) in pool._child_plans.items():
+            children.setdefault(word, []).append((index, recipe_ids[recipe], tuple(mapping)))
+        for word, records in children.items():
+            entry(word_ids[word], 82, b"", binary.tree_pack((1, tuple(sorted(records)))))
+        projected_ids = {}
+        for kind, plans in ((9, pool._nonrenewable), (10, pool._finite), (11, pool._finite_delta)):
+            if kind == 11:
+                for operator in pool._finite_delta_ops.values():
+                    projected_ids[operator] = object_id(12, binary.tree_pack(
+                        (1, operator.width, operator.rows)))
+            fields = _EVENT_FIELDS[kind]
+            for plan in plans.values():
+                owner = object_id(kind, _event_identity(plan, word_ids.__getitem__, recipe_ids.__getitem__))
+                for slot, attribute in fields.items():
+                    for key, value in getattr(plan, attribute).items():
+                        entry(owner, slot, _event_key(key),
+                              _event_value(slot, value, matrix_id, projected_ids.__getitem__))
+        for plan in pool._reductions.values():
+            owner = object_id(13, _reduction_identity(plan, word_ids.__getitem__))
+            for mode, record in plan.modes.items():
+                entry(owner, 100, binary.tree_pack(mode), _subrecipe_value(record, recipe_ids.__getitem__))
+        resource_ids = {operator: object_id(15, _operator_identity(operator, matrix_id))
+                        for operator in pool._resource_ops.values()}
+        for operator, owner in resource_ids.items():
+            for bit, square in operator.squares.items():
+                if bit:
+                    entry(owner, 102, binary.uint(bit), binary.uint(resource_ids[square]))
+        for plan in pool._resources.values():
+            owner = object_id(14, _resource_identity(plan, word_ids.__getitem__))
+            for key, edge in plan.edges.items():
+                entry(owner, 101, binary.tree_pack(key), _resource_edge_value(edge, resource_ids.__getitem__))
+            for key, operator in plan.blocks.items():
+                entry(owner, 103, binary.tree_pack((key[0], tuple(key[1]))),
+                      binary.uint(resource_ids[operator]))
+            for slot, record in ((104, plan._tail), (105, getattr(plan, '_calendar', None))):
+                if record is not None:
+                    entry(owner, slot, b"", _subrecipe_value(record, recipe_ids.__getitem__))
+        for plan in extensions.values():
+            owner = object_id(16, _extension_identity(plan, word_ids.__getitem__, recipe_ids.__getitem__))
+            _extension_entries(connection, plan, owner, resource_ids.__getitem__, entry)
+        for word, activity in activities.items():
+            owner = object_id(17, _activity_identity(word, word_ids.__getitem__))
+            entry(owner, 112, b'', binary.tree_pack(activity.snapshot()))
+        if pool._analyses:
+            connection.execute(_COMPONENT_DDL)
+        bind('l0_programs', ((_program_key(pid, limits), recipe_ids[analysis.recipe])
+             for (pid, limits), analysis in pool._analyses.items()))
+        flush_entries()
+        if _journal is not None:
+            commit()
+            return counters
+        for name, table in (("objects", "d0_objects"), ("entries", "d0_entries"),
+                            ("programs", "d0_programs")):
+            counters[name] = connection.execute("SELECT count(*) FROM "+table).fetchone()[0]
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='d0_guard_programs'").fetchone():
+            counters["programs"] += connection.execute("SELECT count(*) FROM d0_guard_programs").fetchone()[0]
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='l0_programs'").fetchone():
+            counters["programs"] += connection.execute("SELECT count(*) FROM l0_programs").fetchone()[0]
+        commit()
+        return counters
+    except BaseException:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+class _ResidentProofs:
+    """The latest validated proof image for a console session."""
+    __slots__ = ('key', 'base')
+
+    def __init__(self):
+        self.key = self.base = None
+
+    @property
+    def retained_bytes(self):
+        from sys import getsizeof
+        if self.key is None:
+            return 0
+        return getsizeof(self.key)+sum(getsizeof(blob) for blob in self.key[1:] if blob is not None)
+
+
+def load_resident(path, request, *, _proof_cache=None):
+    """Find a console PID and hydrate its closure from the same read snapshot."""
+    return load(path, programs=(request,), _accept_empty=True, _proof_cache=_proof_cache)
+
+
+def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache=None):
+    """Read a consistent snapshot into a new pool; never calculate transitions."""
+    import d0
+    from pid import Limits, _integer
+
+    keys = None
+    if programs is not None:
+        keys = set()
+        for request in programs:
+            if isinstance(request, tuple):
+                pid, limits = request
+                if not isinstance(limits, Limits):
+                    raise TypeError('selected program limits must be Limits')
+            else:
+                pid, limits = request, Limits()
+            keys.add(_program_key(_integer(pid, 'pid', 1), limits))
+
+    database_path = Path(path)
+    status = None
+    if _accept_empty:
+        try:
+            status = database_path.stat()
+        except FileNotFoundError:
+            return None
+    elif not database_path.is_file():
+        raise FileNotFoundError(database_path)
+    connection = sqlite3.connect(database_path.resolve().as_uri()+"?mode=ro", uri=True,
+                                 isolation_level=None)
+    try:
+        pending_proofs = None
+        connection.execute("BEGIN")
+        if not _metadata(connection, accept_empty=_accept_empty):
+            return None
+        if keys is not None or not learned:
+            from d0_sqlite_selection import select
+            objects, selected_entries, selected_bindings = select(connection, keys, learned)
+            if _accept_empty and not any(selected_bindings.values()):
+                return None
+        else:
+            selected_entries = selected_bindings = None
+            objects = {owner: (kind, data) for owner, kind, data in
+                       connection.execute("SELECT id,kind,data FROM d0_objects")}
+
+        def bindings(table):
+            if selected_bindings is not None:
+                return selected_bindings.get(table, ())
+            return connection.execute(f'SELECT key,value FROM {table}')
+
+        for identifier, (kind, data) in objects.items():
+            if (type(identifier) is not int or identifier <= 0 or
+                    type(kind) is not int or kind <= 0):
+                raise ValueError("invalid D0 cache object")
+            objects[identifier] = kind, _blob(data)
+        pool, matrices, supports, cycles, prepared = d0.Pool(), {}, {}, {}, {}
+
+        def require(identifier, kind):
+            if identifier not in objects or objects[identifier][0] != kind:
+                raise ValueError("invalid D0 object reference")
+            return identifier
+
+        for identifier, (kind, data) in objects.items():
+            if kind == 1:
+                matrix = matrices[identifier] = pool._matrix_from_blob(data)
+                if matrix.is_identity and hasattr(pool, "_identities"):
+                    pool._identities[matrix.size] = matrix
+            elif kind == 2:
+                columns = binary.support_unpack(data)
+                support = pool._supports.get(columns)
+                if support is None:
+                    support = pool._supports[columns] = d0.Support(pool, columns, len(pool._supports))
+                supports[identifier] = support
+
+        numeric_supports = {}
+        for identifier, (kind, data) in objects.items():
+            if kind not in (3, 4):
+                continue
+            reader = binary.Reader(data)
+            if kind == 4:
+                owner, count = require(reader.u(), 2), reader.u()
+                states = tuple(reader.n() for _ in range(count))
+                if (not states or len(set(states)) != count or min(states) != states[0] or
+                        any(mask.bit_length() > supports[owner].width for mask in states)):
+                    raise ValueError("invalid D0 cycle")
+                cycles[identifier] = owner, d0._Cycle(states)
+            else:
+                width, count = reader.u(), reader.u()
+                active = tuple(reader.u() for _ in range(count))
+                mid, sid = require(reader.u(), 1), require(reader.u(), 2)
+                matrix, support = matrices[mid], supports[sid]
+                if (matrix.size != count or support.width != width or
+                        active != tuple(sorted(set(active))) or any(i >= width for i in active)):
+                    raise ValueError("invalid D0 prepared dimensions")
+                numeric = numeric_supports.get(mid)
+                if numeric is None:
+                    columns = d0._column_masks(matrix)
+                    used = 0
+                    for j, column in enumerate(columns):
+                        if column:
+                            used |= column | 1 << j
+                    numeric = numeric_supports[mid] = columns, used.bit_count()
+                columns, used = numeric
+                if count == width:
+                    actual = columns
+                else:
+                    actual = [0]*width
+                    bits = tuple(1 << i for i in active)
+                    for original, column in zip(active, columns):
+                        expanded = 0
+                        while column:
+                            low = column & -column
+                            expanded |= bits[low.bit_length()-1]
+                            column ^= low
+                        actual[original] = expanded
+                    actual = tuple(actual)
+                if actual != support.columns or used != count:
+                    raise ValueError("inconsistent D0 prepared support")
+                prepared[identifier] = width, active, mid, sid
+            reader.end()
+        numeric_supports.clear()
+
+        node_records, square_records, coefficient_records, guard_records = {}, {}, {}, {}
+        word_records, child_records, event_records, observation_records = {}, {}, {}, {}
+        finite_records, finite_delta_records, reduction_records = {}, {}, {}
+        resource_records, resource_power_records, extension_records, activity_records = {}, {}, {}, {}
+        generic_records, small_power_records = {}, {}
+        entry_rows = (connection.execute("SELECT owner,slot,key,value FROM d0_entries")
+                      if selected_entries is None else selected_entries)
+        for owner, slot, key, value in entry_rows:
+            if slot == 141:
+                if owner not in matrices or not 4 <= matrices[owner].size <= 16 or _blob(key):
+                    raise ValueError('invalid small-power owner/key')
+                small_power_records[owner] = binary.tree_unpack(_blob(value))
+                continue
+            if slot == 140:
+                if owner not in objects or objects[owner][0] not in (5, 6) or _blob(key):
+                    raise ValueError('invalid generic L0 owner/key')
+                generic_records[owner] = binary.tree_unpack(_blob(value))
+                continue
+            if owner in objects and objects[owner][0] == 17:
+                if slot != 112 or _blob(key):
+                    raise ValueError('invalid D0 activity entry')
+                activity_records[owner] = binary.tree_unpack(_blob(value))
+                continue
+            if owner in objects and objects[owner][0] == 16:
+                if slot not in (110, 111, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129):
+                    raise ValueError('invalid extension plan entry')
+                extension_records.setdefault(owner, {}).setdefault(slot, {})[binary.tree_unpack(_blob(key))] = binary.tree_unpack(_blob(value))
+                continue
+            if owner in objects and objects[owner][0] == 14:
+                if slot not in (101, 103, 104, 105):
+                    raise ValueError("invalid resource plan entry")
+                if slot in (104, 105):
+                    if _blob(key):
+                        raise ValueError("invalid zero-potential tail key")
+                    resource_records.setdefault(owner, {})[slot] = binary.tree_unpack(_blob(value))
+                    continue
+                decoded = binary.tree_unpack(_blob(value)) if slot == 101 else _read_uint(value)
+                resource_records.setdefault(owner, {}).setdefault(slot, {})[binary.tree_unpack(_blob(key))] = decoded
+                continue
+            if owner in objects and objects[owner][0] == 15:
+                if slot != 102:
+                    raise ValueError("invalid resource operator entry")
+                resource_power_records.setdefault(owner, {})[_read_uint(key)] = _read_uint(value)
+                continue
+            if owner in objects and objects[owner][0] == 13:
+                if slot != 100:
+                    raise ValueError("invalid reduction owner entry")
+                reduction_records.setdefault(owner, {})[binary.tree_unpack(_blob(key))] = binary.tree_unpack(_blob(value))
+                continue
+            if owner in objects and objects[owner][0] == 11:
+                if slot not in (95, 96, 97, 98):
+                    raise ValueError("invalid finite delta owner entry")
+                decoded_key = (_read_natural(key) if slot in (95, 96, 98)
+                               else binary.tree_unpack(_blob(key)))
+                decoded_value = (_read_uint(value) if slot == 96 else
+                                 _read_natural(value) if slot == 98 else
+                                 binary.tree_unpack(_blob(value)))
+                finite_delta_records.setdefault(owner, {}).setdefault(slot, {})[decoded_key] = decoded_value
+                continue
+            if owner in objects and objects[owner][0] == 12:
+                raise ValueError("projected operators have no entries")
+            if owner in objects and objects[owner][0] == 10:
+                if slot not in (85, 86, 87, 88, 89, 91, 94):
+                    raise ValueError("invalid finite D0 owner entry")
+                decoded_key = (_read_natural(key) if slot in (85, 87, 88, 91)
+                               else binary.tree_unpack(_blob(key)))
+                finite_records.setdefault(owner, {}).setdefault(slot, {})[decoded_key] = binary.tree_unpack(_blob(value))
+                continue
+            if owner in objects and objects[owner][0] == 9:
+                if slot == 83:
+                    event_records.setdefault(owner, {})[_read_natural(key)] = binary.tree_unpack(_blob(value))
+                elif slot == 84:
+                    observation_records.setdefault(owner, {})[binary.tree_unpack(_blob(key))] = binary.tree_unpack(_blob(value))
+                else:
+                    raise ValueError("invalid nonrenewable owner entry")
+                continue
+            if owner in objects and objects[owner][0] == 5:
+                if slot != 80 or key or owner in guard_records:
+                    raise ValueError("invalid guarded owner entry")
+                guard_records[owner] = binary.tree_unpack(_blob(value))
+                continue
+            if owner in objects and objects[owner][0] in (6, 7, 8):
+                kind = objects[owner][0]
+                if key or (kind, slot) not in ((6, 81), (8, 82)):
+                    raise ValueError("invalid component owner entry")
+                if slot == 81:
+                    word_records[owner] = require(_read_uint(value), 3)
+                else:
+                    child_records[owner] = binary.tree_unpack(_blob(value))
+                continue
+            if owner in objects and objects[owner][0] > 4:
+                continue  # Other caches may share the object/entry tables.
+            require(owner, 2 if slot in (5, 6) else 1)
+            key, value = _blob(key), _blob(value)
+            matrix = matrices.get(owner)
+            if slot == 99:
+                from d0_hot import validate_scatter
+                if key:
+                    raise ValueError("invalid D0 scatter key")
+                matrix.scatter = validate_scatter(matrix, binary.tree_unpack(value))
+                continue
+            if slot == 90:
+                from d0_hot import validate_transient
+                record = binary.tree_unpack(value)
+                if key or not isinstance(record, tuple) or len(record) != 5 or record[0] != 1:
+                    raise ValueError("invalid D0 transient record")
+                _, length, indices, mid, rows = record
+                descriptor = (length, indices,
+                              None if mid is None else matrices[require(mid, 1)], rows)
+                validate_transient(matrix, descriptor)
+                matrix.transient = descriptor
+                if descriptor[2] is not None and descriptor[2].size >= 17:
+                    descriptor[2]._prepare_permutation()
+                continue
+            if slot == 64:
+                mask, reached = _read_natural(key), _read_natural(value)
+                if mask.bit_length() > matrix.size or reached.bit_length() > matrix.size or mask & ~reached:
+                    raise ValueError("invalid native D0 reach plan")
+                pool._native_reaches[matrix.identity, mask] = reached
+                continue
+            if slot == 65:
+                mask, reader = _read_natural(key), binary.Reader(value)
+                indices = tuple(reader.u() for _ in range(reader.u()))
+                result = matrices[require(reader.u(), 1)]
+                reader.end()
+                expected = tuple(i for i in range(matrix.size) if any(
+                    matrix.array[i, j] for j in range(matrix.size) if mask & (1 << j)))
+                if (indices != tuple(sorted(set(indices))) or any(i >= matrix.size for i in indices) or
+                        mask.bit_length() > matrix.size or indices != expected or result.size != len(indices)):
+                    raise ValueError("invalid native D0 projection")
+                if any(int(result.array[i, j]) != int(matrix.array[a, b])
+                       for i, a in enumerate(indices) for j, b in enumerate(indices)):
+                    raise ValueError("inconsistent native D0 projection")
+                pool._native_plans[matrix.identity, mask] = indices, result
+                continue
+            if slot in (1, 2, 7, 8):
+                result = matrices[require(_read_uint(value), 1)]
+                if slot == 8:
+                    if key or result.size != len(matrix.live):
+                        raise ValueError("invalid D0 live kernel")
+                    indices = matrix.live
+                    if any(int(result.array[i, j]) != int(matrix.array[a, b])
+                           for i, a in enumerate(indices) for j, b in enumerate(indices)):
+                        raise ValueError("inconsistent D0 live kernel")
+                    matrix.live_kernel = result
+                    if result.size >= 17:
+                        result._prepare_permutation()
+                else:
+                    if result.size != matrix.size:
+                        raise ValueError("invalid D0 matrix result shape")
+                    if slot == 1:
+                        steps = _read_natural(key)
+                        if (steps == 0 and not result.is_identity or
+                                steps == 1 and result is not matrix):
+                            raise ValueError("invalid D0 base power")
+                        if steps != 1:
+                            if not matrix.powers:
+                                matrix.powers = {1: matrix}
+                            matrix.powers[steps] = result
+                    elif slot == 2:
+                        square_records.setdefault(owner, {})[_read_uint(key)] = result
+                    else:
+                        right = matrices[require(_read_uint(key), 1)]
+                        if right.size != matrix.size:
+                            raise ValueError("invalid D0 product shape")
+                        pool._products[matrix.identity, right.identity] = result
+            elif slot == 3:
+                steps = _read_natural(key)
+                role, values = _read_coefficients(value)
+                if not matrix.coefficients:
+                    matrix.coefficients = {}
+                if role == 0:
+                    if (len(values) != 1 or values[0] is None or values[0] < 0 or
+                            not (matrix.size == 1 or matrix.rank_factor is not None)):
+                        raise ValueError("invalid D0 scalar coefficient")
+                    matrix.coefficients[steps] = values[0]
+                elif role == 1:
+                    if (not matrix.diagonal or len(values) != matrix.size or
+                            any(v is not None and v < 0 for v in values)):
+                        raise ValueError("invalid D0 diagonal coefficients")
+                    if matrix.size == 1:
+                        if values[0] is not None:
+                            matrix.coefficients[steps] = values[0]
+                    else:
+                        matrix.coefficients[steps] = list(values)
+                elif role in (2, 3):
+                    if matrix.size != role or len(values) != role or None in values:
+                        raise ValueError("invalid D0 polynomial coefficients")
+                    if matrix.diagonal:
+                        factors = [values[0]*int(matrix.array[i, i])+values[1] if role == 2 else
+                                   values[0]+values[1]*int(matrix.array[i, i])+
+                                   values[2]*int(matrix.array[i, i])**2 for i in range(role)]
+                        if any(factor < 0 for factor in factors):
+                            raise ValueError("negative D0 diagonal factor")
+                        matrix.coefficients[steps] = factors
+                    elif matrix.rank_factor is not None:
+                        if steps:
+                            if values[0]:
+                                raise ValueError("invalid D0 rank-one polynomial constant")
+                            factor = values[1]+values[2]*matrix.rank_factor
+                            if factor < 0:
+                                raise ValueError("negative D0 rank-one factor")
+                            matrix.coefficients[steps] = factor
+                    else:
+                        matrix.coefficients[steps] = values
+                else:
+                    raise ValueError("unknown D0 coefficient role")
+            elif slot == 4:
+                reader = binary.Reader(value)
+                values = binary.read_vector(reader)
+                reader.end()
+                if matrix.size not in (2, 3) or len(values) != matrix.size or None in values:
+                    raise ValueError("invalid D0 coefficient square")
+                coefficient_records.setdefault(owner, {})[_read_uint(key)] = values
+            elif slot == 5:
+                support = supports[owner]
+                mask, reader = _read_natural(key), binary.Reader(value)
+                successor, distance = reader.n(), reader.u()
+                cid, phase = require(reader.u(), 4), reader.u()
+                reader.end()
+                cycle_owner, cycle = cycles[cid]
+                if (cycle_owner != owner or phase >= len(cycle.states) or
+                        mask.bit_length() > support.width or successor.bit_length() > support.width):
+                    raise ValueError("invalid D0 node")
+                node_records.setdefault(owner, {})[mask] = successor, distance, cycle, phase
+            elif slot == 6:
+                support = supports[owner]
+                reader = binary.Reader(key)
+                variable, mask = reader.u(), reader.n()
+                reader.end()
+                reader = binary.Reader(value)
+                flag = reader.u()
+                if flag not in (0, 1):
+                    raise ValueError("invalid D0 first-zero flag")
+                steps = reader.n() if flag else None
+                reader.end()
+                if variable >= support.width or mask.bit_length() > support.width:
+                    raise ValueError("invalid D0 first-zero coordinates")
+                if ((steps == 0) != (not bool(mask & (1 << variable))) or
+                        steps is not None and steps.bit_length() > support.width):
+                    raise ValueError("invalid D0 first-zero time")
+                support.zeros[mask, variable] = steps
+            elif slot == 32:
+                mask, reader = _read_natural(key), binary.Reader(value)
+                indices = tuple(reader.u() for _ in range(reader.u()))
+                result = matrices[require(reader.u(), 1)]
+                reader.end()
+                selected = sum(1 << i for i in indices)
+                if (indices != tuple(sorted(set(indices))) or any(i >= matrix.size for i in indices) or
+                        mask.bit_length() > matrix.size or mask & ~selected or result.size != len(indices)):
+                    raise ValueError("invalid D0 projection")
+                if any(int(result.array[i, j]) != int(matrix.array[a, b])
+                       for i, a in enumerate(indices) for j, b in enumerate(indices)):
+                    raise ValueError("inconsistent D0 projection matrix")
+                if any(matrix.array[i, j] and not selected & (1 << i)
+                       for j in indices for i in range(matrix.size)):
+                    raise ValueError("D0 projection is not closed")
+                if not matrix.projections:
+                    matrix.projections = {}
+                matrix.projections[mask] = indices, result
+            else:
+                raise ValueError("unknown D0 cache slot")
+
+        for records, target in ((square_records, "squares"),
+                                 (coefficient_records, "coefficient_squares")):
+            for owner, items in records.items():
+                if sorted(items) != list(range(len(items))):
+                    raise ValueError("incomplete D0 binary ladder")
+                values = [items[i] for i in range(len(items))]
+                matrix = matrices[owner]
+                if target == "squares" and values[0] is not matrix:
+                    raise ValueError("invalid D0 square base")
+                if target == "coefficient_squares" and values[0] != ((1, 0) if matrix.size == 2 else (0, 1, 0)):
+                    raise ValueError("invalid D0 polynomial square base")
+                setattr(matrix, target, values)
+
+        if coefficient_records:
+            from d0_small_power import restore_legacy_ladders
+            restore_legacy_ladders(pool, ((matrices[owner], matrices[owner].coefficient_squares)
+                                          for owner in coefficient_records))
+
+        if small_power_records:
+            from d0_small_power import restore, share
+            pool._small_powers = {}
+            for owner, record in small_power_records.items():
+                matrix = matrices[owner]
+                pool._small_powers[matrix.identity] = restore(
+                    matrix, lambda identifier: matrices[require(identifier, 1)], record)
+                share(pool._small_powers[matrix.identity])
+
+        del entry_rows, selected_entries
+        for owner, records in node_records.items():
+            support = supports[owner]
+            for mask, (successor, distance, cycle, phase) in records.items():
+                expected, remaining = 0, mask
+                while remaining:
+                    low = remaining & -remaining
+                    expected |= support.columns[low.bit_length()-1]
+                    remaining -= low
+                if successor != expected:
+                    raise ValueError("D0 successor differs from support")
+                if successor not in records:
+                    raise ValueError("incomplete D0 successor graph")
+                following = records[successor]
+                if distance:
+                    if following[1:] != (distance-1, cycle, phase):
+                        raise ValueError("inconsistent D0 tail")
+                elif (mask != cycle.states[phase] or successor != cycle.states[(phase+1) % len(cycle.states)] or
+                      following[1:] != (0, cycle, (phase+1) % len(cycle.states))):
+                    raise ValueError("inconsistent D0 cycle phase")
+            for mask, (successor, distance, cycle, phase) in records.items():
+                if not distance:
+                    support.nodes[mask] = d0._CycleNode(successor, cycle, phase)
+            # Walk each new chain once; every node in it shares one segment.
+            for start in records:
+                if start in support.nodes:
+                    continue
+                path, cursor = [], start
+                while cursor not in support.nodes:
+                    path.append(cursor)
+                    cursor = records[cursor][0]
+                segment, join = tuple(path), support.nodes[cursor]
+                for offset in reversed(range(len(path))):
+                    mask = path[offset]
+                    successor, distance, cycle, phase = records[mask]
+                    support.nodes[mask] = d0._Node(successor, distance, cycle, phase, segment, offset, join)
+
+        # A structural NEVER and an initial zero need no node. Other writers
+        # fill every positive suffix; its local recurrence certifies dates
+        # without walking or rebuilding any trajectory.
+        for support in pool._supports.values():
+            for (mask, variable), steps in support.zeros.items():
+                bit = 1 << variable
+                if not mask & bit:
+                    if steps != 0:
+                        raise ValueError("invalid initial D0 first zero")
+                    continue
+                if steps is None and support.columns[variable] & bit:
+                    continue
+                node = support.nodes.get(mask)
+                if node is None:
+                    raise ValueError("D0 first zero lacks a support node")
+                successor = node.successor
+                if not successor & bit:
+                    if steps != 1:
+                        raise ValueError("inconsistent immediate D0 first zero")
+                else:
+                    key = successor, variable
+                    if key not in support.zeros:
+                        raise ValueError("incomplete D0 first-zero suffix")
+                    following = support.zeros[key]
+                    if ((steps is None) != (following is None) or
+                            steps is not None and steps != following+1):
+                        raise ValueError("inconsistent D0 first-zero time")
+
+        prepared_objects = {}
+        for identifier, (width, active, mid, sid) in prepared.items():
+            kernel, support = matrices[mid], supports[sid]
+            token = width, active, kernel.identity, support.identity
+            prepared_objects[identifier] = pool._prepared.setdefault(
+                token, d0.D0(pool, kernel, support, width, active))
+        row_atoms = {}
+        for owner, (kind, data) in objects.items():
+            if kind != 5:
+                continue
+            from d0_guarded import Flow
+            identity = binary.tree_unpack(data)
+            if owner not in guard_records:
+                if learned:
+                    raise ValueError("missing guarded snapshot")
+                guard_records[owner] = (1, None, *((),)*9)
+            flow = Flow.restore(pool, identity, guard_records[owner],
+                                lambda mid: matrices[require(mid, 1)], row_atoms=row_atoms)
+            flow.identity = len(pool._guard_flows)
+            pool._retain_flow(flow)
+            objects[owner] = kind, flow
+        for key, identifier in bindings('d0_programs'):
+            require(identifier, 3)
+            pid, limits = _read_program_key(key)
+            width, active, mid, sid = prepared[identifier]
+            if limits.max_variables is not None and width > limits.max_variables:
+                raise ValueError("D0 program exceeds its variable limit")
+            pool._programs[pid, limits] = d0.D0(pool, matrices[mid], supports[sid], width, active, pid)
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='d0_guard_programs'").fetchone():
+            from d0_guarded import GuardedD0
+            for key, identifier in bindings('d0_guard_programs'):
+                require(identifier, 5)
+                pid, limits = _read_program_key(key)
+                flow = objects[identifier][1]
+                if (pid, limits) in pool._programs or (limits.max_variables is not None and flow.width > limits.max_variables):
+                    raise ValueError("invalid guarded PID binding")
+                pool._programs[pid, limits] = GuardedD0(pool, flow, pid)
+        has_components = bool(connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='l0_programs'").fetchone())
+        if has_components or any(kind in (5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17) for kind, _ in objects.values()):
+            from components import (Analysis, Part, _ChainWord, remember_child_body,
+                                    remember_word, remember_recipe, validate_child_link)
+            from d0_guarded import GuardedD0
+            words, recipes = {}, {}
+            for owner, (kind, data) in objects.items():
+                if kind == 5:
+                    flow = data
+                    words[owner] = remember_word(pool, 5, flow.width, flow.program,
+                                                  GuardedD0(pool, flow))
+                elif kind in (6, 8):
+                    identity = binary.tree_unpack(data)
+                    if (not isinstance(identity, tuple) or len(identity) != 3 or
+                            identity[0] != 1):
+                        raise ValueError("invalid component word identity")
+                    word = remember_word(pool, kind, identity[1], identity[2])
+                    if owner in word_records:
+                        target = prepared_objects[word_records[owner]]
+                        if word.family != "D0" or word.width != target.width:
+                            raise ValueError("invalid prepared component link")
+                        word.prepared = target
+                    words[owner] = word
+            for owner, (kind, data) in objects.items():
+                if kind != 7:
+                    continue
+                identity = binary.tree_unpack(data)
+                if (not isinstance(identity, tuple) or len(identity) != 3 or
+                        identity[0] != 1 or not isinstance(identity[2], tuple)):
+                    raise ValueError("invalid component recipe")
+                parts = []
+                for wid, mapping in identity[2]:
+                    if wid not in words:
+                        raise ValueError("missing component word")
+                    parts.append(Part(words[wid], mapping))
+                recipes[owner] = remember_recipe(pool, identity[1], tuple(parts))
+            validated_children = {}
+            for owner, snapshot in child_records.items():
+                if (not isinstance(snapshot, tuple) or len(snapshot) != 2 or
+                        snapshot[0] != 1 or not isinstance(snapshot[1], tuple)):
+                    raise ValueError("invalid child snapshot")
+                seen = set()
+                for index, rid, mapping in snapshot[1]:
+                    if index in seen or rid not in recipes:
+                        raise ValueError("invalid child recipe reference")
+                    seen.add(index)
+                    word, recipe = words[owner], recipes[rid]
+                    body = token = None
+                    if not isinstance(word, _ChainWord) and type(index) is int and 0 <= index < len(word.call_spans):
+                        start, end = word.call_spans[index]
+                        if end-start <= 1024:
+                            body = word.program[start+1:end-1]
+                            token = word.width, body, recipe, mapping
+                    checked = validated_children.get(token)
+                    if checked is None:
+                        checked = validate_child_link(word, index, recipe, mapping, compact=True)
+                        remember_child_body(word, index, recipe, checked, body=body)
+                        if token is not None and len(validated_children) < 256:
+                            validated_children[token] = checked
+                    pool._child_plans[word, index] = recipe, checked
+            for owner, (kind, data) in objects.items():
+                if kind != 9:
+                    continue
+                from nonrenewable import restore_plan
+                identity = binary.tree_unpack(data)
+                if (not isinstance(identity, tuple) or len(identity) != 4 or
+                        identity[0] != 1):
+                    raise ValueError("invalid nonrenewable plan identity")
+                _, wid, rid, mapping = identity
+                require(wid, 6)
+                if rid is not None:
+                    require(rid, 7)
+                restore_plan(pool, words[wid], None if rid is None else recipes[rid],
+                             mapping, event_records.get(owner, {}),
+                             observation_records.get(owner, {}))
+            for owner, (kind, data) in objects.items():
+                if kind != 10:
+                    continue
+                from finite_d0 import restore_plan
+                identity = binary.tree_unpack(data)
+                if (not isinstance(identity, tuple) or len(identity) != 5 or
+                        identity[0] != 1):
+                    raise ValueError("invalid finite D0 plan identity")
+                _, wid, rid, mapping, finite = identity
+                if wid not in words or words[wid].family != 'D0':
+                    raise ValueError("invalid finite D0 source word")
+                if rid is not None:
+                    require(rid, 7)
+                records = finite_records.get(owner, {})
+                prefixes = {}
+                for mask, record in records.get(88, {}).items():
+                    if not isinstance(record, tuple) or len(record) != 3:
+                        raise ValueError("invalid finite D0 prefix")
+                    steps, terminal, mid = record
+                    prefixes[mask] = steps, terminal, matrices[require(mid, 1)]
+                plan = restore_plan(pool, words[wid], None if rid is None else recipes[rid],
+                                    mapping, finite, records.get(85, {}), records.get(86, {}),
+                                    records.get(87, {}), prefixes, records.get(89, {}))
+                if records.get(91):
+                    from d0_hot import validate_fusion
+                    for mask, record in records[91].items():
+                        if record is None:
+                            certificate = None
+                        else:
+                            if (not isinstance(record, tuple) or len(record) != 3 or
+                                    record[0] != 1 or not isinstance(record[1], tuple)):
+                                raise ValueError("invalid D0 fusion record")
+                            blocks = []
+                            for block in record[1]:
+                                if not isinstance(block, tuple) or len(block) != 4:
+                                    raise ValueError("invalid D0 fusion block")
+                                part, local, active, mid = block
+                                blocks.append((part, local, active, matrices[require(mid, 1)]))
+                            certificate = tuple(blocks), record[2]
+                        certificate = validate_fusion(plan, mask, certificate)
+                        plan.fusions[mask] = certificate
+                for key, steps in records.get(94, {}).items():
+                    if (not isinstance(key, tuple) or len(key) != 2 or
+                            any(type(v) is not int or v < 0 for v in key) or
+                            key[0].bit_length() > plan.width or key[1] >= plan.width or
+                            steps is not None and (type(steps) is not int or steps < 0) or
+                            ((steps == 0) != (not bool(key[0] & (1 << key[1]))))):
+                        raise ValueError("invalid finite D0 first zero")
+                    plan.zeros[key] = steps
+            projected = {}
+            for owner, (kind, data) in objects.items():
+                if kind != 12:
+                    continue
+                from finite_delta import get_operator
+                identity = binary.tree_unpack(data)
+                if (not isinstance(identity, tuple) or len(identity) != 3 or
+                        identity[0] != 1):
+                    raise ValueError("invalid projected operator identity")
+                projected[owner] = get_operator(pool, identity[1], identity[2])
+            for owner, (kind, data) in objects.items():
+                if kind != 11:
+                    continue
+                from finite_delta import restore_plan
+                identity = binary.tree_unpack(data)
+                if (not isinstance(identity, tuple) or len(identity) != 5 or
+                        identity[0] != 1):
+                    raise ValueError("invalid finite delta plan identity")
+                _, wid, rid, mapping, finite = identity
+                require(wid, 6)
+                if rid is not None:
+                    require(rid, 7)
+                records = finite_delta_records.get(owner, {})
+                projections = {mask: projected[require(oid, 12)]
+                               for mask, oid in records.get(96, {}).items()}
+                restore_plan(pool, words[wid], None if rid is None else recipes[rid],
+                             mapping, finite, records.get(95, {}), records.get(97, {}),
+                             projections, records.get(98, {}))
+            for owner, (kind, data) in objects.items():
+                if kind != 13:
+                    continue
+                from reductions import restore_plan
+                identity = binary.tree_unpack(data)
+                if (not isinstance(identity, tuple) or len(identity) != 4 or
+                        identity[0] != 1):
+                    raise ValueError("invalid reduction plan identity")
+                _, wid, dead, pairs = identity
+                require(wid, 6)
+                restore_plan(words[wid], dead, pairs, reduction_records.get(owner, {}), recipes)
+            resource_operators = {}
+            for owner, (kind, data) in objects.items():
+                if kind != 15:
+                    continue
+                from resources import get_operator
+                identity = binary.tree_unpack(data)
+                if (not isinstance(identity, tuple) or len(identity) != 3 or identity[0] != 1):
+                    raise ValueError("invalid resource operator identity")
+                _, mid, rows = identity
+                resource_operators[owner] = get_operator(pool, matrices[require(mid, 1)], rows)
+            for owner, powers in resource_power_records.items():
+                operator = resource_operators[owner]
+                if powers and max(powers) != len(powers):
+                    raise ValueError("incomplete resource power chain")
+                if powers and not operator.squares:
+                    operator.squares = {}
+                previous = operator
+                for bit, other in sorted(powers.items()):
+                    if bit < 1:
+                        raise ValueError("invalid resource power index")
+                    square = resource_operators[require(other, 15)]
+                    if (square.m.size != operator.m.size or len(square.b) != len(operator.b)):
+                        raise ValueError("incompatible resource power dimensions")
+                    if previous.after(previous) is not square:
+                        raise ValueError("resource square differs from exact composition")
+                    operator.squares[bit] = square
+                    previous = square
+            for owner, (kind, data) in objects.items():
+                if kind != 14:
+                    continue
+                from resources import restore_plan
+                identity = binary.tree_unpack(data)
+                if (not isinstance(identity, tuple) or len(identity) != 4 or identity[0] != 1):
+                    raise ValueError("invalid resource plan identity")
+                _, wid, reserves, weights = identity
+                require(wid, 6)
+                records, edges = resource_records.get(owner, {}), {}
+                for key, value in records.get(101, {}).items():
+                    if (not isinstance(value, tuple) or len(value) != 4 or value[0] != 1 or
+                            type(value[2]) is not int or value[2] < 0):
+                        raise ValueError("invalid resource edge record")
+                    _, following, barrier, oid = value
+                    edges[key] = following, None if not barrier else barrier-1, resource_operators[require(oid, 15)]
+                blocks = {key: resource_operators[require(oid, 15)]
+                          for key, oid in records.get(103, {}).items()}
+                plan = restore_plan(words[wid], reserves, weights, edges, blocks)
+                for slot in (104, 105):
+                    if slot in records:
+                        _restore_resource_tail(plan, records[slot], recipes, slot)
+            for owner, (kind, data) in objects.items():
+                if kind == 16:
+                    from extensions import restore_identity, restore_pair_records
+                    record = binary.tree_unpack(data)
+                    if not isinstance(record, tuple) or len(record) != 4 or record[0] != 1:
+                        raise ValueError('invalid extension identity')
+                    _, wid, tag, certificate = record
+                    require(wid, 6)
+                    plan = restore_identity(words[wid], tag, certificate, recipes)
+                    if tag == 2:
+                        restore_pair_records(plan, extension_records.get(owner, {}), resource_operators)
+                    elif tag == 3:
+                        from finite_returns import restore_records
+                        restore_records(plan, extension_records.get(owner, {}), resource_operators)
+                    elif extension_records.get(owner):
+                        raise ValueError('unexpected extension cache records')
+                elif kind == 17:
+                    from d0_activity import ActivityQueries
+                    record = binary.tree_unpack(data)
+                    if not isinstance(record, tuple) or len(record) != 2 or record[0] != 1 or owner not in activity_records:
+                        raise ValueError('invalid activity identity')
+                    _, wid = record
+                    if wid not in words or words[wid].family != 'D0':
+                        raise ValueError('activity requires an original D0 Word')
+                    if not hasattr(pool, '_activities'):
+                        pool._activities = {}
+                    pool._activities[words[wid]] = ActivityQueries.restore(words[wid], activity_records[owner])
+            if has_components:
+                for key, owner in bindings('l0_programs'):
+                    if owner not in recipes:
+                        raise ValueError("missing component root recipe")
+                    pid, limits = _read_program_key(key)
+                    recipe = recipes[owner]
+                    deltas = sum(p.word.deltas for p in recipe.parts)
+                    calls = sum(p.word.calls for p in recipe.parts)
+                    depth = max((p.word.depth for p in recipe.parts), default=0)
+                    if (limits.max_variables is not None and recipe.width > limits.max_variables or
+                            limits.max_deltas is not None and deltas > limits.max_deltas or
+                            limits.max_children is not None and calls > limits.max_children or
+                            limits.max_depth is not None and depth > limits.max_depth):
+                        raise ValueError("component recipe exceeds source limits")
+                    pool._analyses[pid, limits] = Analysis(pool, recipe, pid, limits)
+        if generic_records:
+            from l0_generic import GenericPlan
+            from l0_words import Ledger
+            proof_blob = profile_blob = None
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='l0_runtime'").fetchone():
+                records = {key: _blob(blob) for key, blob in connection.execute(
+                    "SELECT key,value FROM l0_runtime WHERE key IN ('ledger','proofs')")}
+                profile_blob, proof_blob = records.get('ledger'), records.get('proofs')
+            identity = None if status is None else (status.st_dev, status.st_ino)
+            proof_key = identity, profile_blob, proof_blob
+            if _proof_cache is not None and _proof_cache.key == proof_key:
+                ledger = Ledger.from_base(_proof_cache.base)
+            else:
+                profile = (1, 65536, 8 << 20) if profile_blob is None else binary.tree_unpack(profile_blob)
+                if (not isinstance(profile, tuple) or len(profile) != 3 or profile[0] != 1 or
+                        any(type(v) is not int or v < 0 for v in profile[1:])):
+                    raise ValueError('invalid generic L0 ledger')
+                snapshot = None if proof_blob is None else binary.tree_unpack(proof_blob)
+                if proof_blob is not None and snapshot is None:
+                    raise ValueError('invalid shared L0 proof cache')
+                if _proof_cache is None:
+                    ledger = Ledger(profile[1], profile[2])
+                    if snapshot is not None:
+                        ledger.restore_snapshot(snapshot)
+                else:
+                    base = Ledger.validate_base(profile[1], profile[2], snapshot)
+                    pending_proofs = proof_key, base
+                    ledger = Ledger.from_base(base)
+            pool._l0_ledger = ledger
+            pool._checkpoint_runtime = profile_blob is not None and proof_blob is not None
+            pool._l0_generic = {}
+            for owner, snapshot in generic_records.items():
+                word = words.get(owner)
+                if word is None or word.calls:
+                    raise ValueError('missing generic L0 word')
+                plan = GenericPlan.restore(word.program, word.width, snapshot, pool=pool, ledger=ledger)
+                plan.bind_word(word)
+                pool._l0_generic[word] = plan
+        connection.commit()
+        if status is not None:
+            identity = status.st_dev, status.st_ino
+            if _database_identity(database_path) != identity:
+                raise RuntimeError('SQLite file changed during restore')
+            pool._path = database_path
+            pool._checkpoint_database = identity
+        if pending_proofs is not None:
+            _proof_cache.key, _proof_cache.base = pending_proofs
+        return pool
+    except sqlite3.Error as error:
+        raise ValueError("invalid D0 SQLite cache") from error
+    except (TypeError, IndexError, KeyError, OverflowError) as error:
+        raise ValueError("malformed component SQLite cache") from error
+    finally:
+        connection.close()
+
+
+__all__ = ["save", "load"]

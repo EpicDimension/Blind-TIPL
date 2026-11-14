@@ -1,0 +1,171 @@
+CENSO L0: LOS ÚLTIMOS 2^25 PID DE 64 BITS
+5 de noviembre de 2026. Censo completo y estudio; motor sin modificaciones.
+
+Este informe conserva el censo de referencia. La ampliación con pesos por
+instrucción y calendarios cuadráticos y geométricos está en
+CENSUS64_FOUR_GROUPS.md, con los recuentos actualizados del mismo intervalo.
+
+UNIVERSO Y CRITERIOS
+
+[18446744073675997184,18446744073709551616), exactamente 33.554.432 PID.
+Son índices del sublenguaje L0, sin límite adicional de deltas ni variables.
+El extremo exclusivo 2^64 nunca se almacena en uint64. En SQLite se guardan
+offsets INTEGER y PID absolutos TEXT, conservando exactamente su numeración.
+
+Se mantienen separados tres conceptos: Analysis.complete del motor actual,
+admisión estática del calendario Flat y decisión global de primer cero.
+Todos los L0 conservan evaluación exacta para un T finito. La ausencia de
+una garantía estática no significa que una entrada concreta no pueda acelerarse.
+Tampoco un potencial global garantiza un coste pequeño: su cociente finito
+puede ser enorme. NONE_FOUND sólo describe una búsqueda sin certificado.
+
+RESULTADO EXHAUSTIVO, PARTICIÓN EXCLUSIVA CON PRIORIDADES
+
+  Completo por Analysis.complete                         31.710.132
+  Pendiente anterior con decisión global TOTAL/CORE       1.646.178
+  Pendiente anterior, RATE/LADDER y Flat admitido             73.409
+  Pendiente anterior, RATE/LADDER sin Flat                   78.774
+  Pendiente anterior sin dominio numérico hallado            45.939
+  TOTAL                                                33.554.432
+
+Analysis.complete deja 1.844.300 PID: 595.624 parciales y 1.248.676 sin una
+parte históricamente soportada. Son el 5,496442% del rango; en las dos franjas
+anteriores de 32 bits eran aproximadamente el 0,938%. No se extrapola ninguno
+de esos porcentajes al conjunto infinito de programas.
+
+Los dominios de esos 1.844.300 PID, antes de la prioridad Flat, son:
+  TOTAL_FLOW  1.510.915       CORE_BOUNDED 135.263
+  RATE          128.255       LADDER        23.928
+  NONE_FOUND     45.939
+
+La decisión global deja 198.122 PID. La unión de decisión global y aceleración
+estática deja 124.713 (0,371674% de todo el rango): 45.939 sin dominio, 67.264
+RATE sin Flat y 11.510 LADDER sin Flat. La unión reduce el residuo anterior
+14,79 veces; no se afirma una reducción de cien veces.
+
+Se clasificó el control de las 198.051 palabras sin dominio global, lo necesario
+para cerrar exactamente esa unión. NO se clasificó el control de las otras
+1.645.197 palabras con dominio global, que representan 1.646.178 PID. Por ello
+el número total de aceleradores Flat, su intersección con la decisión global
+y el porcentaje exclusivamente acelerado siguen sin medirse. Esos casos no
+se cuentan como rechazo Flat. La enumeración y la unión sí están completas.
+
+QUÉ CONTIENE EL RESIDUO
+
+Motivos exclusivos, en este orden, para los 124.713 PID fuera de la unión:
+  Sin dominio numérico hallado                           45.939
+  Dominio RATE/LADDER, control cerrado no plano           70.321
+  Dominio RATE/LADDER, lectores no certificados             6.889
+  Presupuestos de control o construcción                   1.564
+
+Los presupuestos son 1.563 análisis de control diferidos y una construcción
+que excede el perfil de celdas temporales. No son pruebas de dificultad.
+El último caso usa 16 variables y 126 regiones/ciclos: requiere 72.828 celdas
+en un perfil de 65.536. Aumentar el presupuesto podría admitirlo, pero no se
+ha alterado el perfil de producción para mejorar artificialmente el censo.
+
+Topología del residuo, siguiendo caminos productores potenciales:
+  Retorno delta, sin ciclo ordinario ancestral             53.007
+  Retorno delta y ciclo ordinario ancestral                54.441
+  Ciclo ordinario ancestral, sin retorno delta             17.265
+
+Número de deltas en su componente pendiente:
+  D1 10.602; D2 34.710; D3 45.063; D4 27.579; D5 6.577; D6 182.
+D3-D4 suman el 58,25%; D1 sólo el 8,50%. En todo el residuo histórico de
+1.844.300 PID hay 1.338.960 con una SCC de retorno potencial de al menos dos
+deltas. Las condiciones y el orden PC pueden impedir esos caminos: estas
+etiquetas no certifican ejecución efectiva ni rapidez.
+
+No existe aquí una ordenación absoluta de dificultad por dibujo. El mapa
+separa la obligación matemática, el motivo de rechazo y el coste observado.
+Muchas entradas se fijan en dos a cinco pasadas pese a tener control no plano.
+Los perfiles persistentes se eligieron expresamente para evitar ese sesgo.
+
+CACHÉ Y MEMORIA
+
+1.844.300 PID pendientes producen 1.843.248 palabras distintas: sólo 1.052
+repeticiones. La deduplicación por palabra tiene poco margen entre programas
+de este rango. Conviene compartir matrices, soportes, lectores y modelos de
+reloj ya certificados, y evitar preparar metadatos que no se usarán. Esto no
+descarta mayor reutilización semántica ni la de subprogramas jerárquicos.
+
+La base del censo es metadato separado de la instantánea SQLite del evaluador.
+Cada chunk se confirma atómicamente y se puede reanudar sin duplicar pesos.
+Las firmas conservan el conjunto completo de palabras pendientes por PID;
+no se suman incidencias de componentes para inventar porcentajes de programas.
+En este rango resultó haber exactamente una palabra pendiente por PID, pero
+la herramienta y sus tests también contemplan firmas con varias palabras.
+
+MEJORAS DEL GENÉRICO, EN ORDEN DE TRABAJO
+
+1. Admisión antes de cocción costosa. prepare_flat construye el grafo antes
+   de pedir memoria al Ledger. Comprobar un mínimo necesario antes de hacerlo
+   evita trabajo destinado al rechazo cuando el presupuesto está lleno. Los
+   prototipos Python y GMP pasan el oráculo; con memoria libre son neutros.
+   Se conserva un Flat ya admitido y se distingue presupuesto de imposibilidad
+   estructural. No se purgan conocimientos ni se cambia SQLite.
+
+2. Corregir la selección del calendario. Ya existe la composición de fases
+   con lectores en cada PC y STOP al final de cada pasada. El selector actual
+   elige el primer bloque certificado aunque sólo avance una vuelta. Ese
+   bloque puede impedir probar otro de dos fases que salta casi todo T.
+   Hay que elegir por ventana útil, con periodos observados, presupuesto y
+   memoria de resultados positivos y negativos. Una ventana corta depende
+   de la entrada; no puede guardarse como rechazo universal.
+
+   Testigo: PID18446744073689374622, entrada(4,0,3,6,2,N,1). Una copia C++ que
+   sólo antepone la fase2 resuelve T=10^18,2^128 y2^20000 en 0,53-0,66ms;
+   la versión actual agotó 30s para T=10^18. Una recurrencia independiente
+   de dos fases verifica los resultados. No es una regla para ese PID ni una
+   mejora censal demostrada. Cambiar siempre el orden a 2,1 sólo trasladaría
+   el problema: debe corregirse el selector general.
+
+3. Reutilizar ese calendario cuando fracasa el salto numérico de una sola
+   cara, también en horizontes moderados. No crear otro backend equivalente.
+   El prototipo independiente pasó 48.860 consultas con todos los STOP, pero
+   su primera versión fue 10,1 veces peor por repetir intentos fallidos. Con
+   selección y memos obtuvo 0,814 del tiempo agregado en doce casos escogidos;
+   aún hay regresiones locales. Debe activarse después de las salidas rápidas
+   y comparar cocción, caliente, memoria y continuación SQLite antes del port.
+
+4. Reducir el núcleo cuantitativo. Tomar los antecesores ordinarios de TODAS
+   las fuentes delta; fuera sólo queda D0 que no alimenta numéricamente ese
+   núcleo. Sus máscaras deben conservarse completas, pues pueden oscilar.
+   No se pueden tratar como las banderas monótonas exteriores actuales.
+   El ancho numérico baja en 393.509 PID (21,34% del pendiente histórico).
+   Los pesos ya guardados sólo añaden una prueba global para 62 PID, 51 fuera
+   de la unión. No justifica anunciar una gran familia nueva. Sí merece medir
+   su efecto sobre Brent, proporcionalidad y observadores D0 crecientes.
+
+Después puede retomarse Flat sin H para decisión ilimitada: 73.409 ScopedFlat
+y 18.706 casos sin dominio con control cerrado y lectores completos son
+candidatos, no cobertura implementada. Sus 92.115 PID no llegan al 50% del
+complemento global actual de 198.122. Sigue pendiente conservar valores
+diferidos y liveness al cruzar SCC, evitando materializar observadores enormes.
+No se convierte una cota RATE/LADDER hasta T en una prueba permanente.
+
+El sistema jerárquico queda para la fase siguiente. Primero conviene corregir
+estos mecanismos reutilizables del kernel L0, preservando la numeración y las
+pruebas de PC/STOP, y medir después su reutilización en llamadas a hijos.
+
+VALIDACIÓN Y ARTEFACTOS
+
+Fase de enumeración: 239,47s. Dominios y topología completa: 52,15s. El control
+priorizado usa doce workers y termina en 541,85s. Fuentes y ejecutables se
+congelan en el manifiesto de la ejecución; el motor original permanece intacto.
+
+Validación independiente: todo el catálogo de 1.843.248 palabras y sus pruebas
+registradas, 11.432.408 filas originales, los 512 chunks, pesos por palabra,
+firmas y mínimos, PASS. Otros 13.027 PID se contrastan por decodificación
+Python/GMP, Analysis.complete, coordenadas, mapa y firmas, incluidos extremos
+y bordes de cada chunk. Los prototipos no se suman a la cobertura.
+
+Base y resultados: build/census64_20261105/census.sqlite3.
+Resultados numéricos legibles: CENSUS64_RESULTS.json.
+Reproducción y formatos: CENSUS64_FORMAT.txt.
+Perfiles, medidas adversas y prototipos: L0_GENERIC_STUDY_64.txt.
+Detalle topológico: build/study_topology64_20261105/FINAL_TOPOLOGY_REPORT.txt.
+Informe de unión: build/census64_20261105/union_topology_report.json.
+Validaciones: independent_full_validation.json y decoder_classifier_map_validation.json
+en la misma carpeta del censo. Los datos grandes y los binarios están en build/;
+los fuentes de las herramientas permanecen visibles para Git.

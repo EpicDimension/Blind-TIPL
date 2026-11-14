@@ -1,0 +1,963 @@
+{
+  "format": "pid-finite-d0-validation-v1",
+  "created_utc": "2026-10-18T17:32:01.019082+00:00",
+  "scope": "Recursive structurally finite ordinary D0 transfers, with all previously supported strict irreplenishable delta words. No newly supported delta-with-replenishment family or CALL evaluator.",
+  "environment": {
+    "python": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+    "platform": "Windows-10-10.0.19045-SP0",
+    "sqlite_python": "3.43.1"
+  },
+  "baseline_commit": "b076476faf627f7f6914554b94c08d0cb7f71cd2",
+  "observable_contract": {
+    "closure": "Least set F of unary instruction pcs for which every producer of its source is already in F; all competing consumers are included. Guards can delay or prevent a positive action but create no supply edge.",
+    "background": "Delete all F rows once. Every F source is invariant in this background. Independent background components keep their own lazy mask orbits; the joint Cartesian orbit is not materialized.",
+    "events": "Observe source and guards at the original instruction cut; skip only full safe passes, then process an entire original critical pass. Delay is safe full passes; finite horizon H reveals only delay < H.",
+    "prefix": "Completed finite prefixes are shared by mask and retain one aggregate matrix and the terminal mask. Temporary piecewise guides store no array indexed by total elapsed time.",
+    "termination": "Exact first zero at pass boundaries, including the future answer for evaluate(T=0); initial-zero and apply(T=0) need no new matrix or event work.",
+    "supply": "supply_finite certifies that all producers belong to F. last_supply returns the last positive addition (1-based pass, original word pc), or (0,-1). A producer outside F yields Pending, even if the queried mask happens to disable it.",
+    "analysis_supply": "Analyzed last_supply additionally identifies the component; (pass,part_index,word_pc), no addition=(0,-1,-1).",
+    "numbering": "pid.py, pid.c, pid.h and FORMAT.md have no Git diff.",
+    "unchanged_scope": "Strict nonrenewable eligibility still requires BOTH delta sources to be absent from all original targets; finite ordinary knowledge only improves their existing D0 background."
+  },
+  "cache_policy": {
+    "full_ram_checkpoint": true,
+    "hot_sql": false,
+    "selective_load": false,
+    "purges": false,
+    "input_quantities_cached": false,
+    "automatic_full_matrix_per_T_cache": false,
+    "object10": "(1,original_word_ref,background_recipe_ref_or_None,mapping,sorted_F_pcs)",
+    "slots": {
+      "85": "finite event NEXT/exact/NEVER",
+      "86": "one cut positivity bit per local node",
+      "87": "critical event link and last positive additions",
+      "88": "completed finite numeric prefix",
+      "89": "last positive supply query"
+    },
+    "legacy_object9_and_slots83_84_preserved": true,
+    "full_checkpoint_cross_backend_and_new_file": true
+  },
+  "full_suite": {
+    "status": "PASS",
+    "created_utc": "2026-10-18T17:29:18.526698+00:00",
+    "command": [
+      "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+      "-B",
+      "-m",
+      "unittest",
+      "discover",
+      "-v"
+    ],
+    "executable": "build/d0.exe",
+    "binary_sha256": "940a4018bcd958af275baa2c6bc3fe636bb144caee84f3147369781399347d0d",
+    "tests": 246,
+    "unittest_seconds": 16.459,
+    "wall_seconds": 16.732743600001413,
+    "returncode": 0,
+    "source_sha256": {
+      "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+      "d0.py": "af6747adb13c570d1acddef3fe823daf721dcff8087623fb60ec1aaed6fab6bf",
+      "d0_guarded.py": "9f9c20b2bc726f6a1a722b42b3ea025554c525b41db4cf009d61772567ad1111",
+      "finite_d0.py": "4bc3dd9186b0387b205bb6e414ec474952aab2688b2d784ee642ca0bd3455666",
+      "components.py": "32de3bac36989307807bc3515a4ea17a1d31eded8e15dad54db2d91662f505a4",
+      "nonrenewable.py": "2acecbcaa36138edbf60e9dfabaca5ca10224dbd76d31fa20e7319b9d9ee62da",
+      "d0_sqlite.py": "4857c9dc9bb33d2cc7a2756f01151435e71ce2ec487d9dd60073062a5fc152cd",
+      "d0_binary.py": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790",
+      "d0.cpp": "500086859bc91f32f0f0b320ae815902f80f00a325a16f515ff64636463d8f38",
+      "d0.hpp": "e66307ab642e6e396900103eab1e77fa7e9b16eb2b70f4000246dd56932a7635",
+      "d0_main.cpp": "3f93b07fd3cde676fff364aa4a2a3a7ebdf61c25a619f0e12617f9edd591cfc3",
+      "test_finite_d0.py": "3b151b59df2232314e2da3272a5935b9c6e004175c0f92d63ced1fe5c373eb72",
+      "test_finite_d0_sqlite.py": "43f47b4c40690ce981bd4d880b7026b9261cfbf01e4ca20597a6b6af6ef66ad4",
+      "validate_finite_d0.py": "69d41e426f62f2b4f46b449673ac2e53f579ed15c2c325a9ee8cd9cb42ed1d26"
+    },
+    "source_sha256_end": {
+      "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+      "d0.py": "af6747adb13c570d1acddef3fe823daf721dcff8087623fb60ec1aaed6fab6bf",
+      "d0_guarded.py": "9f9c20b2bc726f6a1a722b42b3ea025554c525b41db4cf009d61772567ad1111",
+      "finite_d0.py": "4bc3dd9186b0387b205bb6e414ec474952aab2688b2d784ee642ca0bd3455666",
+      "components.py": "32de3bac36989307807bc3515a4ea17a1d31eded8e15dad54db2d91662f505a4",
+      "nonrenewable.py": "2acecbcaa36138edbf60e9dfabaca5ca10224dbd76d31fa20e7319b9d9ee62da",
+      "d0_sqlite.py": "4857c9dc9bb33d2cc7a2756f01151435e71ce2ec487d9dd60073062a5fc152cd",
+      "d0_binary.py": "4e77d3142ba406e784c958885b2823cdf84c8d603d2d4974b7949046f267c790",
+      "d0.cpp": "500086859bc91f32f0f0b320ae815902f80f00a325a16f515ff64636463d8f38",
+      "d0.hpp": "e66307ab642e6e396900103eab1e77fa7e9b16eb2b70f4000246dd56932a7635",
+      "d0_main.cpp": "3f93b07fd3cde676fff364aa4a2a3a7ebdf61c25a619f0e12617f9edd591cfc3",
+      "test_finite_d0.py": "3b151b59df2232314e2da3272a5935b9c6e004175c0f92d63ced1fe5c373eb72",
+      "test_finite_d0_sqlite.py": "43f47b4c40690ce981bd4d880b7026b9261cfbf01e4ca20597a6b6af6ef66ad4",
+      "validate_finite_d0.py": "69d41e426f62f2b4f46b449673ac2e53f579ed15c2c325a9ee8cd9cb42ed1d26"
+    },
+    "sources_changed_during_run": false,
+    "log": "build\\finite_d0_full_suite.log",
+    "log_sha256": "2162f8a03eef2283ffb22279c79bc5d076c87b712648b252a7fbf8102f4e7984"
+  },
+  "native_validation": {
+    "format": "pid-native-finite-validation-v1",
+    "scope": "Recursive finite ordinary D0 closure and strict NR observations; no newly admitted delta families",
+    "live_kernel": "C++ consumes/persists existing slot8 and recursively removes zero rows; immutable zero-row metadata and strictly positive closed-support shortcut avoid re-analysis of dense live kernels",
+    "created_utc": "2026-10-18T17:29:48.139471+00:00",
+    "commands": [
+      "./build.ps1 -D0",
+      "./build.ps1 -D0 -NoSqlite -OutputName d0-nosqlite.exe",
+      "./build.ps1 -D0 -Compiler clang -OutputName d0-clang.exe",
+      "./build.ps1 -D0 -Compiler clang -Sanitize -OutputName d0-asan.exe",
+      "python -B build/native_finite_validate.py"
+    ],
+    "test_selection": [
+      "test_d0_cpp.NativeD0Tests",
+      "test_d0_guarded.NativeGuardedMathTests",
+      "test_d0_guarded_sqlite",
+      "test_d0_sqlite",
+      "test_l0_components.NativeL0ComponentTests",
+      "test_l0_sqlite",
+      "test_nonrenewable.NativeNonrenewableTests",
+      "test_nonrenewable_sqlite",
+      "test_finite_d0.NativeFiniteD0Tests",
+      "test_finite_d0_sqlite"
+    ],
+    "asan_instrumentation_disabled": false,
+    "asan_excluded": [
+      {
+        "id": "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+        "reason": "Previously isolated Windows Clang AddressSanitizer exception-unwind toolchain defect (LLVM PR159618). Intentional native throws caught in main are excluded; normal Clang covers these cases. No source instrumentation is disabled."
+      },
+      {
+        "id": "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+        "reason": "Previously isolated Windows Clang AddressSanitizer exception-unwind toolchain defect (LLVM PR159618). Intentional native throws caught in main are excluded; normal Clang covers these cases. No source instrumentation is disabled."
+      },
+      {
+        "id": "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file",
+        "reason": "Previously isolated Windows Clang AddressSanitizer exception-unwind toolchain defect (LLVM PR159618). Intentional native throws caught in main are excluded; normal Clang covers these cases. No source instrumentation is disabled."
+      },
+      {
+        "id": "test_l0_components.NativeL0ComponentTests.test_pending_errors_do_not_return_fabricated_whole_values",
+        "reason": "Previously isolated Windows Clang AddressSanitizer exception-unwind toolchain defect (LLVM PR159618). Intentional native throws caught in main are excluded; normal Clang covers these cases. No source instrumentation is disabled."
+      },
+      {
+        "id": "test_l0_sqlite.NativeComponentSQLiteTests.test_corrupt_structural_relationships_do_not_poison_empty_engine",
+        "reason": "Previously isolated Windows Clang AddressSanitizer exception-unwind toolchain defect (LLVM PR159618). Intentional native throws caught in main are excluded; normal Clang covers these cases. No source instrumentation is disabled."
+      },
+      {
+        "id": "test_nonrenewable.NativeNonrenewableTests.test_errors_do_not_convert_unknown_masks_or_renewable_sources_to_results",
+        "reason": "Previously isolated Windows Clang AddressSanitizer exception-unwind toolchain defect (LLVM PR159618). Intentional native throws caught in main are excluded; normal Clang covers these cases. No source instrumentation is disabled."
+      },
+      {
+        "id": "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_malformed_event_background_and_observations_load_atomically",
+        "reason": "Previously isolated Windows Clang AddressSanitizer exception-unwind toolchain defect (LLVM PR159618). Intentional native throws caught in main are excluded; normal Clang covers these cases. No source instrumentation is disabled."
+      },
+      {
+        "id": "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_rejects_malformed_finite_records_atomically",
+        "reason": "Previously isolated Windows Clang AddressSanitizer exception-unwind toolchain defect (LLVM PR159618). Intentional native throws caught in main are excluded; normal Clang covers these cases. No source instrumentation is disabled."
+      }
+    ],
+    "new_asan_defect_reproductions": [
+      {
+        "test": "test_l0_components.NativeL0ComponentTests.test_pending_errors_do_not_return_fabricated_whole_values",
+        "logs": [
+          "build/components_asan_pending_reproduction.log",
+          "build/components_asan_pending_direct.log"
+        ],
+        "native_command": "applyl0 0 1 6 5 1 0 9 4 2",
+        "observed": "READ 0xffffffffffffffff; main+0xeef, _CxxFrameHandler3+0x26f; exit 1"
+      },
+      {
+        "test": "test_l0_sqlite.NativeComponentSQLiteTests.test_corrupt_structural_relationships_do_not_poison_empty_engine",
+        "logs": [
+          "build/components_asan_structural_reproduction.log",
+          "build/components_asan_structural_direct.log"
+        ],
+        "malformed_case": "recipe_hole",
+        "observed": "READ 0xffffffffffffffff; main+0xeef, _CxxFrameHandler3+0x26f; exit 1"
+      },
+      {
+        "tests": [
+          "test_nonrenewable.NativeNonrenewableTests.test_errors_do_not_convert_unknown_masks_or_renewable_sources_to_results",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_malformed_event_background_and_observations_load_atomically"
+        ],
+        "logs": [
+          "build/nonrenewable_asan_error_reproduction.log",
+          "build/nonrenewable_asan_direct_reproductions.json"
+        ],
+        "observed": "Both new NR error cases explicitly reproduced: READ 0xffffffffffffffff; main+0xeef, _CxxFrameHandler3+0x26f; exit 1"
+      }
+    ],
+    "build_logs": [
+      "build/native_finite_msvc_build.log",
+      "build/native_finite_nosqlite_build.log",
+      "build/native_finite_clang_build.log",
+      "build/native_finite_asan_build.log"
+    ],
+    "compilers": {
+      "msvc_path": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.38.33130/bin/Hostx64/x64/cl.exe",
+      "msvc_file_version": "19.38.33145.0",
+      "clang_path": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/Llvm/x64/bin/clang-cl.exe",
+      "clang_version": "clang version 19.1.5\nTarget: x86_64-pc-windows-msvc\nThread model: posix\nInstalledDir: C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\VC\\Tools\\Llvm\\x64\\bin",
+      "msvc_selection": "vcvars uses Microsoft.VCToolsVersion.v143.default.txt 14.38.33130",
+      "make": "Not installed on this Windows host; no Makefile execution claimed"
+    },
+    "binaries": [
+      {
+        "path": "build\\d0.exe",
+        "bytes": 603136,
+        "sha256": "940a4018bcd958af275baa2c6bc3fe636bb144caee84f3147369781399347d0d"
+      },
+      {
+        "path": "build\\d0-nosqlite.exe",
+        "bytes": 396288,
+        "sha256": "ca871f6bc644422d5844eab255fd095d174cfc7eb3aee9fcc6baa229b451e283"
+      },
+      {
+        "path": "build\\d0-clang.exe",
+        "bytes": 927232,
+        "sha256": "36bce3c4b7696ecde8565fa49940023efa871b44583ffff65b13c67a648f0ef7"
+      },
+      {
+        "path": "build\\d0-asan.exe",
+        "bytes": 2789376,
+        "sha256": "70d5bd8eedda2f759eca7ebe32069ef4a840916aedc31163496f3e2bacc4047d"
+      }
+    ],
+    "sources": [
+      {
+        "path": "d0.cpp",
+        "bytes": 188086,
+        "sha256": "500086859bc91f32f0f0b320ae815902f80f00a325a16f515ff64636463d8f38"
+      },
+      {
+        "path": "d0.hpp",
+        "bytes": 5852,
+        "sha256": "e66307ab642e6e396900103eab1e77fa7e9b16eb2b70f4000246dd56932a7635"
+      },
+      {
+        "path": "d0_main.cpp",
+        "bytes": 18724,
+        "sha256": "3f93b07fd3cde676fff364aa4a2a3a7ebdf61c25a619f0e12617f9edd591cfc3"
+      },
+      {
+        "path": "build.ps1",
+        "bytes": 8804,
+        "sha256": "7ee5b7af7e321197411eae4bda7f343da78cfc331c35703e2b5ce397b641fa6f"
+      },
+      {
+        "path": "Makefile",
+        "bytes": 1762,
+        "sha256": "5f0f0121601a55ad7448132d77ddaa123ffc732dfb722bff68d622e2780df40e"
+      },
+      {
+        "path": "test_finite_d0.py",
+        "bytes": 20406,
+        "sha256": "3b151b59df2232314e2da3272a5935b9c6e004175c0f92d63ced1fe5c373eb72"
+      },
+      {
+        "path": "test_finite_d0_sqlite.py",
+        "bytes": 18603,
+        "sha256": "43f47b4c40690ce981bd4d880b7026b9261cfbf01e4ca20597a6b6af6ef66ad4"
+      }
+    ],
+    "runs": [
+      {
+        "variant": "msvc",
+        "seconds": 7.509769800000868,
+        "tests_run": 105,
+        "failures": 0,
+        "errors": 0,
+        "skipped": [],
+        "selected_ids": [
+          "test_d0_cpp.NativeD0Tests.test_all_three_variable_binary_matrices",
+          "test_d0_cpp.NativeD0Tests.test_crosses_native_integer_and_gmp_boundaries",
+          "test_d0_cpp.NativeD0Tests.test_cubic_powers_and_four_variable_pid",
+          "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+          "test_d0_cpp.NativeD0Tests.test_huge_horizons_and_dead_coordinates",
+          "test_d0_cpp.NativeD0Tests.test_pid_compiler_and_literal_execution",
+          "test_d0_cpp.NativeD0Tests.test_random_exact_products_and_powers",
+          "test_d0_cpp.NativeD0Tests.test_rank_one_factors_and_zero_inputs",
+          "test_d0_cpp.NativeD0Tests.test_shared_numeric_and_binary_knowledge",
+          "test_d0_cpp.NativeD0Tests.test_suffixes_and_powers_are_warm",
+          "test_d0_cpp.NativeD0Tests.test_tail_into_three_cycle_has_correct_phase",
+          "test_d0_cpp.NativeD0Tests.test_unipotent_fixed_and_linear_vectors_at_huge_horizon",
+          "test_d0_cpp.NativeD0Tests.test_zero_row_source_is_retained",
+          "test_d0_guarded.NativeGuardedMathTests.test_high_masks_and_huge_bounded_outputs",
+          "test_d0_guarded.NativeGuardedMathTests.test_literal_matrix_and_ordered_power",
+          "test_d0_guarded.NativeGuardedMathTests.test_noncommuting_cycle_both_phases",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_all_arrays_remain_owned_after_connection_and_input_buffers_die",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_complete_pool_recovers_in_fresh_process_without_recomputation",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_guard_identity_hash_collisions_do_not_merge_programs",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_guarded_transaction_failure_is_atomic",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_malformed_guard_graph_is_rejected_atomically",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_merge_complementary_branches_without_losing_pending_knowledge",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_partial_dag_pending_branch_aliases_and_lazy_matrices",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_snapshots_keep_unresolved_root_and_all_prepared_roots",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_generic_tree_handles_deep_and_wide_values_iteratively",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_independent_generic_tree_and_integer_vectors",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_malformed_primitive_encodings_are_rejected",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_complementary_snapshots_merge_across_backends",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_initial_zero_stop_snapshot_has_no_unresolved_zero_orphans",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_invariance_certificate_merges_preserve_the_stronger_proof",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_native_to_python_then_new_file_retains_backend_extras",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_partial_dag_cross_backend_keeps_pending_branches_and_aliases",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_python_to_native_then_new_file_retains_entire_pool",
+          "test_d0_sqlite.SQLiteD0Tests.test_binary_square_indices_above_255_cross_backends",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_to_python_recovery_without_decode_or_products",
+          "test_d0_sqlite.SQLiteD0Tests.test_diagonal_partial_factors_merge",
+          "test_d0_sqlite.SQLiteD0Tests.test_failed_write_rolls_back_entire_batch",
+          "test_d0_sqlite.SQLiteD0Tests.test_fingerprint_collisions_compare_full_content",
+          "test_d0_sqlite.SQLiteD0Tests.test_foreign_object_kinds_and_slots_are_preserved",
+          "test_d0_sqlite.SQLiteD0Tests.test_incompatible_metadata_and_corrupt_blobs_load_atomically",
+          "test_d0_sqlite.SQLiteD0Tests.test_independent_wire_vectors_all_matrix_codes",
+          "test_d0_sqlite.SQLiteD0Tests.test_load_requires_empty_pool_and_context_saves_clean_exit",
+          "test_d0_sqlite.SQLiteD0Tests.test_program_namespaces_survive_independently",
+          "test_d0_sqlite.SQLiteD0Tests.test_python_to_cpp_preserves_shared_knowledge",
+          "test_d0_sqlite.SQLiteD0Tests.test_recovery_in_new_process_forbids_recomputation",
+          "test_d0_sqlite.SQLiteD0Tests.test_save_merges_pools_and_preserves_other_tables",
+          "test_d0_sqlite.SQLiteD0Tests.test_saved_caches_are_shared_and_no_sql_is_needed_hot",
+          "test_l0_components.NativeL0ComponentTests.test_equal_starting_leaf_does_not_merge_distinct_guarded_futures",
+          "test_l0_components.NativeL0ComponentTests.test_explicit_children_preserve_three_levels_of_coordinate_maps",
+          "test_l0_components.NativeL0ComponentTests.test_global_clock_and_stopping_routes",
+          "test_l0_components.NativeL0ComponentTests.test_large_partial_projection_keeps_zero_values_and_high_coordinates",
+          "test_l0_components.NativeL0ComponentTests.test_layout_and_partial_values_against_independent_oracles",
+          "test_l0_components.NativeL0ComponentTests.test_pending_errors_do_not_return_fabricated_whole_values",
+          "test_l0_components.NativeL0ComponentTests.test_repeated_operators_do_not_mix_one_different_component_input",
+          "test_l0_components.NativeL0ComponentTests.test_second_direct_call_skips_the_first_calls_descendants",
+          "test_l0_sqlite.ComponentSQLiteTests.test_child_links_and_pending_body_words_survive_new_file",
+          "test_l0_sqlite.ComponentSQLiteTests.test_component_save_failure_rolls_back_all_parent_and_child_data",
+          "test_l0_sqlite.ComponentSQLiteTests.test_component_words_and_prepared_roots_survive_alias_namespaces",
+          "test_l0_sqlite.ComponentSQLiteTests.test_fresh_process_recovers_recipes_children_and_math_without_replay",
+          "test_l0_sqlite.ComponentSQLiteTests.test_independently_discovered_sibling_child_links_merge_without_reanalysis",
+          "test_l0_sqlite.ComponentSQLiteTests.test_malformed_maps_children_and_call_words_load_atomically",
+          "test_l0_sqlite.ComponentSQLiteTests.test_merging_independently_prepared_parts_and_child_links",
+          "test_l0_sqlite.ComponentSQLiteTests.test_structural_relationship_corruption_loads_atomically",
+          "test_l0_sqlite.ComponentSQLiteTests.test_unprepared_words_and_partial_guard_dag_remain_lazy",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_corrupt_structural_relationships_do_not_poison_empty_engine",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_native_merges_independently_explored_direct_child_links",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_native_to_python_to_new_file_keeps_component_and_child_knowledge",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_python_to_native_to_new_file_keeps_component_and_child_knowledge",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_unprepared_child_recipes_stay_unprepared_across_native_copy",
+          "test_nonrenewable.NativeNonrenewableTests.test_crt_intersections_huge_horizon_and_same_mask_different_quantities",
+          "test_nonrenewable.NativeNonrenewableTests.test_errors_do_not_convert_unknown_masks_or_renewable_sources_to_results",
+          "test_nonrenewable.NativeNonrenewableTests.test_first_zero_at_one_avoids_irrelevant_numeric_and_periodic_work",
+          "test_nonrenewable.NativeNonrenewableTests.test_guarded_prefix_checks_sources_at_each_original_delta_cut",
+          "test_nonrenewable.NativeNonrenewableTests.test_horizon_zero_does_not_prepare_background_or_event_plan",
+          "test_nonrenewable.NativeNonrenewableTests.test_independent_literal_values_events_and_future_first_zeros",
+          "test_nonrenewable.NativeNonrenewableTests.test_many_deltas_high_masks_huge_values_and_partial_supported_projection",
+          "test_nonrenewable.NativeNonrenewableTests.test_three_explicit_child_clocks_can_reach_a_nonrenewable_body",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_child_body_event_plan_survives_cross_backend_new_file",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_malformed_event_background_and_observations_load_atomically",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_native_to_python_to_new_file_preserves_all_event_and_foreign_plans",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_partial_next_chain_survives_native_copy_and_merges_exact_answer",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_python_to_native_to_new_file_preserves_all_event_and_foreign_plans",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_contradictory_next_and_immediate_event_cannot_partially_merge",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_failed_event_save_rolls_back_and_pool_remains_usable",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_fresh_process_recovers_event_and_numeric_knowledge_without_replay",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_malformed_background_and_event_records_load_atomically",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_next_partial_chain_resumes_without_recomputing_the_known_suffix",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_nonrenewable_child_without_pid_survives_three_saved_parent_links",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_partial_and_exact_knowledge_merge_in_both_orders",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_saved_observations_resume_a_not_yet_cached_event_answer",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_unvisited_supported_words_and_unsupported_words_stay_lazy",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_wire_records_and_new_file_keep_empty_background_and_typed_plans",
+          "test_finite_d0.NativeFiniteD0Tests.test_native_large_coprime_background_has_linear_node_count",
+          "test_finite_d0.NativeFiniteD0Tests.test_native_ordered_values_masks_powers_first_zero",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_failed_save_rolls_back_and_keeps_ram_usable",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_fresh_process_keeps_all_knowledge_and_hot_execution_needs_no_replay",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_malformed_finite_plans_fail_atomically",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_nonrenewable_piecewise_background_restores_without_event_replay",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_wire_records_and_resave_keep_foreign_numeric_plans",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_python_new_file_preserves_hot_numerical_knowledge",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_rejects_malformed_finite_records_atomically",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_nonrenewable_piecewise_background_roundtrips_both_backends",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_python_native_new_file_preserves_known_answers"
+        ],
+        "excluded_ids": [],
+        "success": true,
+        "log": "build\\native_finite_msvc_tests.log"
+      },
+      {
+        "variant": "clang",
+        "seconds": 7.41143910000028,
+        "tests_run": 105,
+        "failures": 0,
+        "errors": 0,
+        "skipped": [],
+        "selected_ids": [
+          "test_d0_cpp.NativeD0Tests.test_all_three_variable_binary_matrices",
+          "test_d0_cpp.NativeD0Tests.test_crosses_native_integer_and_gmp_boundaries",
+          "test_d0_cpp.NativeD0Tests.test_cubic_powers_and_four_variable_pid",
+          "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+          "test_d0_cpp.NativeD0Tests.test_huge_horizons_and_dead_coordinates",
+          "test_d0_cpp.NativeD0Tests.test_pid_compiler_and_literal_execution",
+          "test_d0_cpp.NativeD0Tests.test_random_exact_products_and_powers",
+          "test_d0_cpp.NativeD0Tests.test_rank_one_factors_and_zero_inputs",
+          "test_d0_cpp.NativeD0Tests.test_shared_numeric_and_binary_knowledge",
+          "test_d0_cpp.NativeD0Tests.test_suffixes_and_powers_are_warm",
+          "test_d0_cpp.NativeD0Tests.test_tail_into_three_cycle_has_correct_phase",
+          "test_d0_cpp.NativeD0Tests.test_unipotent_fixed_and_linear_vectors_at_huge_horizon",
+          "test_d0_cpp.NativeD0Tests.test_zero_row_source_is_retained",
+          "test_d0_guarded.NativeGuardedMathTests.test_high_masks_and_huge_bounded_outputs",
+          "test_d0_guarded.NativeGuardedMathTests.test_literal_matrix_and_ordered_power",
+          "test_d0_guarded.NativeGuardedMathTests.test_noncommuting_cycle_both_phases",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_all_arrays_remain_owned_after_connection_and_input_buffers_die",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_complete_pool_recovers_in_fresh_process_without_recomputation",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_guard_identity_hash_collisions_do_not_merge_programs",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_guarded_transaction_failure_is_atomic",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_malformed_guard_graph_is_rejected_atomically",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_merge_complementary_branches_without_losing_pending_knowledge",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_partial_dag_pending_branch_aliases_and_lazy_matrices",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_snapshots_keep_unresolved_root_and_all_prepared_roots",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_generic_tree_handles_deep_and_wide_values_iteratively",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_independent_generic_tree_and_integer_vectors",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_malformed_primitive_encodings_are_rejected",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_complementary_snapshots_merge_across_backends",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_initial_zero_stop_snapshot_has_no_unresolved_zero_orphans",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_invariance_certificate_merges_preserve_the_stronger_proof",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_native_to_python_then_new_file_retains_backend_extras",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_partial_dag_cross_backend_keeps_pending_branches_and_aliases",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_python_to_native_then_new_file_retains_entire_pool",
+          "test_d0_sqlite.SQLiteD0Tests.test_binary_square_indices_above_255_cross_backends",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_to_python_recovery_without_decode_or_products",
+          "test_d0_sqlite.SQLiteD0Tests.test_diagonal_partial_factors_merge",
+          "test_d0_sqlite.SQLiteD0Tests.test_failed_write_rolls_back_entire_batch",
+          "test_d0_sqlite.SQLiteD0Tests.test_fingerprint_collisions_compare_full_content",
+          "test_d0_sqlite.SQLiteD0Tests.test_foreign_object_kinds_and_slots_are_preserved",
+          "test_d0_sqlite.SQLiteD0Tests.test_incompatible_metadata_and_corrupt_blobs_load_atomically",
+          "test_d0_sqlite.SQLiteD0Tests.test_independent_wire_vectors_all_matrix_codes",
+          "test_d0_sqlite.SQLiteD0Tests.test_load_requires_empty_pool_and_context_saves_clean_exit",
+          "test_d0_sqlite.SQLiteD0Tests.test_program_namespaces_survive_independently",
+          "test_d0_sqlite.SQLiteD0Tests.test_python_to_cpp_preserves_shared_knowledge",
+          "test_d0_sqlite.SQLiteD0Tests.test_recovery_in_new_process_forbids_recomputation",
+          "test_d0_sqlite.SQLiteD0Tests.test_save_merges_pools_and_preserves_other_tables",
+          "test_d0_sqlite.SQLiteD0Tests.test_saved_caches_are_shared_and_no_sql_is_needed_hot",
+          "test_l0_components.NativeL0ComponentTests.test_equal_starting_leaf_does_not_merge_distinct_guarded_futures",
+          "test_l0_components.NativeL0ComponentTests.test_explicit_children_preserve_three_levels_of_coordinate_maps",
+          "test_l0_components.NativeL0ComponentTests.test_global_clock_and_stopping_routes",
+          "test_l0_components.NativeL0ComponentTests.test_large_partial_projection_keeps_zero_values_and_high_coordinates",
+          "test_l0_components.NativeL0ComponentTests.test_layout_and_partial_values_against_independent_oracles",
+          "test_l0_components.NativeL0ComponentTests.test_pending_errors_do_not_return_fabricated_whole_values",
+          "test_l0_components.NativeL0ComponentTests.test_repeated_operators_do_not_mix_one_different_component_input",
+          "test_l0_components.NativeL0ComponentTests.test_second_direct_call_skips_the_first_calls_descendants",
+          "test_l0_sqlite.ComponentSQLiteTests.test_child_links_and_pending_body_words_survive_new_file",
+          "test_l0_sqlite.ComponentSQLiteTests.test_component_save_failure_rolls_back_all_parent_and_child_data",
+          "test_l0_sqlite.ComponentSQLiteTests.test_component_words_and_prepared_roots_survive_alias_namespaces",
+          "test_l0_sqlite.ComponentSQLiteTests.test_fresh_process_recovers_recipes_children_and_math_without_replay",
+          "test_l0_sqlite.ComponentSQLiteTests.test_independently_discovered_sibling_child_links_merge_without_reanalysis",
+          "test_l0_sqlite.ComponentSQLiteTests.test_malformed_maps_children_and_call_words_load_atomically",
+          "test_l0_sqlite.ComponentSQLiteTests.test_merging_independently_prepared_parts_and_child_links",
+          "test_l0_sqlite.ComponentSQLiteTests.test_structural_relationship_corruption_loads_atomically",
+          "test_l0_sqlite.ComponentSQLiteTests.test_unprepared_words_and_partial_guard_dag_remain_lazy",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_corrupt_structural_relationships_do_not_poison_empty_engine",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_native_merges_independently_explored_direct_child_links",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_native_to_python_to_new_file_keeps_component_and_child_knowledge",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_python_to_native_to_new_file_keeps_component_and_child_knowledge",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_unprepared_child_recipes_stay_unprepared_across_native_copy",
+          "test_nonrenewable.NativeNonrenewableTests.test_crt_intersections_huge_horizon_and_same_mask_different_quantities",
+          "test_nonrenewable.NativeNonrenewableTests.test_errors_do_not_convert_unknown_masks_or_renewable_sources_to_results",
+          "test_nonrenewable.NativeNonrenewableTests.test_first_zero_at_one_avoids_irrelevant_numeric_and_periodic_work",
+          "test_nonrenewable.NativeNonrenewableTests.test_guarded_prefix_checks_sources_at_each_original_delta_cut",
+          "test_nonrenewable.NativeNonrenewableTests.test_horizon_zero_does_not_prepare_background_or_event_plan",
+          "test_nonrenewable.NativeNonrenewableTests.test_independent_literal_values_events_and_future_first_zeros",
+          "test_nonrenewable.NativeNonrenewableTests.test_many_deltas_high_masks_huge_values_and_partial_supported_projection",
+          "test_nonrenewable.NativeNonrenewableTests.test_three_explicit_child_clocks_can_reach_a_nonrenewable_body",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_child_body_event_plan_survives_cross_backend_new_file",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_malformed_event_background_and_observations_load_atomically",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_native_to_python_to_new_file_preserves_all_event_and_foreign_plans",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_partial_next_chain_survives_native_copy_and_merges_exact_answer",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_python_to_native_to_new_file_preserves_all_event_and_foreign_plans",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_contradictory_next_and_immediate_event_cannot_partially_merge",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_failed_event_save_rolls_back_and_pool_remains_usable",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_fresh_process_recovers_event_and_numeric_knowledge_without_replay",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_malformed_background_and_event_records_load_atomically",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_next_partial_chain_resumes_without_recomputing_the_known_suffix",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_nonrenewable_child_without_pid_survives_three_saved_parent_links",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_partial_and_exact_knowledge_merge_in_both_orders",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_saved_observations_resume_a_not_yet_cached_event_answer",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_unvisited_supported_words_and_unsupported_words_stay_lazy",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_wire_records_and_new_file_keep_empty_background_and_typed_plans",
+          "test_finite_d0.NativeFiniteD0Tests.test_native_large_coprime_background_has_linear_node_count",
+          "test_finite_d0.NativeFiniteD0Tests.test_native_ordered_values_masks_powers_first_zero",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_failed_save_rolls_back_and_keeps_ram_usable",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_fresh_process_keeps_all_knowledge_and_hot_execution_needs_no_replay",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_malformed_finite_plans_fail_atomically",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_nonrenewable_piecewise_background_restores_without_event_replay",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_wire_records_and_resave_keep_foreign_numeric_plans",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_python_new_file_preserves_hot_numerical_knowledge",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_rejects_malformed_finite_records_atomically",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_nonrenewable_piecewise_background_roundtrips_both_backends",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_python_native_new_file_preserves_known_answers"
+        ],
+        "excluded_ids": [],
+        "success": true,
+        "log": "build\\native_finite_clang_tests.log"
+      },
+      {
+        "variant": "asan",
+        "seconds": 25.501116400000683,
+        "tests_run": 97,
+        "failures": 0,
+        "errors": 0,
+        "skipped": [],
+        "selected_ids": [
+          "test_d0_cpp.NativeD0Tests.test_all_three_variable_binary_matrices",
+          "test_d0_cpp.NativeD0Tests.test_crosses_native_integer_and_gmp_boundaries",
+          "test_d0_cpp.NativeD0Tests.test_cubic_powers_and_four_variable_pid",
+          "test_d0_cpp.NativeD0Tests.test_huge_horizons_and_dead_coordinates",
+          "test_d0_cpp.NativeD0Tests.test_pid_compiler_and_literal_execution",
+          "test_d0_cpp.NativeD0Tests.test_random_exact_products_and_powers",
+          "test_d0_cpp.NativeD0Tests.test_rank_one_factors_and_zero_inputs",
+          "test_d0_cpp.NativeD0Tests.test_shared_numeric_and_binary_knowledge",
+          "test_d0_cpp.NativeD0Tests.test_suffixes_and_powers_are_warm",
+          "test_d0_cpp.NativeD0Tests.test_tail_into_three_cycle_has_correct_phase",
+          "test_d0_cpp.NativeD0Tests.test_unipotent_fixed_and_linear_vectors_at_huge_horizon",
+          "test_d0_cpp.NativeD0Tests.test_zero_row_source_is_retained",
+          "test_d0_guarded.NativeGuardedMathTests.test_high_masks_and_huge_bounded_outputs",
+          "test_d0_guarded.NativeGuardedMathTests.test_literal_matrix_and_ordered_power",
+          "test_d0_guarded.NativeGuardedMathTests.test_noncommuting_cycle_both_phases",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_all_arrays_remain_owned_after_connection_and_input_buffers_die",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_complete_pool_recovers_in_fresh_process_without_recomputation",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_guard_identity_hash_collisions_do_not_merge_programs",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_guarded_transaction_failure_is_atomic",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_malformed_guard_graph_is_rejected_atomically",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_merge_complementary_branches_without_losing_pending_knowledge",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_partial_dag_pending_branch_aliases_and_lazy_matrices",
+          "test_d0_guarded_sqlite.GuardedSQLiteTests.test_snapshots_keep_unresolved_root_and_all_prepared_roots",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_generic_tree_handles_deep_and_wide_values_iteratively",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_independent_generic_tree_and_integer_vectors",
+          "test_d0_guarded_sqlite.GuardedWireTests.test_malformed_primitive_encodings_are_rejected",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_complementary_snapshots_merge_across_backends",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_initial_zero_stop_snapshot_has_no_unresolved_zero_orphans",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_invariance_certificate_merges_preserve_the_stronger_proof",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_native_to_python_then_new_file_retains_backend_extras",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_partial_dag_cross_backend_keeps_pending_branches_and_aliases",
+          "test_d0_guarded_sqlite.NativeGuardedSQLiteTests.test_python_to_native_then_new_file_retains_entire_pool",
+          "test_d0_sqlite.SQLiteD0Tests.test_binary_square_indices_above_255_cross_backends",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_to_python_recovery_without_decode_or_products",
+          "test_d0_sqlite.SQLiteD0Tests.test_diagonal_partial_factors_merge",
+          "test_d0_sqlite.SQLiteD0Tests.test_failed_write_rolls_back_entire_batch",
+          "test_d0_sqlite.SQLiteD0Tests.test_fingerprint_collisions_compare_full_content",
+          "test_d0_sqlite.SQLiteD0Tests.test_foreign_object_kinds_and_slots_are_preserved",
+          "test_d0_sqlite.SQLiteD0Tests.test_incompatible_metadata_and_corrupt_blobs_load_atomically",
+          "test_d0_sqlite.SQLiteD0Tests.test_independent_wire_vectors_all_matrix_codes",
+          "test_d0_sqlite.SQLiteD0Tests.test_load_requires_empty_pool_and_context_saves_clean_exit",
+          "test_d0_sqlite.SQLiteD0Tests.test_program_namespaces_survive_independently",
+          "test_d0_sqlite.SQLiteD0Tests.test_python_to_cpp_preserves_shared_knowledge",
+          "test_d0_sqlite.SQLiteD0Tests.test_recovery_in_new_process_forbids_recomputation",
+          "test_d0_sqlite.SQLiteD0Tests.test_save_merges_pools_and_preserves_other_tables",
+          "test_d0_sqlite.SQLiteD0Tests.test_saved_caches_are_shared_and_no_sql_is_needed_hot",
+          "test_l0_components.NativeL0ComponentTests.test_equal_starting_leaf_does_not_merge_distinct_guarded_futures",
+          "test_l0_components.NativeL0ComponentTests.test_explicit_children_preserve_three_levels_of_coordinate_maps",
+          "test_l0_components.NativeL0ComponentTests.test_global_clock_and_stopping_routes",
+          "test_l0_components.NativeL0ComponentTests.test_large_partial_projection_keeps_zero_values_and_high_coordinates",
+          "test_l0_components.NativeL0ComponentTests.test_layout_and_partial_values_against_independent_oracles",
+          "test_l0_components.NativeL0ComponentTests.test_repeated_operators_do_not_mix_one_different_component_input",
+          "test_l0_components.NativeL0ComponentTests.test_second_direct_call_skips_the_first_calls_descendants",
+          "test_l0_sqlite.ComponentSQLiteTests.test_child_links_and_pending_body_words_survive_new_file",
+          "test_l0_sqlite.ComponentSQLiteTests.test_component_save_failure_rolls_back_all_parent_and_child_data",
+          "test_l0_sqlite.ComponentSQLiteTests.test_component_words_and_prepared_roots_survive_alias_namespaces",
+          "test_l0_sqlite.ComponentSQLiteTests.test_fresh_process_recovers_recipes_children_and_math_without_replay",
+          "test_l0_sqlite.ComponentSQLiteTests.test_independently_discovered_sibling_child_links_merge_without_reanalysis",
+          "test_l0_sqlite.ComponentSQLiteTests.test_malformed_maps_children_and_call_words_load_atomically",
+          "test_l0_sqlite.ComponentSQLiteTests.test_merging_independently_prepared_parts_and_child_links",
+          "test_l0_sqlite.ComponentSQLiteTests.test_structural_relationship_corruption_loads_atomically",
+          "test_l0_sqlite.ComponentSQLiteTests.test_unprepared_words_and_partial_guard_dag_remain_lazy",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_native_merges_independently_explored_direct_child_links",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_native_to_python_to_new_file_keeps_component_and_child_knowledge",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_python_to_native_to_new_file_keeps_component_and_child_knowledge",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_unprepared_child_recipes_stay_unprepared_across_native_copy",
+          "test_nonrenewable.NativeNonrenewableTests.test_crt_intersections_huge_horizon_and_same_mask_different_quantities",
+          "test_nonrenewable.NativeNonrenewableTests.test_first_zero_at_one_avoids_irrelevant_numeric_and_periodic_work",
+          "test_nonrenewable.NativeNonrenewableTests.test_guarded_prefix_checks_sources_at_each_original_delta_cut",
+          "test_nonrenewable.NativeNonrenewableTests.test_horizon_zero_does_not_prepare_background_or_event_plan",
+          "test_nonrenewable.NativeNonrenewableTests.test_independent_literal_values_events_and_future_first_zeros",
+          "test_nonrenewable.NativeNonrenewableTests.test_many_deltas_high_masks_huge_values_and_partial_supported_projection",
+          "test_nonrenewable.NativeNonrenewableTests.test_three_explicit_child_clocks_can_reach_a_nonrenewable_body",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_child_body_event_plan_survives_cross_backend_new_file",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_native_to_python_to_new_file_preserves_all_event_and_foreign_plans",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_partial_next_chain_survives_native_copy_and_merges_exact_answer",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_python_to_native_to_new_file_preserves_all_event_and_foreign_plans",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_contradictory_next_and_immediate_event_cannot_partially_merge",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_failed_event_save_rolls_back_and_pool_remains_usable",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_fresh_process_recovers_event_and_numeric_knowledge_without_replay",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_malformed_background_and_event_records_load_atomically",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_next_partial_chain_resumes_without_recomputing_the_known_suffix",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_nonrenewable_child_without_pid_survives_three_saved_parent_links",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_partial_and_exact_knowledge_merge_in_both_orders",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_saved_observations_resume_a_not_yet_cached_event_answer",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_unvisited_supported_words_and_unsupported_words_stay_lazy",
+          "test_nonrenewable_sqlite.NonrenewableSQLiteTests.test_wire_records_and_new_file_keep_empty_background_and_typed_plans",
+          "test_finite_d0.NativeFiniteD0Tests.test_native_large_coprime_background_has_linear_node_count",
+          "test_finite_d0.NativeFiniteD0Tests.test_native_ordered_values_masks_powers_first_zero",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_failed_save_rolls_back_and_keeps_ram_usable",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_fresh_process_keeps_all_knowledge_and_hot_execution_needs_no_replay",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_malformed_finite_plans_fail_atomically",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_nonrenewable_piecewise_background_restores_without_event_replay",
+          "test_finite_d0_sqlite.FiniteD0SQLiteTests.test_wire_records_and_resave_keep_foreign_numeric_plans",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_python_new_file_preserves_hot_numerical_knowledge",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_nonrenewable_piecewise_background_roundtrips_both_backends",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_python_native_new_file_preserves_known_answers"
+        ],
+        "excluded_ids": [
+          "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+          "test_d0_sqlite.SQLiteD0Tests.test_cpp_load_is_atomic_on_incompatible_file",
+          "test_finite_d0_sqlite.NativeFiniteD0SQLiteTests.test_native_rejects_malformed_finite_records_atomically",
+          "test_l0_components.NativeL0ComponentTests.test_pending_errors_do_not_return_fabricated_whole_values",
+          "test_l0_sqlite.NativeComponentSQLiteTests.test_corrupt_structural_relationships_do_not_poison_empty_engine",
+          "test_nonrenewable.NativeNonrenewableTests.test_errors_do_not_convert_unknown_masks_or_renewable_sources_to_results",
+          "test_nonrenewable_sqlite.NativeNonrenewableSQLiteTests.test_malformed_event_background_and_observations_load_atomically"
+        ],
+        "success": true,
+        "log": "build\\native_finite_asan_tests.log"
+      },
+      {
+        "variant": "nosqlite",
+        "seconds": 3.223461400000815,
+        "tests_run": 34,
+        "failures": 0,
+        "errors": 0,
+        "skipped": [],
+        "selected_ids": [
+          "test_d0_cpp.NativeD0Tests.test_all_three_variable_binary_matrices",
+          "test_d0_cpp.NativeD0Tests.test_crosses_native_integer_and_gmp_boundaries",
+          "test_d0_cpp.NativeD0Tests.test_cubic_powers_and_four_variable_pid",
+          "test_d0_cpp.NativeD0Tests.test_errors_do_not_poison_batch",
+          "test_d0_cpp.NativeD0Tests.test_huge_horizons_and_dead_coordinates",
+          "test_d0_cpp.NativeD0Tests.test_pid_compiler_and_literal_execution",
+          "test_d0_cpp.NativeD0Tests.test_random_exact_products_and_powers",
+          "test_d0_cpp.NativeD0Tests.test_rank_one_factors_and_zero_inputs",
+          "test_d0_cpp.NativeD0Tests.test_shared_numeric_and_binary_knowledge",
+          "test_d0_cpp.NativeD0Tests.test_suffixes_and_powers_are_warm",
+          "test_d0_cpp.NativeD0Tests.test_tail_into_three_cycle_has_correct_phase",
+          "test_d0_cpp.NativeD0Tests.test_unipotent_fixed_and_linear_vectors_at_huge_horizon",
+          "test_d0_cpp.NativeD0Tests.test_zero_row_source_is_retained",
+          "test_d0_guarded.NativeGuardedMathTests.test_high_masks_and_huge_bounded_outputs",
+          "test_d0_guarded.NativeGuardedMathTests.test_literal_matrix_and_ordered_power",
+          "test_d0_guarded.NativeGuardedMathTests.test_noncommuting_cycle_both_phases",
+          "test_l0_components.NativeL0ComponentTests.test_equal_starting_leaf_does_not_merge_distinct_guarded_futures",
+          "test_l0_components.NativeL0ComponentTests.test_explicit_children_preserve_three_levels_of_coordinate_maps",
+          "test_l0_components.NativeL0ComponentTests.test_global_clock_and_stopping_routes",
+          "test_l0_components.NativeL0ComponentTests.test_large_partial_projection_keeps_zero_values_and_high_coordinates",
+          "test_l0_components.NativeL0ComponentTests.test_layout_and_partial_values_against_independent_oracles",
+          "test_l0_components.NativeL0ComponentTests.test_pending_errors_do_not_return_fabricated_whole_values",
+          "test_l0_components.NativeL0ComponentTests.test_repeated_operators_do_not_mix_one_different_component_input",
+          "test_l0_components.NativeL0ComponentTests.test_second_direct_call_skips_the_first_calls_descendants",
+          "test_nonrenewable.NativeNonrenewableTests.test_crt_intersections_huge_horizon_and_same_mask_different_quantities",
+          "test_nonrenewable.NativeNonrenewableTests.test_errors_do_not_convert_unknown_masks_or_renewable_sources_to_results",
+          "test_nonrenewable.NativeNonrenewableTests.test_first_zero_at_one_avoids_irrelevant_numeric_and_periodic_work",
+          "test_nonrenewable.NativeNonrenewableTests.test_guarded_prefix_checks_sources_at_each_original_delta_cut",
+          "test_nonrenewable.NativeNonrenewableTests.test_horizon_zero_does_not_prepare_background_or_event_plan",
+          "test_nonrenewable.NativeNonrenewableTests.test_independent_literal_values_events_and_future_first_zeros",
+          "test_nonrenewable.NativeNonrenewableTests.test_many_deltas_high_masks_huge_values_and_partial_supported_projection",
+          "test_nonrenewable.NativeNonrenewableTests.test_three_explicit_child_clocks_can_reach_a_nonrenewable_body",
+          "test_finite_d0.NativeFiniteD0Tests.test_native_large_coprime_background_has_linear_node_count",
+          "test_finite_d0.NativeFiniteD0Tests.test_native_ordered_values_masks_powers_first_zero"
+        ],
+        "excluded_ids": [],
+        "success": true,
+        "log": "build\\native_finite_nosqlite_tests.log"
+      }
+    ],
+    "new_finite_asan_reproductions": [
+      {
+        "name": "finiteevent_negative_mask",
+        "native_commands": "cook 4933368554 0 0 - -\nfiniteevent 0 -1\nstats\n",
+        "results": {
+          "asan": {
+            "returncode": 1,
+            "log": "build/finite_finiteevent_negative_mask_asan_reproduction.log",
+            "stdout": "{\"id\":0,\"guarded\":true,\"width\":6,\"active\":[0,1,2,3,4,5],\"matrix_id\":0,\"support_id\":0,\"matrix\":[],\"support\":[]}\n",
+            "stderr": "=================================================================\n==30508==ERROR: AddressSanitizer: access-violation on unknown address 0xffffffffffffffff (pc 0x7ff69e777140 bp 0x0033cc5efd50 sp 0x0033cc5ea680 T0)\n==30508==The signal is caused by a READ memory access.\n    #0 0x7ff69e77713f in main+0xeef (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x14023713f)\n    #1 0x7fffdfa6baff in _CxxFrameHandler3+0x26f (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x18001baff)\n    #2 0x7fffdfa533c6 in is_exception_typeof+0x2176 (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x1800033c6)\n    #3 0x7ffff98b1cd5 in RtlCaptureContext2+0x4a5 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x1800a1cd5)\n    #4 0x7ff69e7766be in main+0x46e (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x1402366be)\n    #5 0x7ff69e79490f in __scrt_common_main_seh D:\\a\\_work\\1\\s\\src\\vctools\\crt\\vcstartup\\src\\startup\\exe_common.inl:288\n    #6 0x7ffff8887373 in BaseThreadInitThunk+0x13 (C:\\Windows\\System32\\KERNEL32.DLL+0x180017373)\n    #7 0x7ffff985cc90 in RtlUserThreadStart+0x20 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x18004cc90)\n\nAddressSanitizer can not provide additional info.\nSUMMARY: AddressSanitizer: access-violation (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x14023713f) in main+0xeef\n==30508==ABORTING\n"
+          },
+          "msvc": {
+            "returncode": 0,
+            "log": "build/finite_finiteevent_negative_mask_msvc_reproduction.log",
+            "stdout": "{\"id\":0,\"guarded\":true,\"width\":6,\"active\":[0,1,2,3,4,5],\"matrix_id\":0,\"support_id\":0,\"matrix\":[],\"support\":[]}\n{\"error\":\"expected nonnegative integer\"}\n{\"handles\":1,\"matrices\":0,\"supports\":0,\"nodes\":0,\"successor_computations\":0,\"matrix_products\":0,\"power_hits\":0,\"power_misses\":0,\"compiles\":1,\"cook_hits\":0,\"guarded_programs\":1,\"symbolic_states\":0,\"symbolic_advances\":0,\"words\":1,\"recipes\":0,\"analyses\":0,\"analysis_hits\":0,\"word_hits\":0,\"word_compiles\":1,\"child_analyses\":0,\"child_hits\":0,\"event_plans\":0,\"event_searches\":0,\"event_hits\":0,\"observations\":0,\"observation_hits\":0,\"event_cache_hits\":0,\"nonrenewable\":0,\"event_observations\":0,\"finite_plans\":0,\"finite_hits\":0,\"finite_observations\":0,\"finite_links\":0,\"finite_prefixes\":0,\"finite_supplies\":0}\n",
+            "stderr": ""
+          }
+        }
+      },
+      {
+        "name": "lastsupply_bad_variable",
+        "native_commands": "cook 4933368554 0 0 - -\nlastsupply 0 1 1000000\nstats\n",
+        "results": {
+          "asan": {
+            "returncode": 1,
+            "log": "build/finite_lastsupply_bad_variable_asan_reproduction.log",
+            "stdout": "{\"id\":0,\"guarded\":true,\"width\":6,\"active\":[0,1,2,3,4,5],\"matrix_id\":0,\"support_id\":0,\"matrix\":[],\"support\":[]}\n",
+            "stderr": "=================================================================\n==29140==ERROR: AddressSanitizer: access-violation on unknown address 0xffffffffffffffff (pc 0x7ff69e777140 bp 0x004c75affa60 sp 0x004c75afa340 T0)\n==29140==The signal is caused by a READ memory access.\n    #0 0x7ff69e77713f in main+0xeef (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x14023713f)\n    #1 0x7fffdfa6baff in _CxxFrameHandler3+0x26f (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x18001baff)\n    #2 0x7fffdfa533c6 in is_exception_typeof+0x2176 (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x1800033c6)\n    #3 0x7ffff98b1cd5 in RtlCaptureContext2+0x4a5 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x1800a1cd5)\n    #4 0x7ff69e7766be in main+0x46e (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x1402366be)\n    #5 0x7ff69e79490f in __scrt_common_main_seh D:\\a\\_work\\1\\s\\src\\vctools\\crt\\vcstartup\\src\\startup\\exe_common.inl:288\n    #6 0x7ffff8887373 in BaseThreadInitThunk+0x13 (C:\\Windows\\System32\\KERNEL32.DLL+0x180017373)\n    #7 0x7ffff985cc90 in RtlUserThreadStart+0x20 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x18004cc90)\n\nAddressSanitizer can not provide additional info.\nSUMMARY: AddressSanitizer: access-violation (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x14023713f) in main+0xeef\n==29140==ABORTING\n"
+          },
+          "msvc": {
+            "returncode": 0,
+            "log": "build/finite_lastsupply_bad_variable_msvc_reproduction.log",
+            "stdout": "{\"id\":0,\"guarded\":true,\"width\":6,\"active\":[0,1,2,3,4,5],\"matrix_id\":0,\"support_id\":0,\"matrix\":[],\"support\":[]}\n{\"error\":\"variable outside word width\"}\n{\"handles\":1,\"matrices\":0,\"supports\":0,\"nodes\":0,\"successor_computations\":0,\"matrix_products\":0,\"power_hits\":0,\"power_misses\":0,\"compiles\":1,\"cook_hits\":0,\"guarded_programs\":1,\"symbolic_states\":0,\"symbolic_advances\":0,\"words\":1,\"recipes\":0,\"analyses\":0,\"analysis_hits\":0,\"word_hits\":0,\"word_compiles\":1,\"child_analyses\":0,\"child_hits\":0,\"event_plans\":0,\"event_searches\":0,\"event_hits\":0,\"observations\":0,\"observation_hits\":0,\"event_cache_hits\":0,\"nonrenewable\":0,\"event_observations\":0,\"finite_plans\":0,\"finite_hits\":0,\"finite_observations\":0,\"finite_links\":0,\"finite_prefixes\":0,\"finite_supplies\":0}\n",
+            "stderr": ""
+          }
+        }
+      },
+      {
+        "name": "lastsupply_uncertified",
+        "native_commands": "cook 1913 0 0 - -\nlastsupply 0 7 0\nstats\n",
+        "results": {
+          "asan": {
+            "returncode": 1,
+            "log": "build/finite_lastsupply_uncertified_asan_reproduction.log",
+            "stdout": "{\"id\":0,\"guarded\":true,\"width\":3,\"active\":[0,1,2],\"matrix_id\":0,\"support_id\":0,\"matrix\":[],\"support\":[]}\n",
+            "stderr": "=================================================================\n==23648==ERROR: AddressSanitizer: access-violation on unknown address 0xffffffffffffffff (pc 0x7ff69e777140 bp 0x00f33f95f5f0 sp 0x00f33f959fc0 T0)\n==23648==The signal is caused by a READ memory access.\n    #0 0x7ff69e77713f in main+0xeef (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x14023713f)\n    #1 0x7fffdfa6baff in _CxxFrameHandler3+0x26f (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x18001baff)\n    #2 0x7fffdfa533c6 in is_exception_typeof+0x2176 (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x1800033c6)\n    #3 0x7ffff98b1cd5 in RtlCaptureContext2+0x4a5 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x1800a1cd5)\n    #4 0x7ff69e7766be in main+0x46e (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x1402366be)\n    #5 0x7ff69e79490f in __scrt_common_main_seh D:\\a\\_work\\1\\s\\src\\vctools\\crt\\vcstartup\\src\\startup\\exe_common.inl:288\n    #6 0x7ffff8887373 in BaseThreadInitThunk+0x13 (C:\\Windows\\System32\\KERNEL32.DLL+0x180017373)\n    #7 0x7ffff985cc90 in RtlUserThreadStart+0x20 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x18004cc90)\n\nAddressSanitizer can not provide additional info.\nSUMMARY: AddressSanitizer: access-violation (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x14023713f) in main+0xeef\n==23648==ABORTING\n"
+          },
+          "msvc": {
+            "returncode": 0,
+            "log": "build/finite_lastsupply_uncertified_msvc_reproduction.log",
+            "stdout": "{\"id\":0,\"guarded\":true,\"width\":3,\"active\":[0,1,2],\"matrix_id\":0,\"support_id\":0,\"matrix\":[],\"support\":[]}\n{\"error\":\"variable has an uncertified supplier\"}\n{\"handles\":1,\"matrices\":0,\"supports\":0,\"nodes\":0,\"successor_computations\":0,\"matrix_products\":0,\"power_hits\":0,\"power_misses\":0,\"compiles\":1,\"cook_hits\":0,\"guarded_programs\":1,\"symbolic_states\":0,\"symbolic_advances\":0,\"words\":1,\"recipes\":0,\"analyses\":0,\"analysis_hits\":0,\"word_hits\":0,\"word_compiles\":1,\"child_analyses\":0,\"child_hits\":0,\"event_plans\":0,\"event_searches\":0,\"event_hits\":0,\"observations\":0,\"observation_hits\":0,\"event_cache_hits\":0,\"nonrenewable\":0,\"event_observations\":0,\"finite_plans\":0,\"finite_hits\":0,\"finite_observations\":0,\"finite_links\":0,\"finite_prefixes\":0,\"finite_supplies\":0}\n",
+            "stderr": ""
+          }
+        }
+      },
+      {
+        "name": "finite_snapshot_bad_tag",
+        "native_commands": "load C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\finite_asan_bad.sqlite3\nstats\n",
+        "results": {
+          "asan": {
+            "returncode": 1,
+            "log": "build/finite_finite_snapshot_bad_tag_asan_reproduction.log",
+            "stdout": "",
+            "stderr": "=================================================================\n==14576==ERROR: AddressSanitizer: access-violation on unknown address 0xffffffffffffffff (pc 0x7ff69e777140 bp 0x002b0fddfcf0 sp 0x002b0fdd0b40 T0)\n==14576==The signal is caused by a READ memory access.\n    #0 0x7ff69e77713f in main+0xeef (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x14023713f)\n    #1 0x7fffdfa6baff in _CxxFrameHandler3+0x26f (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x18001baff)\n    #2 0x7fffdfa533c6 in is_exception_typeof+0x2176 (C:\\Windows\\SYSTEM32\\VCRUNTIME140.dll+0x1800033c6)\n    #3 0x7ffff98b1cd5 in RtlCaptureContext2+0x4a5 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x1800a1cd5)\n    #4 0x7ff69e7766be in main+0x46e (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x1402366be)\n    #5 0x7ff69e79490f in __scrt_common_main_seh D:\\a\\_work\\1\\s\\src\\vctools\\crt\\vcstartup\\src\\startup\\exe_common.inl:288\n    #6 0x7ffff8887373 in BaseThreadInitThunk+0x13 (C:\\Windows\\System32\\KERNEL32.DLL+0x180017373)\n    #7 0x7ffff985cc90 in RtlUserThreadStart+0x20 (C:\\Windows\\SYSTEM32\\ntdll.dll+0x18004cc90)\n\nAddressSanitizer can not provide additional info.\nSUMMARY: AddressSanitizer: access-violation (C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe+0x14023713f) in main+0xeef\n==14576==ABORTING\n"
+          },
+          "msvc": {
+            "returncode": 0,
+            "log": "build/finite_finite_snapshot_bad_tag_msvc_reproduction.log",
+            "stdout": "{\"error\":\"invalid cached event\"}\n{\"handles\":0,\"matrices\":0,\"supports\":0,\"nodes\":0,\"successor_computations\":0,\"matrix_products\":0,\"power_hits\":0,\"power_misses\":0,\"compiles\":0,\"cook_hits\":0,\"guarded_programs\":0,\"symbolic_states\":0,\"symbolic_advances\":0,\"words\":0,\"recipes\":0,\"analyses\":0,\"analysis_hits\":0,\"word_hits\":0,\"word_compiles\":0,\"child_analyses\":0,\"child_hits\":0,\"event_plans\":0,\"event_searches\":0,\"event_hits\":0,\"observations\":0,\"observation_hits\":0,\"event_cache_hits\":0,\"nonrenewable\":0,\"event_observations\":0,\"finite_plans\":0,\"finite_hits\":0,\"finite_observations\":0,\"finite_links\":0,\"finite_prefixes\":0,\"finite_supplies\":0}\n",
+            "stderr": ""
+          }
+        }
+      }
+    ]
+  },
+  "retained_audits": [
+    {
+      "file": {
+        "path": "finite_d0_audit.json",
+        "bytes": 4609,
+        "sha256": "7ad601308f4ed64f5023cfe26a1041fc0bae98450a6caf484e7f2d7f06aa5e41"
+      },
+      "summary": {
+        "programs": 400,
+        "masks": 1200,
+        "literal_queries": 6000,
+        "matrix_queries": 6000,
+        "first_zero_queries": 5919,
+        "last_supply_queries": 4263,
+        "pending_supply_rejections": 1656,
+        "finite_event_queries": 1218
+      },
+      "piecewise_guides": {
+        "status": "PASS",
+        "seed": 2026101819,
+        "random_pairs": 10000,
+        "random_comparisons": 30000,
+        "huge_offset": "10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "huge_offset_comparisons": 4,
+        "method": "literal bit scan across finite phases and one periodic tail, with no production CRT helper in the oracle"
+      }
+    },
+    {
+      "file": {
+        "path": "finite_d0_nonrenewable_audit.json",
+        "bytes": 3424,
+        "sha256": "0140311870608532e4b2e2f0679e604ac4cc9790a38459a7b159ae44dd9e8687"
+      },
+      "summary": {
+        "programs": 400,
+        "literal_queries": 6000,
+        "first_zero_queries": 6234,
+        "event_queries": 1600,
+        "unsafe_programs": 80
+      }
+    }
+  ],
+  "performance": {
+    "primary": {
+      "path": "finite_d0_benchmarks.json",
+      "bytes": 114728,
+      "sha256": "5597894e859475c867d23fc16765a705492f47ef607cc5f6ca955ae9e013aabb"
+    },
+    "uniform_python": {
+      "path": "finite_d0_uniform_regression.json",
+      "bytes": 11415,
+      "sha256": "7c8854e46e4123d83686b083532103b0d7742f01153c8bed88b3dcbbd7e32634"
+    },
+    "focus": {
+      "path": "finite_d0_focus_benchmarks.json",
+      "bytes": 102120,
+      "sha256": "4b421ffd4bb16b15972b52a8e7f9ee3e85743cb3ea6f9cd1c880c0a5e3a2d526"
+    },
+    "native_focus_affinity": {
+      "enabled": true,
+      "mechanism": "Win32 SetProcessAffinityMask",
+      "parent_allowed_mask": "0xffff",
+      "system_mask": "0xffff",
+      "selected_mask": "0x1",
+      "logical_cpu": 0,
+      "python_parent_pinned": false,
+      "processes": [
+        {
+          "pid": 1996,
+          "executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\finite_d0_baseline\\d0.exe",
+          "before_mask": "0xffff",
+          "selected_mask": "0x1",
+          "after_mask": "0x1"
+        },
+        {
+          "pid": 28224,
+          "executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+          "before_mask": "0xffff",
+          "selected_mask": "0x1",
+          "after_mask": "0x1"
+        },
+        {
+          "pid": 7800,
+          "executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\finite_d0_baseline\\d0.exe",
+          "before_mask": "0xffff",
+          "selected_mask": "0x1",
+          "after_mask": "0x1"
+        },
+        {
+          "pid": 1972,
+          "executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+          "before_mask": "0xffff",
+          "selected_mask": "0x1",
+          "after_mask": "0x1"
+        }
+      ]
+    },
+    "native_primary_affinity": "Not pinned; native focus pins both executables to one logical CPU to avoid scheduler and core-selection bias.",
+    "interpretation": "Cold discovery and retained nodes can improve while a factorized hot query costs more than one already materialized joint operator. Recovery is a full checkpoint and can be slower than recomputing small workloads. No universal speedup or optimality claim.",
+    "large_background": {
+      "periods": [
+        101,
+        103
+      ],
+      "actual_nodes": 204,
+      "joint_nodes_avoided": 20806,
+      "original_flow_nodes": 0,
+      "retained_traced_bytes": 5842105,
+      "cold_ns_instrumentation": "tracemalloc enabled during the large-case cold measurement"
+    },
+    "same_knowledge_recovery": {
+      "database_bytes": 40960,
+      "median_ns": {
+        "rebuild": 4006400,
+        "recover": 9674400
+      },
+      "speedup": 0.414123873315141
+    },
+    "automatic_query_matrix_cache": "Not added: one full n-by-n operator per requested T would increase retained memory. Focus probe measures an explicit caller-held operator on one fixed face."
+  },
+  "artifacts": [
+    {
+      "path": "pid.py",
+      "bytes": 13376,
+      "sha256": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0"
+    },
+    {
+      "path": "pid.c",
+      "bytes": 11078,
+      "sha256": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc"
+    },
+    {
+      "path": "pid.h",
+      "bytes": 1028,
+      "sha256": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c"
+    },
+    {
+      "path": "FORMAT.md",
+      "bytes": 7404,
+      "sha256": "c01dfedb75bcec6c3fb5caef580ea502cb34410ff603dab8f021eb7a4c6b3161"
+    },
+    {
+      "path": "d0.py",
+      "bytes": 37205,
+      "sha256": "af6747adb13c570d1acddef3fe823daf721dcff8087623fb60ec1aaed6fab6bf"
+    },
+    {
+      "path": "d0_guarded.py",
+      "bytes": 32155,
+      "sha256": "9f9c20b2bc726f6a1a722b42b3ea025554c525b41db4cf009d61772567ad1111"
+    },
+    {
+      "path": "finite_d0.py",
+      "bytes": 23282,
+      "sha256": "4bc3dd9186b0387b205bb6e414ec474952aab2688b2d784ee642ca0bd3455666"
+    },
+    {
+      "path": "components.py",
+      "bytes": 28187,
+      "sha256": "32de3bac36989307807bc3515a4ea17a1d31eded8e15dad54db2d91662f505a4"
+    },
+    {
+      "path": "nonrenewable.py",
+      "bytes": 24127,
+      "sha256": "2acecbcaa36138edbf60e9dfabaca5ca10224dbd76d31fa20e7319b9d9ee62da"
+    },
+    {
+      "path": "d0_sqlite.py",
+      "bytes": 44568,
+      "sha256": "4857c9dc9bb33d2cc7a2756f01151435e71ce2ec487d9dd60073062a5fc152cd"
+    },
+    {
+      "path": "d0.cpp",
+      "bytes": 188086,
+      "sha256": "500086859bc91f32f0f0b320ae815902f80f00a325a16f515ff64636463d8f38"
+    },
+    {
+      "path": "d0.hpp",
+      "bytes": 5852,
+      "sha256": "e66307ab642e6e396900103eab1e77fa7e9b16eb2b70f4000246dd56932a7635"
+    },
+    {
+      "path": "d0_main.cpp",
+      "bytes": 18724,
+      "sha256": "3f93b07fd3cde676fff364aa4a2a3a7ebdf61c25a619f0e12617f9edd591cfc3"
+    },
+    {
+      "path": "Makefile",
+      "bytes": 1762,
+      "sha256": "5f0f0121601a55ad7448132d77ddaa123ffc732dfb722bff68d622e2780df40e"
+    },
+    {
+      "path": "test_finite_d0.py",
+      "bytes": 20406,
+      "sha256": "3b151b59df2232314e2da3272a5935b9c6e004175c0f92d63ced1fe5c373eb72"
+    },
+    {
+      "path": "test_finite_d0_sqlite.py",
+      "bytes": 18603,
+      "sha256": "43f47b4c40690ce981bd4d880b7026b9261cfbf01e4ca20597a6b6af6ef66ad4"
+    },
+    {
+      "path": "validate_finite_d0.py",
+      "bytes": 10982,
+      "sha256": "69d41e426f62f2b4f46b449673ac2e53f579ed15c2c325a9ee8cd9cb42ed1d26"
+    },
+    {
+      "path": "benchmark_finite_d0.py",
+      "bytes": 16861,
+      "sha256": "bd85f17ba703b424146e7c0e6fb8cc26572df4e09b80842a9bfdde91717c7af6"
+    },
+    {
+      "path": "benchmark_finite_d0_focus.py",
+      "bytes": 9227,
+      "sha256": "af324532864cda1588849ecf285851aee313f0becf07d39f2e498b2aac253467"
+    },
+    {
+      "path": "benchmark_components_regression.py",
+      "bytes": 10723,
+      "sha256": "809e545b959ff692d04a362090dcd0e96ba9baf77ce50a16b866550c1a6ac005"
+    }
+  ],
+  "verification": {
+    "codec_diff_exit_code": 0,
+    "staging_or_commit_created": false,
+    "all_changes_confined_to": "0_PID_system",
+    "source_and_binary_hashes_verified_when_report_written": true
+  }
+}

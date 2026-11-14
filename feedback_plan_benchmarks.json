@@ -1,0 +1,2287 @@
+{
+  "status": "PASS",
+  "created_utc": "2026-10-21T01:32:24.134772+00:00",
+  "python": "3.11.8",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "repetitions": 100,
+  "samples": 5,
+  "long_delays": true,
+  "records": [
+    {
+      "name": "one_age_gain_delay",
+      "pid": "9787274677029921318030322232200249121941422440",
+      "width": 17,
+      "rows": 14,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": null,
+      "python": {
+        "cooking": {
+          "median_ns": 340533.3333333333,
+          "samples_ns": [
+            3615733.3333333335,
+            340533.3333333333,
+            340900.0,
+            323100.0,
+            320966.6666666667
+          ]
+        },
+        "first_query": {
+          "median_ns": 438900,
+          "samples_ns": [
+            488200,
+            438900,
+            453100,
+            428400,
+            431000
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 66456.0,
+          "samples_ns": [
+            67411.0,
+            67415.0,
+            66094.0,
+            65989.0,
+            66456.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 66623.0,
+          "samples_ns": [
+            66991.0,
+            67165.0,
+            66623.0,
+            66483.0,
+            66466.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 60962.0,
+          "samples_ns": [
+            60962.0,
+            65260.0,
+            60439.0,
+            62071.0,
+            60962.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "after": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "memory": {
+          "retained_bytes": 12048,
+          "preparation_peak_bytes": 29656,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 12104,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 37600
+        },
+        "sqlite_bytes": 32768
+      },
+      "cpp": {
+        "cooking_median_ns": 63300,
+        "first_apply_median_ns": 295866.6666666667,
+        "first_zero_median_ns": 213833.33333333334,
+        "hot_fixed_median_ns": 86087,
+        "hot_first_zero_median_ns": 15688,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          87396,
+          90262,
+          87014,
+          86611,
+          90816,
+          87854,
+          87765,
+          88224
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "terminal_guard",
+      "pid": "7046837768491853680531114722602536680211651270",
+      "width": 17,
+      "rows": 14,
+      "horizon": 257,
+      "stop_variable": 1,
+      "first_zero": null,
+      "python": {
+        "cooking": {
+          "median_ns": 314666.6666666667,
+          "samples_ns": [
+            338566.6666666667,
+            312366.6666666667,
+            316966.6666666667,
+            314666.6666666667,
+            302066.6666666667
+          ]
+        },
+        "first_query": {
+          "median_ns": 526600,
+          "samples_ns": [
+            555100,
+            526600,
+            516100,
+            518200,
+            534500
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 80352.0,
+          "samples_ns": [
+            81085.0,
+            80352.0,
+            80071.0,
+            82487.0,
+            79487.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 79210.0,
+          "samples_ns": [
+            79210.0,
+            81397.0,
+            93342.0,
+            76492.0,
+            75515.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 933130.0,
+          "samples_ns": [
+            921540.0,
+            923890.0,
+            933130.0,
+            967980.0,
+            956950.0
+          ],
+          "repetitions_per_sample": 10
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 1,
+          "return_guard_events": 3,
+          "return_readers": 1
+        },
+        "after": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 1,
+          "return_guard_events": 3,
+          "return_readers": 1
+        },
+        "memory": {
+          "retained_bytes": 17984,
+          "preparation_peak_bytes": 45072,
+          "fixed_query_repetitions": 26,
+          "retained_after_fixed_queries_bytes": 18040,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 286504
+        },
+        "sqlite_bytes": 32768
+      },
+      "cpp": {
+        "cooking_median_ns": 55166.666666666664,
+        "first_apply_median_ns": 343233.3333333333,
+        "first_zero_median_ns": 798200,
+        "hot_fixed_median_ns": 92921.05263157895,
+        "hot_first_zero_median_ns": 521688.8888888889,
+        "apply_repetitions_per_sample": 76,
+        "zero_repetitions_per_sample": 18,
+        "hot_variant_individual_in_process_samples_ns": [
+          93378.94736842105,
+          90801.31578947368,
+          92503.94736842105,
+          91896.05263157895,
+          87101.31578947368,
+          91327.63157894737,
+          91576.31578947368,
+          87635.52631578948
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "readonly_false_face",
+      "pid": "98510402129348273691388880105554550780126840542",
+      "width": 18,
+      "rows": 14,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": null,
+      "python": {
+        "cooking": {
+          "median_ns": 313166.6666666667,
+          "samples_ns": [
+            339266.6666666667,
+            313166.6666666667,
+            313200.0,
+            308600.0,
+            301566.6666666667
+          ]
+        },
+        "first_query": {
+          "median_ns": 383100,
+          "samples_ns": [
+            1276400,
+            443400,
+            365300,
+            383100,
+            328800
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 10710.0,
+          "samples_ns": [
+            10911.0,
+            10710.0,
+            10685.0,
+            10689.0,
+            10981.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 35484.0,
+          "samples_ns": [
+            36724.0,
+            35048.0,
+            35484.0,
+            34949.0,
+            36221.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 4498.0,
+          "samples_ns": [
+            4604.0,
+            4523.0,
+            4496.0,
+            4459.0,
+            4498.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 4,
+          "supports": 2,
+          "nodes": 14,
+          "words": 3,
+          "recipes": 2,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 2,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "after": {
+          "matrices": 4,
+          "supports": 2,
+          "nodes": 14,
+          "words": 3,
+          "recipes": 2,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 2,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "memory": {
+          "retained_bytes": 32797,
+          "preparation_peak_bytes": 65765,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 32853,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 90085
+        },
+        "sqlite_bytes": 32768
+      },
+      "cpp": {
+        "cooking_median_ns": 54900,
+        "first_apply_median_ns": 45400,
+        "first_zero_median_ns": 31633.333333333332,
+        "hot_fixed_median_ns": 2937,
+        "hot_first_zero_median_ns": 2729,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          3033,
+          89191,
+          3208,
+          2958,
+          88782,
+          2924,
+          2952,
+          92788
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "private_multiple_comparable",
+      "pid": "6184483902274485638435175715712625175",
+      "width": 14,
+      "rows": 11,
+      "horizon": 257,
+      "stop_variable": 11,
+      "first_zero": 1,
+      "python": {
+        "cooking": {
+          "median_ns": 347333.3333333333,
+          "samples_ns": [
+            388400.0,
+            347333.3333333333,
+            350766.6666666667,
+            346433.3333333333,
+            345633.3333333333
+          ]
+        },
+        "first_query": {
+          "median_ns": 550400,
+          "samples_ns": [
+            626500,
+            572600,
+            529200,
+            550400,
+            510600
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 63403.0,
+          "samples_ns": [
+            63907.0,
+            64399.0,
+            61777.0,
+            61608.0,
+            63403.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 50533.0,
+          "samples_ns": [
+            50533.0,
+            55416.0,
+            49627.0,
+            50927.0,
+            48846.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 8398.0,
+          "samples_ns": [
+            8598.0,
+            8393.0,
+            8406.0,
+            8398.0,
+            8397.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 1,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 8,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 7,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 1,
+          "return_edges": 1,
+          "return_blocks": 1,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "after": {
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 1,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 8,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 7,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 1,
+          "return_edges": 1,
+          "return_blocks": 1,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "memory": {
+          "retained_bytes": 20924,
+          "preparation_peak_bytes": 38052,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 21012,
+          "retained_difference_bytes": 88,
+          "hot_peak_bytes": 197940
+        },
+        "sqlite_bytes": 28672
+      },
+      "cpp": {
+        "cooking_median_ns": 68766.66666666667,
+        "first_apply_median_ns": 112166.66666666667,
+        "first_zero_median_ns": 4333.333333333333,
+        "hot_fixed_median_ns": 12513,
+        "hot_first_zero_median_ns": 3187,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          12135,
+          12185,
+          12099,
+          12209,
+          12119,
+          12172,
+          12179,
+          12208
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "comparable_passive_guard_cycle",
+      "pid": "1146209363581760101286442181521140",
+      "width": 12,
+      "rows": 10,
+      "horizon": 257,
+      "stop_variable": 1,
+      "first_zero": null,
+      "python": {
+        "cooking": {
+          "median_ns": 359000.0,
+          "samples_ns": [
+            379200.0,
+            359000.0,
+            416166.6666666667,
+            355566.6666666667,
+            339666.6666666667
+          ]
+        },
+        "first_query": {
+          "median_ns": 424300,
+          "samples_ns": [
+            445500,
+            387100,
+            385200,
+            424300,
+            438400
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 57119.0,
+          "samples_ns": [
+            58684.0,
+            56482.0,
+            57298.0,
+            57119.0,
+            55722.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 44620.0,
+          "samples_ns": [
+            44098.0,
+            44620.0,
+            45658.0,
+            45373.0,
+            43333.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 19354.0,
+          "samples_ns": [
+            19774.0,
+            19354.0,
+            19616.0,
+            19178.0,
+            18991.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 8,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 7,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 1,
+          "return_edges": 1,
+          "return_blocks": 1,
+          "return_local_nodes": 1,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "after": {
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 8,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 7,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 1,
+          "return_edges": 1,
+          "return_blocks": 1,
+          "return_local_nodes": 1,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "memory": {
+          "retained_bytes": 18747,
+          "preparation_peak_bytes": 32795,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 18835,
+          "retained_difference_bytes": 88,
+          "hot_peak_bytes": 203139
+        },
+        "sqlite_bytes": 28672
+      },
+      "cpp": {
+        "cooking_median_ns": 62933.333333333336,
+        "first_apply_median_ns": 79200,
+        "first_zero_median_ns": 32400,
+        "hot_fixed_median_ns": 10620,
+        "hot_first_zero_median_ns": 7288,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          11900,
+          10370,
+          10235,
+          12303,
+          10216,
+          10184,
+          10236,
+          10295
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "euclidean_with_observer",
+      "pid": "980564",
+      "width": 4,
+      "rows": 3,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": 16541727033902313631938712144098272550467140666520080577065369143987589948571,
+      "python": {
+        "cooking": {
+          "median_ns": 206900.0,
+          "samples_ns": [
+            222966.66666666666,
+            194266.66666666666,
+            266400.0,
+            206900.0,
+            194233.33333333334
+          ]
+        },
+        "first_query": {
+          "median_ns": 19800,
+          "samples_ns": [
+            26300,
+            24100,
+            19800,
+            18300,
+            18000
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 11424.0,
+          "samples_ns": [
+            11459.0,
+            11388.0,
+            11424.0,
+            11407.0,
+            11439.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 11421.0,
+          "samples_ns": [
+            11548.0,
+            11377.0,
+            11398.0,
+            11421.0,
+            12063.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 29519.0,
+          "samples_ns": [
+            29519.0,
+            29805.0,
+            29528.0,
+            29215.0,
+            29191.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "after": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "memory": {
+          "retained_bytes": 4472,
+          "preparation_peak_bytes": 11805,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 4528,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 94704
+        },
+        "sqlite_bytes": 28672
+      },
+      "cpp": {
+        "cooking_median_ns": 29800,
+        "first_apply_median_ns": 6433.333333333333,
+        "first_zero_median_ns": 8700,
+        "hot_fixed_median_ns": 4137,
+        "hot_first_zero_median_ns": 7803,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          4145,
+          4112,
+          6219,
+          4094,
+          5335,
+          4104,
+          4130,
+          4110
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "inactive_prefix",
+      "pid": "330307",
+      "width": 3,
+      "rows": 3,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": 1,
+      "python": {
+        "cooking": {
+          "median_ns": 117000.0,
+          "samples_ns": [
+            137400.0,
+            117300.0,
+            117000.0,
+            114600.0,
+            112866.66666666667
+          ]
+        },
+        "first_query": {
+          "median_ns": 31500,
+          "samples_ns": [
+            46900,
+            32400,
+            31500,
+            27200,
+            24900
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 5460.0,
+          "samples_ns": [
+            5530.0,
+            5460.0,
+            5435.0,
+            5655.0,
+            5338.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 5421.0,
+          "samples_ns": [
+            5508.0,
+            5447.0,
+            5418.0,
+            5408.0,
+            5421.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 2701.0,
+          "samples_ns": [
+            2725.0,
+            2708.0,
+            2699.0,
+            2695.0,
+            2701.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "strategies": [
+          "prefix"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 1,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "after": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 1,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "memory": {
+          "retained_bytes": 4424,
+          "preparation_peak_bytes": 9632,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 4480,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 23016
+        },
+        "sqlite_bytes": 28672
+      },
+      "cpp": {
+        "cooking_median_ns": 11033.333333333334,
+        "first_apply_median_ns": 2233.3333333333335,
+        "first_zero_median_ns": 733.3333333333334,
+        "hot_fixed_median_ns": 937,
+        "hot_first_zero_median_ns": 383,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          938,
+          937,
+          937,
+          928,
+          937,
+          933,
+          932,
+          937
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "monotone_pair",
+      "pid": "3554734814",
+      "width": 5,
+      "rows": 4,
+      "horizon": 257,
+      "stop_variable": 1,
+      "first_zero": null,
+      "python": {
+        "cooking": {
+          "median_ns": 122466.66666666667,
+          "samples_ns": [
+            144133.33333333334,
+            122466.66666666667,
+            123666.66666666667,
+            119166.66666666667,
+            122100.0
+          ]
+        },
+        "first_query": {
+          "median_ns": 127000,
+          "samples_ns": [
+            175800,
+            127000,
+            117200,
+            115700,
+            147500
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 11017.0,
+          "samples_ns": [
+            11888.0,
+            11845.0,
+            11017.0,
+            10809.0,
+            10720.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 16077.0,
+          "samples_ns": [
+            19728.0,
+            16648.0,
+            16077.0,
+            15842.0,
+            15885.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 26740.0,
+          "samples_ns": [
+            26740.0,
+            25969.0,
+            25601.0,
+            26830.0,
+            30587.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "strategies": [
+          "pair"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 4,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 3,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "after": {
+          "matrices": 4,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 3,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "memory": {
+          "retained_bytes": 15962,
+          "preparation_peak_bytes": 22062,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 16018,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 86062
+        },
+        "sqlite_bytes": 28672
+      },
+      "cpp": {
+        "cooking_median_ns": 13633.333333333334,
+        "first_apply_median_ns": 17066.666666666668,
+        "first_zero_median_ns": 18366.666666666668,
+        "hot_fixed_median_ns": 3584,
+        "hot_first_zero_median_ns": 5202,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          3581,
+          4511,
+          4522,
+          3563,
+          4541,
+          4550,
+          3596,
+          4513
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "control_old_uniform_D0",
+      "pid": "519187",
+      "width": 3,
+      "rows": 3,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": null,
+      "python": {
+        "cooking": {
+          "median_ns": 37066.666666666664,
+          "samples_ns": [
+            46966.666666666664,
+            36133.333333333336,
+            37066.666666666664,
+            38766.666666666664,
+            34966.666666666664
+          ]
+        },
+        "first_query": {
+          "median_ns": 35600,
+          "samples_ns": [
+            62700,
+            40800,
+            35600,
+            34600,
+            34400
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 2303.0,
+          "samples_ns": [
+            2318.0,
+            2303.0,
+            2284.0,
+            2308.0,
+            2282.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 2385.0,
+          "samples_ns": [
+            2432.0,
+            2379.0,
+            2377.0,
+            2385.0,
+            2402.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 1125.0,
+          "samples_ns": [
+            1140.0,
+            1125.0,
+            1119.0,
+            1128.0,
+            1117.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "strategies": [
+          "D0"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 1,
+          "supports": 1,
+          "nodes": 2,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "after": {
+          "matrices": 1,
+          "supports": 1,
+          "nodes": 2,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "memory": {
+          "retained_bytes": 4804,
+          "preparation_peak_bytes": 6836,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 4860,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 13028
+        },
+        "sqlite_bytes": 28672
+      },
+      "cpp": {
+        "cooking_median_ns": 4933.333333333333,
+        "first_apply_median_ns": 7066.666666666667,
+        "first_zero_median_ns": 4333.333333333333,
+        "hot_fixed_median_ns": 456,
+        "hot_first_zero_median_ns": 174,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          463,
+          454,
+          455,
+          457,
+          452,
+          460,
+          460,
+          454
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "control_old_guarded_D0",
+      "pid": "217679859",
+      "width": 4,
+      "rows": 4,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": null,
+      "python": {
+        "cooking": {
+          "median_ns": 52200.0,
+          "samples_ns": [
+            70933.33333333333,
+            52200.0,
+            52933.333333333336,
+            50966.666666666664,
+            50933.333333333336
+          ]
+        },
+        "first_query": {
+          "median_ns": 68400,
+          "samples_ns": [
+            105900,
+            74600,
+            65600,
+            68400,
+            61500
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 2701.0,
+          "samples_ns": [
+            2735.0,
+            2701.0,
+            2705.0,
+            2690.0,
+            2684.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 2799.0,
+          "samples_ns": [
+            2799.0,
+            2840.0,
+            2798.0,
+            2801.0,
+            2797.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 1447.0,
+          "samples_ns": [
+            1546.0,
+            1450.0,
+            1438.0,
+            1438.0,
+            1447.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "strategies": [
+          "D0"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 3,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "after": {
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 3,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "memory": {
+          "retained_bytes": 9502,
+          "preparation_peak_bytes": 12054,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 9558,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 13942
+        },
+        "sqlite_bytes": 32768
+      },
+      "cpp": {
+        "cooking_median_ns": 6433.333333333333,
+        "first_apply_median_ns": 12400,
+        "first_zero_median_ns": 7433.333333333333,
+        "hot_fixed_median_ns": 406,
+        "hot_first_zero_median_ns": 180,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          420,
+          408,
+          404,
+          414,
+          472,
+          407,
+          414,
+          402
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "control_old_resource",
+      "pid": "2577248",
+      "width": 4,
+      "rows": 3,
+      "horizon": 257,
+      "stop_variable": 1,
+      "first_zero": 5,
+      "python": {
+        "cooking": {
+          "median_ns": 44366.666666666664,
+          "samples_ns": [
+            56900.0,
+            43900.0,
+            44366.666666666664,
+            44233.333333333336,
+            45800.0
+          ]
+        },
+        "first_query": {
+          "median_ns": 94700,
+          "samples_ns": [
+            142400,
+            102900,
+            94700,
+            92500,
+            90500
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 24165.0,
+          "samples_ns": [
+            25711.0,
+            24165.0,
+            25597.0,
+            23069.0,
+            23219.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 26976.0,
+          "samples_ns": [
+            31078.0,
+            26976.0,
+            26538.0,
+            27628.0,
+            26364.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 13005.0,
+          "samples_ns": [
+            13005.0,
+            13264.0,
+            12955.0,
+            14307.0,
+            12493.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "strategies": [
+          "resource"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 1,
+          "resource_edges": 2,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "resources": 1,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "after": {
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 1,
+          "resource_edges": 2,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "resources": 1,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 0
+        },
+        "memory": {
+          "retained_bytes": 11262,
+          "preparation_peak_bytes": 17751,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 11350,
+          "retained_difference_bytes": 88,
+          "hot_peak_bytes": 92318
+        },
+        "sqlite_bytes": 28672
+      },
+      "cpp": {
+        "cooking_median_ns": 7300,
+        "first_apply_median_ns": 17333.333333333332,
+        "first_zero_median_ns": 9933.333333333334,
+        "hot_fixed_median_ns": 2501,
+        "hot_first_zero_median_ns": 2061,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          2453,
+          2437,
+          2440,
+          2470,
+          2480,
+          2433,
+          2462,
+          2473
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "one_age_dense_7_11",
+      "pid": "310833778325496213112319121207696770141478714827380380899773900147355511541022177262440",
+      "width": 27,
+      "rows": 24,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": null,
+      "python": {
+        "cooking": {
+          "median_ns": 514633.3333333333,
+          "samples_ns": [
+            540033.3333333334,
+            508833.3333333333,
+            506766.6666666667,
+            524800.0,
+            514633.3333333333
+          ]
+        },
+        "first_query": {
+          "median_ns": 1421900,
+          "samples_ns": [
+            1430700,
+            1421900,
+            1422900,
+            1402000,
+            1410600
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 233516.66666666666,
+          "samples_ns": [
+            231604.7619047619,
+            228966.66666666666,
+            237769.04761904763,
+            233516.66666666666,
+            234116.66666666666
+          ],
+          "repetitions_per_sample": 42
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 217865.95744680852,
+          "samples_ns": [
+            214138.29787234042,
+            223221.27659574468,
+            217865.95744680852,
+            218889.36170212767,
+            213304.25531914894
+          ],
+          "repetitions_per_sample": 47
+        },
+        "hot_first_zero": {
+          "median_ns": 203787.5,
+          "samples_ns": [
+            210302.08333333334,
+            212783.33333333334,
+            200179.16666666666,
+            200508.33333333334,
+            203787.5
+          ],
+          "repetitions_per_sample": 48
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "after": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "memory": {
+          "retained_bytes": 29520,
+          "preparation_peak_bytes": 59328,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 29576,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 38720
+        },
+        "sqlite_bytes": 32768
+      },
+      "cpp": {
+        "cooking_median_ns": 88266.66666666667,
+        "first_apply_median_ns": 1081200,
+        "first_zero_median_ns": 765733.3333333334,
+        "hot_fixed_median_ns": 339624.1379310345,
+        "hot_first_zero_median_ns": 49176,
+        "apply_repetitions_per_sample": 29,
+        "zero_repetitions_per_sample": 100,
+        "hot_variant_individual_in_process_samples_ns": [
+          177448.27586206896,
+          265331.0344827586,
+          357775.8620689655,
+          347058.6206896552,
+          176203.44827586206,
+          269762.0689655172,
+          358772.4137931034,
+          344965.5172413793
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "one_age_dense_17_19",
+      "pid": "25781202882458852116192501883634971050733473252177177286690766164438993638359417037587809877530912605304385501475442672703074496772548655891267212901016244700231662440",
+      "width": 45,
+      "rows": 42,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": null,
+      "python": {
+        "cooking": {
+          "median_ns": 858966.6666666666,
+          "samples_ns": [
+            904300.0,
+            858966.6666666666,
+            849300.0,
+            857333.3333333334,
+            898633.3333333334
+          ]
+        },
+        "first_query": {
+          "median_ns": 4904700,
+          "samples_ns": [
+            4877600,
+            4842600,
+            5059600,
+            4904700,
+            4944800
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 638528.5714285715,
+          "samples_ns": [
+            630321.4285714285,
+            638528.5714285715,
+            635664.2857142857,
+            646985.7142857143,
+            642335.7142857143
+          ],
+          "repetitions_per_sample": 14
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 543304.5454545454,
+          "samples_ns": [
+            543304.5454545454,
+            546781.8181818182,
+            536618.1818181818,
+            549986.3636363636,
+            536286.3636363636
+          ],
+          "repetitions_per_sample": 22
+        },
+        "hot_first_zero": {
+          "median_ns": 576176.4705882353,
+          "samples_ns": [
+            576176.4705882353,
+            571729.4117647059,
+            583711.7647058824,
+            602405.8823529412,
+            567135.2941176471
+          ],
+          "repetitions_per_sample": 17
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "after": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "memory": {
+          "retained_bytes": 63232,
+          "preparation_peak_bytes": 133328,
+          "fixed_query_repetitions": 39,
+          "retained_after_fixed_queries_bytes": 63288,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 82376
+        },
+        "sqlite_bytes": 40960
+      },
+      "cpp": {
+        "cooking_median_ns": 188133.33333333334,
+        "first_apply_median_ns": 3887500,
+        "first_zero_median_ns": 3039466.6666666665,
+        "hot_fixed_median_ns": 898836.3636363636,
+        "hot_first_zero_median_ns": 139115.0684931507,
+        "apply_repetitions_per_sample": 11,
+        "zero_repetitions_per_sample": 73,
+        "hot_variant_individual_in_process_samples_ns": [
+          111472.72727272728,
+          483172.7272727273,
+          680872.7272727273,
+          895027.2727272727,
+          111163.63636363637,
+          482009.0909090909,
+          645027.2727272727,
+          958272.7272727273
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "one_age_sparse_17_19",
+      "pid": "25781202882458852116192501883634971050733473252177177286690766164438993638359417037587809877530912605304385501475442672703074496772548655891267212901016244700231662440",
+      "width": 45,
+      "rows": 42,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": 2433,
+      "python": {
+        "cooking": {
+          "median_ns": 869800.0,
+          "samples_ns": [
+            934466.6666666666,
+            868466.6666666666,
+            894666.6666666666,
+            869800.0,
+            853533.3333333334
+          ]
+        },
+        "first_query": {
+          "median_ns": 4958100,
+          "samples_ns": [
+            4958100,
+            4938200,
+            4837300,
+            6184100,
+            8021300
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 684400.0,
+          "samples_ns": [
+            684400.0,
+            688964.2857142857,
+            671700.0,
+            708578.5714285715,
+            675214.2857142857
+          ],
+          "repetitions_per_sample": 14
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 556935.0,
+          "samples_ns": [
+            556935.0,
+            549875.0,
+            572515.0,
+            564365.0,
+            551170.0
+          ],
+          "repetitions_per_sample": 20
+        },
+        "hot_first_zero": {
+          "median_ns": 137474100.0,
+          "samples_ns": [
+            138245900.0,
+            135753000.0,
+            138948900.0,
+            135443900.0,
+            137474100.0
+          ],
+          "repetitions_per_sample": 1
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "after": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "memory": {
+          "retained_bytes": 60456,
+          "preparation_peak_bytes": 159104,
+          "fixed_query_repetitions": 2,
+          "retained_after_fixed_queries_bytes": 60512,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 650128
+        },
+        "sqlite_bytes": 40960
+      },
+      "cpp": {
+        "cooking_median_ns": 180166.66666666666,
+        "first_apply_median_ns": 3752300,
+        "first_zero_median_ns": 86603800,
+        "hot_fixed_median_ns": 925380,
+        "hot_first_zero_median_ns": 83678700,
+        "apply_repetitions_per_sample": 10,
+        "zero_repetitions_per_sample": 1,
+        "hot_variant_individual_in_process_samples_ns": [
+          110360,
+          501770,
+          680500,
+          960600,
+          110290,
+          497400,
+          681560,
+          980560
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "one_age_gcd_4_6",
+      "pid": "691928425726294502577330413618205909172361794655982440",
+      "width": 19,
+      "rows": 16,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": 769,
+      "python": {
+        "cooking": {
+          "median_ns": 388733.3333333333,
+          "samples_ns": [
+            424366.6666666667,
+            365533.3333333333,
+            365200.0,
+            389566.6666666667,
+            388733.3333333333
+          ]
+        },
+        "first_query": {
+          "median_ns": 544100,
+          "samples_ns": [
+            576100,
+            540100,
+            598500,
+            544100,
+            543300
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 82274.0,
+          "samples_ns": [
+            82868.0,
+            80946.0,
+            82274.0,
+            81037.0,
+            82292.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 82871.0,
+          "samples_ns": [
+            83463.0,
+            82084.0,
+            82114.0,
+            83443.0,
+            82871.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 1175337.5,
+          "samples_ns": [
+            1171112.5,
+            1187562.5,
+            1174800.0,
+            1175337.5,
+            1188037.5
+          ],
+          "repetitions_per_sample": 8
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "after": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "memory": {
+          "retained_bytes": 16896,
+          "preparation_peak_bytes": 45504,
+          "fixed_query_repetitions": 21,
+          "retained_after_fixed_queries_bytes": 16952,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 258200
+        },
+        "sqlite_bytes": 32768
+      },
+      "cpp": {
+        "cooking_median_ns": 70066.66666666667,
+        "first_apply_median_ns": 354133.3333333333,
+        "first_zero_median_ns": 996166.6666666666,
+        "hot_fixed_median_ns": 80513,
+        "hot_first_zero_median_ns": 639673.3333333334,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 15,
+        "hot_variant_individual_in_process_samples_ns": [
+          81401,
+          81268,
+          80926,
+          81394,
+          80893,
+          81303,
+          81329,
+          94871
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    },
+    {
+      "name": "one_age_equal_growth_2_4",
+      "pid": "27520268462380128926203129534282564594145312997782112953022440",
+      "width": 21,
+      "rows": 18,
+      "horizon": 257,
+      "stop_variable": 0,
+      "first_zero": 261,
+      "python": {
+        "cooking": {
+          "median_ns": 395966.6666666667,
+          "samples_ns": [
+            471933.3333333333,
+            394600.0,
+            395966.6666666667,
+            396600.0,
+            391466.6666666667
+          ]
+        },
+        "first_query": {
+          "median_ns": 499900,
+          "samples_ns": [
+            517600,
+            492300,
+            526800,
+            489100,
+            499900
+          ]
+        },
+        "hot_fixed": {
+          "median_ns": 55462.0,
+          "samples_ns": [
+            55999.0,
+            54674.0,
+            55243.0,
+            55462.0,
+            55713.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_changing_inputs_and_T": {
+          "median_ns": 56822.0,
+          "samples_ns": [
+            57799.0,
+            57336.0,
+            56616.0,
+            55686.0,
+            56822.0
+          ],
+          "repetitions_per_sample": 100
+        },
+        "hot_first_zero": {
+          "median_ns": 317396.4285714286,
+          "samples_ns": [
+            337546.4285714286,
+            311989.28571428574,
+            317396.4285714286,
+            310475.0,
+            327025.0
+          ],
+          "repetitions_per_sample": 28
+        },
+        "strategies": [
+          "return"
+        ],
+        "no_structural_growth": true,
+        "before": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "after": {
+          "matrices": 0,
+          "supports": 0,
+          "nodes": 0,
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "resources": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "return_modes": 0,
+          "return_edges": 0,
+          "return_blocks": 0,
+          "return_local_nodes": 0,
+          "return_faces": 0,
+          "return_guard_events": 0,
+          "return_readers": 1
+        },
+        "memory": {
+          "retained_bytes": 19128,
+          "preparation_peak_bytes": 38936,
+          "fixed_query_repetitions": 50,
+          "retained_after_fixed_queries_bytes": 19184,
+          "retained_difference_bytes": 56,
+          "hot_peak_bytes": 203220
+        },
+        "sqlite_bytes": 32768
+      },
+      "cpp": {
+        "cooking_median_ns": 71533.33333333333,
+        "first_apply_median_ns": 291766.6666666667,
+        "first_zero_median_ns": 420633.3333333333,
+        "hot_fixed_median_ns": 39271,
+        "hot_first_zero_median_ns": 139236.76470588235,
+        "apply_repetitions_per_sample": 100,
+        "zero_repetitions_per_sample": 68,
+        "hot_variant_individual_in_process_samples_ns": [
+          37890,
+          37516,
+          37883,
+          37837,
+          38421,
+          38282,
+          37716,
+          38005
+        ],
+        "variant_measurement": "Each variant is timed in-process separately; this is not an interleaved native input loop."
+      }
+    }
+  ],
+  "native_executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+  "native_binary": {
+    "path": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+    "sha256_before": "3d5f96190e937b2bf41bd5882c43c903f445758fcac559453943f6a9c37affde",
+    "sha256_after": "3d5f96190e937b2bf41bd5882c43c903f445758fcac559453943f6a9c37affde"
+  },
+  "source_sha256": {
+    "finite_returns.py": "ae7860109f41b5891d957ff3779804c1fb2782b81609d7737647d6cf01fe3c73",
+    "finite_returns_monomial.py": "520e14293d4e48786377515457c1088949fd0cc959782eb319952f663cb5bfca",
+    "finite_returns_monomial.hpp": "039555676ba865658d66da271623f9e6b9dbeb33f785f2e4f30e12bf5d6a5785",
+    "finite_returns_plan.hpp": "5a099ebb1a569d073d6ec9717aa0e0de3395b2fb7686e719a26e177bb3c6ce79",
+    "finite_returns_recognize.hpp": "ed92c8ac67cef2b6c40ac36c6b3cb121a96f1b01f3968302992a79dc56bd243f",
+    "components.py": "3a5a2ac645956d63bea40b0874543a5379593878083ca416dc638edc4833db96"
+  },
+  "limitations": [
+    "Measurements concern these deterministic fixtures, not universal optimality.",
+    "tracemalloc tracks Python/NumPy allocations, not total process RSS.",
+    "No native transport timings are included; reported native hot timings come from bench commands.",
+    "Native first-query timings use separate fresh Engines after analyze; analysis and destruction are outside the query timers."
+  ]
+}

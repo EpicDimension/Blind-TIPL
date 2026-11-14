@@ -1,0 +1,313 @@
+{
+  "status": "PASS_WITH_DOCUMENTED_TOOLCHAIN_LIMITATION",
+  "created_utc": "2026-10-21T01:35:59.784108+00:00",
+  "scope": "0_PID_system only; Python and C++17 using GMP C API; no PID enumeration change",
+  "baseline_commit": "aceafdb74f813a627c0eb31cf3e434b2ad50723d",
+  "implementation_order": [
+    "Existing D0 hot paths and optional internal-activity calendar",
+    "Reached-prefix reductions",
+    "Nested joint-consumer pair phases",
+    "Private finite comparable returns, including several deltas",
+    "One-age affine envelopes and exact Euclidean return readout",
+    "Cross-backend SQLite v2, v1 reading, validation and compact derived profiles"
+  ],
+  "rejected_optimization": {
+    "candidate": "Weighted-functional replacement of the existing D0 resource path",
+    "reason": "Full public warm queries regressed; production retains the measured earlier paths.",
+    "evidence": "hot_plan_benchmarks.json"
+  },
+  "enumeration": {
+    "status": "UNCHANGED",
+    "files": {
+      "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+      "pid.c": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc",
+      "pid.h": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c",
+      "FORMAT.md": "c01dfedb75bcec6c3fb5caef580ea502cb34410ff603dab8f021eb7a4c6b3161"
+    },
+    "independent_structural_scans": 800000,
+    "unary_radix_one_cases": 66,
+    "explicit_implicit_closure_cases": 16,
+    "note": "The independent scan is an operand-free structural model; operand and codec checks are also in the complete unit suite."
+  },
+  "tests": {
+    "msvc_full": {
+      "status": "PASS",
+      "tests": 447,
+      "seconds": 31.874,
+      "command": "D0_CPP_EXE=build/d0.exe python -B -m unittest discover -q",
+      "log": "build/implementation_tests.log",
+      "log_sha256": "f38b1d2c74429bfa267c3241ce0f5e63b69ac932bbcedf9f40b2020162b0a149"
+    },
+    "clang_targeted": {
+      "status": "PASS",
+      "tests": 56,
+      "seconds": 8.419,
+      "command": "D0_CPP_EXE=build/d0-clang.exe; targeted integration modules",
+      "log": "build/implementation_clang_tests.log",
+      "log_sha256": "2ae21fd0b5c2c3ffff6490e38408fe74e299a751436bd68b4d5863d811d2da4c"
+    },
+    "without_sqlite": {
+      "status": "PASS",
+      "tests": 50,
+      "seconds": 7.874,
+      "command": "D0_CPP_EXE=build/d0-nosqlite.exe; targeted numeric integration modules",
+      "log": "build/implementation_nosqlite_tests.log",
+      "log_sha256": "558babc2d7336367ef9292a0559a212e0c9782c02554fe5b87b6f673d7481b62"
+    },
+    "asan": {
+      "status": "PASS_VALID_PATHS",
+      "tests": 9,
+      "report": "asan_feedback_validation.json",
+      "limitation": "Only valid runtime and persistence paths are claimed. Deliberate exceptions are excluded: an independent minimal throw/catch reproduces an ASAN access violation outside this engine with the installed Clang/Windows runtime. Disabling all stack instrumentation avoids that minimal failure but was NOT used here."
+    }
+  },
+  "persistence": {
+    "read_formats": [
+      "pid-d0-sqlite-v1",
+      "pid-d0-sqlite-v2"
+    ],
+    "new_required_objects": "v2 kinds 16 and 17; legacy readers reject the feature version explicitly",
+    "cross_backend": "Python to native to Python, save to same and new files, exact snapshots and first-zero results",
+    "corruption": "Support references and valid-hash altered certificates rejected atomically",
+    "hot_sqlite_calls": 0,
+    "derived_fir_profile": "Rebuilt once per relevant operator after LOAD; test_fir_after_load.py verifies absent-before/present-after state",
+    "numeric_query_local": "Fuel, gaps, caps, envelopes and saturated ladders do not become facts keyed only by mask"
+  },
+  "census": {
+    "total": 33554431,
+    "complete": 33239758,
+    "not_complete": 314673,
+    "gained_complete": 323380,
+    "reanalysed": 638053,
+    "baseline_unchanged": true,
+    "report": "census_feedback_plan.json",
+    "native_classification_samples": 10009,
+    "native_classification_mismatches": 0
+  },
+  "memory": {
+    "measurement": "Requested live GMP bytes and C++ new/delete payload. C/SQLite malloc, allocator headers and process RSS excluded.",
+    "cases": [
+      {
+        "name": "one_age_gain_delay",
+        "warm_retained_payload_bytes": 28866,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "terminal_guard",
+        "warm_retained_payload_bytes": 30230,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "readonly_false_face",
+        "warm_retained_payload_bytes": 29038,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "private_multiple_comparable",
+        "warm_retained_payload_bytes": 53815,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "comparable_passive_guard_cycle",
+        "warm_retained_payload_bytes": 40191,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "euclidean_with_observer",
+        "warm_retained_payload_bytes": 9850,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "inactive_prefix",
+        "warm_retained_payload_bytes": 9242,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "monotone_pair",
+        "warm_retained_payload_bytes": 18589,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "control_old_uniform_D0",
+        "warm_retained_payload_bytes": 10290,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "control_old_guarded_D0",
+        "warm_retained_payload_bytes": 16222,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "control_old_resource",
+        "warm_retained_payload_bytes": 14178,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "delay_7_11",
+        "warm_retained_payload_bytes": 58527,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "delay_17_19",
+        "warm_retained_payload_bytes": 140925,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      },
+      {
+        "name": "private_comparable_6",
+        "warm_retained_payload_bytes": 144964,
+        "hot_32_query_pairs_retained_growth_bytes": 0,
+        "save_retained_growth_bytes": 0,
+        "engine_destroyed_clean": true
+      }
+    ],
+    "native_layout_bytes": {
+      "return_spec_before": 688,
+      "return_spec_after": 224,
+      "return_plan_before": 808,
+      "return_plan_after": 344
+    },
+    "full_report": "build/plan_finite_returns_native/memory_compact.json",
+    "full_report_sha256": "ced7318652b9bc1656af08ddab2b9fed38c12a43f494db4caae0236e61057e02",
+    "fir_report": "positive_fir_benchmarks.json",
+    "qualification": "LOAD can retain the portable split M/B operator representation in addition to an evaluated lifted kernel; no purges are performed."
+  },
+  "performance": {
+    "public_cases": 16,
+    "report": "feedback_plan_benchmarks.json",
+    "monomial_ab_report": "monomial_optimization_benchmarks.json",
+    "monomial_measured_ratios": [
+      {
+        "name": "one_age_gain_delay",
+        "apply_speedup": 0.9865078550159153,
+        "first_zero_speedup": 42.062010387802246
+      },
+      {
+        "name": "one_age_dense_7_11",
+        "apply_speedup": 1.0280717901518637,
+        "first_zero_speedup": 213.29891139700686
+      },
+      {
+        "name": "one_age_dense_17_19",
+        "apply_speedup": 1.0109200947285326,
+        "first_zero_speedup": 1081.3755851270416
+      },
+      {
+        "name": "one_age_sparse_17_19",
+        "apply_speedup": 1.0157459708197938,
+        "first_zero_speedup": 7.360905860969796
+      },
+      {
+        "name": "one_age_gcd_4_6",
+        "apply_speedup": 0.9614296621942072,
+        "first_zero_speedup": 1.264751121715512
+      },
+      {
+        "name": "one_age_equal_growth_2_4",
+        "apply_speedup": 1.014519969107136,
+        "first_zero_speedup": 0.9904562177190313
+      },
+      {
+        "name": "one_age_initial_zero",
+        "apply_speedup": 1.0503182418638164,
+        "first_zero_speedup": 1.0
+      }
+    ],
+    "clock_report": "positive_fir_benchmarks.json",
+    "qualification": "Cooking, first query and hot timing are separate. In-process native clocks exclude IPC. No universal optimality or universal native/Python ordering is claimed."
+  },
+  "native_builds": [
+    {
+      "path": "build/d0.exe",
+      "bytes": 1416192,
+      "sha256": "3d5f96190e937b2bf41bd5882c43c903f445758fcac559453943f6a9c37affde"
+    },
+    {
+      "path": "build/d0-clang.exe",
+      "bytes": 2106880,
+      "sha256": "b0a7a6af54525925946da717f1d6669c57cc4b59949e0e95e3f4ad1be43709dc"
+    },
+    {
+      "path": "build/d0-nosqlite.exe",
+      "bytes": 1036288,
+      "sha256": "0a6a3983ccedd8e7b679e5754c7e3f2efa3713761d9a0125421ee5427de51761"
+    },
+    {
+      "path": "build/d0-asan.exe",
+      "bytes": 6349312,
+      "sha256": "f19eb98b81a77f95e3bea1ff98fa483682121071216243cfff5bdf33b5d74023"
+    }
+  ],
+  "source_sha256": {
+    "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+    "pid.c": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc",
+    "pid.h": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c",
+    "FORMAT.md": "c01dfedb75bcec6c3fb5caef580ea502cb34410ff603dab8f021eb7a4c6b3161",
+    "d0.py": "100258012e8c7226522bc69961c18f63dbdc99485c9f01adefdac62fa1629ad6",
+    "d0.cpp": "1df09e30da6e6640e13c116776f6dac40e41ad87133e96b86256e4d581143ea6",
+    "d0.hpp": "4ce0c39d6bb46884b9ca65a6cf2356e3403d1ed86fee564ec8fbcd143cf421f8",
+    "d0_main.cpp": "1e6598aedf0cdc6595f32a7547d407db54715a34b2c7e46c355d00f2281adac3",
+    "d0_guarded.py": "b3b93f92952bf3cb49016a38f3e6128c3af20a3e01db5424c9a742ace96933fb",
+    "d0_sqlite.py": "06f25cf31efdb250e5e720980cefb48f2eef3aec1cd82ab42b8dce5be428065a",
+    "components.py": "3a5a2ac645956d63bea40b0874543a5379593878083ca416dc638edc4833db96",
+    "extensions.py": "3a837214434128ec077bb29e12bb30df44a97c3bce3f2e03d06cbdc43bdd674f",
+    "extensions_sqlite.inc": "239b4fce859a8ebf8f2be6e9be304116e17ca6c391d8e9d50978c31707a40d48",
+    "coexistence.py": "74f6c3c40c44177ced384b159cd819c69d26d6a131ba29bd1b5cfbe53b20a610",
+    "coexistence.hpp": "c20f7ce23df86f5e148ba3bb63969cefc07245a602dfb2c62f5d92380ec7ce8c",
+    "d0_activity.py": "ab3bb6b2476d1f017f816f9d7d01dfcfc9a1ab250806354ae75ff30cac0b7b3c",
+    "d0_activity.hpp": "b5edece1efbe0803a4df0ee81f52e63dff2e17fedf3a1e0e06971f52bb7f6c3f",
+    "pair_phases.py": "09b22527117764b2cf0cabed4bfb95e9c4d2df976727a873913c492caa4f4f5d",
+    "pair_phases.hpp": "778840d14b581f0325759ddb8ee22eb40e42763f60c0c50d00f9983dbd9140d4",
+    "pair_phases.inc": "1612a4fec61555adb010a5a23c1289c7a587c6fb79fad30a64e8d72580576142",
+    "finite_returns.py": "ae7860109f41b5891d957ff3779804c1fb2782b81609d7737647d6cf01fe3c73",
+    "finite_returns.hpp": "829edcda85bc2eedea8e22b5cb16bc4024ba596de82276b4d11a7e35bfa0f6c8",
+    "finite_returns_detail.hpp": "8f34e2b542c3a0765accb5709a64a015c81cae001e6d9bcf396e56352fe772a1",
+    "finite_returns_plan.hpp": "5a099ebb1a569d073d6ec9717aa0e0de3395b2fb7686e719a26e177bb3c6ce79",
+    "finite_returns_recognize.hpp": "ed92c8ac67cef2b6c40ac36c6b3cb121a96f1b01f3968302992a79dc56bd243f",
+    "finite_returns_sqlite.inc": "b7e0d55e05ef2dd11d8bc229116ccaeaeab8d5cc2cfa1468b49fe9cd437a5bf4",
+    "finite_returns_monomial.py": "520e14293d4e48786377515457c1088949fd0cc959782eb319952f663cb5bfca",
+    "finite_returns_monomial.hpp": "039555676ba865658d66da271623f9e6b9dbeb33f785f2e4f30e12bf5d6a5785",
+    "positive_fir.py": "1de23fce5a888f0f18d41ab4cbd1ecfd24028694a364c952ac170863761d56f2",
+    "positive_fir.hpp": "1b21bd94dbf2691a6248815d3f330274621c69a122f39c6c3fbc02c68fbfe237"
+  },
+  "evidence_sha256": {
+    "census_feedback_plan.json": "de8d691a0de8de7ab7f7358b9da7ad60d59942d9d403846facc4de59b7e404bd",
+    "feedback_plan_benchmarks.json": "e3cdad7fb4dd4d1711f537b8ca2c6217358124cce098fc6f71bbcf40a0e2e31e",
+    "monomial_optimization_benchmarks.json": "b22a1b8013ff94019a2fafff32f021f3b0593a767fbd3480d7231ea570870d88",
+    "positive_fir_benchmarks.json": "40eeb790d58bd3f4d775a202ae9fbaa3d84804b6a76dc33db9e1faa6808cb1ec",
+    "pair_phase_benchmarks.json": "5773ebaa92195a64ca4b7a41798c85018bc96a00a669747c699b6fa3467c499c",
+    "hot_plan_benchmarks.json": "153803fa6bc83abb6e1d348e4df052a428e90c153983890d788cb5014cfda801",
+    "asan_feedback_validation.json": "1317029a99e9a100a36f9f77596bcfc40f2b49e9567131f43cc33540ddd587a7"
+  },
+  "limitations": [
+    "314673 PIDs in the two requested ranges remain incomplete; no numerical sampling is used to declare them solved.",
+    "Support orbits and exact output integers can still be large.",
+    "Windows x64 was tested with MSVC and Clang; a Linux compiler was not available in this environment.",
+    "The installed Clang/Windows ASAN runtime fails an independent minimal throw/catch test. Standard instrumented successful paths passed; exception-path ASAN coverage is not claimed."
+  ]
+}

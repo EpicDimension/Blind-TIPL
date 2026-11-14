@@ -1,0 +1,69 @@
+{
+  "status": "PASS",
+  "created_utc": "2026-10-20T17:12:02.459133+00:00",
+  "source_sha256": {
+    "d0.cpp": "461595587bb4dea9f39983abdaea7570b66a2f913eb13c56683525e27829dc7e",
+    "d0.hpp": "0adb928a6bcf04f5bebceeda71efb971a501b828b454823ecafeb5110312f68b",
+    "pid.c": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc",
+    "pid.h": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c",
+    "build.ps1": "cab7061535bdd06b069479aea778e6ff66c2c50e500e5b976bdcb8fa07ede001",
+    "audit_resource_programs.cpp": "fea2e47a322a2891d421499bfd8e628dfbb04875f3f95d81a76c0ce7115f501c",
+    "audit_resource_programs.py": "f81a96affd8878ef4a03cfb7c44b83e2f7e998a129d0efec404a16d68188a04a"
+  },
+  "executable_sha256": "974cd458404c68e56cd2c50c0103e41a6a35450513be9b0d238c8aa9e92fd07f",
+  "samples": 5,
+  "core": 14,
+  "new_only": false,
+  "input_classes": [
+    "random 0..7",
+    "dense 1..7",
+    "random plus one 128-bit quantity",
+    "one positive variable",
+    "two positive variables"
+  ],
+  "first_zero_oracle": "Literal hits through 257; exact numeric cycle repetition or never-consumed source proves NEVER; other absent hits remain explicitly unvalidated.",
+  "ranges": [
+    {
+      "start": 1,
+      "stop": 16777216,
+      "log": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\resource_full_audit_freeze3_final\\audit_1_16777216.jsonl",
+      "reference_map_sha256": "3ae489c11b0a58a934aebffecdd2ffeefa392655058c3aa9eba6b5392a6d394c",
+      "status": "PASS",
+      "new_only": false,
+      "candidates": 16777215,
+      "complete": 16602338,
+      "new_families": 1348473,
+      "inputs": 83011690,
+      "apply_checks": 581081830,
+      "first_zero_hits": 349980529,
+      "certified_never": 287642329,
+      "beyond_257_not_validated": 1033772,
+      "warm_checks": 83011690,
+      "census_map_checks": 16777215,
+      "result_fnv64": "4383272329200764908",
+      "seconds": 1943.1
+    },
+    {
+      "start": 4278190080,
+      "stop": 4294967296,
+      "log": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\resource_full_audit_freeze3_final\\audit_4278190080_4294967296.jsonl",
+      "reference_map_sha256": "7bedb39f365cf7a9f5f155fd7843f7cd07f48f4a3986b6742cca00e5800c575c",
+      "status": "PASS",
+      "new_only": false,
+      "candidates": 16777216,
+      "complete": 16314040,
+      "new_families": 2039210,
+      "inputs": 81570200,
+      "apply_checks": 570991400,
+      "first_zero_hits": 401302744,
+      "certified_never": 316073088,
+      "beyond_257_not_validated": 1264853,
+      "warm_checks": 81570200,
+      "census_map_checks": 16777216,
+      "result_fnv64": "14661264220805459495",
+      "seconds": 2202.5
+    }
+  ],
+  "current_sources_unchanged": true,
+  "finished_utc": "2026-10-20T18:21:08.193029+00:00"
+}

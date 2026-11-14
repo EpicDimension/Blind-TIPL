@@ -1,0 +1,4636 @@
+{
+  "status": "PASS",
+  "format": "pid-resource-complete-cold-stages-v1",
+  "created_utc": "2026-10-18T23:37:14.793715+00:00",
+  "samples": 7,
+  "repeated_variant_rounds": 5,
+  "method": [
+    "Each Python sample starts from a fresh Pool; Pool creation, encoding and analysis are included in the first phase.",
+    "A distinct phase constructs every component solver, including deferred ResourcePlan profiles.",
+    "The first apply(T=31) includes input-dependent face, edge and numeric cache learning.",
+    "First-zero timing is the total for all coordinates, after that first apply; it is not per-variable latency.",
+    "Module imports, oracle checks, garbage collection and stats inspection are outside timed phases.",
+    "Four inputs preserve the initial positivity mask but change magnitudes and relative ratios. Previously unseen paths/sign modes may legitimately learn more cache entries during training.",
+    "After all variants are trained, five alternating rounds must keep all reported structural cache counts stable and reuse the original Python solver objects.",
+    "Native first-apply measurements use a fresh engine process for each sample, after analysis; timing includes request/response IPC and JSON parsing and is NOT a hot-kernel measurement.",
+    "Native cold analysis and in-process hot kernels are reported separately in resources_benchmarks.json."
+  ],
+  "source_sha256": {
+    "resources.py": "8dfb517b4def5b79fa36a1db2e0e10b5b6d9596ddc8240e5fe4cf319c318bea5",
+    "reductions.py": "f997a1815dfffbcf388e5b7f2af56e17d741374aa62c330f56a8d325b1f918e1",
+    "components.py": "a1a894db7e827185f8343b06088b5eecc12418bc61af596aece33f1b6f4bc593",
+    "d0.py": "b5c2c09b9415eb2a2929f99c0124cde2d922f0028deac2c72841d5ebc5ca9c16",
+    "d0_sqlite.py": "55f262436dec050a614d934c39c139feb6fcb9e639be8f9e87d012ac952ff73d",
+    "d0.cpp": "2a9aecdf208143af9f60bd181f0a92fe46e7bf9774bbe269d58dffed494ea340",
+    "pid.py": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0",
+    "test_resources.py": "48e7133041e0d5cd44990f80641b7dbb7f8ced1f0ec666658c84e41b0fae6527"
+  },
+  "native_executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-resource-final.exe",
+  "native_executable_sha256": "b671a12514ee69395ebb5853b225715abd5af0148ce161035cc327a31ade6278",
+  "helper_source": "\"\"\"Reproduce cold structural cooking versus first learned-query work.\n\nRun: python -B build/resources_cook/run.py\nSet D0_CPP_EXE to choose the native binary. Only JSON is written outside build/.\n\"\"\"\nfrom contextlib import nullcontext\nfrom datetime import datetime, timezone\nimport gc\nimport hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport statistics\nimport sys\nfrom time import perf_counter_ns\n\nHERE = Path(__file__).resolve().parents[2]\nsys.path.insert(0, str(HERE))\nfrom d0 import Pool\nfrom pid import decode, encode\nimport resources  # Import/module initialization is outside all timed phases.\nimport reductions\nfrom test_d0_sqlite import Native\nfrom test_resources import L0, directed, first_zeros, literal\n\nSAMPLES = 7\nREPEATS = 5\nPYCOUNTS = ('words','recipes','analyses','word_compiles','matrices','supports','nodes',\n            'matrix_products','resources','resource_operators','resource_edges',\n            'resource_blocks','resource_powers','reductions','reduction_modes',\n            'nonrenewable','finite_delta')\nCPPCOUNTS = ('words','recipes','analyses','word_compiles','matrices','supports','nodes',\n             'matrix_products','resources','resource_operators','resource_nodes',\n             'reductions','reduction_modes','event_plans','finite_delta_plans')\n\n\ndef subset(stats, names):\n    return {name: stats[name] for name in names if name in stats}\n\n\ndef masks(values):\n    return sum(1 << i for i,v in enumerate(values) if v)\n\n\ndef variants(values):\n    result = [values,\n        tuple(3*v for v in values),\n        tuple(v*(i+2)+1 if v else 0 for i,v in enumerate(values)),\n        tuple(v+7*(i+1) if v else 0 for i,v in enumerate(values))]\n    assert len({masks(v) for v in result}) == 1\n    return tuple(dict.fromkeys(result))\n\n\ndef timing(call):\n    start = perf_counter_ns()\n    answer = call()\n    return perf_counter_ns()-start, answer\n\n\ndef medians(samples):\n    return {key: dict(median_ns=statistics.median(row[key] for row in samples),\n                     samples_ns=[row[key] for row in samples]) for key in samples[0]}\n\n\ndef python_case(raw, initial):\n    times, phase_counts = [], None\n    for sample in range(SAMPLES):\n        gc.collect()\n        was_enabled = gc.isenabled()\n        gc.disable()\n        try:\n            start = perf_counter_ns()\n            pool = Pool()\n            number, labels = encode(raw, limits=L0)\n            plan = pool.analyze(number, L0)\n            analyze_ns = perf_counter_ns()-start\n            assert plan.complete\n            values = tuple(initial[v] for v,_ in sorted(labels.items(), key=lambda item:item[1]))\n            program = decode(number, limits=L0)\n            counts = dict(after_encode_analyze=subset(pool.stats(), PYCOUNTS))\n            solver_ns, solvers = timing(lambda: tuple(part.solver() for part in plan.parts))\n            solver_ids = tuple(id(solver) for solver in solvers)\n            counts['after_solver_construction'] = subset(pool.stats(), PYCOUNTS)\n            apply_ns, answer = timing(lambda: plan.apply(values, 31))\n            assert answer == literal(program, values, 31)\n            counts['after_first_apply'] = subset(pool.stats(), PYCOUNTS)\n            zeros_ns, zeros = timing(lambda: tuple(plan.first_zero(values,i) for i in range(len(values))))\n            assert zeros == first_zeros(program, values)\n            counts['after_first_all_variable_zeros'] = subset(pool.stats(), PYCOUNTS)\n            times.append(dict(encode_analyze_ns=analyze_ns, solver_construction_ns=solver_ns,\n                first_apply_31_ns=apply_ns, first_all_variable_zeros_ns=zeros_ns,\n                total_through_first_apply_ns=analyze_ns+solver_ns+apply_ns,\n                total_through_all_first_zeros_ns=analyze_ns+solver_ns+apply_ns+zeros_ns))\n        finally:\n            if was_enabled:\n                gc.enable()\n        if phase_counts is None:\n            phase_counts = counts\n    changed_inputs = variants(values)\n    expected = {v: (literal(program,v,31),first_zeros(program,v)) for v in changed_inputs}\n    retained_solvers = True\n    for current in changed_inputs:\n        assert plan.apply(current,31) == expected[current][0]\n        assert tuple(plan.first_zero(current,i) for i in range(len(current))) == expected[current][1]\n        retained_solvers &= tuple(id(part.solver()) for part in plan.parts) == solver_ids\n    trained = subset(pool.stats(), PYCOUNTS)\n    for _ in range(REPEATS):\n        for current in changed_inputs:\n            assert plan.apply(current,31) == expected[current][0]\n            assert tuple(plan.first_zero(current,i) for i in range(len(current))) == expected[current][1]\n            retained_solvers &= tuple(id(part.solver()) for part in plan.parts) == solver_ids\n    repeated = subset(pool.stats(), PYCOUNTS)\n    assert trained == repeated, (trained,repeated)\n    assert retained_solvers\n    return dict(timings=medians(times), representative_phase_counts=phase_counts,\n        input_variants=changed_inputs, one_shared_initial_mask=masks(values),\n        original_structural_solver_objects_reused=retained_solvers,\n        caches_after_training_all_variants=trained, caches_after_repetition=repeated,\n        all_caches_stable_after_training=True), number, program, values, expected\n\n\ndef native_case(number, program, values, expected):\n    samples = []\n    for _ in range(SAMPLES):\n        with Native() as native:\n            meta = native.request(f'analyze {number} 0 - - -')\n            assert meta['complete']\n            text = f'{len(values)} '+' '.join(map(str,values))\n            command = f\"applyl0 {meta['id']} 31 {text}\"\n            ns, answer = timing(lambda: native.request(command))\n            assert tuple(answer['values']) == expected[values][0]\n            samples.append(ns)\n    with Native() as native:\n        meta = native.request(f'analyze {number} 0 - - -')\n        def query(current):\n            text = f'{len(current)} '+' '.join(map(str,current))\n            answer = native.request(f\"applyl0 {meta['id']} 31 {text}\")\n            assert tuple(answer['values']) == expected[current][0]\n            zeros = tuple(native.request(f\"firstzeroknown {meta['id']} {i} {text}\")['step']\n                          for i in range(len(current)))\n            assert zeros == expected[current][1]\n        for current in expected:\n            query(current)\n        trained = subset(native.request('stats'), CPPCOUNTS)\n        for _ in range(REPEATS):\n            for current in expected:\n                query(current)\n        repeated = subset(native.request('stats'), CPPCOUNTS)\n        assert trained == repeated, (number,trained,repeated)\n    return dict(first_apply_31_cold_with_IPC=dict(median_ns=statistics.median(samples),samples_ns=samples),\n        caches_after_training_all_variants=trained, caches_after_repetition=repeated,\n        all_caches_stable_after_training=True)\n\n\ndef main():\n    records = []\n    for name, raw, initial in directed():\n        py,number,program,values,expected = python_case(raw,initial)\n        cpp = native_case(number,program,values,expected)\n        records.append(dict(name=name,pid=str(number),width=len(values),rows=len(program),python=py,cpp=cpp))\n    executable = Path(os.environ.get('D0_CPP_EXE', str(HERE/'build/d0.exe'))).resolve()\n    sources = {name:hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in\n        ('resources.py','reductions.py','components.py','d0.py','d0_sqlite.py','d0.cpp','pid.py','test_resources.py')}\n    text = Path(__file__).read_text(encoding='utf-8-sig')\n    result = dict(status='PASS',format='pid-resource-complete-cold-stages-v1',\n        created_utc=datetime.now(timezone.utc).isoformat(),samples=SAMPLES,repeated_variant_rounds=REPEATS,\n        method=['Each Python sample starts from a fresh Pool; Pool creation, encoding and analysis are included in the first phase.',\n            'A distinct phase constructs every component solver, including deferred ResourcePlan profiles.',\n            'The first apply(T=31) includes input-dependent face, edge and numeric cache learning.',\n            'First-zero timing is the total for all coordinates, after that first apply; it is not per-variable latency.',\n            'Module imports, oracle checks, garbage collection and stats inspection are outside timed phases.',\n            'Four inputs preserve the initial positivity mask but change magnitudes and relative ratios. Previously unseen paths/sign modes may legitimately learn more cache entries during training.',\n            'After all variants are trained, five alternating rounds must keep all reported structural cache counts stable and reuse the original Python solver objects.',\n            'Native first-apply measurements use a fresh engine process for each sample, after analysis; timing includes request/response IPC and JSON parsing and is NOT a hot-kernel measurement.',\n            'Native cold analysis and in-process hot kernels are reported separately in resources_benchmarks.json.'],\n        source_sha256=sources,native_executable=str(executable),\n        native_executable_sha256=hashlib.sha256(executable.read_bytes()).hexdigest(),\n        helper_source=text,helper_sha256=hashlib.sha256(text.encode()).hexdigest(),records=records)\n    (HERE/'resources_cook_benchmarks.json').write_text(json.dumps(result,indent=2)+'\\n')\n    print(json.dumps(dict(status='PASS',cases=len(records),\n        python_complete_first_apply_ns_range=[min(x['python']['timings']['total_through_first_apply_ns']['median_ns'] for x in records),max(x['python']['timings']['total_through_first_apply_ns']['median_ns'] for x in records)],\n        all_variant_cache_counts_stable=True)))\n\nif __name__ == '__main__':\n    main()\n",
+  "helper_sha256": "fd14e19db05eb38cc1d85d82a1d26f921d1e29fb64e2993c1c90ee51980042c5",
+  "records": [
+    {
+      "name": "division_1771",
+      "pid": "1771",
+      "width": 3,
+      "rows": 2,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 98000,
+            "samples_ns": [
+              1975800,
+              103000,
+              98000,
+              88300,
+              83400,
+              100300,
+              83700
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 14700,
+            "samples_ns": [
+              20000,
+              16100,
+              14200,
+              14800,
+              13600,
+              14700,
+              13600
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 228000,
+            "samples_ns": [
+              345900,
+              254700,
+              228000,
+              221500,
+              213100,
+              238300,
+              221800
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 77600,
+            "samples_ns": [
+              98700,
+              88500,
+              82000,
+              75100,
+              73000,
+              77600,
+              73200
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 340200,
+            "samples_ns": [
+              2341700,
+              373800,
+              340200,
+              324600,
+              310100,
+              353300,
+              319100
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 422200,
+            "samples_ns": [
+              2440400,
+              462300,
+              422200,
+              399700,
+              383100,
+              430900,
+              392300
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 3,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 3,
+            "resource_edges": 4,
+            "resource_blocks": 4,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 3,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 3,
+            "resource_edges": 4,
+            "resource_blocks": 4,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            3,
+            2,
+            17
+          ],
+          [
+            9,
+            6,
+            51
+          ],
+          [
+            7,
+            7,
+            69
+          ],
+          [
+            10,
+            16,
+            38
+          ]
+        ],
+        "one_shared_initial_mask": 7,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_edges": 4,
+          "resource_blocks": 4,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_edges": 4,
+          "resource_blocks": 4,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 113100,
+          "samples_ns": [
+            125700,
+            116500,
+            113200,
+            113100,
+            103400,
+            107300,
+            107600
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_nodes": 4,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_nodes": 4,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "division_2402",
+      "pid": "2402",
+      "width": 3,
+      "rows": 2,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 79100,
+            "samples_ns": [
+              105800,
+              78400,
+              94300,
+              78600,
+              95000,
+              79100,
+              77900
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 12500,
+            "samples_ns": [
+              16000,
+              12400,
+              13700,
+              12500,
+              13900,
+              12400,
+              12500
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 167600,
+            "samples_ns": [
+              187500,
+              166200,
+              183000,
+              167200,
+              181800,
+              167600,
+              166200
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 60700,
+            "samples_ns": [
+              62600,
+              58600,
+              61400,
+              60200,
+              62400,
+              59800,
+              60700
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 259100,
+            "samples_ns": [
+              309300,
+              257000,
+              291000,
+              258300,
+              290700,
+              259100,
+              256600
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 318900,
+            "samples_ns": [
+              371900,
+              315600,
+              352400,
+              318500,
+              353100,
+              318900,
+              317300
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 3,
+            "resource_blocks": 3,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 3,
+            "resource_blocks": 3,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            3,
+            17,
+            2
+          ],
+          [
+            9,
+            51,
+            6
+          ],
+          [
+            7,
+            52,
+            9
+          ],
+          [
+            10,
+            31,
+            23
+          ]
+        ],
+        "one_shared_initial_mask": 7,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 3,
+          "resource_blocks": 3,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 3,
+          "resource_blocks": 3,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 97700,
+          "samples_ns": [
+            97700,
+            93800,
+            136100,
+            90800,
+            95000,
+            106000,
+            99000
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "exchange_2420",
+      "pid": "2420",
+      "width": 4,
+      "rows": 2,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 81000,
+            "samples_ns": [
+              115400,
+              98400,
+              79700,
+              84300,
+              81000,
+              76600,
+              76700
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 14700,
+            "samples_ns": [
+              22900,
+              15900,
+              14600,
+              14500,
+              15000,
+              14100,
+              14700
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 135100,
+            "samples_ns": [
+              155200,
+              191700,
+              134600,
+              134400,
+              135100,
+              131900,
+              135400
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 82100,
+            "samples_ns": [
+              88300,
+              132700,
+              82100,
+              81300,
+              82100,
+              81900,
+              81700
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 231100,
+            "samples_ns": [
+              293500,
+              306000,
+              228900,
+              233200,
+              231100,
+              222600,
+              226800
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 313200,
+            "samples_ns": [
+              381800,
+              438700,
+              311000,
+              314500,
+              313200,
+              304500,
+              308500
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 2,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 2,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            3,
+            40,
+            0,
+            41
+          ],
+          [
+            9,
+            120,
+            0,
+            123
+          ],
+          [
+            7,
+            121,
+            0,
+            206
+          ],
+          [
+            10,
+            54,
+            0,
+            69
+          ]
+        ],
+        "one_shared_initial_mask": 11,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 2,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 2,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 106100,
+          "samples_ns": [
+            107700,
+            106100,
+            110300,
+            105000,
+            113700,
+            105500,
+            103700
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 4,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 2,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 4,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 2,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "exchange_second_dies",
+      "pid": "2420",
+      "width": 4,
+      "rows": 2,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 95400,
+            "samples_ns": [
+              100900,
+              97700,
+              144800,
+              81000,
+              95400,
+              78800,
+              79100
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 15500,
+            "samples_ns": [
+              16900,
+              15500,
+              15700,
+              14300,
+              15500,
+              14400,
+              14500
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 202500,
+            "samples_ns": [
+              213500,
+              207200,
+              204300,
+              186600,
+              202500,
+              185500,
+              184500
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 110000,
+            "samples_ns": [
+              112000,
+              157500,
+              110000,
+              106900,
+              110100,
+              108300,
+              108400
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 313400,
+            "samples_ns": [
+              331300,
+              320400,
+              364800,
+              281900,
+              313400,
+              278700,
+              278100
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 423500,
+            "samples_ns": [
+              443300,
+              477900,
+              474800,
+              388800,
+              423500,
+              387000,
+              386500
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 3,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 3,
+            "resource_edges": 3,
+            "resource_blocks": 3,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 3,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 3,
+            "resource_edges": 3,
+            "resource_blocks": 3,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            3,
+            100,
+            0,
+            8
+          ],
+          [
+            9,
+            300,
+            0,
+            24
+          ],
+          [
+            7,
+            301,
+            0,
+            41
+          ],
+          [
+            10,
+            114,
+            0,
+            36
+          ]
+        ],
+        "one_shared_initial_mask": 11,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_edges": 3,
+          "resource_blocks": 3,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_edges": 3,
+          "resource_blocks": 3,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 108100,
+          "samples_ns": [
+            177100,
+            104500,
+            102400,
+            108100,
+            114600,
+            108100,
+            123700
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "geometric",
+      "pid": "1097852",
+      "width": 4,
+      "rows": 3,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 91600,
+            "samples_ns": [
+              110900,
+              107900,
+              93900,
+              91300,
+              91300,
+              90500,
+              91600
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 13500,
+            "samples_ns": [
+              15400,
+              14800,
+              13700,
+              13300,
+              13100,
+              13400,
+              13500
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 229900,
+            "samples_ns": [
+              302000,
+              251600,
+              229900,
+              225400,
+              225900,
+              226400,
+              234800
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 116400,
+            "samples_ns": [
+              117100,
+              118600,
+              115700,
+              116400,
+              114000,
+              158200,
+              115300
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 337500,
+            "samples_ns": [
+              428300,
+              374300,
+              337500,
+              330000,
+              330300,
+              330300,
+              339900
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 455200,
+            "samples_ns": [
+              545400,
+              492900,
+              453200,
+              446400,
+              444300,
+              488500,
+              455200
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 4,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 2,
+            "resources": 1,
+            "resource_operators": 4,
+            "resource_edges": 2,
+            "resource_blocks": 2,
+            "resource_powers": 2,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 4,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 2,
+            "resources": 1,
+            "resource_operators": 4,
+            "resource_edges": 2,
+            "resource_blocks": 2,
+            "resource_powers": 2,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            1,
+            20,
+            0,
+            0
+          ],
+          [
+            3,
+            60,
+            0,
+            0
+          ],
+          [
+            3,
+            61,
+            0,
+            0
+          ],
+          [
+            8,
+            34,
+            0,
+            0
+          ]
+        ],
+        "one_shared_initial_mask": 3,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 4,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 2,
+          "resources": 1,
+          "resource_operators": 4,
+          "resource_edges": 2,
+          "resource_blocks": 2,
+          "resource_powers": 2,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 4,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 2,
+          "resources": 1,
+          "resource_operators": 4,
+          "resource_edges": 2,
+          "resource_blocks": 2,
+          "resource_powers": 2,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 107900,
+          "samples_ns": [
+            103300,
+            111200,
+            151900,
+            110400,
+            107900,
+            105600,
+            106100
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 2,
+          "resources": 1,
+          "resource_operators": 4,
+          "resource_nodes": 2,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 2,
+          "resources": 1,
+          "resource_operators": 4,
+          "resource_nodes": 2,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "shared_reserve",
+      "pid": "2577248",
+      "width": 4,
+      "rows": 3,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 92600,
+            "samples_ns": [
+              114600,
+              92600,
+              91700,
+              90500,
+              91100,
+              109100,
+              107100
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 14000,
+            "samples_ns": [
+              15600,
+              13700,
+              13800,
+              13500,
+              14000,
+              14800,
+              14600
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 171800,
+            "samples_ns": [
+              196000,
+              171800,
+              169200,
+              169400,
+              168400,
+              186800,
+              188200
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 94100,
+            "samples_ns": [
+              95900,
+              94100,
+              93500,
+              93300,
+              93200,
+              95100,
+              97600
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 278100,
+            "samples_ns": [
+              326200,
+              278100,
+              274700,
+              273400,
+              273500,
+              310700,
+              309900
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 372200,
+            "samples_ns": [
+              422100,
+              372200,
+              368200,
+              366700,
+              366700,
+              405800,
+              407500
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 3,
+            "resource_blocks": 3,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 3,
+            "resource_blocks": 3,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            2,
+            29,
+            1,
+            3
+          ],
+          [
+            6,
+            87,
+            3,
+            9
+          ],
+          [
+            5,
+            88,
+            5,
+            16
+          ],
+          [
+            9,
+            43,
+            22,
+            31
+          ]
+        ],
+        "one_shared_initial_mask": 15,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 3,
+          "resource_blocks": 3,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 3,
+          "resource_blocks": 3,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 113300,
+          "samples_ns": [
+            114600,
+            104600,
+            105300,
+            113300,
+            109200,
+            117800,
+            113500
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 4,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 4,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "resource_barrier",
+      "pid": "177362",
+      "width": 5,
+      "rows": 3,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 94800,
+            "samples_ns": [
+              112500,
+              94800,
+              112300,
+              92900,
+              94800,
+              92300,
+              90200
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 14100,
+            "samples_ns": [
+              15900,
+              13800,
+              16600,
+              13700,
+              14100,
+              13700,
+              16700
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 101300,
+            "samples_ns": [
+              113700,
+              101300,
+              110900,
+              100600,
+              101000,
+              113800,
+              99300
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 21800,
+            "samples_ns": [
+              22300,
+              21800,
+              22700,
+              22000,
+              21800,
+              21800,
+              21600
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 209900,
+            "samples_ns": [
+              242100,
+              209900,
+              239800,
+              207200,
+              209900,
+              219800,
+              206200
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 231700,
+            "samples_ns": [
+              264400,
+              231700,
+              262500,
+              229200,
+              231700,
+              241600,
+              227800
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 2,
+            "resource_blocks": 1,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 2,
+            "resource_blocks": 1,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            2,
+            13,
+            0,
+            1,
+            0
+          ],
+          [
+            6,
+            39,
+            0,
+            3,
+            0
+          ],
+          [
+            5,
+            40,
+            0,
+            6,
+            0
+          ],
+          [
+            9,
+            27,
+            0,
+            29,
+            0
+          ]
+        ],
+        "one_shared_initial_mask": 11,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 2,
+          "resource_blocks": 1,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 2,
+          "resource_blocks": 1,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 93600,
+          "samples_ns": [
+            93600,
+            102700,
+            89200,
+            95100,
+            95500,
+            90800,
+            91800
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 2,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 2,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "mutable_guard",
+      "pid": "3002711932",
+      "width": 5,
+      "rows": 4,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 107900,
+            "samples_ns": [
+              125200,
+              123000,
+              107900,
+              107300,
+              104600,
+              122300,
+              107600
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 14000,
+            "samples_ns": [
+              15200,
+              14700,
+              13500,
+              13200,
+              13800,
+              14900,
+              14000
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 168500,
+            "samples_ns": [
+              175600,
+              173300,
+              163400,
+              157900,
+              168500,
+              171300,
+              159300
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 89500,
+            "samples_ns": [
+              89500,
+              97100,
+              88700,
+              90300,
+              88400,
+              90000,
+              89200
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 286900,
+            "samples_ns": [
+              316000,
+              311000,
+              284800,
+              278400,
+              286900,
+              308500,
+              280900
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 375300,
+            "samples_ns": [
+              405500,
+              408100,
+              373500,
+              368700,
+              375300,
+              398500,
+              370100
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 3,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 3,
+            "resource_edges": 2,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 3,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 3,
+            "resource_edges": 2,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            2,
+            19,
+            1,
+            0,
+            0
+          ],
+          [
+            6,
+            57,
+            3,
+            0,
+            0
+          ],
+          [
+            5,
+            58,
+            5,
+            0,
+            0
+          ],
+          [
+            9,
+            33,
+            22,
+            0,
+            0
+          ]
+        ],
+        "one_shared_initial_mask": 7,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_edges": 2,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_edges": 2,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 118200,
+          "samples_ns": [
+            118200,
+            118000,
+            117700,
+            119600,
+            119200,
+            120900,
+            115200
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 2,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 2,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "finite_refill_same_pass",
+      "pid": "589490",
+      "width": 4,
+      "rows": 3,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 91800,
+            "samples_ns": [
+              109000,
+              92200,
+              91800,
+              90000,
+              90800,
+              88900,
+              118200
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 15500,
+            "samples_ns": [
+              17900,
+              15700,
+              15500,
+              15300,
+              15200,
+              15000,
+              16700
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 115700,
+            "samples_ns": [
+              128800,
+              115800,
+              115700,
+              114000,
+              114700,
+              112200,
+              126000
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 43900,
+            "samples_ns": [
+              45800,
+              44500,
+              43500,
+              43900,
+              43200,
+              42300,
+              44500
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 223000,
+            "samples_ns": [
+              255700,
+              223700,
+              223000,
+              219300,
+              220700,
+              216100,
+              260900
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 266500,
+            "samples_ns": [
+              301500,
+              268200,
+              266500,
+              263200,
+              263900,
+              258400,
+              305400
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 3,
+            "resource_blocks": 1,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 3,
+            "resource_blocks": 1,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            1,
+            1,
+            0,
+            1
+          ],
+          [
+            3,
+            3,
+            0,
+            3
+          ],
+          [
+            3,
+            4,
+            0,
+            6
+          ],
+          [
+            8,
+            15,
+            0,
+            29
+          ]
+        ],
+        "one_shared_initial_mask": 11,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 3,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 3,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 87800,
+          "samples_ns": [
+            87800,
+            88500,
+            92500,
+            84300,
+            86800,
+            94400,
+            86900
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "finite_refill_before",
+      "pid": "679255",
+      "width": 4,
+      "rows": 3,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 91900,
+            "samples_ns": [
+              111300,
+              94400,
+              91900,
+              91000,
+              91100,
+              109200,
+              91500
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 15600,
+            "samples_ns": [
+              17500,
+              15600,
+              15900,
+              15400,
+              15600,
+              17000,
+              15500
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 142200,
+            "samples_ns": [
+              158500,
+              142000,
+              139100,
+              144900,
+              140400,
+              156300,
+              142200
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 58800,
+            "samples_ns": [
+              60600,
+              60200,
+              58800,
+              58000,
+              58400,
+              60000,
+              58500
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 251300,
+            "samples_ns": [
+              287300,
+              252000,
+              246900,
+              251300,
+              247100,
+              282500,
+              249200
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 309300,
+            "samples_ns": [
+              347900,
+              312200,
+              305700,
+              309300,
+              305500,
+              342500,
+              307700
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 3,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 3,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            11,
+            1,
+            2,
+            0
+          ],
+          [
+            33,
+            3,
+            6,
+            0
+          ],
+          [
+            23,
+            4,
+            9,
+            0
+          ],
+          [
+            18,
+            15,
+            23,
+            0
+          ]
+        ],
+        "one_shared_initial_mask": 7,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 3,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 3,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 114500,
+          "samples_ns": [
+            117900,
+            114500,
+            114800,
+            120500,
+            111200,
+            107800,
+            107500
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "finite_refill_guard_late",
+      "pid": "2452276754",
+      "width": 6,
+      "rows": 4,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 108300,
+            "samples_ns": [
+              126000,
+              108900,
+              108300,
+              133200,
+              107600,
+              104600,
+              106100
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 16400,
+            "samples_ns": [
+              17900,
+              16400,
+              17100,
+              17500,
+              16400,
+              16100,
+              16200
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 216200,
+            "samples_ns": [
+              231500,
+              217700,
+              216200,
+              227000,
+              213900,
+              210500,
+              209700
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 64900,
+            "samples_ns": [
+              70400,
+              65100,
+              64900,
+              66400,
+              64600,
+              63900,
+              64300
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 341600,
+            "samples_ns": [
+              375400,
+              343000,
+              341600,
+              377700,
+              337900,
+              331200,
+              332000
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 406500,
+            "samples_ns": [
+              445800,
+              408100,
+              406500,
+              444100,
+              402500,
+              395100,
+              396300
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 3,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 3,
+            "resource_edges": 4,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 3,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 3,
+            "resource_edges": 4,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            2,
+            1,
+            0,
+            7,
+            0,
+            1
+          ],
+          [
+            6,
+            3,
+            0,
+            21,
+            0,
+            3
+          ],
+          [
+            5,
+            4,
+            0,
+            36,
+            0,
+            8
+          ],
+          [
+            9,
+            15,
+            0,
+            35,
+            0,
+            43
+          ]
+        ],
+        "one_shared_initial_mask": 43,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_edges": 5,
+          "resource_blocks": 3,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_edges": 5,
+          "resource_blocks": 3,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 125900,
+          "samples_ns": [
+            125900,
+            136200,
+            125500,
+            129200,
+            132400,
+            122800,
+            123600
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 6,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_nodes": 5,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 6,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_nodes": 5,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "finite_shared_supplier",
+      "pid": "4252004",
+      "width": 5,
+      "rows": 3,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 94100,
+            "samples_ns": [
+              113400,
+              96700,
+              95000,
+              93900,
+              93900,
+              93700,
+              94100
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 17700,
+            "samples_ns": [
+              19400,
+              18100,
+              17900,
+              17700,
+              17200,
+              17400,
+              17700
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 168100,
+            "samples_ns": [
+              186000,
+              168600,
+              167400,
+              167300,
+              169200,
+              168100,
+              167200
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 93500,
+            "samples_ns": [
+              94900,
+              93300,
+              93300,
+              93700,
+              92700,
+              93500,
+              96500
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 280300,
+            "samples_ns": [
+              318800,
+              283400,
+              280300,
+              278900,
+              280300,
+              279200,
+              279000
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 373600,
+            "samples_ns": [
+              413700,
+              376700,
+              373600,
+              372600,
+              373000,
+              372700,
+              375500
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 3,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 3,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            3,
+            5,
+            0,
+            7,
+            11
+          ],
+          [
+            9,
+            15,
+            0,
+            21,
+            33
+          ],
+          [
+            7,
+            16,
+            0,
+            36,
+            67
+          ],
+          [
+            10,
+            19,
+            0,
+            35,
+            46
+          ]
+        ],
+        "one_shared_initial_mask": 27,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 3,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 3,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 119100,
+          "samples_ns": [
+            118300,
+            119200,
+            128500,
+            118700,
+            138900,
+            117700,
+            119100
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 3,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "finite_chain",
+      "pid": "276036521138",
+      "width": 6,
+      "rows": 5,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 118300,
+            "samples_ns": [
+              137200,
+              117400,
+              118500,
+              132400,
+              118300,
+              115900,
+              116600
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 19700,
+            "samples_ns": [
+              21700,
+              19600,
+              19300,
+              21100,
+              19800,
+              19500,
+              19700
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 237300,
+            "samples_ns": [
+              237300,
+              221800,
+              328400,
+              304300,
+              365800,
+              223800,
+              229700
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 117400,
+            "samples_ns": [
+              117300,
+              117000,
+              155800,
+              117400,
+              118400,
+              115500,
+              118300
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 396200,
+            "samples_ns": [
+              396200,
+              358800,
+              466200,
+              457800,
+              503900,
+              359200,
+              366000
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 513500,
+            "samples_ns": [
+              513500,
+              475800,
+              622000,
+              575200,
+              622300,
+              474700,
+              484300
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 5,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 2,
+            "resource_edges": 5,
+            "resource_blocks": 2,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            3,
+            1,
+            0,
+            2,
+            3,
+            4
+          ],
+          [
+            9,
+            3,
+            0,
+            6,
+            9,
+            12
+          ],
+          [
+            7,
+            4,
+            0,
+            11,
+            19,
+            29
+          ],
+          [
+            10,
+            15,
+            0,
+            30,
+            38,
+            46
+          ]
+        ],
+        "one_shared_initial_mask": 59,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 5,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_edges": 5,
+          "resource_blocks": 2,
+          "resource_powers": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 102800,
+          "samples_ns": [
+            102800,
+            110000,
+            102500,
+            100300,
+            97900,
+            108200,
+            107200
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 5,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 1,
+          "recipes": 1,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 5,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 2,
+          "resource_nodes": 5,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "two_pairs",
+      "pid": "15818",
+      "width": 4,
+      "rows": 2,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 92000,
+            "samples_ns": [
+              121500,
+              94500,
+              92000,
+              90400,
+              91400,
+              89400,
+              109200
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 2300,
+            "samples_ns": [
+              3800,
+              2500,
+              2400,
+              2200,
+              2200,
+              2100,
+              2300
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 103900,
+            "samples_ns": [
+              141000,
+              112400,
+              103900,
+              100900,
+              97900,
+              98400,
+              110200
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 22200,
+            "samples_ns": [
+              30700,
+              25600,
+              23800,
+              21100,
+              21500,
+              21200,
+              22200
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 198300,
+            "samples_ns": [
+              266300,
+              209400,
+              198300,
+              193500,
+              191500,
+              189900,
+              221700
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 222100,
+            "samples_ns": [
+              297000,
+              235000,
+              222100,
+              214600,
+              213000,
+              211100,
+              243900
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 2,
+            "recipes": 2,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 1,
+            "nodes": 2,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 1,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 2,
+            "recipes": 2,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 1,
+            "nodes": 2,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 1,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            9,
+            4,
+            7,
+            2
+          ],
+          [
+            27,
+            12,
+            21,
+            6
+          ],
+          [
+            19,
+            13,
+            29,
+            11
+          ],
+          [
+            16,
+            18,
+            28,
+            30
+          ]
+        ],
+        "one_shared_initial_mask": 15,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "reductions": 1,
+          "reduction_modes": 2,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "reductions": 1,
+          "reduction_modes": 2,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 93400,
+          "samples_ns": [
+            86800,
+            245900,
+            86100,
+            84300,
+            93400,
+            98900,
+            104700
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "word_compiles": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_nodes": 0,
+          "reductions": 1,
+          "reduction_modes": 2,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "word_compiles": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_nodes": 0,
+          "reductions": 1,
+          "reduction_modes": 2,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "pair_resource",
+      "pid": "6416",
+      "width": 4,
+      "rows": 2,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 96800,
+            "samples_ns": [
+              119800,
+              97200,
+              96800,
+              94400,
+              94700,
+              94000,
+              114200
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 2100,
+            "samples_ns": [
+              2600,
+              2000,
+              2000,
+              2000,
+              2100,
+              2100,
+              2300
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 268000,
+            "samples_ns": [
+              292400,
+              268000,
+              265300,
+              265500,
+              264500,
+              268300,
+              294300
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 88400,
+            "samples_ns": [
+              88800,
+              88400,
+              87700,
+              88400,
+              87400,
+              86600,
+              90700
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 364400,
+            "samples_ns": [
+              414800,
+              367200,
+              364100,
+              361900,
+              361300,
+              364400,
+              410800
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 451800,
+            "samples_ns": [
+              503600,
+              455600,
+              451800,
+              450300,
+              448700,
+              451000,
+              501500
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 2,
+            "recipes": 2,
+            "analyses": 1,
+            "matrices": 3,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 3,
+            "resource_edges": 4,
+            "resource_blocks": 4,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 1,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 2,
+            "recipes": 2,
+            "analyses": 1,
+            "matrices": 3,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 1,
+            "resource_operators": 3,
+            "resource_edges": 4,
+            "resource_blocks": 4,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 1,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            9,
+            4,
+            2,
+            17
+          ],
+          [
+            27,
+            12,
+            6,
+            51
+          ],
+          [
+            19,
+            13,
+            9,
+            86
+          ],
+          [
+            16,
+            18,
+            23,
+            45
+          ]
+        ],
+        "one_shared_initial_mask": 15,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_edges": 4,
+          "resource_blocks": 4,
+          "resource_powers": 0,
+          "reductions": 1,
+          "reduction_modes": 2,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "matrices": 3,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_edges": 4,
+          "resource_blocks": 4,
+          "resource_powers": 0,
+          "reductions": 1,
+          "reduction_modes": 2,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 119100,
+          "samples_ns": [
+            119600,
+            118600,
+            148400,
+            123900,
+            113500,
+            119100,
+            118400
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 4,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_nodes": 4,
+          "reductions": 1,
+          "reduction_modes": 2,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "word_compiles": 0,
+          "matrices": 4,
+          "supports": 0,
+          "nodes": 0,
+          "matrix_products": 0,
+          "resources": 1,
+          "resource_operators": 3,
+          "resource_nodes": 4,
+          "reductions": 1,
+          "reduction_modes": 2,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "dead_delta",
+      "pid": "145609",
+      "width": 2,
+      "rows": 3,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 98000,
+            "samples_ns": [
+              121500,
+              99100,
+              96900,
+              116000,
+              98000,
+              97100,
+              96900
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 2000,
+            "samples_ns": [
+              2200,
+              1900,
+              2000,
+              2000,
+              2100,
+              2000,
+              2000
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 92600,
+            "samples_ns": [
+              113900,
+              94400,
+              92100,
+              103000,
+              92600,
+              91500,
+              92000
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 15800,
+            "samples_ns": [
+              16900,
+              15400,
+              15800,
+              16100,
+              15900,
+              15400,
+              15400
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 192700,
+            "samples_ns": [
+              237600,
+              195400,
+              191000,
+              221000,
+              192700,
+              190600,
+              190900
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 208600,
+            "samples_ns": [
+              254500,
+              210800,
+              206800,
+              237100,
+              208600,
+              206000,
+              206300
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 2,
+            "recipes": 2,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 1,
+            "nodes": 2,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 1,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 2,
+            "recipes": 2,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 1,
+            "nodes": 2,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 1,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            3,
+            5
+          ],
+          [
+            9,
+            15
+          ],
+          [
+            7,
+            16
+          ],
+          [
+            10,
+            19
+          ]
+        ],
+        "one_shared_initial_mask": 3,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "reductions": 1,
+          "reduction_modes": 1,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "reductions": 1,
+          "reduction_modes": 1,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 85200,
+          "samples_ns": [
+            99300,
+            82800,
+            83000,
+            86900,
+            85200,
+            91300,
+            84900
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "word_compiles": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_nodes": 0,
+          "reductions": 1,
+          "reduction_modes": 1,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "word_compiles": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_nodes": 0,
+          "reductions": 1,
+          "reduction_modes": 1,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    },
+    {
+      "name": "dead_condition",
+      "pid": "3439123",
+      "width": 4,
+      "rows": 3,
+      "python": {
+        "timings": {
+          "encode_analyze_ns": {
+            "median_ns": 109900,
+            "samples_ns": [
+              157600,
+              116200,
+              108100,
+              107000,
+              113800,
+              103400,
+              109900
+            ]
+          },
+          "solver_construction_ns": {
+            "median_ns": 2100,
+            "samples_ns": [
+              2500,
+              2000,
+              2100,
+              2000,
+              2200,
+              2000,
+              2200
+            ]
+          },
+          "first_apply_31_ns": {
+            "median_ns": 112300,
+            "samples_ns": [
+              138000,
+              113900,
+              114300,
+              112300,
+              111900,
+              110900,
+              112200
+            ]
+          },
+          "first_all_variable_zeros_ns": {
+            "median_ns": 27200,
+            "samples_ns": [
+              28200,
+              27100,
+              27200,
+              27300,
+              26900,
+              26900,
+              27200
+            ]
+          },
+          "total_through_first_apply_ns": {
+            "median_ns": 224500,
+            "samples_ns": [
+              298100,
+              232100,
+              224500,
+              221300,
+              227900,
+              216300,
+              224300
+            ]
+          },
+          "total_through_all_first_zeros_ns": {
+            "median_ns": 251700,
+            "samples_ns": [
+              326300,
+              259200,
+              251700,
+              248600,
+              254800,
+              243200,
+              251500
+            ]
+          }
+        },
+        "representative_phase_counts": {
+          "after_encode_analyze": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 0,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_solver_construction": {
+            "words": 1,
+            "recipes": 1,
+            "analyses": 1,
+            "matrices": 0,
+            "supports": 0,
+            "nodes": 0,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 0,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_apply": {
+            "words": 2,
+            "recipes": 2,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 1,
+            "nodes": 2,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 1,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          },
+          "after_first_all_variable_zeros": {
+            "words": 2,
+            "recipes": 2,
+            "analyses": 1,
+            "matrices": 2,
+            "supports": 1,
+            "nodes": 2,
+            "matrix_products": 0,
+            "resources": 0,
+            "resource_operators": 0,
+            "resource_edges": 0,
+            "resource_blocks": 0,
+            "resource_powers": 0,
+            "reductions": 1,
+            "reduction_modes": 1,
+            "nonrenewable": 0,
+            "finite_delta": 0
+          }
+        },
+        "input_variants": [
+          [
+            7,
+            1,
+            3,
+            5
+          ],
+          [
+            21,
+            3,
+            9,
+            15
+          ],
+          [
+            15,
+            4,
+            13,
+            26
+          ],
+          [
+            14,
+            15,
+            24,
+            33
+          ]
+        ],
+        "one_shared_initial_mask": 15,
+        "original_structural_solver_objects_reused": true,
+        "caches_after_training_all_variants": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "reductions": 1,
+          "reduction_modes": 1,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "caches_after_repetition": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_edges": 0,
+          "resource_blocks": 0,
+          "resource_powers": 0,
+          "reductions": 1,
+          "reduction_modes": 1,
+          "nonrenewable": 0,
+          "finite_delta": 0
+        },
+        "all_caches_stable_after_training": true
+      },
+      "cpp": {
+        "first_apply_31_cold_with_IPC": {
+          "median_ns": 100700,
+          "samples_ns": [
+            102400,
+            99900,
+            95200,
+            103800,
+            92000,
+            100700,
+            100900
+          ]
+        },
+        "caches_after_training_all_variants": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "word_compiles": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_nodes": 0,
+          "reductions": 1,
+          "reduction_modes": 1,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "caches_after_repetition": {
+          "words": 2,
+          "recipes": 2,
+          "analyses": 1,
+          "word_compiles": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 2,
+          "matrix_products": 0,
+          "resources": 0,
+          "resource_operators": 0,
+          "resource_nodes": 0,
+          "reductions": 1,
+          "reduction_modes": 1,
+          "event_plans": 0,
+          "finite_delta_plans": 0
+        },
+        "all_caches_stable_after_training": true
+      }
+    }
+  ]
+}

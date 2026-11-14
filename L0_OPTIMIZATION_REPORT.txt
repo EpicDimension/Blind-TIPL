@@ -1,0 +1,84 @@
+L0 — IMPLEMENTACIÓN Y OPTIMIZACIÓN
+Estado: implementación, optimización y validación concluidas.
+
+Alcance: Python/NumPy y C++17/GMP, sólo dentro de 0_PID_system. Numeración PID sin cambios.
+Inicio de implementación: 2026-10-21 21:33:31 UTC.
+Inicio de optimización posterior: 2026-10-21 22:18:13 UTC.
+Ventana solicitada: cierre entre 2026-10-22 04:18:13 y 06:18:13 UTC.
+Fin de optimización y validación: 2026-10-22 04:21:37 UTC.
+Duración posterior a implementar el plan: 6 h 3 min 23 s.
+
+GARANTÍAS
+Todo L0 sin hijos tiene evaluación exacta para cualquier horizonte finito T. La parada se observa en t=0 y al finalizar cada pasada original completa. Todos los componentes se evalúan en la misma fecha real de parada. La salida general permite continuar aunque no haya un acelerador estático aplicable.
+
+Se distinguen tres cosas: disponibilidad de evaluación, aceleración certificada y decisión global del primer cero. El indicador histórico complete conserva su significado. first_zero_until devuelve FOUND, UP_TO o NEVER; first_zero_global devuelve una fecha/NEVER o None cuando esa ruta no tiene prueba global. RATE y LADDER no se promueven automáticamente a pruebas ilimitadas.
+
+El mapa y las fórmulas están en L0_TOTAL.md; los límites computacionales generales, en L0_COMPUTATIONAL_BOUNDARY.md. No se promete tiempo sublineal en T para todo L0 ni una solución general de la terminación sin horizonte.
+
+PARTICIÓN DEL CENSO
+Universo exacto: [1,2^24) y [2^32-2^24,2^32), 33.554.431 PID. Había 33.239.758 certificados históricos completos y 314.673 PID pendientes (291.148 palabras distintas).
+
+Partición del complemento inicial:
+  Flat y decisión global:       167.858 PID
+  Flat sin decisión global:       8.706 PID
+  Global sin Flat:              133.324 PID
+  Ninguna de esas garantías:      4.785 PID
+
+El acelerador Flat cubre 176.564; deja 138.109 para el complemento general. La nueva decisión global cubre 301.182; deja 13.491. La unión cubre 309.888; deja 4.785. Todo el complemento conserva evaluación finita exacta.
+La reducción es 2,28x para el complemento Flat, 23,32x para el de decisión global y 65,8x para la unión. No se ha logrado la reducción de 100x solicitada. Ninguno de esos porcentajes se extrapola a PID mayores.
+
+CAMBIOS PRINCIPALES
+- Clasificación total por topología y certificados; calendarios planos y salida general exacta. Cocción y rechazo de atajos se recuerdan por palabra compartida.
+- Trayectorias con prefijos, ciclos y segmentos compartidos; las colas abiertas no son ciclos. Recuperación atómica que reconstruye prefijos mínimos también con presupuestos ajustados.
+- Matrices y lectores compartidos por contenido. Claves binarias y comparación exacta de contenido; interning que evita copiar la matriz antes de un hit.
+- Potencias por polinomio para matrices pequeñas, también de 7–16 variables, con bases locales y escaleras escalares compartidas. Se conserva una sola escalera completa por representante en nuevas instantáneas. Los bancos antiguos se validan antes de compartirlos.
+- Fórmulas exactas y selectores para rangos, ciclos ponderados, raíces repetidas/Jordan, Fibonacci y convolución cúbica. Las rutas generales siguen disponibles cuando el coste de preparar un atajo no compensa.
+- Consultas de primer cero sin materializar las salidas numéricas cuando los lectores ya certifican la fecha o toda la ventana. Un observador exponencial irrelevante deja de imponer memoria proporcional a su valor. La ausencia de cero hasta T conserva UP_TO.
+- D0 condicional T=1 sin preparar trayectorias innecesarias; lectores universales de no disminución con memo tanto positivo como negativo. Menos objetos y cierres temporales en Python.
+- Núcleo periódico con acumuladores: C++ extrapola la suma por ciclo y el resto de fase, sin guardar estados adicionales; Python ya cubría esa ruta. La comparación del núcleo en índices muy dispersos usa las fuentes y guardas leídas, evitando barrer toda la anchura.
+- Ambos motores pueden probar ausencia global de ceros cuando el núcleo exacto se repite multiplicado por el mismo entero positivo y las guardas exteriores conservan su positividad. Sólo se activa para consultas de fecha después de fallar un salto numérico; no usa marcas BIG ni amplía el censo estático.
+- Metadatos nativos de proyección y registros de polinomios creados sólo al necesitarlos; constante uno compartida. No se añaden purgas.
+- CORE_BOUNDED decide entre dos cotas exactas sin construir ambas cuando una desigualdad suficiente lo demuestra. El cálculo extra se evita en los enteros pequeños.
+- SQLite conserva v1/v2/v3, numeración y conocimiento compatible. La carga valida recorridos, fechas y bancos; no ejecuta de nuevo el programa para reconstruir sus trayectorias.
+
+MEDICIÓN INTEGRADA CONTRA EL ESTADO POSTERIOR A IMPLEMENTAR EL PLAN
+Ratios final/inicial: menos de 1 significa menos tiempo o memoria. Cohortes estructuradas; no son promedios ponderados por el censo ni una promesa para cada entrada.
+
+Python, un Pool compartido con 97 programas, nueve pares, fuentes finales con la prueba por escala:
+  analyze frío 1,0005; primera consulta 0,9190; caliente 0,8990.
+  RAM alcanzable 7.116.865 -> 5.802.025 bytes (0,81525).
+
+C++/GMP, un Engine compartido con 92 programas, 31 tripletas de procesos nuevos y orden rotado, fuentes finales:
+  cocción 0,9959; primeras consultas 0,9154; caliente 0,9652.
+  RAM retenida pedida a STL/GMP 1.002.002 -> 864.982 bytes (0,8633).
+  RAM tras cocinar 244.712 -> 243.584 bytes; crecimiento de caché entre dos series calientes: cero.
+
+Hay variación local. Cocinar algunos casos cuesta algo más; la preparación amortiza trabajo en consultas posteriores. Los ensayos que cambiaban pequeñas mejoras por regresiones claras se descartaron. Los informes conservan también los resultados desfavorables y sus repeticiones. Por ejemplo, tres variantes de tablas de factores de rango diferidas ahorraban 184–248 bytes por matriz no consultada, pero empeoraban algunas matrices pequeñas de forma repetible; se mantienen sólo como experimentos BUILD.
+
+Primer cero, mejora posterior de materialización: en dos programas NoCert con observadores exponenciales y T=2^25, el pico adicional solicitado a GMP baja de 12.584.368–12.584.672 bytes a 4.224–4.592 bytes en frío, y de unos 12.583.200 a 224 bytes en caliente. Respuesta UP_TO idéntica; tres llamadas por caso. Es una medición dirigida, sin extrapolación al censo. Python también resuelve una fecha de 4.097 bits con T de 20.001 bits sin construir la salida exponencial.
+
+Estas cifras no son RSS. El presupuesto opcional de admisión usa bytes normalizados; programa base, cachés históricas, memoria temporal y costes del asignador son categorías separadas. El archivo SQLite sigue siendo una instantánea del conocimiento en RAM, sin acceso a SQL durante las consultas calientes.
+
+La tabla compartida de pruebas tiene además una medición específica de formato: en 500 programas, el bloque serializado pasa de 663.837 a 123.886 bytes (5,36 veces menor); su grafo de objetos recuperado pasa de 4.934.444 a 905.104 bytes. Se leen también los bloques v1 anteriores, validando sus identidades. Son tamaños de ese bloque y de ese grafo, no del archivo SQLite completo ni de todo el Pool.
+
+PRUEBAS Y EVIDENCIA
+- Batería completa final: 712 pruebas PASS en cada uno de los tres binarios MSVC /O2, MSVC orientado a tamaño y Clang orientado a tamaño; fuentes sin cambios durante cada ejecución. Además, 14 pruebas dirigidas PASS en cada variante sin SQLite (/O2 y tamaño) y 13 válidas con el Engine ASAN final.
+- Compilaciones MSVC con SQLite y sin ella; Clang/ASAN para rutas numéricas, interning/propiedad, recuperación y vida de trayectorias.
+- Dos auditorías completas de las franjas de 33.554.431 PID: cada una 100.663.293 consultas de API, con intérprete original independiente. Son épocas distintas del mismo corpus.
+- Auditoría D0 separada: 33.554.431 PID D0 y 5.832.172.648 comprobaciones de órbitas booleanas/primer cero.
+- Tres aceptaciones completas del complemento de 291.148 palabras, 26.783.332 consultas por motor en cada época; continuación entre Python y C++ mediante SQLite.
+- Aceptación global final del selector: 278.595 palabras /301.182 PID; 6.002.949 consultas por motor y 59.406 con presupuestos pequeños; 278 continuaciones SQLite. Oráculo: 1.559.814 pasadas originales.
+- GMP final: 10.000 palabras /60.150 entradas de 4.096/16.384 bits y 50 de 20.000 bits; 469.452 consultas por motor y otras tantas tras recuperar SQLite; 100 continuaciones de base. ASAN añade 1.000 palabras /48.258 consultas por motor y tras LOAD, con 40 SQLite.
+- Aceptación posterior del primer cero: 10.000 palabras /20.000 entradas, 4.496.128 consultas por motor, todos los STOP y T=1/17/257/1.025; 100 continuaciones SQLite y 2.842 consultas por motor tras LOAD. El oráculo ejecuta 20,5 millones de pasadas originales.
+- Aceptación pública de las fuentes definitivas: 2.000 palabras /4.000 entradas, 900.640 consultas por motor, todos los STOP y T=1/17/257/1.025; 100 continuaciones SQLite y 4.792 consultas por motor tras LOAD, incluyendo primer cero. Oráculo: 4,1 millones de pasadas originales.
+- Prueba de escala del núcleo final: 70 palabras, 40.616 consultas de estado completo y 9.896 acotadas en C++ release y ASAN; 64 fechas enormes y 24 entradas de hasta 65.537 variables. Python final: 40.616 completas y 38.504 acotadas, con 216 fechas enormes. El atajo se prohíbe expresamente durante las consultas completas. Integración adicional: nueve consultas públicas con T de 20.001 bits y seis continuaciones Python -> C++ -> Python mediante SQLite, PASS.
+- Auditoría de un millón de muestras PID de 64/128/256/512/1.024 bits: PASS, 9.000.000 consultas y 68.176.877 pasadas originales. Cinco bandas de 200.000, tres entradas por PID, valores de hasta 4.097 bits; 6.693,33 s. Identifica una época congelada anterior a los últimos atajos de fecha; éstos tienen sus aceptaciones finales independientes indicadas arriba. No es una prueba de terminación ilimitada para todos los programas.
+
+Las repeticiones sobre una misma cohorte no son programas distintos adicionales. Cada resultado identifica fuentes, ejecutables, oráculo y alcance. Los datos completos están en build/implementation_l0_20261021; la guía es validation/VALIDATION_READING_ORDER.md y el resumen matemático validation/VALIDATION_FINAL_SUMMARY.txt.
+
+REPRODUCCIÓN
+Windows: .\build.ps1 -D0; .\build.ps1 -D0 -NoSqlite; para ASAN, -Compiler clang -Sanitize.
+La opción -OptimizeSize genera una variante Windows menor. El ejecutable final completo con SQLite ocupa 1.573.376 bytes, frente a 2.035.200 en /O2 (22,7% menos; sin contar DLL). El ensayo anterior de 92 programas daba aproximadamente 1% más de tiempo caliente en /O1. /O2 sigue siendo la opción predeterminada. No se presupone ese mismo efecto en otras máquinas.
+Combinando -NoSqlite -OptimizeSize, el evaluador con caché en RAM ocupa 1.153.024 bytes; sin SQLite y con /O2 ocupa 1.486.336. Esa variante excluye guardar y recuperar SQLite; la compilación predeterminada mantiene la persistencia.
+Suite: configurar D0_CPP_EXE con la ruta absoluta del ejecutable y ejecutar python -B -m unittest discover -p 'test_*.py'. Las pruebas de programas inválidos se ejecutan en release; las restricciones del runtime ASAN de Windows se documentan en su evidencia.
+Unix: make y make check-d0, con C++17, GMP y opcionalmente SQLite. SQLITE=0 selecciona la variante sin SQLite. No se dispuso aquí de un entorno GNU/Unix: el Makefile fue revisado, pero esas compilaciones no se ejecutaron.

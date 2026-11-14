@@ -1,0 +1,2141 @@
+{
+  "date_utc": "2026-11-11T09:18:17+00:00",
+  "comparison": "Workspace immediately before this turn. No new PID numbering or family admission rules.",
+  "before_python_source_sha256": {
+    "components.py": "54ccde021ca6afbb884fde802f55dd203b741e90495dda64c98f4f525b8b9309",
+    "d0_sqlite.py": "d85daef387d89813940df6e56b7bce30c00da7944721542fa969cd609b6d0765",
+    "extensions.py": "3a837214434128ec077bb29e12bb30df44a97c3bce3f2e03d06cbdc43bdd674f",
+    "finite_delta.py": "7bde9f3fec2112160f6af24c05e2b8e188333c657506c3a40edb71badf48d79b",
+    "finite_returns.py": "1650d439ab24572f8481c3102de727856df30308f77921997f04d8e775ce677c",
+    "finite_returns_monomial.py": "520e14293d4e48786377515457c1088949fd0cc959782eb319952f663cb5bfca",
+    "nonrenewable.py": "b104c8408ebe797d7bf2931e2c340f77e8ac61d8cfa2a405f57ce0b10a251cb8",
+    "pair_phases.py": "09b22527117764b2cf0cabed4bfb95e9c4d2df976727a873913c492caa4f4f5d",
+    "reductions.py": "f52fd7de2bfdcf4b387a18f5f77ddd1af6cef517790d85984a07c461600a6225",
+    "resources.py": "f65c8d97de7c5b11b1fa9119d90b43c6cc800090b9f90fcf3f67a7cde0bae89a",
+    "test_extensions.py": "346582b849072a7dff55fae54d2b7a50b4d25436636d3640710628048fe286b6",
+    "test_finite_returns.py": "89ed939d0d2c67b20bacba26bd8760ed939e05ce8cfbc52f43c0f4b63452bc65",
+    "test_resource_clock_cycles.py": "69cea431c0b8f90b3e5fa12a91d6c3dee4a3adaadbb6e8d4fa445f016818d42a",
+    "test_resource_optimizations_math.py": "d84efdaef32894ed7363240684b0be6a29dd4157d6b17831b7c9cf47be2a9d39"
+  },
+  "after_source_sha256": {
+    "components.py": "a55cf5fb28b87a84437a1e9c14c96e3ff36195b312198f46b15f4db138903a1a",
+    "d0_sqlite.py": "f3a6941ab0490b614df449416887f34b4fc926fe71b9f4531f5dc06b144023d9",
+    "extensions.py": "344d3991e79f4f3a01479e9128ecb1b3d62f3c5d8c5207ff5af88be4885db029",
+    "finite_delta.py": "05cd0fcd8310d41e01f6d8fd4588b44f376baff370974781e5fea6796e4c11a8",
+    "finite_returns.py": "aace683a953a8c68a3d0f13f018f68de77e08c2eef79fbc1af029b6597fbad3f",
+    "finite_returns_monomial.py": "181276cd0d2c11b4517c315d8debb7706c45cd187a0451ac55583eebaee1d7fa",
+    "nonrenewable.py": "f98056e2c3ac2259e444778ebcd5829addbee5a1f31cf836b90961a48dbb6d0a",
+    "pair_phases.py": "990661f26565b742ee928080c91940b0ae629bcd8eb57c87ed769f7dd129ae4a",
+    "reductions.py": "9391a13e4032575ae62d71ebf1b8e63371606e1d2d6e115dc70efd76929435de",
+    "resources.py": "f1f7e2dc4063c38d649200c002498c07d96d40180058f89ea547b5fa4dd8d2c0",
+    "test_extensions.py": "eb96a020750e523211cb5dc53e8d59c8842e3b3c6f92ba1a989201f6a128d9ea",
+    "test_finite_returns.py": "172a41923bbf3dab06a9d341975ae1e32659f0ad74f3ab927ae771143bffac2e",
+    "test_resource_clock_cycles.py": "a5aaf716e62091e7ed4609ef6923ba176979aff80c1cac16343ad593f5d4f93f",
+    "test_resource_optimizations_math.py": "abaab9d73923af39e4f2a8e5e28f07ba781efaf971e5ffad008786e79bfa09bd",
+    "d0.cpp": "b423c39afa7c0f0d3a3e5b2b06d6e680555e5379c8074a4c50d6e08f5dec9f8d",
+    "finite_returns_monomial.hpp": "5cdd38b5e6732c990130cd597641adcec51fb6bea9f0a9fd6420d9838a4648ab",
+    "finite_returns_detail.hpp": "9b66f29277aba49a8ecced508d5e3a62fe99da3680728cdefb0f2d5b77e047cf",
+    "finite_returns_plan.hpp": "7e5c97d952ec0906cf55770a883fded4944cd474a0071436ad525307871a440c",
+    "finite_returns_sqlite.inc": "5ce3ff3911937bd442d768b8cb7a569fa4f50bd381c013fad3264d5460148651",
+    "pair_phases.inc": "96919377d25a0b02cbff0e4ad99e8ff5b126ce3330819b593bf8adb6d8918824"
+  },
+  "binaries": {
+    "d0-optimized.exe": {
+      "bytes": 2375168,
+      "sha256": "6ecdd0209a7c0046911b49efdac5a8d387fb1890996cf3edf67111a433c52eeb"
+    },
+    "d0-l0-deltas-final.exe": {
+      "bytes": 2370048,
+      "sha256": "5c947d0b805feacc3eb66b5e090b5eff7725dad5d46bbcf2792ef8a4183a8305"
+    },
+    "d0-l0-deltas-final-nosqlite.exe": {
+      "bytes": 2291200,
+      "sha256": "aa0cc35ef98b50d6cabd4527f2c2144dfb5b4edd2248ba9971b58b7b525b1287"
+    },
+    "d0-l0-deltas-final-asan.exe": {
+      "bytes": 10118656,
+      "sha256": "c5b40029451705cec6de1eb3e3b83fca2721a62e42520c36461624258a093c16"
+    }
+  },
+  "python": {
+    "finite": {
+      "fixtures": 11,
+      "aggregate": {
+        "retained": {
+          "before": 1121911,
+          "after": 1102794,
+          "ratio": 0.982960323947265
+        },
+        "peak": {
+          "before": 1196809,
+          "after": 1192294,
+          "ratio": 0.996227468209213
+        },
+        "hot": {
+          "before": 199575.1209860819,
+          "after": 197078.02297355712,
+          "ratio": 0.98748792935619
+        },
+        "dates": {
+          "before": 86645.75198109043,
+          "after": 85094.97482485289,
+          "ratio": 0.9821020982474019
+        },
+        "cold": {
+          "before": 14276500,
+          "after": 13975500,
+          "ratio": 0.9789164010786957
+        },
+        "cooking": {
+          "before": 3808200,
+          "after": 3777500,
+          "ratio": 0.9919384486108923
+        }
+      }
+    },
+    "resource": {
+      "fixtures": 37,
+      "aggregate": {
+        "retained": {
+          "before": 2122918,
+          "after": 1817022,
+          "ratio": 0.855907764689922
+        },
+        "peak": {
+          "before": 2354669,
+          "after": 2147038,
+          "ratio": 0.9118215766207479
+        },
+        "hot": {
+          "before": 3248972.929455005,
+          "after": 2061323.482737682,
+          "ratio": 0.6344538805016933
+        },
+        "dates": {
+          "before": 2863776.4027923117,
+          "after": 2235641.594610156,
+          "ratio": 0.780662063012428
+        },
+        "cold": {
+          "before": 24754800,
+          "after": 21255700,
+          "ratio": 0.858649635626222
+        },
+        "cooking": {
+          "before": 5290500,
+          "after": 5225800,
+          "ratio": 0.9877705320858142
+        }
+      }
+    }
+  },
+  "python_nonrenewable_and_reductions": {
+    "metrics": [
+      "retained",
+      "peak",
+      "warm_apply",
+      "STOP"
+    ],
+    "nonrenewable": {
+      "fixtures": 4,
+      "ratio": [
+        0.95095,
+        0.99531,
+        0.9188,
+        0.46371
+      ]
+    },
+    "reductions": {
+      "fixtures": 8,
+      "ratio": [
+        0.90623,
+        0.97904,
+        0.82528,
+        0.22579
+      ]
+    },
+    "paired_raw": "build/families_opt/nonrenewable/paired-{old,new}{1,2}.json"
+  },
+  "python_feedback_fixtures": [
+    {
+      "name": "one_age_gain_delay",
+      "kind": "return",
+      "pid": 9787274677029921318030322232200249121941422440,
+      "width": 17,
+      "times": {
+        "cook": [
+          532950.0,
+          505250.0
+        ],
+        "first_single": [
+          580950.0,
+          7000.0
+        ],
+        "first_long": [
+          602900.0,
+          215800.0
+        ],
+        "hot_single": [
+          6621.38671875,
+          3508.7890625
+        ],
+        "hot_state": [
+          70448.8071924515,
+          61591.30537867497
+        ],
+        "hot_date": [
+          67715.98583877995,
+          33787.30948626987
+        ]
+      },
+      "memory": [
+        {
+          "cold": 8360,
+          "single": 16740,
+          "warm": 16768,
+          "peak": 37548
+        },
+        {
+          "cold": 7312,
+          "single": 7340,
+          "warm": 12648,
+          "peak": 29088
+        }
+      ]
+    },
+    {
+      "name": "terminal_guard",
+      "kind": "return",
+      "pid": 7046837768491853680531114722602536680211651270,
+      "width": 17,
+      "times": {
+        "cook": [
+          484000.0,
+          412250.0
+        ],
+        "first_single": [
+          42500.0,
+          6450.0
+        ],
+        "first_long": [
+          2318100.0,
+          1696150.0
+        ],
+        "hot_single": [
+          12494.108072916668,
+          2906.15234375
+        ],
+        "hot_state": [
+          128324.88460926308,
+          61375.65926980032
+        ],
+        "hot_date": [
+          1442420.0,
+          1267764.5833333335
+        ]
+      },
+      "memory": [
+        {
+          "cold": 8488,
+          "single": 9884,
+          "warm": 23088,
+          "peak": 227160
+        },
+        {
+          "cold": 7440,
+          "single": 7468,
+          "warm": 14672,
+          "peak": 209528
+        }
+      ]
+    },
+    {
+      "name": "readonly_false_face",
+      "kind": "return",
+      "pid": 98510402129348273691388880105554550780126840542,
+      "width": 18,
+      "times": {
+        "cook": [
+          466050.0,
+          465700.0
+        ],
+        "first_single": [
+          457200.0,
+          6450.0
+        ],
+        "first_long": [
+          582850.0,
+          563350.0
+        ],
+        "hot_single": [
+          16745.637967038747,
+          2935.44921875
+        ],
+        "hot_state": [
+          13364.543289089608,
+          13742.143551006206
+        ],
+        "hot_date": [
+          5503.90625,
+          5202.659140128519
+        ]
+      },
+      "memory": [
+        {
+          "cold": 8656,
+          "single": 20977,
+          "warm": 39997,
+          "peak": 67645
+        },
+        {
+          "cold": 7608,
+          "single": 7636,
+          "warm": 30021,
+          "peak": 52469
+        }
+      ]
+    },
+    {
+      "name": "private_multiple_comparable",
+      "kind": "return",
+      "pid": 6184483902274485638435175715712625175,
+      "width": 14,
+      "times": {
+        "cook": [
+          573000.0,
+          536500.0
+        ],
+        "first_single": [
+          21750.0,
+          7550.0
+        ],
+        "first_long": [
+          929550.0,
+          860650.0
+        ],
+        "hot_single": [
+          11397.265625,
+          3252.44140625
+        ],
+        "hot_state": [
+          102913.4574570712,
+          91482.07861425716
+        ],
+        "hot_date": [
+          13009.400944681624,
+          8511.544265593562
+        ]
+      },
+      "memory": [
+        {
+          "cold": 8296,
+          "single": 8708,
+          "warm": 30316,
+          "peak": 59044
+        },
+        {
+          "cold": 7128,
+          "single": 7156,
+          "warm": 28356,
+          "peak": 53004
+        }
+      ]
+    },
+    {
+      "name": "comparable_passive_guard_cycle",
+      "kind": "return",
+      "pid": 1146209363581760101286442181521140,
+      "width": 12,
+      "times": {
+        "cook": [
+          561950.0,
+          558300.0
+        ],
+        "first_single": [
+          19800.0,
+          7050.0
+        ],
+        "first_long": [
+          699550.0,
+          618200.0
+        ],
+        "hot_single": [
+          10819.7265625,
+          3345.41015625
+        ],
+        "hot_state": [
+          92895.35714285714,
+          115029.68480334271
+        ],
+        "hot_date": [
+          33290.02745285271,
+          24369.893899204246
+        ]
+      },
+      "memory": [
+        {
+          "cold": 7568,
+          "single": 7980,
+          "warm": 22643,
+          "peak": 45307
+        },
+        {
+          "cold": 6752,
+          "single": 6780,
+          "warm": 18371,
+          "peak": 39787
+        }
+      ]
+    },
+    {
+      "name": "euclidean_with_observer",
+      "kind": "return",
+      "pid": 980564,
+      "width": 4,
+      "times": {
+        "cook": [
+          360200.0,
+          353750.0
+        ],
+        "first_single": [
+          14450.0,
+          6350.0
+        ],
+        "first_long": [
+          88200.0,
+          70650.0
+        ],
+        "hot_single": [
+          4262.59765625,
+          1675.09765625
+        ],
+        "hot_state": [
+          18405.27973549781,
+          13082.057291666668
+        ],
+        "hot_date": [
+          48408.70684999792,
+          31598.90932673034
+        ]
+      },
+      "memory": [
+        {
+          "cold": 6016,
+          "single": 6364,
+          "warm": 6392,
+          "peak": 19120
+        },
+        {
+          "cold": 5760,
+          "single": 5788,
+          "warm": 6136,
+          "peak": 17888
+        }
+      ]
+    },
+    {
+      "name": "inactive_prefix",
+      "kind": "prefix",
+      "pid": 330307,
+      "width": 3,
+      "times": {
+        "cook": [
+          216350.0,
+          208050.0
+        ],
+        "first_single": [
+          10550.0,
+          4750.0
+        ],
+        "first_long": [
+          39400.0,
+          35850.0
+        ],
+        "hot_single": [
+          3624.0234375,
+          1676.171875
+        ],
+        "hot_state": [
+          7689.6484375,
+          6544.62890625
+        ],
+        "hot_date": [
+          3992.4633431085044,
+          2866.466720754031
+        ]
+      },
+      "memory": [
+        {
+          "cold": 5656,
+          "single": 5956,
+          "warm": 7088,
+          "peak": 12488
+        },
+        {
+          "cold": 5656,
+          "single": 5684,
+          "warm": 7080,
+          "peak": 12488
+        }
+      ]
+    },
+    {
+      "name": "monotone_pair",
+      "kind": "pair",
+      "pid": 3554734814,
+      "width": 5,
+      "times": {
+        "cook": [
+          217600.0,
+          222950.0
+        ],
+        "first_single": [
+          115950.0,
+          6250.0
+        ],
+        "first_long": [
+          315950.0,
+          329200.0
+        ],
+        "hot_single": [
+          13011.07305936073,
+          1978.515625
+        ],
+        "hot_state": [
+          16158.099919563858,
+          15885.840455840455
+        ],
+        "hot_date": [
+          39624.56254153087,
+          37555.8935483871
+        ]
+      },
+      "memory": [
+        {
+          "cold": 4744,
+          "single": 8777,
+          "warm": 21230,
+          "peak": 34646
+        },
+        {
+          "cold": 4744,
+          "single": 4772,
+          "warm": 20162,
+          "peak": 33658
+        }
+      ]
+    },
+    {
+      "name": "one_age_dense_7_11",
+      "kind": "return",
+      "pid": 310833778325496213112319121207696770141478714827380380899773900147355511541022177262440,
+      "width": 27,
+      "times": {
+        "cook": [
+          935000.0,
+          780750.0
+        ],
+        "first_single": [
+          2417600.0,
+          10450.0
+        ],
+        "first_long": [
+          2803250.0,
+          696300.0
+        ],
+        "hot_single": [
+          18034.052796862976,
+          5076.3671875
+        ],
+        "hot_state": [
+          429182.60869565216,
+          256867.98336798337
+        ],
+        "hot_date": [
+          381130.4086538461,
+          99424.44171175602
+        ]
+      },
+      "memory": [
+        {
+          "cold": 11640,
+          "single": 30244,
+          "warm": 30272,
+          "peak": 57172
+        },
+        {
+          "cold": 9872,
+          "single": 9900,
+          "warm": 17656,
+          "peak": 46688
+        }
+      ]
+    },
+    {
+      "name": "one_age_dense_17_19",
+      "kind": "return",
+      "pid": 25781202882458852116192501883634971050733473252177177286690766164438993638359417037587809877530912605304385501475442672703074496772548655891267212901016244700231662440,
+      "width": 45,
+      "times": {
+        "cook": [
+          1344750.0,
+          1208400.0
+        ],
+        "first_single": [
+          7439100.0,
+          13600.0
+        ],
+        "first_long": [
+          10111750.0,
+          1702850.0
+        ],
+        "hot_single": [
+          28760.46720061022,
+          7782.2265625
+        ],
+        "hot_state": [
+          1151472.9166666665,
+          655114.0476190476
+        ],
+        "hot_date": [
+          1072788.888888889,
+          293875.75757575757
+        ]
+      },
+      "memory": [
+        {
+          "cold": 17544,
+          "single": 63892,
+          "warm": 63920,
+          "peak": 128156
+        },
+        {
+          "cold": 14480,
+          "single": 14508,
+          "warm": 26536,
+          "peak": 71424
+        }
+      ]
+    },
+    {
+      "name": "one_age_sparse_17_19",
+      "kind": "return",
+      "pid": 25781202882458852116192501883634971050733473252177177286690766164438993638359417037587809877530912605304385501475442672703074496772548655891267212901016244700231662440,
+      "width": 45,
+      "times": {
+        "cook": [
+          1061550.0,
+          790200.0
+        ],
+        "first_single": [
+          5367350.0,
+          12550.0
+        ],
+        "first_long": [
+          158581300.0,
+          6596550.0
+        ],
+        "hot_single": [
+          17779.48224852071,
+          3738.76953125
+        ],
+        "hot_state": [
+          685971.4285714286,
+          506634.7756410256
+        ],
+        "hot_date": [
+          155011800.0,
+          5682050.0
+        ]
+      },
+      "memory": [
+        {
+          "cold": 17544,
+          "single": 63892,
+          "warm": 63920,
+          "peak": 671000
+        },
+        {
+          "cold": 14480,
+          "single": 14508,
+          "warm": 26536,
+          "peak": 71424
+        }
+      ]
+    },
+    {
+      "name": "one_age_gcd_4_6",
+      "kind": "return",
+      "pid": 691928425726294502577330413618205909172361794655982440,
+      "width": 19,
+      "times": {
+        "cook": [
+          370350.0,
+          361750.0
+        ],
+        "first_single": [
+          465800.0,
+          5600.0
+        ],
+        "first_long": [
+          1760850.0,
+          1291250.0
+        ],
+        "hot_single": [
+          7344.04296875,
+          2090.33203125
+        ],
+        "hot_state": [
+          83543.99696048631,
+          38326.414079758164
+        ],
+        "hot_date": [
+          1186168.75,
+          1065694.4444444445
+        ]
+      },
+      "memory": [
+        {
+          "cold": 9016,
+          "single": 19068,
+          "warm": 19096,
+          "peak": 201060
+        },
+        {
+          "cold": 7824,
+          "single": 7852,
+          "warm": 13640,
+          "peak": 201248
+        }
+      ]
+    },
+    {
+      "name": "one_age_equal_growth_2_4",
+      "kind": "return",
+      "pid": 27520268462380128926203129534282564594145312997782112953022440,
+      "width": 21,
+      "times": {
+        "cook": [
+          389100.0,
+          382850.0
+        ],
+        "first_single": [
+          445750.0,
+          6150.0
+        ],
+        "first_long": [
+          842200.0,
+          379550.0
+        ],
+        "hot_single": [
+          8397.94921875,
+          2509.765625
+        ],
+        "hot_state": [
+          55737.519477989874,
+          20294.269506021992
+        ],
+        "hot_date": [
+          317348.275862069,
+          217519.78021978022
+        ]
+      },
+      "memory": [
+        {
+          "cold": 9696,
+          "single": 20932,
+          "warm": 20960,
+          "peak": 59860
+        },
+        {
+          "cold": 8360,
+          "single": 8388,
+          "warm": 14128,
+          "peak": 54060
+        }
+      ]
+    },
+    {
+      "name": "comparable_4_banks",
+      "kind": "return",
+      "pid": 1389777924313530309372018561978469205269372612209175,
+      "width": 18,
+      "times": {
+        "cook": [
+          451600.0,
+          419100.0
+        ],
+        "first_single": [
+          15550.0,
+          5700.0
+        ],
+        "first_long": [
+          715200.0,
+          689750.0
+        ],
+        "hot_single": [
+          8444.62890625,
+          2434.1796875
+        ],
+        "hot_state": [
+          68738.929279577,
+          60391.78767660911
+        ],
+        "hot_date": [
+          9507.91015625,
+          6206.4453125
+        ]
+      },
+      "memory": [
+        {
+          "cold": 9968,
+          "single": 10380,
+          "warm": 38474,
+          "peak": 55357
+        },
+        {
+          "cold": 8192,
+          "single": 8220,
+          "warm": 36258,
+          "peak": 51101
+        }
+      ]
+    },
+    {
+      "name": "comparable_12_banks",
+      "kind": "return",
+      "pid": 16739021636994194508615154045517528810462248133850393479755997941061330821106363156257625203974825030523930540169790909563556560130522341153640114453343969070481140,
+      "width": 50,
+      "times": {
+        "cook": [
+          1389700.0,
+          1016600.0
+        ],
+        "first_single": [
+          27750.0,
+          8800.0
+        ],
+        "first_long": [
+          6376850.0,
+          6095550.0
+        ],
+        "hot_single": [
+          19375.26526469011,
+          5437.3046875
+        ],
+        "hot_state": [
+          197816.6666666667,
+          176459.25925925927
+        ],
+        "hot_date": [
+          21659.994952554007,
+          15178.22265625
+        ]
+      },
+      "memory": [
+        {
+          "cold": 27504,
+          "single": 27916,
+          "warm": 197331,
+          "peak": 356465
+        },
+        {
+          "cold": 16832,
+          "single": 16860,
+          "warm": 186219,
+          "peak": 348753
+        }
+      ]
+    },
+    {
+      "name": "comparable_24_banks",
+      "kind": "return",
+      "pid": 213404821614196404451690270796380963865805051081670007582531031117269998926616662057021392306077943986772928489468949844499508356429965247990550746094693052979863349361326440388961690199633643114600838737290657515698480278248894878592719810233606545879303844491785426265904995617519745702800597457691487315057444902599757605014446303284914453343969070481140,
+      "width": 98,
+      "times": {
+        "cook": [
+          4023250.0,
+          2530450.0
+        ],
+        "first_single": [
+          45900.0,
+          14100.0
+        ],
+        "first_long": [
+          32647000.0,
+          31438450.0
+        ],
+        "hot_single": [
+          36186.758938692976,
+          10325.48828125
+        ],
+        "hot_state": [
+          499011.1111111111,
+          454593.15789473685
+        ],
+        "hot_date": [
+          40762.16575319714,
+          34434.01202341402
+        ]
+      },
+      "memory": [
+        {
+          "cold": 69168,
+          "single": 69580,
+          "warm": 697927,
+          "peak": 1367145
+        },
+        {
+          "cold": 31712,
+          "single": 31740,
+          "warm": 660031,
+          "peak": 1334081
+        }
+      ]
+    },
+    {
+      "name": "long_monomial_12",
+      "kind": "return",
+      "pid": 1406193389971034183785699562865159760365694564141684376863141646610650577276694044568549284112685450311662440,
+      "width": 32,
+      "times": {
+        "cook": [
+          566300.0,
+          551350.0
+        ],
+        "first_single": [
+          1774600.0,
+          6650.0
+        ],
+        "first_long": [
+          2297900.0,
+          452950.0
+        ],
+        "hot_single": [
+          11838.76953125,
+          3425.9765625
+        ],
+        "hot_state": [
+          260343.24324324325,
+          126159.85964912281
+        ],
+        "hot_date": [
+          278705.7142857143,
+          74499.59349593497
+        ]
+      },
+      "memory": [
+        {
+          "cold": 13272,
+          "single": 38244,
+          "warm": 38272,
+          "peak": 72396
+        },
+        {
+          "cold": 11144,
+          "single": 11172,
+          "warm": 20128,
+          "peak": 55344
+        }
+      ]
+    },
+    {
+      "name": "long_monomial_32",
+      "kind": "return",
+      "pid": 635675464875304049048170034589470878727282170468068943575240699261414407907507344830127602183994925111598717139283858370017454594391030195693455116987959048644294540019401607830090075336753604695579583357432169766612015096111753344961353481692767729034412757950875563753943669129257259484231662440,
+      "width": 72,
+      "times": {
+        "cook": [
+          1409100.0,
+          1247600.0
+        ],
+        "first_single": [
+          15550300.0,
+          10400.0
+        ],
+        "first_long": [
+          18541700.0,
+          2010800.0
+        ],
+        "hot_single": [
+          26229.291300877892,
+          7206.0546875
+        ],
+        "hot_state": [
+          1283192.8571428573,
+          560344.1176470588
+        ],
+        "hot_date": [
+          1614891.6666666665,
+          407323.00724637683
+        ]
+      },
+      "memory": [
+        {
+          "cold": 26392,
+          "single": 139368,
+          "warm": 139396,
+          "peak": 286348
+        },
+        {
+          "cold": 21384,
+          "single": 21412,
+          "warm": 39972,
+          "peak": 104872
+        }
+      ]
+    },
+    {
+      "name": "long_monomial_64",
+      "kind": "return",
+      "pid": 1123974496228107510725641849531937349096202842052337660773371270221615031664447730118508463531832345045143367848129064237968949121507998380374710498258512132175925788756234430274977775376943340747935432471587843676367776815375175998531538100293529510731333453773147602996326963382011159018064136325013698211185144985765629961159039292427485025466108354528325904269087400679286921947730222347101726646021348600973882039220924184580688244910518794851101456746693265177198211520904537177036212870085673594406409608551384392105255965201704061309407034649252106388804939126692226683971614128993739083057422748520365889178812457259484231662440,
+      "width": 136,
+      "times": {
+        "cook": [
+          3006000.0,
+          2454750.0
+        ],
+        "first_single": [
+          94236000.0,
+          17200.0
+        ],
+        "first_long": [
+          102719700.0,
+          6834200.0
+        ],
+        "hot_single": [
+          48580.45883940621,
+          12740.4296875
+        ],
+        "hot_state": [
+          4590575.0,
+          1904510.0
+        ],
+        "hot_date": [
+          5914650.0,
+          1483100.0
+        ]
+      },
+      "memory": [
+        {
+          "cold": 47384,
+          "single": 434288,
+          "warm": 434316,
+          "peak": 925348
+        },
+        {
+          "cold": 37768,
+          "single": 37796,
+          "warm": 71724,
+          "peak": 210208
+        }
+      ]
+    }
+  ],
+  "python_feedback_hot_retest": [
+    {
+      "name": "terminal_guard",
+      "query": "state",
+      "times_ns": [
+        82639.0625,
+        38126.5625
+      ],
+      "speedup": 2.1674931355272324
+    },
+    {
+      "name": "terminal_guard",
+      "query": "date",
+      "times_ns": [
+        934337.5,
+        836215.625
+      ],
+      "speedup": 1.1173403988953208
+    },
+    {
+      "name": "readonly_false_face",
+      "query": "state",
+      "times_ns": [
+        9754.6875,
+        9642.1875
+      ],
+      "speedup": 1.0116674769081186
+    },
+    {
+      "name": "readonly_false_face",
+      "query": "date",
+      "times_ns": [
+        3228.125,
+        3221.875
+      ],
+      "speedup": 1.0019398642095054
+    },
+    {
+      "name": "comparable_passive_guard_cycle",
+      "query": "state",
+      "times_ns": [
+        54531.25,
+        49223.4375
+      ],
+      "speedup": 1.1078310002222012
+    },
+    {
+      "name": "comparable_passive_guard_cycle",
+      "query": "date",
+      "times_ns": [
+        18842.1875,
+        13618.75
+      ],
+      "speedup": 1.3835474988526848
+    },
+    {
+      "name": "monotone_pair",
+      "query": "state",
+      "times_ns": [
+        9210.9375,
+        9040.625
+      ],
+      "speedup": 1.0188385758727965
+    },
+    {
+      "name": "monotone_pair",
+      "query": "date",
+      "times_ns": [
+        25139.0625,
+        24609.375
+      ],
+      "speedup": 1.0215238095238095
+    }
+  ],
+  "cpp_events": {
+    "fixtures": 31,
+    "rounds": 7,
+    "ratio": {
+      "all": {
+        "cold_apply": 0.8905,
+        "cold_date": 0.8964,
+        "warm_apply": 0.7222,
+        "warm_date": 0.7016,
+        "warm_event": 0.4294
+      },
+      "irreponible": {
+        "cold_apply": 0.837,
+        "cold_date": 0.8743,
+        "warm_apply": 0.7415,
+        "warm_date": 0.6097,
+        "warm_event": 0.4465
+      },
+      "finito": {
+        "cold_apply": 0.9261,
+        "cold_date": 0.9106,
+        "warm_apply": 0.7103,
+        "warm_date": 0.7666,
+        "warm_event": 0.419
+      },
+      "one": {
+        "cold_apply": 0.9649,
+        "cold_date": 0.8872,
+        "warm_apply": 0.8852,
+        "warm_date": 0.7202,
+        "warm_event": 0.4013
+      },
+      "multiple": {
+        "cold_apply": 0.8465,
+        "cold_date": 0.9022,
+        "warm_apply": 0.6351,
+        "warm_date": 0.69,
+        "warm_event": 0.4483
+      }
+    }
+  },
+  "cpp_event_memory": {
+    "status": "PASS",
+    "width": 71,
+    "queries": 2048,
+    "results": {
+      "d0-optimized": {
+        "before": {
+          "private_bytes": 798720,
+          "working_set_bytes": 4755456,
+          "peak_working_set_bytes": 4759552
+        },
+        "after": {
+          "private_bytes": 35057664,
+          "working_set_bytes": 38129664,
+          "peak_working_set_bytes": 38133760
+        },
+        "delta": {
+          "private_bytes": 34258944,
+          "working_set_bytes": 33374208,
+          "peak_working_set_bytes": 33374208
+        },
+        "elapsed_ns": 252281800,
+        "stats": {
+          "handles": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 17,
+          "successor_computations": 2065,
+          "matrix_products": 0,
+          "power_hits": 0,
+          "power_misses": 0,
+          "compiles": 0,
+          "cook_hits": 0,
+          "guarded_programs": 0,
+          "symbolic_states": 0,
+          "symbolic_advances": 0,
+          "words": 3,
+          "recipes": 2,
+          "analyses": 1,
+          "analysis_hits": 0,
+          "word_hits": 0,
+          "word_compiles": 1,
+          "child_analyses": 0,
+          "child_hits": 0,
+          "event_plans": 0,
+          "event_searches": 54264,
+          "event_hits": 0,
+          "observations": 0,
+          "observation_hits": 0,
+          "event_cache_hits": 36856,
+          "nonrenewable": 0,
+          "event_observations": 0,
+          "finite_plans": 1,
+          "finite_hits": 50168,
+          "finite_observations": 0,
+          "finite_links": 50167,
+          "finite_prefixes": 0,
+          "finite_supplies": 0,
+          "transient_plans": 1,
+          "transient_rows": 17,
+          "finite_fusions": 0,
+          "finite_zeros": 0,
+          "gather_graphs": 1,
+          "finite_delta_plans": 1,
+          "finite_delta_hits": 6144,
+          "finite_delta_observations": 0,
+          "finite_delta_projections": 2048,
+          "finite_delta_operators": 2048,
+          "finite_delta_endpoints": 2048,
+          "resources": 0,
+          "resource_nodes": 0,
+          "resource_operators": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "generic_plans": 0,
+          "generic_regions": 0,
+          "generic_cache_bytes": 0,
+          "generic_ledger_nodes": 0,
+          "generic_ledger_bytes": 0,
+          "dynamic_queries": 0,
+          "dynamic_jumps": 0,
+          "dynamic_proofs": 0
+        },
+        "sqlite_bytes": 7884800,
+        "slots": {
+          "95": [
+            6144,
+            112605
+          ],
+          "96": [
+            2048,
+            24459
+          ],
+          "98": [
+            2048,
+            32733
+          ]
+        }
+      },
+      "d0-event-chains": {
+        "before": {
+          "private_bytes": 811008,
+          "working_set_bytes": 4743168,
+          "peak_working_set_bytes": 4747264
+        },
+        "after": {
+          "private_bytes": 29757440,
+          "working_set_bytes": 33009664,
+          "peak_working_set_bytes": 33013760
+        },
+        "delta": {
+          "private_bytes": 28946432,
+          "working_set_bytes": 28266496,
+          "peak_working_set_bytes": 28266496
+        },
+        "elapsed_ns": 239381500,
+        "stats": {
+          "handles": 1,
+          "matrices": 2,
+          "supports": 1,
+          "nodes": 17,
+          "successor_computations": 2065,
+          "matrix_products": 0,
+          "power_hits": 0,
+          "power_misses": 0,
+          "compiles": 0,
+          "cook_hits": 0,
+          "guarded_programs": 0,
+          "symbolic_states": 0,
+          "symbolic_advances": 0,
+          "words": 3,
+          "recipes": 2,
+          "analyses": 1,
+          "analysis_hits": 0,
+          "word_hits": 0,
+          "word_compiles": 1,
+          "child_analyses": 0,
+          "child_hits": 0,
+          "event_plans": 0,
+          "event_searches": 54264,
+          "event_hits": 0,
+          "observations": 0,
+          "observation_hits": 0,
+          "event_cache_hits": 36856,
+          "nonrenewable": 0,
+          "event_observations": 0,
+          "finite_plans": 1,
+          "finite_hits": 50168,
+          "finite_observations": 0,
+          "finite_links": 50167,
+          "finite_prefixes": 0,
+          "finite_supplies": 0,
+          "transient_plans": 1,
+          "transient_rows": 17,
+          "finite_fusions": 0,
+          "finite_zeros": 0,
+          "gather_graphs": 1,
+          "finite_delta_plans": 1,
+          "finite_delta_hits": 6144,
+          "finite_delta_observations": 0,
+          "finite_delta_projections": 2048,
+          "finite_delta_operators": 2048,
+          "finite_delta_endpoints": 2048,
+          "resources": 0,
+          "resource_nodes": 0,
+          "resource_operators": 0,
+          "reductions": 0,
+          "reduction_modes": 0,
+          "generic_plans": 0,
+          "generic_regions": 0,
+          "generic_cache_bytes": 0,
+          "generic_ledger_nodes": 0,
+          "generic_ledger_bytes": 0,
+          "dynamic_queries": 0,
+          "dynamic_jumps": 0,
+          "dynamic_proofs": 0
+        },
+        "sqlite_bytes": 7888896,
+        "slots": {
+          "95": [
+            6144,
+            112605
+          ],
+          "96": [
+            2048,
+            24459
+          ],
+          "98": [
+            2048,
+            32733
+          ]
+        }
+      }
+    }
+  },
+  "cpp_specialized": {
+    "pair": {
+      "fixtures": 25,
+      "median_speedup": {
+        "cook": 1.069223573433115,
+        "cold_a": 1.3062730627306274,
+        "cold_z": 1.2656826568265682,
+        "hot_a": 1.4981887918176007,
+        "hot_z": 1.2731079868381694
+      },
+      "retained_requested_bytes": [
+        488171,
+        481963
+      ],
+      "cold_apply_peak_bound_bytes": [
+        260288,
+        190096
+      ],
+      "load_peak_bound_bytes": [
+        683231,
+        675423
+      ]
+    },
+    "prefix": {
+      "fixtures": 1,
+      "median_speedup": {
+        "cook": 1.006896551724138,
+        "cold_a": 1.0277777777777777,
+        "cold_z": 1.1111111111111112,
+        "hot_a": 1.0134886572654813,
+        "hot_z": 1.2751677852348993
+      },
+      "retained_requested_bytes": [
+        10156,
+        10148
+      ],
+      "cold_apply_peak_bound_bytes": [
+        1638,
+        1638
+      ],
+      "load_peak_bound_bytes": [
+        15372,
+        15364
+      ]
+    },
+    "reduction": {
+      "fixtures": 19,
+      "median_speedup": {
+        "cook": 1.1068883610451306,
+        "cold_a": 1.04,
+        "cold_z": 1.09375,
+        "hot_a": 1.024551463644948,
+        "hot_z": 0.9972086531751571
+      },
+      "retained_requested_bytes": [
+        314907,
+        314699
+      ],
+      "cold_apply_peak_bound_bytes": [
+        84122,
+        83994
+      ],
+      "load_peak_bound_bytes": [
+        532927,
+        531950
+      ]
+    },
+    "resource": {
+      "fixtures": 34,
+      "median_speedup": {
+        "cook": 1.02238451803417,
+        "cold_a": 1.0856045171622446,
+        "cold_z": 1.1354157303370787,
+        "hot_a": 1.0136048317167115,
+        "hot_z": 0.9946419689249095
+      },
+      "retained_requested_bytes": [
+        1690368,
+        1681864
+      ],
+      "cold_apply_peak_bound_bytes": [
+        1638588,
+        1263237
+      ],
+      "load_peak_bound_bytes": [
+        3486421,
+        3015063
+      ]
+    },
+    "return": {
+      "fixtures": 11,
+      "median_speedup": {
+        "cook": 1.0405626877902212,
+        "cold_a": 2.6078494972429453,
+        "cold_z": 2.4992926124131145,
+        "hot_a": 3.5105363627791926,
+        "hot_z": 4.8875520592318376
+      },
+      "retained_requested_bytes": [
+        545570,
+        256014
+      ],
+      "cold_apply_peak_bound_bytes": [
+        725005,
+        536009
+      ],
+      "load_peak_bound_bytes": [
+        2961727,
+        2644875
+      ]
+    }
+  },
+  "cpp_specialized_memory_detail": [
+    {
+      "name": "generic_fibonacci_128_reserves",
+      "family": "resource",
+      "retained": [
+        383002,
+        379995
+      ],
+      "peak_cold_bound": [
+        731890,
+        374868
+      ],
+      "peak_load_bound": [
+        1383283,
+        975973
+      ],
+      "cook_retained": [
+        39498,
+        39490
+      ]
+    },
+    {
+      "name": "terminal_guard",
+      "family": "return",
+      "retained": [
+        28712,
+        16324
+      ],
+      "peak_cold_bound": [
+        35268,
+        26488
+      ],
+      "peak_load_bound": [
+        145696,
+        132108
+      ],
+      "cook_retained": [
+        9008,
+        9000
+      ]
+    },
+    {
+      "name": "inactive_prefix",
+      "family": "prefix",
+      "retained": [
+        10156,
+        10148
+      ],
+      "peak_cold_bound": [
+        1638,
+        1638
+      ],
+      "peak_load_bound": [
+        15372,
+        15364
+      ],
+      "cook_retained": [
+        9388,
+        9380
+      ]
+    },
+    {
+      "name": "monotone_pair",
+      "family": "pair",
+      "retained": [
+        17679,
+        17559
+      ],
+      "peak_cold_bound": [
+        7912,
+        6904
+      ],
+      "peak_load_bound": [
+        23699,
+        23515
+      ],
+      "cook_retained": [
+        7647,
+        7639
+      ]
+    },
+    {
+      "name": "one_age_dense_17_19",
+      "family": "return",
+      "retained": [
+        124371,
+        25951
+      ],
+      "peak_cold_bound": [
+        201232,
+        137780
+      ],
+      "peak_load_bound": [
+        877483,
+        769335
+      ],
+      "cook_retained": [
+        12967,
+        12959
+      ]
+    },
+    {
+      "name": "one_age_sparse_17_19",
+      "family": "return",
+      "retained": [
+        124371,
+        25951
+      ],
+      "peak_cold_bound": [
+        200928,
+        137476
+      ],
+      "peak_load_bound": [
+        877483,
+        769335
+      ],
+      "cook_retained": [
+        12967,
+        12959
+      ]
+    }
+  ],
+  "verification": {
+    "msvc_sqlite_tests": 788,
+    "clang_without_sqlite_tests": {
+      "passed": 117,
+      "skipped": 1
+    },
+    "asan_valid_path_fixture_groups": {
+      "finite": 1152,
+      "nonrenewable": 1152,
+      "pair": 159,
+      "pending": 837,
+      "prefix": 729,
+      "reduced": 1017,
+      "resource": 1152,
+      "return": 12
+    },
+    "release_literal_and_stop_corpus": {
+      "finite": {
+        "cases": 384,
+        "queries": 1152,
+        "memory": [
+          {
+            "cold": 1663333,
+            "retained": 5699496,
+            "peak": 9394977
+          },
+          {
+            "cold": 1650984,
+            "retained": 5654779,
+            "peak": 9382628
+          }
+        ]
+      },
+      "nonrenewable": {
+        "cases": 384,
+        "queries": 1152,
+        "memory": [
+          {
+            "cold": 1350028,
+            "retained": 4263819,
+            "peak": 6472164
+          },
+          {
+            "cold": 1346172,
+            "retained": 4256959,
+            "peak": 6547619
+          }
+        ]
+      },
+      "pair": {
+        "cases": 53,
+        "queries": 159,
+        "memory": [
+          {
+            "cold": 437152,
+            "retained": 1363059,
+            "peak": 1944875
+          },
+          {
+            "cold": 434113,
+            "retained": 1250319,
+            "peak": 1948791
+          }
+        ]
+      },
+      "pending": {
+        "cases": 279,
+        "queries": 837,
+        "memory": [
+          {
+            "cold": 1199275,
+            "retained": 4414046,
+            "peak": 6587606
+          },
+          {
+            "cold": 1200282,
+            "retained": 4415053,
+            "peak": 6588613
+          }
+        ]
+      },
+      "prefix": {
+        "cases": 243,
+        "queries": 729,
+        "memory": [
+          {
+            "cold": 1019152,
+            "retained": 2294662,
+            "peak": 3065242
+          },
+          {
+            "cold": 1018896,
+            "retained": 1882333,
+            "peak": 2670041
+          }
+        ]
+      },
+      "reduced": {
+        "cases": 339,
+        "queries": 1017,
+        "memory": [
+          {
+            "cold": 1014096,
+            "retained": 5109442,
+            "peak": 6185170
+          },
+          {
+            "cold": 1006632,
+            "retained": 4934442,
+            "peak": 5996914
+          }
+        ]
+      },
+      "resource": {
+        "cases": 384,
+        "queries": 1152,
+        "memory": [
+          {
+            "cold": 1052976,
+            "retained": 5107123,
+            "peak": 6102421
+          },
+          {
+            "cold": 1052976,
+            "retained": 4679779,
+            "peak": 5672213
+          }
+        ]
+      },
+      "return": {
+        "cases": 4,
+        "queries": 12,
+        "memory": [
+          {
+            "cold": 15032,
+            "retained": 201128,
+            "peak": 2301950
+          },
+          {
+            "cold": 13936,
+            "retained": 185926,
+            "peak": 2483160
+          }
+        ]
+      }
+    },
+    "cross_sqlite_and_backward_reader": {
+      "status": "PASS",
+      "counts": {
+        "finite": 32,
+        "nonrenewable": 32,
+        "pair": 32,
+        "prefix": 32,
+        "reduced": 32,
+        "resource": 32,
+        "return": 4
+      },
+      "roundtrips": [
+        {
+          "native_first": false,
+          "sqlite": {
+            "file_bytes": 188416,
+            "slots": {
+              "1": 342,
+              "2": 390,
+              "3": 21,
+              "4": 18,
+              "5": 26,
+              "6": 4,
+              "7": 134,
+              "32": 6,
+              "64": 51,
+              "65": 51,
+              "80": 28,
+              "81": 6,
+              "83": 141,
+              "85": 41,
+              "87": 19,
+              "88": 2,
+              "90": 49,
+              "91": 1,
+              "94": 24,
+              "95": 127,
+              "100": 37,
+              "101": 123,
+              "102": 27,
+              "103": 70,
+              "104": 14,
+              "110": 158,
+              "111": 109,
+              "120": 5,
+              "121": 10,
+              "125": 7,
+              "126": 1,
+              "128": 2,
+              "129": 5
+            }
+          }
+        },
+        {
+          "native_first": true,
+          "sqlite": {
+            "file_bytes": 188416,
+            "slots": {
+              "1": 341,
+              "2": 389,
+              "3": 21,
+              "4": 16,
+              "5": 26,
+              "6": 4,
+              "7": 129,
+              "32": 6,
+              "64": 45,
+              "65": 45,
+              "80": 28,
+              "81": 6,
+              "83": 141,
+              "85": 42,
+              "87": 19,
+              "88": 2,
+              "90": 49,
+              "91": 1,
+              "94": 24,
+              "95": 127,
+              "100": 37,
+              "101": 123,
+              "102": 27,
+              "103": 70,
+              "104": 10,
+              "110": 158,
+              "111": 109,
+              "120": 5,
+              "121": 10,
+              "125": 7,
+              "126": 1,
+              "128": 2,
+              "129": 5
+            }
+          }
+        }
+      ],
+      "native_sha256": "5c947d0b805feacc3eb66b5e090b5eff7725dad5d46bbcf2792ef8a4183a8305"
+    },
+    "cpp_specialized_bidirectional_sqlite": [
+      {
+        "source": "d0-optimized.exe",
+        "target": "d0-special-final.exe",
+        "fixtures": 54,
+        "slots_before": {
+          "1": 96,
+          "2": 101,
+          "3": 10,
+          "4": 28,
+          "5": 43,
+          "6": 1,
+          "7": 9,
+          "64": 37,
+          "65": 33,
+          "80": 3,
+          "81": 13,
+          "85": 3,
+          "90": 16,
+          "91": 3,
+          "100": 5,
+          "101": 49,
+          "102": 9,
+          "103": 26,
+          "104": 9,
+          "105": 2,
+          "110": 2,
+          "111": 2,
+          "120": 2,
+          "121": 2,
+          "122": 1,
+          "124": 1,
+          "125": 2,
+          "126": 6,
+          "127": 1,
+          "128": 1,
+          "129": 1
+        },
+        "slots_after": {
+          "1": 105,
+          "2": 107,
+          "3": 13,
+          "4": 627,
+          "5": 47,
+          "6": 1,
+          "7": 9,
+          "64": 37,
+          "65": 33,
+          "80": 3,
+          "81": 16,
+          "85": 3,
+          "90": 19,
+          "91": 3,
+          "100": 5,
+          "101": 49,
+          "102": 9,
+          "103": 26,
+          "104": 12,
+          "105": 2,
+          "110": 2,
+          "111": 2,
+          "120": 2,
+          "121": 2,
+          "122": 1,
+          "124": 1,
+          "125": 2,
+          "126": 6,
+          "127": 1,
+          "128": 1,
+          "129": 1
+        },
+        "bytes": 172032
+      },
+      {
+        "source": "d0-special-final.exe",
+        "target": "d0-optimized.exe",
+        "fixtures": 54,
+        "slots_before": {
+          "1": 96,
+          "2": 101,
+          "3": 10,
+          "4": 28,
+          "5": 43,
+          "6": 1,
+          "7": 9,
+          "64": 37,
+          "65": 33,
+          "80": 3,
+          "81": 13,
+          "85": 3,
+          "90": 16,
+          "91": 3,
+          "100": 5,
+          "101": 49,
+          "102": 9,
+          "103": 26,
+          "104": 9,
+          "105": 2,
+          "110": 2,
+          "111": 2,
+          "120": 2,
+          "121": 2,
+          "122": 1,
+          "124": 1,
+          "125": 2,
+          "126": 6,
+          "127": 1,
+          "128": 1,
+          "129": 1
+        },
+        "slots_after": {
+          "1": 105,
+          "2": 107,
+          "3": 13,
+          "4": 627,
+          "5": 47,
+          "6": 1,
+          "7": 9,
+          "64": 37,
+          "65": 33,
+          "80": 3,
+          "81": 16,
+          "85": 3,
+          "90": 19,
+          "91": 3,
+          "100": 5,
+          "101": 49,
+          "102": 9,
+          "103": 26,
+          "104": 12,
+          "105": 2,
+          "110": 2,
+          "111": 2,
+          "120": 2,
+          "121": 2,
+          "122": 1,
+          "124": 1,
+          "125": 2,
+          "126": 6,
+          "127": 1,
+          "128": 1,
+          "129": 1
+        },
+        "bytes": 172032
+      }
+    ],
+    "finite_return_crosscheck": {
+      "counts": {
+        "2": 90,
+        "1": 702,
+        "3": 51,
+        "4": 363,
+        "0": 11059
+      },
+      "queries": 1206,
+      "literal_steps": 61788,
+      "seconds": 1.6608911999501288,
+      "native": "PASS returns C++/GMP 12265 words 1206 states 11548 first-zero 1 FIR profiles, seconds 0.358149"
+    },
+    "cpp_events_oracle": {
+      "words": 270,
+      "states": 4050,
+      "dates": 12666,
+      "event_queries": 5688
+    },
+    "exact_python_resource_arithmetic": {
+      "logarithms": 3632,
+      "polynomial_roots": 2200,
+      "functional_crossings": 2398
+    }
+  },
+  "measurement_notes": {
+    "memory": "Python measurements are traced allocations. Native requested payload excludes allocator headers, and the sum of separate allocator peaks is an upper bound. Native event private bytes are measured at the process level. The allocator and event-memory studies use the frozen family builds, whereas performance uses the integrated public executable.",
+    "scope": "State-only one-pass extension queries defer solver preparation. Persistence retains the existing schema and learned record format. Resource and event tests include older SQLite snapshots and backward reading.",
+    "small_hot_outliers": [
+      {
+        "name": "late_refill",
+        "family": "finite",
+        "width": 14,
+        "cooking": [
+          305100,
+          201900
+        ],
+        "cold": [
+          891900,
+          626800
+        ],
+        "hot": [
+          12125.0,
+          12362.5
+        ],
+        "dates": [
+          5181.818181818182,
+          5193.939393939394
+        ],
+        "retained": [
+          90447,
+          89639
+        ],
+        "peak": [
+          94013,
+          93253
+        ],
+        "counts": [
+          {
+            "ops": 0,
+            "sparse": 1,
+            "routes": 0,
+            "powers": 0,
+            "empty_squares": 0
+          },
+          {
+            "ops": 0,
+            "sparse": 1,
+            "routes": 0,
+            "powers": 0,
+            "empty_squares": 0
+          }
+        ]
+      },
+      {
+        "name": "two_pairs",
+        "family": "resource",
+        "width": 4,
+        "cooking": [
+          42300,
+          43500
+        ],
+        "cold": [
+          77800,
+          79900
+        ],
+        "hot": [
+          2789.74358974359,
+          2825.641025641026
+        ],
+        "dates": [
+          2541.095890410959,
+          2097.2602739726026
+        ],
+        "retained": [
+          14368,
+          14200
+        ],
+        "peak": [
+          15240,
+          15296
+        ],
+        "counts": [
+          {
+            "ops": 0,
+            "sparse": 0,
+            "routes": 0,
+            "powers": 0,
+            "empty_squares": 0
+          },
+          {
+            "ops": 0,
+            "sparse": 0,
+            "routes": 0,
+            "powers": 0,
+            "empty_squares": 0
+          }
+        ]
+      },
+      {
+        "name": "clock_3_5_T1000",
+        "family": "resource",
+        "width": 14,
+        "cooking": [
+          116200,
+          115200
+        ],
+        "cold": [
+          1186200,
+          1107000
+        ],
+        "hot": [
+          81950.0,
+          75950.0
+        ],
+        "dates": [
+          70716.66666666667,
+          64733.333333333336
+        ],
+        "retained": [
+          104054,
+          97662
+        ],
+        "peak": [
+          105834,
+          99554
+        ],
+        "counts": [
+          {
+            "ops": 7,
+            "sparse": 0,
+            "routes": 0,
+            "powers": 0,
+            "empty_squares": 7
+          },
+          {
+            "ops": 6,
+            "sparse": 0,
+            "routes": 0,
+            "powers": 0,
+            "empty_squares": 6
+          }
+        ]
+      }
+    ],
+    "asan": "Valid operations are covered. Windows exception-unwinding tests use Release, where rollback and malformed inputs are exercised."
+  },
+  "raw_data": [
+    "build/l0_delta_optimizations",
+    "build/families_opt",
+    "build/l0_special_native_20261111",
+    "build/non_d0_event_native_20261111"
+  ]
+}

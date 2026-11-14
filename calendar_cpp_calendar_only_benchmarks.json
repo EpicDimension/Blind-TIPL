@@ -1,0 +1,1504 @@
+{
+  "executables": [
+    {
+      "path": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-calendar-baseline.exe",
+      "sha256": "4278217790a45fe22abeeb6b96385b5ce5ca712f6bcc2916c1556fa3ace2acee"
+    },
+    {
+      "path": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-calendar-dev.exe",
+      "sha256": "a88c11095ff273b9bafca52525a6b35f01eaf1706a16c867be4d49faceed06cd"
+    }
+  ],
+  "parameters": {
+    "baseline": "build\\d0-calendar-baseline.exe",
+    "current": "build\\d0-calendar-dev.exe",
+    "rows": [
+      64,
+      128,
+      256
+    ],
+    "samples": 7,
+    "loops": 4000,
+    "zero_loops": 2000,
+    "cook_loops": 20,
+    "output": "calendar_cpp_benchmarks.json"
+  },
+  "cases": [
+    {
+      "name": "sparse_NR",
+      "rows": 64,
+      "width": 129,
+      "horizon": 1,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3719168,
+          "peak_working_set_bytes": 3723264,
+          "private_bytes": 737280
+        },
+        {
+          "working_set_bytes": 3719168,
+          "peak_working_set_bytes": 3723264,
+          "private_bytes": 724992
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 3817472,
+          "peak_working_set_bytes": 3821568,
+          "private_bytes": 749568
+        },
+        {
+          "working_set_bytes": 3829760,
+          "peak_working_set_bytes": 3833856,
+          "private_bytes": 741376
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4108288,
+          "peak_working_set_bytes": 4120576,
+          "private_bytes": 991232
+        },
+        {
+          "working_set_bytes": 4091904,
+          "peak_working_set_bytes": 4096000,
+          "private_bytes": 925696
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          12251.7,
+          10042.175
+        ],
+        "ratio": 0.8196556396255212,
+        "samples_ns": [
+          [
+            11884.875,
+            11695.6,
+            12436.575,
+            12491.875,
+            12023.725,
+            12299.625,
+            12251.7
+          ],
+          [
+            10399.275,
+            10465.825,
+            10034.3,
+            10021.975,
+            10043.1,
+            10005.85,
+            10042.175
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          6119.15,
+          5779.65
+        ],
+        "ratio": 0.9445184380183522,
+        "samples_ns": [
+          [
+            6717.35,
+            6119.15,
+            6714.4,
+            5983.75,
+            6748.15,
+            5960.05,
+            5955.2
+          ],
+          [
+            6124.15,
+            5859.8,
+            5779.65,
+            5769.6,
+            5762.15,
+            5771.75,
+            5785.25
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          29900,
+          30395
+        ],
+        "ratio": 1.0165551839464884,
+        "samples_ns": [
+          [
+            30985,
+            30570,
+            30030,
+            29900,
+            29685,
+            29430,
+            29305
+          ],
+          [
+            30860,
+            32805,
+            30560,
+            30295,
+            30125,
+            29790,
+            30395
+          ]
+        ]
+      }
+    },
+    {
+      "name": "dense_NR",
+      "rows": 64,
+      "width": 129,
+      "horizon": 1,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3719168,
+          "peak_working_set_bytes": 3723264,
+          "private_bytes": 737280
+        },
+        {
+          "working_set_bytes": 3723264,
+          "peak_working_set_bytes": 3727360,
+          "private_bytes": 729088
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 3833856,
+          "peak_working_set_bytes": 3837952,
+          "private_bytes": 761856
+        },
+        {
+          "working_set_bytes": 3837952,
+          "peak_working_set_bytes": 3842048,
+          "private_bytes": 749568
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4120576,
+          "peak_working_set_bytes": 4124672,
+          "private_bytes": 995328
+        },
+        {
+          "working_set_bytes": 4104192,
+          "peak_working_set_bytes": 4108288,
+          "private_bytes": 937984
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          13007.575,
+          12887.275
+        ],
+        "ratio": 0.9907515428509925,
+        "samples_ns": [
+          [
+            13180.45,
+            13035.125,
+            13007.575,
+            12841.2,
+            12885.5,
+            12166.05,
+            13024.525
+          ],
+          [
+            13005,
+            12911.275,
+            12873.75,
+            12887.275,
+            12572.85,
+            11750.2,
+            12922.075
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          8931.3,
+          8868.95
+        ],
+        "ratio": 0.9930189334139489,
+        "samples_ns": [
+          [
+            8789.85,
+            8939.8,
+            8931.3,
+            8914.8,
+            8948.35,
+            9116.5,
+            8837.4
+          ],
+          [
+            8951.3,
+            8706.2,
+            8930.2,
+            8868.95,
+            8693.8,
+            9107.45,
+            8744.15
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          30355,
+          30750
+        ],
+        "ratio": 1.0130126832482294,
+        "samples_ns": [
+          [
+            31805,
+            31915,
+            31650,
+            29950,
+            30355,
+            30060,
+            29715
+          ],
+          [
+            34040,
+            30470,
+            30255,
+            31865,
+            37400,
+            30750,
+            30305
+          ]
+        ]
+      }
+    },
+    {
+      "name": "forward",
+      "rows": 65,
+      "width": 67,
+      "horizon": 1,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3719168,
+          "peak_working_set_bytes": 3723264,
+          "private_bytes": 729088
+        },
+        {
+          "working_set_bytes": 3739648,
+          "peak_working_set_bytes": 3743744,
+          "private_bytes": 741376
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 3817472,
+          "peak_working_set_bytes": 3821568,
+          "private_bytes": 741376
+        },
+        {
+          "working_set_bytes": 3858432,
+          "peak_working_set_bytes": 3862528,
+          "private_bytes": 753664
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4022272,
+          "peak_working_set_bytes": 4038656,
+          "private_bytes": 888832
+        },
+        {
+          "working_set_bytes": 4079616,
+          "peak_working_set_bytes": 4091904,
+          "private_bytes": 913408
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          7717.15,
+          7711.975
+        ],
+        "ratio": 0.9993294156521515,
+        "samples_ns": [
+          [
+            7684.075,
+            7746.775,
+            7664.275,
+            7717.15,
+            7699.3,
+            7764,
+            7765.525
+          ],
+          [
+            7898.175,
+            7711.975,
+            7832.55,
+            7707.075,
+            7684.725,
+            7678.4,
+            7725.35
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          5805.75,
+          5885.7
+        ],
+        "ratio": 1.0137708306420359,
+        "samples_ns": [
+          [
+            5695.05,
+            6070.9,
+            5805.1,
+            5984.8,
+            6013.9,
+            5730.35,
+            5805.75
+          ],
+          [
+            5810.8,
+            5856.65,
+            5885.7,
+            5926,
+            5821.45,
+            6134.85,
+            6193.8
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          27380,
+          27645
+        ],
+        "ratio": 1.0096785975164353,
+        "samples_ns": [
+          [
+            28330,
+            27455,
+            27380,
+            27225,
+            26995,
+            27185,
+            27955
+          ],
+          [
+            28575,
+            27405,
+            28000,
+            26825,
+            27260,
+            27795,
+            27645
+          ]
+        ]
+      }
+    },
+    {
+      "name": "reverse",
+      "rows": 65,
+      "width": 67,
+      "horizon": 65,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3715072,
+          "peak_working_set_bytes": 3719168,
+          "private_bytes": 724992
+        },
+        {
+          "working_set_bytes": 3723264,
+          "peak_working_set_bytes": 3727360,
+          "private_bytes": 729088
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 4218880,
+          "peak_working_set_bytes": 4251648,
+          "private_bytes": 1019904
+        },
+        {
+          "working_set_bytes": 4243456,
+          "peak_working_set_bytes": 4288512,
+          "private_bytes": 1032192
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4395008,
+          "peak_working_set_bytes": 4407296,
+          "private_bytes": 1134592
+        },
+        {
+          "working_set_bytes": 4452352,
+          "peak_working_set_bytes": 4464640,
+          "private_bytes": 1179648
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          13891.6,
+          11763.175
+        ],
+        "ratio": 0.8467833078982981,
+        "samples_ns": [
+          [
+            14275.275,
+            13919.95,
+            13973.375,
+            13595.275,
+            13655.8,
+            13891.6,
+            13851.8
+          ],
+          [
+            12219.6,
+            11732.2,
+            12048.8,
+            11932,
+            11763.175,
+            11736.025,
+            11742.825
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          3195,
+          3147.1
+        ],
+        "ratio": 0.9850078247261346,
+        "samples_ns": [
+          [
+            3195,
+            3242.65,
+            3212.65,
+            3136.25,
+            3190.95,
+            3251.4,
+            3188.1
+          ],
+          [
+            3489.8,
+            3169.25,
+            3256.1,
+            3120.8,
+            3122.15,
+            3147.1,
+            3116.85
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          27370,
+          27665
+        ],
+        "ratio": 1.0107782243332115,
+        "samples_ns": [
+          [
+            28200,
+            27370,
+            27710,
+            27290,
+            27065,
+            27445,
+            27250
+          ],
+          [
+            28720,
+            27605,
+            27665,
+            27625,
+            27790,
+            27565,
+            28770
+          ]
+        ]
+      }
+    },
+    {
+      "name": "sparse_NR",
+      "rows": 128,
+      "width": 257,
+      "horizon": 1,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3764224,
+          "peak_working_set_bytes": 3768320,
+          "private_bytes": 749568
+        },
+        {
+          "working_set_bytes": 3764224,
+          "peak_working_set_bytes": 3768320,
+          "private_bytes": 749568
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 3883008,
+          "peak_working_set_bytes": 3887104,
+          "private_bytes": 782336
+        },
+        {
+          "working_set_bytes": 3895296,
+          "peak_working_set_bytes": 3899392,
+          "private_bytes": 786432
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4296704,
+          "peak_working_set_bytes": 4300800,
+          "private_bytes": 1134592
+        },
+        {
+          "working_set_bytes": 4333568,
+          "peak_working_set_bytes": 4337664,
+          "private_bytes": 1163264
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          24562.875,
+          19636.775
+        ],
+        "ratio": 0.7994493722742148,
+        "samples_ns": [
+          [
+            24794.825,
+            24394.45,
+            25290,
+            24553.15,
+            25019.025,
+            24448.025,
+            24562.875
+          ],
+          [
+            19998.9,
+            19636.775,
+            19854.775,
+            19594.375,
+            19800.625,
+            19311.1,
+            19385.5
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          12593.15,
+          11421.2
+        ],
+        "ratio": 0.9069375017370556,
+        "samples_ns": [
+          [
+            13177.75,
+            12367.55,
+            12593.15,
+            12112.65,
+            11924.8,
+            12712.8,
+            12984.2
+          ],
+          [
+            11466.8,
+            12305,
+            11403.4,
+            12653.85,
+            11412.9,
+            11384,
+            11421.2
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          64445,
+          64030
+        ],
+        "ratio": 0.9935604003413764,
+        "samples_ns": [
+          [
+            65950,
+            64445,
+            74990,
+            75395,
+            63260,
+            63415,
+            63360
+          ],
+          [
+            64520,
+            65110,
+            64015,
+            64135,
+            64030,
+            63810,
+            62965
+          ]
+        ]
+      }
+    },
+    {
+      "name": "dense_NR",
+      "rows": 128,
+      "width": 257,
+      "horizon": 1,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3764224,
+          "peak_working_set_bytes": 3768320,
+          "private_bytes": 753664
+        },
+        {
+          "working_set_bytes": 3776512,
+          "peak_working_set_bytes": 3780608,
+          "private_bytes": 761856
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 3891200,
+          "peak_working_set_bytes": 3895296,
+          "private_bytes": 794624
+        },
+        {
+          "working_set_bytes": 3911680,
+          "peak_working_set_bytes": 3915776,
+          "private_bytes": 806912
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4354048,
+          "peak_working_set_bytes": 4362240,
+          "private_bytes": 1200128
+        },
+        {
+          "working_set_bytes": 4317184,
+          "peak_working_set_bytes": 4358144,
+          "private_bytes": 1196032
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          24878.95,
+          24911.875
+        ],
+        "ratio": 1.0013234079412514,
+        "samples_ns": [
+          [
+            24664.6,
+            24878.95,
+            25464.85,
+            24844.825,
+            25337.525,
+            24450.95,
+            24977.25
+          ],
+          [
+            23028,
+            23625.125,
+            24950.25,
+            25020.95,
+            24911.875,
+            25254.475,
+            23092.775
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          17752.8,
+          17278.45
+        ],
+        "ratio": 0.9732802712811501,
+        "samples_ns": [
+          [
+            17351.35,
+            17752.8,
+            18329.85,
+            17758.15,
+            18324.05,
+            17716.7,
+            17267.7
+          ],
+          [
+            22397.15,
+            17078.6,
+            19145.25,
+            17278.45,
+            17992.85,
+            17010.75,
+            17093.75
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          64715,
+          64650
+        ],
+        "ratio": 0.9989955960750985,
+        "samples_ns": [
+          [
+            64645,
+            64860,
+            64715,
+            63400,
+            64810,
+            65200,
+            62795
+          ],
+          [
+            72960,
+            64810,
+            63550,
+            64650,
+            70270,
+            63090,
+            62930
+          ]
+        ]
+      }
+    },
+    {
+      "name": "forward",
+      "rows": 129,
+      "width": 131,
+      "horizon": 1,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3739648,
+          "peak_working_set_bytes": 3743744,
+          "private_bytes": 753664
+        },
+        {
+          "working_set_bytes": 3743744,
+          "peak_working_set_bytes": 3747840,
+          "private_bytes": 741376
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 3854336,
+          "peak_working_set_bytes": 3858432,
+          "private_bytes": 782336
+        },
+        {
+          "working_set_bytes": 3887104,
+          "peak_working_set_bytes": 3891200,
+          "private_bytes": 778240
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4136960,
+          "peak_working_set_bytes": 4153344,
+          "private_bytes": 995328
+        },
+        {
+          "working_set_bytes": 4243456,
+          "peak_working_set_bytes": 4247552,
+          "private_bytes": 1101824
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          14865.25,
+          14777.2
+        ],
+        "ratio": 0.9940767898286272,
+        "samples_ns": [
+          [
+            14865.25,
+            15077.05,
+            14958.975,
+            14645.225,
+            14970.5,
+            14603.05,
+            14477.025
+          ],
+          [
+            15505.175,
+            14777.2,
+            14549.5,
+            14705.5,
+            14620.5,
+            14859.725,
+            14865.25
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          10923.25,
+          10801.15
+        ],
+        "ratio": 0.9888220081019843,
+        "samples_ns": [
+          [
+            10848.35,
+            10923.25,
+            10764.15,
+            11039.8,
+            11405.8,
+            10611.85,
+            11106.45
+          ],
+          [
+            10796.7,
+            10844.35,
+            10762.9,
+            10801.15,
+            10776.6,
+            10819.25,
+            11027.65
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          63870,
+          60290
+        ],
+        "ratio": 0.9439486456865508,
+        "samples_ns": [
+          [
+            66185,
+            66380,
+            67720,
+            63240,
+            62990,
+            63870,
+            63275
+          ],
+          [
+            58510,
+            59210,
+            61820,
+            60290,
+            59280,
+            60485,
+            61025
+          ]
+        ]
+      }
+    },
+    {
+      "name": "reverse",
+      "rows": 129,
+      "width": 131,
+      "horizon": 129,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3727360,
+          "peak_working_set_bytes": 3731456,
+          "private_bytes": 737280
+        },
+        {
+          "working_set_bytes": 3743744,
+          "peak_working_set_bytes": 3747840,
+          "private_bytes": 745472
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 4657152,
+          "peak_working_set_bytes": 5160960,
+          "private_bytes": 1875968
+        },
+        {
+          "working_set_bytes": 4677632,
+          "peak_working_set_bytes": 5193728,
+          "private_bytes": 2027520
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4874240,
+          "peak_working_set_bytes": 5160960,
+          "private_bytes": 1613824
+        },
+        {
+          "working_set_bytes": 4874240,
+          "peak_working_set_bytes": 5193728,
+          "private_bytes": 2031616
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          24903.4,
+          21203.05
+        ],
+        "ratio": 0.8514118554093014,
+        "samples_ns": [
+          [
+            25153.225,
+            24607.35,
+            24903.4,
+            24569.875,
+            24927.225,
+            25117.025,
+            24854.65
+          ],
+          [
+            21590.75,
+            21141.05,
+            21525.75,
+            21203.05,
+            21107.3,
+            21207.575,
+            21017.425
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          5386.2,
+          5276.15
+        ],
+        "ratio": 0.9795681556570495,
+        "samples_ns": [
+          [
+            5442.95,
+            5379.05,
+            5440.6,
+            5370.1,
+            5382.7,
+            5505.75,
+            5386.2
+          ],
+          [
+            5271.55,
+            5276.15,
+            5279.2,
+            5270.05,
+            5264.15,
+            5335.45,
+            5277
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          57255,
+          56495
+        ],
+        "ratio": 0.9867260501266265,
+        "samples_ns": [
+          [
+            58240,
+            57225,
+            57255,
+            57075,
+            57915,
+            69220,
+            57105
+          ],
+          [
+            57160,
+            56045,
+            57295,
+            58850,
+            56495,
+            56310,
+            56295
+          ]
+        ]
+      }
+    },
+    {
+      "name": "sparse_NR",
+      "rows": 256,
+      "width": 513,
+      "horizon": 1,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3825664,
+          "peak_working_set_bytes": 3829760,
+          "private_bytes": 815104
+        },
+        {
+          "working_set_bytes": 3846144,
+          "peak_working_set_bytes": 3850240,
+          "private_bytes": 835584
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 3903488,
+          "peak_working_set_bytes": 3944448,
+          "private_bytes": 831488
+        },
+        {
+          "working_set_bytes": 3973120,
+          "peak_working_set_bytes": 3977216,
+          "private_bytes": 884736
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4632576,
+          "peak_working_set_bytes": 4665344,
+          "private_bytes": 1544192
+        },
+        {
+          "working_set_bytes": 4702208,
+          "peak_working_set_bytes": 4763648,
+          "private_bytes": 1773568
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          47166.45,
+          37060.2
+        ],
+        "ratio": 0.7857322312788009,
+        "samples_ns": [
+          [
+            48121.525,
+            47402.9,
+            46905.1,
+            48493.375,
+            47166.45,
+            46517.55,
+            46613.525
+          ],
+          [
+            38216.125,
+            36847,
+            37041,
+            37660.1,
+            36898,
+            37060.2,
+            37237.45
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          25442.8,
+          23582.9
+        ],
+        "ratio": 0.9268987690034116,
+        "samples_ns": [
+          [
+            25441.55,
+            24405.45,
+            25442.8,
+            25950.65,
+            25785.9,
+            26658.95,
+            24558.75
+          ],
+          [
+            24039.15,
+            23486.7,
+            24062.9,
+            23317.3,
+            23841.4,
+            23582.9,
+            23370.7
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          159055,
+          159395
+        ],
+        "ratio": 1.0021376253497218,
+        "samples_ns": [
+          [
+            172450,
+            158890,
+            158525,
+            160300,
+            159055,
+            160045,
+            158045
+          ],
+          [
+            159395,
+            163360,
+            162330,
+            158165,
+            181225,
+            157925,
+            158195
+          ]
+        ]
+      }
+    },
+    {
+      "name": "dense_NR",
+      "rows": 256,
+      "width": 513,
+      "horizon": 1,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3829760,
+          "peak_working_set_bytes": 3833856,
+          "private_bytes": 815104
+        },
+        {
+          "working_set_bytes": 3825664,
+          "peak_working_set_bytes": 3829760,
+          "private_bytes": 811008
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 3940352,
+          "peak_working_set_bytes": 3969024,
+          "private_bytes": 839680
+        },
+        {
+          "working_set_bytes": 3919872,
+          "peak_working_set_bytes": 3973120,
+          "private_bytes": 815104
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4665344,
+          "peak_working_set_bytes": 4706304,
+          "private_bytes": 1564672
+        },
+        {
+          "working_set_bytes": 4612096,
+          "peak_working_set_bytes": 4677632,
+          "private_bytes": 1560576
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          48838.525,
+          48660.225
+        ],
+        "ratio": 0.9963491935925582,
+        "samples_ns": [
+          [
+            49500.65,
+            48838.525,
+            49610.725,
+            48625.025,
+            48049.8,
+            48688.35,
+            48985.925
+          ],
+          [
+            50757.175,
+            49813.95,
+            48132.85,
+            48660.225,
+            47422.35,
+            47858.725,
+            48762.6
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          36043.2,
+          37243.4
+        ],
+        "ratio": 1.0332989301726818,
+        "samples_ns": [
+          [
+            35385.05,
+            36043.2,
+            36376.25,
+            37370.95,
+            35219.55,
+            35203.45,
+            36528.1
+          ],
+          [
+            36191.8,
+            36480.4,
+            37423.95,
+            36905.55,
+            38254.9,
+            37243.4,
+            37851
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          159335,
+          160825
+        ],
+        "ratio": 1.009351366617504,
+        "samples_ns": [
+          [
+            158025,
+            158395,
+            159335,
+            170015,
+            172625,
+            157805,
+            160275
+          ],
+          [
+            160825,
+            160800,
+            160400,
+            161210,
+            158715,
+            164200,
+            162245
+          ]
+        ]
+      }
+    },
+    {
+      "name": "forward",
+      "rows": 257,
+      "width": 259,
+      "horizon": 1,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3809280,
+          "peak_working_set_bytes": 3813376,
+          "private_bytes": 786432
+        },
+        {
+          "working_set_bytes": 3817472,
+          "peak_working_set_bytes": 3821568,
+          "private_bytes": 782336
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 3960832,
+          "peak_working_set_bytes": 3964928,
+          "private_bytes": 851968
+        },
+        {
+          "working_set_bytes": 3981312,
+          "peak_working_set_bytes": 3985408,
+          "private_bytes": 839680
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 4435968,
+          "peak_working_set_bytes": 4513792,
+          "private_bytes": 1282048
+        },
+        {
+          "working_set_bytes": 4415488,
+          "peak_working_set_bytes": 4501504,
+          "private_bytes": 1208320
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          29081.625,
+          29677.375
+        ],
+        "ratio": 1.0204854439873976,
+        "samples_ns": [
+          [
+            29808.075,
+            28931.2,
+            30265.7,
+            29081.625,
+            28615.725,
+            29178.95,
+            28925.2
+          ],
+          [
+            29941.325,
+            29722.35,
+            28938.3,
+            29677.375,
+            29769.25,
+            28739.8,
+            28650.05
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          22008.05,
+          22537.3
+        ],
+        "ratio": 1.0240480187931233,
+        "samples_ns": [
+          [
+            25076.55,
+            22055.35,
+            22706.9,
+            22008.05,
+            21942.65,
+            21948.85,
+            21746.15
+          ],
+          [
+            24920.05,
+            22761.7,
+            22537.3,
+            22536.45,
+            22388.95,
+            22305.95,
+            22831.5
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          156255,
+          154815
+        ],
+        "ratio": 0.9907842949025631,
+        "samples_ns": [
+          [
+            156845,
+            156255,
+            155475,
+            159730,
+            153325,
+            160565,
+            154660
+          ],
+          [
+            153090,
+            156965,
+            148205,
+            154405,
+            158780,
+            176535,
+            154815
+          ]
+        ]
+      }
+    },
+    {
+      "name": "reverse",
+      "rows": 257,
+      "width": 259,
+      "horizon": 257,
+      "memory_cooked": [
+        {
+          "working_set_bytes": 3813376,
+          "peak_working_set_bytes": 3817472,
+          "private_bytes": 798720
+        },
+        {
+          "working_set_bytes": 3825664,
+          "peak_working_set_bytes": 3829760,
+          "private_bytes": 798720
+        }
+      ],
+      "memory_warm": [
+        {
+          "working_set_bytes": 6123520,
+          "peak_working_set_bytes": 8568832,
+          "private_bytes": 3391488
+        },
+        {
+          "working_set_bytes": 6189056,
+          "peak_working_set_bytes": 8638464,
+          "private_bytes": 3420160
+        }
+      ],
+      "memory_after_bench": [
+        {
+          "working_set_bytes": 6533120,
+          "peak_working_set_bytes": 8568832,
+          "private_bytes": 3395584
+        },
+        {
+          "working_set_bytes": 6578176,
+          "peak_working_set_bytes": 8638464,
+          "private_bytes": 3420160
+        }
+      ],
+      "apply": {
+        "median_ns": [
+          47991.225,
+          40897
+        ],
+        "ratio": 0.8521766218720194,
+        "samples_ns": [
+          [
+            48237.125,
+            47991.225,
+            47606.375,
+            47733.8,
+            48474.15,
+            47749,
+            48014.3
+          ],
+          [
+            41322.4,
+            41271.8,
+            40897,
+            40613.7,
+            40843.425,
+            40862.95,
+            41222.875
+          ]
+        ]
+      },
+      "first_zero": {
+        "median_ns": [
+          10420.1,
+          10211.9
+        ],
+        "ratio": 0.9800193856105027,
+        "samples_ns": [
+          [
+            10453.15,
+            10420.1,
+            10203.9,
+            10280.2,
+            10405.95,
+            10701.65,
+            10424.05
+          ],
+          [
+            10081.05,
+            10363.95,
+            10236.8,
+            10080.55,
+            10404.9,
+            10211.9,
+            10103.5
+          ]
+        ]
+      },
+      "cook": {
+        "median_ns": [
+          143330,
+          143650
+        ],
+        "ratio": 1.002232610060699,
+        "samples_ns": [
+          [
+            157720,
+            143635,
+            146465,
+            143055,
+            142730,
+            142605,
+            143330
+          ],
+          [
+            145410,
+            143650,
+            153580,
+            156580,
+            143625,
+            142525,
+            142600
+          ]
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+"""Read the SQLite dependency closure of a batch of program bindings."""
+
+from d0_binary import Reader, fingerprint, natural, support_pack, tree_unpack
+
+
+_BINDINGS = ('d0_programs', 'd0_guard_programs', 'l0_programs')
+_STRUCTURE = (3, 5, 6, 7, 8)
+_WORD_PLANS = (9, 10, 11, 13, 14, 16, 17)
+_PLAN_KINDS = '(9,10,11,13,14,16,17)'
+_PLAN_INDEX = 'd0_learned_owner_v1'
+_OWNER_LENGTH = 'unicode(substr(data,7,1))'
+# The version-one plan header is a tuple tag, its one-byte arity, integer 1,
+# then a positive SQLite word ID. Index just the ID's canonical natural.
+# NULL keeps invalid or future headers visible to the original scanner.
+_OWNER_KEY = (
+    "CASE WHEN substr(data,1,1)=x'03' AND unicode(substr(data,2,1)) BETWEEN 2 AND 127"
+    f" AND substr(data,3,4)=x'01010101' AND {_OWNER_LENGTH} BETWEEN 1 AND 8"
+    f" AND length(data)>=7+{_OWNER_LENGTH} AND substr(data,7+{_OWNER_LENGTH},1)>x'00'"
+    f" AND ({_OWNER_LENGTH}<8 OR substr(data,15,1)<x'80')"
+    f" THEN substr(data,7,1+{_OWNER_LENGTH}) END"
+)
+
+
+def _has_owner_index(connection):
+    return connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=? AND tbl_name='d0_objects'",
+        (_PLAN_INDEX,)).fetchone() is not None
+
+
+def prepare_plan_owner_index(connection):
+    """Build the optional index in the caller's write transaction once it pays off."""
+    if not _has_owner_index(connection) and connection.execute(
+            f'SELECT 1 FROM d0_objects WHERE kind IN {_PLAN_KINDS} LIMIT 1 OFFSET 127').fetchone():
+        connection.execute(f'CREATE INDEX IF NOT EXISTS {_PLAN_INDEX} ON d0_objects(({_OWNER_KEY}))'
+                           f' WHERE kind IN {_PLAN_KINDS}')
+
+
+def _query_ids(connection, ids, sql):
+    ids = tuple(ids)
+    for first in range(0, len(ids), 256):
+        batch = ids[first:first+256]
+        yield from connection.execute(sql.format(','.join('?' for _ in batch)), batch)
+
+
+def _object_links(kind, data):
+    if kind in (3, 4):
+        reader = Reader(data)
+        first = reader.u()
+        if kind == 4:
+            return (first,)
+        for _ in range(reader.u()):
+            reader.u()
+        return reader.u(), reader.u()
+    if kind == 7:
+        return tuple(part[0] for part in tree_unpack(data)[2])
+    if kind in (9, 10, 11):
+        return tree_unpack(data)[1:3]
+    if kind in (13, 14, 15, 17):
+        return (tree_unpack(data)[1],)
+    if kind == 16:
+        _, word, family, proof = tree_unpack(data)
+        return (word, proof[3]) if family == 1 else (word,)
+    return ()
+
+
+def _plan_owner(prefix):
+    # Tree starts with the tuple, its version and the local Word ID.
+    reader = Reader(prefix)
+    if reader.u() != 3 or reader.u() < 2 or reader.u() != 1 or reader.n() != 1 or reader.u() != 1:
+        raise ValueError('invalid selected D0 plan header')
+    return reader.n()
+
+
+def _entry_links(slot, key, value):
+    if slot in (1, 2, 8, 81, 96, 102, 103):
+        return (Reader(value).u(),)
+    if slot == 7:
+        return Reader(key).u(), Reader(value).u()
+    if slot == 5:
+        reader = Reader(value)
+        reader.n()
+        reader.u()
+        return (reader.u(),)
+    if slot in (32, 65):
+        reader = Reader(value)
+        for _ in range(reader.u()):
+            reader.u()
+        return (reader.u(),)
+    if slot == 80:
+        record = tree_unpack(value)
+        return (*[state[5] for state in record[4]], *[product[2] for product in record[9]])
+    if slot == 82:
+        return tuple(child[1] for child in tree_unpack(value)[1])
+    if slot in (88, 90, 100, 101, 104, 105, 110, 120, 121):
+        index = {88: 2, 90: 3, 100: 1, 101: 3, 104: 1, 105: 1, 110: 2, 120: 1, 121: 1}[slot]
+        return (tree_unpack(value)[index],)
+    if slot == 91:
+        record = tree_unpack(value)
+        return () if record is None else tuple(block[3] for block in record[1])
+    if slot == 111:
+        return (tree_unpack(value),)
+    if slot == 141:
+        return tree_unpack(value)[2]
+    return ()
+
+
+def select(connection, keys, learned):
+    """Return raw rows for the regular validator, with IDs local to the file."""
+    names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    bindings = {}
+    for table in _BINDINGS:
+        if table not in names:
+            continue
+        if keys is None:
+            bindings[table] = tuple(connection.execute(f'SELECT key,value FROM {table}'))
+        else:
+            bindings[table] = tuple(_query_ids(connection, keys, f'SELECT key,value FROM {table} WHERE key IN ({{}})'))
+    pending = {identifier for rows in bindings.values() for _, identifier in rows}
+    if keys is None:
+        pending.update(identifier for identifier, in _query_ids(connection, _STRUCTURE,
+                       'SELECT id FROM d0_objects WHERE kind IN ({})'))
+
+    objects, entries = {}, []
+    reverse = None
+    indexed = False
+    sql = 'SELECT owner,slot,key,value FROM d0_entries WHERE owner IN ({})'
+    if not learned:
+        sql += ' AND slot IN (81,82)'
+    while pending:
+        batch, pending = pending, set()
+        word_owners = []
+        for identifier, kind, data in _query_ids(connection, batch,
+                 'SELECT id,kind,data FROM d0_objects WHERE id IN ({})'):
+            objects[identifier] = kind, data
+            pending.update(_object_links(kind, data))
+            if learned and kind in (5, 6):
+                word_owners.append(identifier)
+        if word_owners:
+            if reverse is None and not indexed:
+                indexed = _has_owner_index(connection) and not connection.execute(
+                    f'SELECT 1 FROM d0_objects WHERE kind IN {_PLAN_KINDS}'
+                    f' AND ({_OWNER_KEY}) IS NULL LIMIT 1').fetchone()
+                if not indexed:
+                    reverse = {}
+                    for target, blob in _query_ids(connection, _WORD_PLANS,
+                              'SELECT id,substr(data,1,32) FROM d0_objects WHERE kind IN ({})'):
+                        reverse.setdefault(_plan_owner(blob), []).append(target)
+            if indexed:
+                pending.update(target for target, in _query_ids(connection, map(natural, word_owners),
+                    f'SELECT id FROM d0_objects WHERE kind IN {_PLAN_KINDS} AND ({_OWNER_KEY}) IN ({{}})'))
+            else:
+                for identifier in word_owners:
+                    pending.update(reverse.get(identifier, ()))
+        if not batch <= objects.keys():
+            raise ValueError('missing selected D0 object')
+        owners = batch if learned else (i for i in batch if objects[i][0] in (6, 8))
+        for row in _query_ids(connection, owners, sql):
+            entries.append(row)
+            owner, slot, key, value = row
+            if objects[owner][0] <= 17:
+                pending.update(_entry_links(slot, key, value))
+            if objects[owner][0] == 16 and slot == 129:
+                # This older slot identifies its shared support by columns.
+                data = support_pack(tree_unpack(value))
+                pending.update(identifier for identifier, blob in connection.execute(
+                    'SELECT id,data FROM d0_objects WHERE kind=2 AND hash=?', (fingerprint(data),))
+                               if blob == data)
+        pending.discard(None)
+        if any(type(i) is not int or not 0 < i < 1 << 63 for i in pending):
+            raise ValueError('invalid selected D0 reference')
+        pending.difference_update(objects)
+    return objects, entries, bindings

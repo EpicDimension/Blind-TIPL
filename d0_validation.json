@@ -1,0 +1,306 @@
+{
+  "date_utc": "2026-10-17T20:16:11.484049+00:00",
+  "python": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+  "numpy": "2.4.6",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "scope": "unconditional L0 D0, SQLite snapshots and compact memory; no components or guarded evaluator",
+  "tests": [
+    {
+      "label": "all tests + MSVC native SQLite",
+      "command": [
+        "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-q"
+      ],
+      "D0_CPP_EXE": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+      "returncode": 0,
+      "tests": 91,
+      "skips": 0,
+      "unittest_seconds": 8.02,
+      "log": "----------------------------------------------------------------------\nRan 91 tests in 8.020s\n\nOK\n",
+      "evidence": "build/final_full_suite_tests.log; executed by /root/d0_tests on frozen sources"
+    },
+    {
+      "label": "Clang native + SQLite",
+      "command": [
+        "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+        "-B",
+        "-m",
+        "unittest",
+        "-v",
+        "test_d0_cpp",
+        "test_d0_sqlite"
+      ],
+      "D0_CPP_EXE": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-clang.exe",
+      "returncode": 0,
+      "tests": 29,
+      "skips": 0,
+      "unittest_seconds": 2.844,
+      "evidence": "Successful tool output reported by /root/d0_research; stdout not saved to a file"
+    },
+    {
+      "label": "Clang AddressSanitizer positive native and SQLite conformance",
+      "command": [
+        "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+        "-B",
+        "-m",
+        "unittest",
+        "-v",
+        "test_d0_cpp.NativeD0Tests.test_all_three_variable_binary_matrices",
+        "test_d0_cpp.NativeD0Tests.test_crosses_native_integer_and_gmp_boundaries",
+        "test_d0_cpp.NativeD0Tests.test_cubic_powers_and_four_variable_pid",
+        "test_d0_cpp.NativeD0Tests.test_huge_horizons_and_dead_coordinates",
+        "test_d0_cpp.NativeD0Tests.test_pid_compiler_and_literal_execution",
+        "test_d0_cpp.NativeD0Tests.test_random_exact_products_and_powers",
+        "test_d0_cpp.NativeD0Tests.test_rank_one_factors_and_zero_inputs",
+        "test_d0_cpp.NativeD0Tests.test_shared_numeric_and_binary_knowledge",
+        "test_d0_cpp.NativeD0Tests.test_suffixes_and_powers_are_warm",
+        "test_d0_cpp.NativeD0Tests.test_tail_into_three_cycle_has_correct_phase",
+        "test_d0_cpp.NativeD0Tests.test_unipotent_fixed_and_linear_vectors_at_huge_horizon",
+        "test_d0_cpp.NativeD0Tests.test_zero_row_source_is_retained",
+        "test_d0_sqlite.SQLiteD0Tests.test_binary_square_indices_above_255_cross_backends",
+        "test_d0_sqlite.SQLiteD0Tests.test_cpp_to_python_recovery_without_decode_or_products",
+        "test_d0_sqlite.SQLiteD0Tests.test_diagonal_partial_factors_merge",
+        "test_d0_sqlite.SQLiteD0Tests.test_failed_write_rolls_back_entire_batch",
+        "test_d0_sqlite.SQLiteD0Tests.test_fingerprint_collisions_compare_full_content",
+        "test_d0_sqlite.SQLiteD0Tests.test_foreign_object_kinds_and_slots_are_preserved",
+        "test_d0_sqlite.SQLiteD0Tests.test_incompatible_metadata_and_corrupt_blobs_load_atomically",
+        "test_d0_sqlite.SQLiteD0Tests.test_independent_wire_vectors_all_matrix_codes",
+        "test_d0_sqlite.SQLiteD0Tests.test_load_requires_empty_pool_and_context_saves_clean_exit",
+        "test_d0_sqlite.SQLiteD0Tests.test_program_namespaces_survive_independently",
+        "test_d0_sqlite.SQLiteD0Tests.test_python_to_cpp_preserves_shared_knowledge",
+        "test_d0_sqlite.SQLiteD0Tests.test_recovery_in_new_process_forbids_recomputation",
+        "test_d0_sqlite.SQLiteD0Tests.test_save_merges_pools_and_preserves_other_tables",
+        "test_d0_sqlite.SQLiteD0Tests.test_saved_caches_are_shared_and_no_sql_is_needed_hot"
+      ],
+      "D0_CPP_EXE": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0-asan.exe",
+      "returncode": 0,
+      "tests": 26,
+      "skips": 0,
+      "explicitly_excluded": [
+        "test_errors_do_not_poison_batch",
+        "test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+        "test_cpp_load_is_atomic_on_incompatible_file"
+      ],
+      "unittest_seconds": 4.479,
+      "evidence": "Equivalent filtered unittest suite executed successfully by /root/d0_research; stdout not saved to a file"
+    }
+  ],
+  "asan_limitation": {
+    "excluded_tests": [
+      "test_errors_do_not_poison_batch",
+      "test_cpp_failed_save_rolls_back_and_engine_remains_usable",
+      "test_cpp_load_is_atomic_on_incompatible_file"
+    ],
+    "reason": "installed LLVM Windows catch-parameter instrumentation defect, reproduced without GMP; instrumentation remains enabled",
+    "source": "https://lists.llvm.org/pipermail/llvm-commits/Week-of-Mon-20250915/1734547.html",
+    "full_sanitizer_validation": false
+  },
+  "make_validation": "static review only: GNU Make/Unix compiler not available on this host",
+  "census_32bit": {
+    "canonical": {
+      "total": 4294967295,
+      "covered": 448787,
+      "d0_unconditional": 448787,
+      "other": 4294518508,
+      "dp_states": 11250,
+      "cache_hits": 9465,
+      "alphabet_size": 22,
+      "nanoseconds": 5212500
+    },
+    "L0": {
+      "total": 4294967295,
+      "covered": 804828,
+      "d0_unconditional": 804828,
+      "other": 4294162467,
+      "dp_states": 13953,
+      "cache_hits": 11942,
+      "alphabet_size": 18,
+      "nanoseconds": 5892700
+    },
+    "D0": {
+      "total": 4294967295,
+      "covered": 2594561,
+      "d0_unconditional": 2594561,
+      "other": 4292372734,
+      "dp_states": 21117,
+      "cache_hits": 19079,
+      "alphabet_size": 13,
+      "nanoseconds": 9227900
+    },
+    "L0_D0": {
+      "total": 4294967295,
+      "covered": 10834266,
+      "d0_unconditional": 10834266,
+      "other": 4284133029,
+      "dp_states": 30435,
+      "cache_hits": 29113,
+      "alphabet_size": 9,
+      "nanoseconds": 16055900
+    }
+  },
+  "census_provenance": {
+    "date_utc": "2026-10-17T19:41:52.145027+00:00",
+    "note": "Unchanged counting implementation and counts from prior validation; current 91-test suite includes 12 census tests"
+  },
+  "binaries": {
+    "pid.exe": {
+      "bytes": 17920,
+      "sha256": "e92d7a9b0cd8e642d8d764423b535f4c1af36526eefaa98075c4b1f6361e9e69"
+    },
+    "d0.exe": {
+      "bytes": 233984,
+      "sha256": "e457393fc76b36be51264dbc96a3077328aabed8591ea9c51d4b27ce07936107"
+    },
+    "d0-clang.exe": {
+      "bytes": 321024,
+      "sha256": "47ad48d76fb86be48c1afbddf00cb00afd1f29a78158d9f9b4f0d44aef5da148"
+    },
+    "d0-asan.exe": {
+      "bytes": 914432,
+      "sha256": "37aa281481c0ee0d66f7a98ffe2f724ff42cbb3c7a4c226793154f0817442deb"
+    },
+    "d0-nosqlite.exe": {
+      "bytes": 152576,
+      "sha256": "f17f78ba5b6aed3c19768a13f492f1bb9d294474014acea051d1679da86c8f0a"
+    },
+    "libgmp-10.dll": {
+      "bytes": 1083865,
+      "sha256": "829adcf025d22e641c6816b431fbe5b226a39b390c7205192d480151646fe9c9"
+    }
+  },
+  "sqlite": {
+    "python_version": "3.43.1",
+    "native_windows_version": "3.43.2",
+    "native_runtime": "C:/Windows/System32/winsqlite3.dll",
+    "journal": "SQLite default DELETE",
+    "synchronous": "SQLite default FULL",
+    "hot_sql": false,
+    "load": "complete snapshot into RAM; no selective loading or LRU"
+  },
+  "source_files": {
+    "__init__.py": {
+      "bytes": 144,
+      "sha256": "4e4dcce3f46dd88519d91eb659bc5582c2acad07d4f678e407064e520bad06f5"
+    },
+    "benchmark.py": {
+      "bytes": 3206,
+      "sha256": "794589d1cbcd48a21ddc88af963db7b907b9b40e31237269ee52c52984d0c5ff"
+    },
+    "benchmark_cache_d0.py": {
+      "bytes": 12439,
+      "sha256": "ef9c99b0c3f4566585f0d22b89054fd9a9620966e2b09255fafa7e1ddb6dee1f"
+    },
+    "benchmark_d0.py": {
+      "bytes": 10605,
+      "sha256": "6ccb6eb9ec760ae300b8fcd98444e80e9f1f5f00cd560105ffc87740979ba084"
+    },
+    "build.ps1": {
+      "bytes": 8804,
+      "sha256": "7ee5b7af7e321197411eae4bda7f343da78cfc331c35703e2b5ce397b641fa6f"
+    },
+    "census_d0.py": {
+      "bytes": 6249,
+      "sha256": "27ec0a04e9378ef47b92f1e89be84c446e8362a66b06b9ff794cb7e0903af950"
+    },
+    "check_enumeration.py": {
+      "bytes": 8723,
+      "sha256": "ae27a25659a48ceea767dc558a8c383a2bd6f90835338c067ae0309a0217a00a"
+    },
+    "d0.cpp": {
+      "bytes": 55992,
+      "sha256": "2f41117bf698140a4b0a6eb0756490225fbd972696e5266180eae237fcf1a454"
+    },
+    "d0.hpp": {
+      "bytes": 2522,
+      "sha256": "f133b020c395db4c76399488df5d7401b67f5ef0f85714cef4ab6e0cbafb5079"
+    },
+    "d0.py": {
+      "bytes": 32206,
+      "sha256": "b3b6ac0b0e83dac6afe865f0251f285d18e18395edadbab2036165286fb408ea"
+    },
+    "d0_binary.py": {
+      "bytes": 5190,
+      "sha256": "10087e5b3610d85b152f9e46d458943f07b3f3ae556211e2056c4d4dbc68c15f"
+    },
+    "d0_main.cpp": {
+      "bytes": 8102,
+      "sha256": "a7ad415640d04a8ff0b152c6e56a720327d915ac518ddd672b789c12223fd15b"
+    },
+    "d0_sqlite.py": {
+      "bytes": 25620,
+      "sha256": "9533399a6fc83b013416575715213fddc9dbcff8fdbd89189010a1fea1de70cf"
+    },
+    "d0_synthesis.py": {
+      "bytes": 6297,
+      "sha256": "8a16886c6bfbdd63c68c1bca247353285e65badd78177c70cd500afea9206c10"
+    },
+    "main.c": {
+      "bytes": 3979,
+      "sha256": "e418bde1c9ddf069b8d27adc126d1dd21aa6482e27349a357b208d72115c0f6c"
+    },
+    "Makefile": {
+      "bytes": 1537,
+      "sha256": "5c268cb5995ec6e7b4688a6d1baa765e8ad4b9b053f066ec4e3d366710d00a53"
+    },
+    "pid.c": {
+      "bytes": 11078,
+      "sha256": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc"
+    },
+    "pid.h": {
+      "bytes": 1028,
+      "sha256": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c"
+    },
+    "pid.py": {
+      "bytes": 13376,
+      "sha256": "a702d76800b51cac9f14ea8d7e457f5a2954be7325a0e6a22a7af77e6b9e42b0"
+    },
+    "test_api.c": {
+      "bytes": 3369,
+      "sha256": "ef76d057878d979a419a87c47e5ec68e5a0511fce13e3579dde672336a704b8f"
+    },
+    "test_c.py": {
+      "bytes": 12153,
+      "sha256": "61dd58d918246fa80799487c198e5359507a556dffe303cf4e700416a69b3329"
+    },
+    "test_census_d0.py": {
+      "bytes": 8766,
+      "sha256": "a009f4c933470a35ed555d8f6d3b332a3371d7bf5b46eb7f0be9bdbec0df96a7"
+    },
+    "test_codec.py": {
+      "bytes": 15525,
+      "sha256": "83c07798ff586488c49304097bbf60ce94c91e5a08820ea67b49b97083eff4b3"
+    },
+    "test_d0.py": {
+      "bytes": 23525,
+      "sha256": "303613ea6ba9c0bb15cbe0ea5e470affc36c592d785e5b0d2a12c588864ac31c"
+    },
+    "test_d0_cpp.py": {
+      "bytes": 17060,
+      "sha256": "e07087884a27400ef47458650807f032b6dde5fd27ed9334c6ad2ef5131fde79"
+    },
+    "test_d0_sqlite.py": {
+      "bytes": 23091,
+      "sha256": "313f89ca26de70e108414d3023c96abf2a95a43fd9576a7f783e359f24784e37"
+    },
+    "test_d0_synthesis.py": {
+      "bytes": 6139,
+      "sha256": "5e8b1ee551302b8ed5377594e918017550622f4b8ed2f08300fad70ea1f983d6"
+    }
+  },
+  "benchmarks": {
+    "d0_benchmarks.json": {
+      "command": "python -B benchmark_d0.py",
+      "bytes": 24492,
+      "sha256": "c9cd866018b768504c866ba4fcf1c32329ddccad50498cc69b087bf4fe3a5fe0"
+    },
+    "cache_d0_benchmarks.json": {
+      "command": "python -B benchmark_cache_d0.py --count 1000 --samples 7 --loops 1000 --output cache_d0_benchmarks.json --timing-baseline build/d0_before_sqlite_benchmarks.json",
+      "bytes": 36292,
+      "sha256": "e53f6dd4b3696cfb94d8527e64766ff241e2a2e6ead625f685be0e38cc4dfe09"
+    }
+  }
+}

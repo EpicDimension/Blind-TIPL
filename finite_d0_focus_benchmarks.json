@@ -1,0 +1,4720 @@
+{
+  "status": "PASS",
+  "created_utc": "2026-10-18T17:31:24.330642+00:00",
+  "source_sha256": {
+    "d0.py": "af6747adb13c570d1acddef3fe823daf721dcff8087623fb60ec1aaed6fab6bf",
+    "components.py": "32de3bac36989307807bc3515a4ea17a1d31eded8e15dad54db2d91662f505a4",
+    "finite_d0.py": "4bc3dd9186b0387b205bb6e414ec474952aab2688b2d784ee642ca0bd3455666",
+    "nonrenewable.py": "2acecbcaa36138edbf60e9dfabaca5ca10224dbd76d31fa20e7319b9d9ee62da",
+    "d0_guarded.py": "9f9c20b2bc726f6a1a722b42b3ea025554c525b41db4cf009d61772567ad1111",
+    "d0_sqlite.py": "4857c9dc9bb33d2cc7a2756f01151435e71ce2ec487d9dd60073062a5fc152cd",
+    "d0.cpp": "500086859bc91f32f0f0b320ae815902f80f00a325a16f515ff64636463d8f38",
+    "d0.hpp": "e66307ab642e6e396900103eab1e77fa7e9b16eb2b70f4000246dd56932a7635",
+    "d0_main.cpp": "3f93b07fd3cde676fff364aa4a2a3a7ebdf61c25a619f0e12617f9edd591cfc3",
+    "benchmark_finite_d0.py": "bd85f17ba703b424146e7c0e6fb8cc26572df4e09b80842a9bfdde91717c7af6",
+    "test_finite_d0.py": "3b151b59df2232314e2da3272a5935b9c6e004175c0f92d63ced1fe5c373eb72",
+    "test_finite_d0_sqlite.py": "43f47b4c40690ce981bd4d880b7026b9261cfbf01e4ca20597a6b6af6ef66ad4",
+    "benchmark_finite_d0_focus.py": "af324532864cda1588849ecf285851aee313f0becf07d39f2e498b2aac253467"
+  },
+  "command": [
+    "C:\\Users\\bvidd\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+    "-B",
+    "benchmark_finite_d0_focus.py",
+    "--baseline-native",
+    "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\finite_d0_baseline\\d0.exe",
+    "--output",
+    "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\finite_d0_focus_benchmarks.json",
+    "--pin-native"
+  ],
+  "method": "No additional program cases; longer alternating batches for three existing chain/NR fixtures, all existing 8x17 uniform input pairs, and a caller-held full-matrix cost probe.",
+  "native_focus": {
+    "method": "paired alternating native steady_clock loops inside process, parsing and IPC excluded",
+    "baseline": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\finite_d0_baseline\\d0.exe",
+    "baseline_sha256": "eb30cab7b4cc3dc0c3f6bfd6cc5f03a0ae266c6f0fc61ae8761fd6d81dcf8b21",
+    "current": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+    "current_sha256": "940a4018bcd958af275baa2c6bc3fe636bb144caee84f3147369781399347d0d",
+    "cases": [
+      {
+        "name": "finite_chain",
+        "baseline_median_ns": 1272.253,
+        "current_median_ns": 2375.319,
+        "ratio_current_over_baseline": 1.8670178022767485,
+        "samples_ns": [
+          [
+            1287.088,
+            1272.253,
+            1276.337,
+            1272.167,
+            1273.229,
+            1271.291,
+            1274.882,
+            1272.988,
+            1270.767,
+            1265.819,
+            1269.937
+          ],
+          [
+            2375.319,
+            2364.011,
+            2374.511,
+            2366.574,
+            2371.346,
+            2378.337,
+            2388.215,
+            2378.144,
+            2369.1,
+            2379.957,
+            2395.251
+          ]
+        ]
+      },
+      {
+        "name": "NR_empty_background",
+        "baseline_median_ns": 1135.333,
+        "current_median_ns": 1042.312,
+        "ratio_current_over_baseline": 0.9180672102369963,
+        "samples_ns": [
+          [
+            1118.461,
+            1125.795,
+            1120.793,
+            1153.394,
+            1141.389,
+            1135.333,
+            1137.266,
+            1148.513,
+            1131.032,
+            1140.155,
+            1128.403
+          ],
+          [
+            1036.072,
+            1030.981,
+            1037.372,
+            1066.946,
+            1045.118,
+            1040.557,
+            1058.448,
+            1043.703,
+            1042.312,
+            1043.668,
+            1041.943
+          ]
+        ]
+      },
+      {
+        "name": "NR_shared_sources",
+        "baseline_median_ns": 1510.532,
+        "current_median_ns": 1676.003,
+        "ratio_current_over_baseline": 1.1095448490995226,
+        "samples_ns": [
+          [
+            1505.014,
+            1510.532,
+            1504.179,
+            1511.187,
+            1517.141,
+            1513.935,
+            1506.935,
+            1508.06,
+            1516.801,
+            1506.523,
+            1513.188
+          ],
+          [
+            1670.33,
+            1675.323,
+            1680.01,
+            1676.003,
+            1673.253,
+            1672.017,
+            1676.712,
+            1678.564,
+            1669.889,
+            1929.721,
+            1708.04
+          ]
+        ]
+      }
+    ],
+    "last_supply_current_only": [
+      {
+        "name": "finite_chain",
+        "variable": 2,
+        "answer": [
+          4,
+          0
+        ],
+        "median_ns": 129.611,
+        "samples": [
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 12773400,
+            "ns_per_query": 127.734
+          },
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 12808300,
+            "ns_per_query": 128.083
+          },
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 13080400,
+            "ns_per_query": 130.804
+          },
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 12961100,
+            "ns_per_query": 129.611
+          },
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 13352100,
+            "ns_per_query": 133.521
+          },
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 12843400,
+            "ns_per_query": 128.434
+          },
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 12532400,
+            "ns_per_query": 125.324
+          },
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 13245200,
+            "ns_per_query": 132.452
+          },
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 13043300,
+            "ns_per_query": 130.433
+          },
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 12928800,
+            "ns_per_query": 129.288
+          },
+          {
+            "supply": [
+              4,
+              0
+            ],
+            "repetitions": 100000,
+            "nanoseconds": 13031000,
+            "ns_per_query": 130.31
+          }
+        ]
+      }
+    ]
+  },
+  "native_uniform": {
+    "method": "paired alternating native in-process direct from_matrix.apply; 8 exact matrices and 17 positive inputs per matrix, T=101, no compile/analysis or IPC included",
+    "baseline": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\finite_d0_baseline\\d0.exe",
+    "baseline_sha256": "eb30cab7b4cc3dc0c3f6bfd6cc5f03a0ae266c6f0fc61ae8761fd6d81dcf8b21",
+    "current": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+    "current_sha256": "940a4018bcd958af275baa2c6bc3fe636bb144caee84f3147369781399347d0d",
+    "samples": 7,
+    "loops": 10000,
+    "geomean_ratio_current_over_baseline": 1.0095579072704204,
+    "cases": [
+      {
+        "case": "fixed_point",
+        "values": [
+          1,
+          2
+        ],
+        "baseline_ns": 552.31,
+        "current_ns": 521.4,
+        "ratio_current_over_baseline": 0.9440350527783311,
+        "samples_ns": [
+          [
+            644,
+            576.75,
+            552.31,
+            547.52,
+            519.84,
+            529.31,
+            582.98
+          ],
+          [
+            518.88,
+            502.85,
+            505.09,
+            594.21,
+            561.13,
+            521.4,
+            537.27
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          2,
+          4
+        ],
+        "baseline_ns": 543.75,
+        "current_ns": 532.56,
+        "ratio_current_over_baseline": 0.9794206896551723,
+        "samples_ns": [
+          [
+            528.38,
+            520.92,
+            599.09,
+            576.5,
+            571.41,
+            543.75,
+            529.05
+          ],
+          [
+            570.43,
+            532.45,
+            532.56,
+            493.29,
+            508.19,
+            572.34,
+            560.18
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          3,
+          6
+        ],
+        "baseline_ns": 550.36,
+        "current_ns": 517.35,
+        "ratio_current_over_baseline": 0.9400210771131623,
+        "samples_ns": [
+          [
+            559.51,
+            550.36,
+            523.81,
+            522.86,
+            598.65,
+            578.14,
+            549.43
+          ],
+          [
+            511.11,
+            564.15,
+            553.65,
+            517.35,
+            515.44,
+            521.67,
+            508.75
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          4,
+          8
+        ],
+        "baseline_ns": 562.35,
+        "current_ns": 526.49,
+        "ratio_current_over_baseline": 0.936231884057971,
+        "samples_ns": [
+          [
+            620.1,
+            584.55,
+            548.07,
+            589.71,
+            526.56,
+            532.68,
+            562.35
+          ],
+          [
+            527.58,
+            505.05,
+            499.69,
+            523.84,
+            528.42,
+            526.49,
+            541.17
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          5,
+          10
+        ],
+        "baseline_ns": 546.72,
+        "current_ns": 524.98,
+        "ratio_current_over_baseline": 0.9602355867720223,
+        "samples_ns": [
+          [
+            546.72,
+            538.6,
+            520.34,
+            520.7,
+            598.35,
+            598.1,
+            573.72
+          ],
+          [
+            529.87,
+            545.54,
+            559.17,
+            524.98,
+            518.69,
+            494.32,
+            505.36
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          6,
+          12
+        ],
+        "baseline_ns": 556.37,
+        "current_ns": 530.74,
+        "ratio_current_over_baseline": 0.953933533439977,
+        "samples_ns": [
+          [
+            594.92,
+            605.63,
+            548.52,
+            556.37,
+            519.57,
+            520.31,
+            589
+          ],
+          [
+            531.7,
+            506.08,
+            503.55,
+            550.23,
+            618.66,
+            530.74,
+            527.44
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          7,
+          14
+        ],
+        "baseline_ns": 546.34,
+        "current_ns": 540.3,
+        "ratio_current_over_baseline": 0.9889446132444997,
+        "samples_ns": [
+          [
+            523.04,
+            521.57,
+            576.65,
+            608.8,
+            546.34,
+            560.29,
+            524.02
+          ],
+          [
+            584.15,
+            540.3,
+            530.9,
+            507.49,
+            498.86,
+            544.92,
+            583.46
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          8,
+          16
+        ],
+        "baseline_ns": 554.99,
+        "current_ns": 521.07,
+        "ratio_current_over_baseline": 0.9388817816537236,
+        "samples_ns": [
+          [
+            554.99,
+            555.3,
+            530.81,
+            523.26,
+            584.03,
+            616.4,
+            551.44
+          ],
+          [
+            508.12,
+            554.9,
+            583.59,
+            521.07,
+            553.55,
+            497.43,
+            515.71
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          9,
+          18
+        ],
+        "baseline_ns": 561.91,
+        "current_ns": 535.03,
+        "ratio_current_over_baseline": 0.9521631578010713,
+        "samples_ns": [
+          [
+            592.2,
+            651.19,
+            555.13,
+            561.91,
+            519.93,
+            527.98,
+            582.9
+          ],
+          [
+            532.84,
+            506.24,
+            502.05,
+            560.13,
+            557.75,
+            535.03,
+            537.37
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          10,
+          20
+        ],
+        "baseline_ns": 549.97,
+        "current_ns": 549.65,
+        "ratio_current_over_baseline": 0.9994181500809134,
+        "samples_ns": [
+          [
+            539.4,
+            519.85,
+            579.32,
+            584,
+            556.32,
+            549.97,
+            526.5
+          ],
+          [
+            583.54,
+            523.4,
+            549.65,
+            494.17,
+            506.14,
+            764.6,
+            564
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          11,
+          22
+        ],
+        "baseline_ns": 553.45,
+        "current_ns": 525.24,
+        "ratio_current_over_baseline": 0.9490288192248622,
+        "samples_ns": [
+          [
+            565.5,
+            553.41,
+            520.35,
+            529.34,
+            586.68,
+            617.27,
+            553.45
+          ],
+          [
+            501.04,
+            546.97,
+            554.92,
+            525.24,
+            532.97,
+            495.7,
+            497.26
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          12,
+          24
+        ],
+        "baseline_ns": 554.28,
+        "current_ns": 531.22,
+        "ratio_current_over_baseline": 0.9583964783142095,
+        "samples_ns": [
+          [
+            595.61,
+            595.74,
+            554.28,
+            547.67,
+            525.31,
+            520.77,
+            575.68
+          ],
+          [
+            532.6,
+            506.24,
+            500.29,
+            545.78,
+            583.61,
+            524.41,
+            531.22
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          13,
+          26
+        ],
+        "baseline_ns": 546.84,
+        "current_ns": 535.71,
+        "ratio_current_over_baseline": 0.9796466973886329,
+        "samples_ns": [
+          [
+            529.33,
+            523.09,
+            598.48,
+            590.44,
+            548.11,
+            546.84,
+            527.85
+          ],
+          [
+            572.58,
+            535.71,
+            519.45,
+            506.85,
+            525.13,
+            557.54,
+            579.79
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          14,
+          28
+        ],
+        "baseline_ns": 549.08,
+        "current_ns": 522.58,
+        "ratio_current_over_baseline": 0.9517374517374517,
+        "samples_ns": [
+          [
+            549.56,
+            549.08,
+            522.36,
+            528.15,
+            594.62,
+            577.44,
+            548.32
+          ],
+          [
+            511.58,
+            549.92,
+            586.55,
+            522.58,
+            532.17,
+            498.25,
+            507.13
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          15,
+          30
+        ],
+        "baseline_ns": 559.16,
+        "current_ns": 542.29,
+        "ratio_current_over_baseline": 0.9698297446169254,
+        "samples_ns": [
+          [
+            582.42,
+            593.86,
+            559.16,
+            552.2,
+            533.01,
+            523.3,
+            571.24
+          ],
+          [
+            542.29,
+            503.22,
+            505.62,
+            546.49,
+            558.1,
+            524.5,
+            549.35
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          16,
+          32
+        ],
+        "baseline_ns": 548.96,
+        "current_ns": 529.51,
+        "ratio_current_over_baseline": 0.9645693675313319,
+        "samples_ns": [
+          [
+            545.13,
+            532.32,
+            571.84,
+            548.96,
+            572.78,
+            571.56,
+            531.03
+          ],
+          [
+            553.81,
+            528.51,
+            541.87,
+            493.5,
+            536.12,
+            519.77,
+            529.51
+          ]
+        ]
+      },
+      {
+        "case": "fixed_point",
+        "values": [
+          17,
+          34
+        ],
+        "baseline_ns": 550.73,
+        "current_ns": 525.01,
+        "ratio_current_over_baseline": 0.9532983494634394,
+        "samples_ns": [
+          [
+            618.38,
+            589.15,
+            528.44,
+            545.6,
+            550.73,
+            521.82,
+            603.05
+          ],
+          [
+            502.37,
+            520.25,
+            531.84,
+            558.8,
+            536.08,
+            516.57,
+            525.01
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "baseline_ns": 753.17,
+        "current_ns": 927.66,
+        "ratio_current_over_baseline": 1.2316741240357423,
+        "samples_ns": [
+          [
+            759.22,
+            727.03,
+            758.27,
+            733.88,
+            754.72,
+            719.8,
+            753.17
+          ],
+          [
+            927.66,
+            941.43,
+            918.03,
+            955.92,
+            919.9,
+            964.66,
+            913.81
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          2,
+          4,
+          6
+        ],
+        "baseline_ns": 752.11,
+        "current_ns": 939.44,
+        "ratio_current_over_baseline": 1.249072609059845,
+        "samples_ns": [
+          [
+            788.46,
+            691.9,
+            758.57,
+            696.07,
+            757.19,
+            698.29,
+            752.11
+          ],
+          [
+            917.89,
+            988.12,
+            939.44,
+            966.28,
+            915.29,
+            959.87,
+            917.54
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          3,
+          6,
+          9
+        ],
+        "baseline_ns": 751.72,
+        "current_ns": 911.37,
+        "ratio_current_over_baseline": 1.2123796094290427,
+        "samples_ns": [
+          [
+            789.18,
+            696.41,
+            751.72,
+            692.28,
+            774.75,
+            710.44,
+            786.63
+          ],
+          [
+            882.12,
+            965.37,
+            911.37,
+            965.7,
+            899.05,
+            1009.05,
+            884.14
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          4,
+          8,
+          12
+        ],
+        "baseline_ns": 758.76,
+        "current_ns": 938.79,
+        "ratio_current_over_baseline": 1.2372687015657124,
+        "samples_ns": [
+          [
+            792.93,
+            697.08,
+            758.76,
+            698.31,
+            777.47,
+            1004.73,
+            718.6
+          ],
+          [
+            891.63,
+            959.33,
+            904.71,
+            966.83,
+            889.53,
+            982.57,
+            938.79
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          5,
+          10,
+          15
+        ],
+        "baseline_ns": 739.17,
+        "current_ns": 946.55,
+        "ratio_current_over_baseline": 1.2805579230758823,
+        "samples_ns": [
+          [
+            713.32,
+            739.17,
+            721.71,
+            754.04,
+            742.37,
+            743.69,
+            724.77
+          ],
+          [
+            946.55,
+            920.65,
+            973.78,
+            908.08,
+            960.49,
+            913.07,
+            971.42
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          6,
+          12,
+          18
+        ],
+        "baseline_ns": 740.66,
+        "current_ns": 945.36,
+        "ratio_current_over_baseline": 1.2763751248886128,
+        "samples_ns": [
+          [
+            740.66,
+            767.79,
+            717.04,
+            757.06,
+            730.19,
+            759.9,
+            717.1
+          ],
+          [
+            945.36,
+            924.89,
+            962.12,
+            884.9,
+            949.13,
+            903.26,
+            965.52
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          7,
+          14,
+          21
+        ],
+        "baseline_ns": 710.57,
+        "current_ns": 963.55,
+        "ratio_current_over_baseline": 1.3560240370406855,
+        "samples_ns": [
+          [
+            702.66,
+            783.9,
+            689.09,
+            767.64,
+            698.11,
+            764.04,
+            710.57
+          ],
+          [
+            1001.78,
+            892.52,
+            988.78,
+            883.92,
+            965.75,
+            904.67,
+            963.55
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          8,
+          16,
+          24
+        ],
+        "baseline_ns": 706.45,
+        "current_ns": 966.98,
+        "ratio_current_over_baseline": 1.3687875999716894,
+        "samples_ns": [
+          [
+            706.45,
+            764.43,
+            697.08,
+            752.27,
+            703.63,
+            739.05,
+            693.28
+          ],
+          [
+            978.76,
+            883.67,
+            975.49,
+            916.58,
+            966.98,
+            961.66,
+            985.26
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          9,
+          18,
+          27
+        ],
+        "baseline_ns": 721.13,
+        "current_ns": 964.18,
+        "ratio_current_over_baseline": 1.337040478138477,
+        "samples_ns": [
+          [
+            695.35,
+            736.91,
+            689.67,
+            721.13,
+            687.8,
+            734.57,
+            721.35
+          ],
+          [
+            965.85,
+            938.2,
+            989.68,
+            937.32,
+            969.02,
+            936.45,
+            964.18
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          10,
+          20,
+          30
+        ],
+        "baseline_ns": 719.06,
+        "current_ns": 942.3,
+        "ratio_current_over_baseline": 1.3104608794815453,
+        "samples_ns": [
+          [
+            719.06,
+            718.75,
+            722.72,
+            717.98,
+            712.68,
+            750.71,
+            734.05
+          ],
+          [
+            936.07,
+            953.33,
+            927.86,
+            942.3,
+            955.89,
+            944.11,
+            913.57
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          11,
+          22,
+          33
+        ],
+        "baseline_ns": 738.35,
+        "current_ns": 924.95,
+        "ratio_current_over_baseline": 1.2527256721067246,
+        "samples_ns": [
+          [
+            739.27,
+            728.68,
+            738.35,
+            732.97,
+            749.08,
+            711.64,
+            752.01
+          ],
+          [
+            921.68,
+            938.95,
+            919.68,
+            956.94,
+            919.99,
+            945.14,
+            924.95
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          12,
+          24,
+          36
+        ],
+        "baseline_ns": 742.07,
+        "current_ns": 933.07,
+        "ratio_current_over_baseline": 1.2573881170240004,
+        "samples_ns": [
+          [
+            745.69,
+            721.73,
+            742.07,
+            721.48,
+            748.78,
+            740.55,
+            745.96
+          ],
+          [
+            915.21,
+            980.48,
+            933.07,
+            938.81,
+            917.99,
+            962.76,
+            924.58
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          13,
+          26,
+          39
+        ],
+        "baseline_ns": 762.43,
+        "current_ns": 923.55,
+        "ratio_current_over_baseline": 1.2113243182980733,
+        "samples_ns": [
+          [
+            762.43,
+            691.2,
+            762.62,
+            698.41,
+            767.91,
+            686.66,
+            765.51
+          ],
+          [
+            920.99,
+            1010.27,
+            917.96,
+            963.17,
+            912.01,
+            975.02,
+            923.55
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          14,
+          28,
+          42
+        ],
+        "baseline_ns": 759.38,
+        "current_ns": 890.41,
+        "ratio_current_over_baseline": 1.1725486581158313,
+        "samples_ns": [
+          [
+            789.83,
+            695.4,
+            766.3,
+            691.29,
+            759.38,
+            694.56,
+            785.54
+          ],
+          [
+            890.41,
+            977.65,
+            887.03,
+            980.47,
+            886.71,
+            1000.94,
+            884.85
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          15,
+          30,
+          45
+        ],
+        "baseline_ns": 750.58,
+        "current_ns": 921.16,
+        "ratio_current_over_baseline": 1.2272642489807881,
+        "samples_ns": [
+          [
+            777.36,
+            696.83,
+            767.69,
+            690.34,
+            799.65,
+            713.63,
+            750.58
+          ],
+          [
+            909.46,
+            946.55,
+            921.16,
+            964.62,
+            917.23,
+            957.76,
+            918.29
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          16,
+          32,
+          48
+        ],
+        "baseline_ns": 746.45,
+        "current_ns": 926.32,
+        "ratio_current_over_baseline": 1.2409672449594749,
+        "samples_ns": [
+          [
+            768.13,
+            719.4,
+            758.91,
+            746.45,
+            779.12,
+            723.49,
+            742.72
+          ],
+          [
+            926.32,
+            929.14,
+            908.91,
+            914.68,
+            937.1,
+            917.33,
+            951.79
+          ]
+        ]
+      },
+      {
+        "case": "nilpotent",
+        "values": [
+          17,
+          34,
+          51
+        ],
+        "baseline_ns": 737.26,
+        "current_ns": 952.95,
+        "ratio_current_over_baseline": 1.2925562216857012,
+        "samples_ns": [
+          [
+            737.26,
+            791.67,
+            736,
+            764.45,
+            723.18,
+            769.79,
+            717.05
+          ],
+          [
+            954.81,
+            913.26,
+            969.95,
+            920.87,
+            978.01,
+            901,
+            952.95
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "baseline_ns": 793.14,
+        "current_ns": 777.7,
+        "ratio_current_over_baseline": 0.9805330710845501,
+        "samples_ns": [
+          [
+            774.11,
+            844.62,
+            793.14,
+            809.49,
+            771.03,
+            779.45,
+            794.99
+          ],
+          [
+            810.3,
+            763.86,
+            804.15,
+            775.84,
+            823.45,
+            777.7,
+            765.54
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          2,
+          4,
+          6
+        ],
+        "baseline_ns": 803,
+        "current_ns": 774.34,
+        "ratio_current_over_baseline": 0.9643088418430884,
+        "samples_ns": [
+          [
+            848.53,
+            745.3,
+            837.31,
+            764.65,
+            803,
+            773.06,
+            805.38
+          ],
+          [
+            743.04,
+            841.69,
+            767.64,
+            818.72,
+            774.34,
+            815.96,
+            768.24
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          3,
+          6,
+          9
+        ],
+        "baseline_ns": 794.56,
+        "current_ns": 781.38,
+        "ratio_current_over_baseline": 0.9834122029802659,
+        "samples_ns": [
+          [
+            794.56,
+            776.11,
+            801.7,
+            798.44,
+            789.75,
+            891.88,
+            747.04
+          ],
+          [
+            777.75,
+            804.26,
+            781.38,
+            771.03,
+            802.26,
+            739.1,
+            857.82
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          4,
+          8,
+          12
+        ],
+        "baseline_ns": 791.84,
+        "current_ns": 803.99,
+        "ratio_current_over_baseline": 1.0153440088906849,
+        "samples_ns": [
+          [
+            741.12,
+            821.3,
+            772.81,
+            797.1,
+            775.24,
+            817.98,
+            791.84
+          ],
+          [
+            837.61,
+            756.86,
+            805.6,
+            771.52,
+            803.99,
+            774.02,
+            810.82
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          5,
+          10,
+          15
+        ],
+        "baseline_ns": 778.74,
+        "current_ns": 777.68,
+        "ratio_current_over_baseline": 0.9986388268228162,
+        "samples_ns": [
+          [
+            772.59,
+            778.74,
+            797.9,
+            740.31,
+            830.46,
+            758.93,
+            798.43
+          ],
+          [
+            789.98,
+            777.68,
+            755.43,
+            841.53,
+            761.67,
+            826.19,
+            772.93
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          6,
+          12,
+          18
+        ],
+        "baseline_ns": 790.46,
+        "current_ns": 791.18,
+        "ratio_current_over_baseline": 1.000910862029704,
+        "samples_ns": [
+          [
+            790.46,
+            768.43,
+            803.6,
+            779.42,
+            799.74,
+            815.89,
+            783.07
+          ],
+          [
+            776.64,
+            809.36,
+            779.39,
+            824.39,
+            791.18,
+            778.48,
+            804.34
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          7,
+          14,
+          21
+        ],
+        "baseline_ns": 771.23,
+        "current_ns": 806.91,
+        "ratio_current_over_baseline": 1.0462637604864955,
+        "samples_ns": [
+          [
+            737.61,
+            833.26,
+            736.65,
+            822.66,
+            771.23,
+            799.7,
+            762.42
+          ],
+          [
+            807.76,
+            758.41,
+            820.01,
+            774.18,
+            823.39,
+            784.45,
+            806.91
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          8,
+          16,
+          24
+        ],
+        "baseline_ns": 770.57,
+        "current_ns": 775.51,
+        "ratio_current_over_baseline": 1.0064108387297714,
+        "samples_ns": [
+          [
+            764.65,
+            826.72,
+            770.57,
+            744.57,
+            850.66,
+            741.94,
+            805.69
+          ],
+          [
+            796.57,
+            775.51,
+            773.31,
+            818.16,
+            752.38,
+            826.05,
+            770.85
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          9,
+          18,
+          27
+        ],
+        "baseline_ns": 795.75,
+        "current_ns": 783.35,
+        "ratio_current_over_baseline": 0.9844172164624568,
+        "samples_ns": [
+          [
+            823.24,
+            793.97,
+            795.75,
+            772.94,
+            804.77,
+            790.44,
+            800.34
+          ],
+          [
+            751.75,
+            837.76,
+            783.35,
+            798,
+            771.55,
+            802.05,
+            775.11
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          10,
+          20,
+          30
+        ],
+        "baseline_ns": 774.37,
+        "current_ns": 793.56,
+        "ratio_current_over_baseline": 1.0247814352312201,
+        "samples_ns": [
+          [
+            774.37,
+            836.79,
+            743.8,
+            798.59,
+            765.11,
+            797.23,
+            766.62
+          ],
+          [
+            793.56,
+            740.99,
+            826.43,
+            751.85,
+            812,
+            776.85,
+            831.19
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          11,
+          22,
+          33
+        ],
+        "baseline_ns": 781.38,
+        "current_ns": 787.87,
+        "ratio_current_over_baseline": 1.0083058179118995,
+        "samples_ns": [
+          [
+            781.38,
+            803.42,
+            765.09,
+            767.63,
+            797.5,
+            756.48,
+            826.34
+          ],
+          [
+            793.19,
+            787.87,
+            808.68,
+            768.46,
+            741.84,
+            813.26,
+            740.68
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          12,
+          24,
+          36
+        ],
+        "baseline_ns": 803.2,
+        "current_ns": 787.82,
+        "ratio_current_over_baseline": 0.980851593625498,
+        "samples_ns": [
+          [
+            821.04,
+            774.11,
+            803.2,
+            768,
+            804.07,
+            808.12,
+            782.79
+          ],
+          [
+            771.5,
+            806.41,
+            767.63,
+            800.49,
+            771.97,
+            834.7,
+            787.82
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          13,
+          26,
+          39
+        ],
+        "baseline_ns": 788.92,
+        "current_ns": 809.65,
+        "ratio_current_over_baseline": 1.0262764285352126,
+        "samples_ns": [
+          [
+            761.79,
+            822.46,
+            749.77,
+            811.82,
+            751.38,
+            797.76,
+            788.92
+          ],
+          [
+            812.08,
+            739.95,
+            809.87,
+            769.11,
+            811.15,
+            767.22,
+            809.65
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          14,
+          28,
+          42
+        ],
+        "baseline_ns": 786.87,
+        "current_ns": 784.09,
+        "ratio_current_over_baseline": 0.9964670148817467,
+        "samples_ns": [
+          [
+            786.87,
+            797.44,
+            774.63,
+            742.22,
+            858.44,
+            752.56,
+            844.94
+          ],
+          [
+            797.59,
+            776.19,
+            784.09,
+            796.39,
+            745.11,
+            834.16,
+            753.04
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          15,
+          30,
+          45
+        ],
+        "baseline_ns": 791.25,
+        "current_ns": 796.21,
+        "ratio_current_over_baseline": 1.006268562401264,
+        "samples_ns": [
+          [
+            818.58,
+            771.89,
+            798.79,
+            785.79,
+            796.62,
+            781.72,
+            791.25
+          ],
+          [
+            747.23,
+            805.33,
+            777.97,
+            823.61,
+            902.23,
+            796.21,
+            764.06
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          16,
+          32,
+          48
+        ],
+        "baseline_ns": 799.17,
+        "current_ns": 771.33,
+        "ratio_current_over_baseline": 0.9651638575021586,
+        "samples_ns": [
+          [
+            827.22,
+            799.17,
+            743.39,
+            843.87,
+            741.36,
+            829.59,
+            755.47
+          ],
+          [
+            765.68,
+            771.33,
+            872.87,
+            751.07,
+            824.07,
+            750.8,
+            802.96
+          ]
+        ]
+      },
+      {
+        "case": "linear_growth",
+        "values": [
+          17,
+          34,
+          51
+        ],
+        "baseline_ns": 786.45,
+        "current_ns": 774.33,
+        "ratio_current_over_baseline": 0.9845889757772268,
+        "samples_ns": [
+          [
+            773.04,
+            823.98,
+            767.97,
+            799.75,
+            776.37,
+            786.45,
+            801.68
+          ],
+          [
+            793.85,
+            772.5,
+            791.58,
+            789.27,
+            768.86,
+            774.33,
+            748.85
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "baseline_ns": 485.14,
+        "current_ns": 491.08,
+        "ratio_current_over_baseline": 1.0122438883621223,
+        "samples_ns": [
+          [
+            511.59,
+            538.49,
+            485.14,
+            496.59,
+            465.53,
+            468.8,
+            450.46
+          ],
+          [
+            491.08,
+            461.38,
+            468.9,
+            494.56,
+            464.17,
+            530,
+            520.39
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          2,
+          4,
+          6
+        ],
+        "baseline_ns": 471.88,
+        "current_ns": 491.41,
+        "ratio_current_over_baseline": 1.041387640925659,
+        "samples_ns": [
+          [
+            471.11,
+            512.29,
+            471.88,
+            478.28,
+            457.11,
+            472.02,
+            447.32
+          ],
+          [
+            463.97,
+            465.25,
+            462.07,
+            528.17,
+            491.41,
+            491.58,
+            523.87
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          3,
+          6,
+          9
+        ],
+        "baseline_ns": 473.37,
+        "current_ns": 490.52,
+        "ratio_current_over_baseline": 1.0362295878488286,
+        "samples_ns": [
+          [
+            495.16,
+            473.37,
+            444.27,
+            471.62,
+            456.45,
+            479.53,
+            479.14
+          ],
+          [
+            466.76,
+            534.36,
+            465.32,
+            511.75,
+            525.95,
+            469.41,
+            490.52
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          4,
+          8,
+          12
+        ],
+        "baseline_ns": 463.32,
+        "current_ns": 491.29,
+        "ratio_current_over_baseline": 1.060368643701977,
+        "samples_ns": [
+          [
+            474.1,
+            486,
+            451.56,
+            460.4,
+            448.79,
+            463.32,
+            510.15
+          ],
+          [
+            461.76,
+            545.76,
+            515.32,
+            491.29,
+            516.13,
+            491.26,
+            475.79
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          5,
+          10,
+          15
+        ],
+        "baseline_ns": 463.1,
+        "current_ns": 499.6,
+        "ratio_current_over_baseline": 1.0788166702656015,
+        "samples_ns": [
+          [
+            463.1,
+            483.06,
+            446.77,
+            458.03,
+            504.17,
+            443.36,
+            520.8
+          ],
+          [
+            494.75,
+            504.83,
+            515.97,
+            499.6,
+            489.16,
+            462.53,
+            506.35
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          6,
+          12,
+          18
+        ],
+        "baseline_ns": 475.14,
+        "current_ns": 486.41,
+        "ratio_current_over_baseline": 1.0237193248305763,
+        "samples_ns": [
+          [
+            447.64,
+            460.33,
+            477.01,
+            445.24,
+            513.35,
+            475.14,
+            503.53
+          ],
+          [
+            517.98,
+            486.41,
+            490.79,
+            493.47,
+            485.99,
+            471.56,
+            471.09
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          7,
+          14,
+          21
+        ],
+        "baseline_ns": 476.91,
+        "current_ns": 489.66,
+        "ratio_current_over_baseline": 1.0267346040133358,
+        "samples_ns": [
+          [
+            452.47,
+            451.98,
+            508.68,
+            476.91,
+            481.75,
+            504.76,
+            469.68
+          ],
+          [
+            555.56,
+            510.97,
+            505.31,
+            455.79,
+            489.66,
+            464.51,
+            464.31
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          8,
+          16,
+          24
+        ],
+        "baseline_ns": 500.07,
+        "current_ns": 484.15,
+        "ratio_current_over_baseline": 0.9681644569760234,
+        "samples_ns": [
+          [
+            517.21,
+            447.95,
+            517.37,
+            513.78,
+            471.58,
+            488.05,
+            500.07
+          ],
+          [
+            484.16,
+            484.15,
+            496.17,
+            453.45,
+            463.69,
+            490.04,
+            464.51
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          9,
+          18,
+          27
+        ],
+        "baseline_ns": 475.54,
+        "current_ns": 463.02,
+        "ratio_current_over_baseline": 0.9736720360011776,
+        "samples_ns": [
+          [
+            518.82,
+            489.8,
+            471.76,
+            506.86,
+            469.82,
+            475.54,
+            454.94
+          ],
+          [
+            487.51,
+            459.85,
+            458.62,
+            463.02,
+            468.8,
+            508.01,
+            457.36
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          10,
+          20,
+          30
+        ],
+        "baseline_ns": 487.34,
+        "current_ns": 488.97,
+        "ratio_current_over_baseline": 1.0033446874871754,
+        "samples_ns": [
+          [
+            541.77,
+            496.61,
+            487.34,
+            494.08,
+            469.1,
+            469.74,
+            457.29
+          ],
+          [
+            508.15,
+            460.12,
+            463.21,
+            488.97,
+            455.56,
+            511.95,
+            532.09
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          11,
+          22,
+          33
+        ],
+        "baseline_ns": 471.25,
+        "current_ns": 479.39,
+        "ratio_current_over_baseline": 1.0172732095490715,
+        "samples_ns": [
+          [
+            450.93,
+            498.87,
+            475.91,
+            471.25,
+            447.28,
+            486.35,
+            445.02
+          ],
+          [
+            479.39,
+            463.25,
+            457.39,
+            538.63,
+            454.91,
+            516.61,
+            519.31
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          12,
+          24,
+          36
+        ],
+        "baseline_ns": 471.39,
+        "current_ns": 490.62,
+        "ratio_current_over_baseline": 1.040794246802011,
+        "samples_ns": [
+          [
+            473.95,
+            486.7,
+            471.39,
+            471.72,
+            451.95,
+            443.6,
+            452.62
+          ],
+          [
+            490.62,
+            483.69,
+            466.61,
+            521.93,
+            506.38,
+            488.75,
+            522.73
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          13,
+          26,
+          39
+        ],
+        "baseline_ns": 474.34,
+        "current_ns": 487.96,
+        "ratio_current_over_baseline": 1.0287135809756716,
+        "samples_ns": [
+          [
+            489.58,
+            474.34,
+            460.24,
+            481.55,
+            445.69,
+            457.36,
+            482.71
+          ],
+          [
+            452.56,
+            512.04,
+            453.99,
+            490.67,
+            516.1,
+            481.83,
+            487.96
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          14,
+          28,
+          42
+        ],
+        "baseline_ns": 464.03,
+        "current_ns": 498.58,
+        "ratio_current_over_baseline": 1.0744563929056312,
+        "samples_ns": [
+          [
+            467.29,
+            469.43,
+            456.75,
+            464.03,
+            454.04,
+            454.61,
+            512.78
+          ],
+          [
+            465.48,
+            519.2,
+            530.3,
+            485.45,
+            507.38,
+            498.58,
+            480.16
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          15,
+          30,
+          45
+        ],
+        "baseline_ns": 457.22,
+        "current_ns": 489.76,
+        "ratio_current_over_baseline": 1.0711692401907178,
+        "samples_ns": [
+          [
+            453.6,
+            468.39,
+            447.22,
+            457.22,
+            469.63,
+            445.37,
+            531.58
+          ],
+          [
+            480.22,
+            498.93,
+            515.08,
+            484.38,
+            498.06,
+            466.68,
+            489.76
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          16,
+          32,
+          48
+        ],
+        "baseline_ns": 467.9,
+        "current_ns": 490.72,
+        "ratio_current_over_baseline": 1.0487711049369524,
+        "samples_ns": [
+          [
+            462.56,
+            467.9,
+            443.99,
+            449.16,
+            500.54,
+            472.23,
+            476.07
+          ],
+          [
+            522.97,
+            490.72,
+            532.44,
+            491.2,
+            487.26,
+            470.36,
+            488.93
+          ]
+        ]
+      },
+      {
+        "case": "doubling",
+        "values": [
+          17,
+          34,
+          51
+        ],
+        "baseline_ns": 492.8,
+        "current_ns": 493.17,
+        "ratio_current_over_baseline": 1.0007508116883117,
+        "samples_ns": [
+          [
+            445.77,
+            449.04,
+            494.48,
+            444.29,
+            503.79,
+            525.12,
+            492.8
+          ],
+          [
+            506.14,
+            493.17,
+            498.79,
+            457.07,
+            509.63,
+            463.57,
+            472.58
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "baseline_ns": 737.32,
+        "current_ns": 743.1,
+        "ratio_current_over_baseline": 1.007839201432214,
+        "samples_ns": [
+          [
+            767.57,
+            729.03,
+            709.78,
+            839.51,
+            718.33,
+            766.59,
+            737.32
+          ],
+          [
+            720.9,
+            766.65,
+            771.4,
+            697.09,
+            751.42,
+            738.93,
+            743.1
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          2,
+          4,
+          6
+        ],
+        "baseline_ns": 739.93,
+        "current_ns": 745.74,
+        "ratio_current_over_baseline": 1.007852094117011,
+        "samples_ns": [
+          [
+            739.93,
+            728.38,
+            765.2,
+            731.68,
+            771.08,
+            769.95,
+            704.56
+          ],
+          [
+            698.77,
+            775.65,
+            726.99,
+            748.56,
+            745.74,
+            691.53,
+            757.86
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          3,
+          6,
+          9
+        ],
+        "baseline_ns": 746.36,
+        "current_ns": 727.75,
+        "ratio_current_over_baseline": 0.9750656519641996,
+        "samples_ns": [
+          [
+            743.16,
+            750.97,
+            746.36,
+            706.81,
+            797.11,
+            734.45,
+            761.24
+          ],
+          [
+            760.39,
+            724.91,
+            722.51,
+            760.44,
+            720.97,
+            761.34,
+            727.75
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          4,
+          8,
+          12
+        ],
+        "baseline_ns": 757.24,
+        "current_ns": 727.04,
+        "ratio_current_over_baseline": 0.9601183244413923,
+        "samples_ns": [
+          [
+            775.1,
+            757.24,
+            709.22,
+            755.86,
+            760.74,
+            732.14,
+            761.91
+          ],
+          [
+            727.04,
+            688.21,
+            785.63,
+            707.84,
+            774.92,
+            727.05,
+            700.2
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          5,
+          10,
+          15
+        ],
+        "baseline_ns": 756.25,
+        "current_ns": 746.81,
+        "ratio_current_over_baseline": 0.9875173553719008,
+        "samples_ns": [
+          [
+            805.47,
+            734,
+            803.36,
+            756.25,
+            735.28,
+            780.03,
+            707.2
+          ],
+          [
+            708.4,
+            748.22,
+            724.7,
+            746.81,
+            774.77,
+            700.4,
+            814.81
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          6,
+          12,
+          18
+        ],
+        "baseline_ns": 736.76,
+        "current_ns": 741.8,
+        "ratio_current_over_baseline": 1.0068407622563658,
+        "samples_ns": [
+          [
+            732.72,
+            775.75,
+            736.76,
+            725.22,
+            929.55,
+            724.56,
+            764.83
+          ],
+          [
+            753.11,
+            732.59,
+            717.61,
+            754.09,
+            710.06,
+            752.38,
+            741.8
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          7,
+          14,
+          21
+        ],
+        "baseline_ns": 757.52,
+        "current_ns": 723.99,
+        "ratio_current_over_baseline": 0.9557371422536699,
+        "samples_ns": [
+          [
+            764.36,
+            757.52,
+            711.59,
+            777.52,
+            732.39,
+            780.58,
+            738.86
+          ],
+          [
+            720.93,
+            723.99,
+            776.91,
+            718.73,
+            758.06,
+            725.95,
+            694.67
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          8,
+          16,
+          24
+        ],
+        "baseline_ns": 740.83,
+        "current_ns": 754.05,
+        "ratio_current_over_baseline": 1.0178448496956116,
+        "samples_ns": [
+          [
+            796.69,
+            730.77,
+            769.53,
+            740.83,
+            736.5,
+            772.84,
+            725.18
+          ],
+          [
+            716.43,
+            761.91,
+            744.07,
+            754.05,
+            762.97,
+            696.95,
+            758.43
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          9,
+          18,
+          27
+        ],
+        "baseline_ns": 745.54,
+        "current_ns": 735.2,
+        "ratio_current_over_baseline": 0.9861308581699172,
+        "samples_ns": [
+          [
+            725.47,
+            766.54,
+            745.54,
+            704.83,
+            772.86,
+            728.11,
+            774.68
+          ],
+          [
+            802.36,
+            723.7,
+            729.5,
+            750.96,
+            689.32,
+            758.72,
+            735.2
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          10,
+          20,
+          30
+        ],
+        "baseline_ns": 745.44,
+        "current_ns": 730.11,
+        "ratio_current_over_baseline": 0.9794349645846747,
+        "samples_ns": [
+          [
+            741.51,
+            806.26,
+            723.75,
+            762.26,
+            731.6,
+            745.44,
+            771.57
+          ],
+          [
+            750.36,
+            700.86,
+            765.79,
+            719.28,
+            758.61,
+            730.11,
+            701.68
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          11,
+          22,
+          33
+        ],
+        "baseline_ns": 744.73,
+        "current_ns": 751.54,
+        "ratio_current_over_baseline": 1.009144253622118,
+        "samples_ns": [
+          [
+            819.25,
+            744.73,
+            776.71,
+            730.69,
+            725.79,
+            784.3,
+            740.48
+          ],
+          [
+            708.84,
+            756.72,
+            720.34,
+            791.68,
+            751.54,
+            708.84,
+            770.17
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          12,
+          24,
+          36
+        ],
+        "baseline_ns": 750.2,
+        "current_ns": 766.82,
+        "ratio_current_over_baseline": 1.0221540922420689,
+        "samples_ns": [
+          [
+            728.66,
+            753.73,
+            750.2,
+            706.58,
+            778.93,
+            724.2,
+            797.11
+          ],
+          [
+            770.99,
+            768.29,
+            687.71,
+            766.82,
+            717.39,
+            769.05,
+            731.8
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          13,
+          26,
+          39
+        ],
+        "baseline_ns": 762.23,
+        "current_ns": 727.09,
+        "ratio_current_over_baseline": 0.9538984296078612,
+        "samples_ns": [
+          [
+            762.23,
+            792.22,
+            715.9,
+            763.5,
+            730.55,
+            701.03,
+            764.13
+          ],
+          [
+            725.23,
+            704.2,
+            775.77,
+            727.09,
+            747.87,
+            728.71,
+            697.19
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          14,
+          28,
+          42
+        ],
+        "baseline_ns": 754.46,
+        "current_ns": 751.34,
+        "ratio_current_over_baseline": 0.9958645918935397,
+        "samples_ns": [
+          [
+            781.89,
+            728.52,
+            754.46,
+            779.67,
+            713.17,
+            766.09,
+            740.74
+          ],
+          [
+            751.34,
+            753.47,
+            725.24,
+            725.64,
+            783.92,
+            704.39,
+            758.88
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          15,
+          30,
+          45
+        ],
+        "baseline_ns": 732.67,
+        "current_ns": 748.87,
+        "ratio_current_over_baseline": 1.022110909413515,
+        "samples_ns": [
+          [
+            746.72,
+            729.46,
+            761.88,
+            732.61,
+            775.96,
+            727.83,
+            732.67
+          ],
+          [
+            748.87,
+            732.13,
+            701.46,
+            759.37,
+            727.3,
+            775.05,
+            758.91
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          16,
+          32,
+          48
+        ],
+        "baseline_ns": 731.66,
+        "current_ns": 729.88,
+        "ratio_current_over_baseline": 0.9975671760107154,
+        "samples_ns": [
+          [
+            728.65,
+            787.64,
+            726.66,
+            766.59,
+            731.66,
+            709.39,
+            782.24
+          ],
+          [
+            793.1,
+            714.12,
+            749.37,
+            725.22,
+            729.88,
+            749.84,
+            720.45
+          ]
+        ]
+      },
+      {
+        "case": "two_live_fibonacci",
+        "values": [
+          17,
+          34,
+          51
+        ],
+        "baseline_ns": 748.93,
+        "current_ns": 732.47,
+        "ratio_current_over_baseline": 0.9780219780219781,
+        "samples_ns": [
+          [
+            777.74,
+            733.59,
+            748.93,
+            796.13,
+            713.29,
+            763.53,
+            748.32
+          ],
+          [
+            723.88,
+            752.11,
+            732.47,
+            702.19,
+            774.31,
+            720.92,
+            774.57
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "baseline_ns": 932.37,
+        "current_ns": 954.88,
+        "ratio_current_over_baseline": 1.0241427759365918,
+        "samples_ns": [
+          [
+            915.57,
+            964.11,
+            912.33,
+            932.37,
+            933.47,
+            883.57,
+            1010.99
+          ],
+          [
+            946.27,
+            919.3,
+            985.4,
+            984.83,
+            954.88,
+            979.88,
+            952.65
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          2,
+          4,
+          6,
+          8
+        ],
+        "baseline_ns": 922.6,
+        "current_ns": 967.99,
+        "ratio_current_over_baseline": 1.0491979189247778,
+        "samples_ns": [
+          [
+            922.6,
+            984.53,
+            909.32,
+            921.44,
+            941.72,
+            915.97,
+            953.17
+          ],
+          [
+            961.14,
+            934.12,
+            967.99,
+            979.12,
+            944.28,
+            990.92,
+            1002.03
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          3,
+          6,
+          9,
+          12
+        ],
+        "baseline_ns": 937.1,
+        "current_ns": 951.74,
+        "ratio_current_over_baseline": 1.0156226656706862,
+        "samples_ns": [
+          [
+            935.13,
+            982.02,
+            957.49,
+            908.62,
+            969.38,
+            912.3,
+            937.1
+          ],
+          [
+            977.57,
+            922.3,
+            941.75,
+            951.74,
+            901.86,
+            975.99,
+            954.26
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          4,
+          8,
+          12,
+          16
+        ],
+        "baseline_ns": 928.02,
+        "current_ns": 957.38,
+        "ratio_current_over_baseline": 1.0316372491972157,
+        "samples_ns": [
+          [
+            915.05,
+            973.61,
+            922.47,
+            928.02,
+            957.12,
+            924.8,
+            937.41
+          ],
+          [
+            949.62,
+            943.33,
+            967.37,
+            990.9,
+            911.38,
+            977.48,
+            957.38
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          5,
+          10,
+          15,
+          20
+        ],
+        "baseline_ns": 921.95,
+        "current_ns": 976.5,
+        "ratio_current_over_baseline": 1.0591680676826292,
+        "samples_ns": [
+          [
+            914.8,
+            972.51,
+            914.78,
+            916.36,
+            956.36,
+            921.95,
+            943.12
+          ],
+          [
+            976.5,
+            905.07,
+            958.52,
+            990.37,
+            923.71,
+            979.95,
+            994.83
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          6,
+          12,
+          18,
+          24
+        ],
+        "baseline_ns": 934.09,
+        "current_ns": 963.52,
+        "ratio_current_over_baseline": 1.0315066000064232,
+        "samples_ns": [
+          [
+            916.15,
+            976.51,
+            934.09,
+            909.16,
+            957.75,
+            914.8,
+            949.19
+          ],
+          [
+            967.96,
+            921.87,
+            928.97,
+            963.52,
+            904.8,
+            989.46,
+            984.88
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          7,
+          14,
+          21,
+          28
+        ],
+        "baseline_ns": 929.66,
+        "current_ns": 954.86,
+        "ratio_current_over_baseline": 1.027106684164103,
+        "samples_ns": [
+          [
+            929.52,
+            982.29,
+            923.7,
+            914.64,
+            960.26,
+            929.66,
+            945.39
+          ],
+          [
+            954.86,
+            920.63,
+            936.86,
+            984.64,
+            930.33,
+            982.25,
+            961.98
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          8,
+          16,
+          24,
+          32
+        ],
+        "baseline_ns": 937.32,
+        "current_ns": 978.93,
+        "ratio_current_over_baseline": 1.044392523364486,
+        "samples_ns": [
+          [
+            921.29,
+            990.46,
+            937.32,
+            916.52,
+            969.25,
+            952.12,
+            918.24
+          ],
+          [
+            979.74,
+            920.13,
+            932.25,
+            978.93,
+            891.3,
+            996.22,
+            1010.33
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          9,
+          18,
+          27,
+          36
+        ],
+        "baseline_ns": 936.97,
+        "current_ns": 972.76,
+        "ratio_current_over_baseline": 1.0381975943733524,
+        "samples_ns": [
+          [
+            928.45,
+            1000.65,
+            935.98,
+            911.5,
+            966.17,
+            941.86,
+            936.97
+          ],
+          [
+            977.6,
+            909.25,
+            932.83,
+            990.81,
+            905.25,
+            982.54,
+            972.76
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          10,
+          20,
+          30,
+          40
+        ],
+        "baseline_ns": 951.97,
+        "current_ns": 956.25,
+        "ratio_current_over_baseline": 1.0044959399981093,
+        "samples_ns": [
+          [
+            923.35,
+            961.55,
+            951.97,
+            917.89,
+            978.08,
+            957.35,
+            931.11
+          ],
+          [
+            985.26,
+            932.31,
+            928.35,
+            973.78,
+            942.84,
+            956.25,
+            963.46
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          11,
+          22,
+          33,
+          44
+        ],
+        "baseline_ns": 936.48,
+        "current_ns": 953.53,
+        "ratio_current_over_baseline": 1.0182064753118059,
+        "samples_ns": [
+          [
+            911,
+            936.48,
+            940.1,
+            916.75,
+            965.12,
+            946.94,
+            925.79
+          ],
+          [
+            972.15,
+            945.29,
+            953.53,
+            956.69,
+            917,
+            946.58,
+            986.16
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          12,
+          24,
+          36,
+          48
+        ],
+        "baseline_ns": 936.79,
+        "current_ns": 967.78,
+        "ratio_current_over_baseline": 1.03308105338443,
+        "samples_ns": [
+          [
+            915.74,
+            1000.06,
+            936.79,
+            905.61,
+            967.27,
+            950.45,
+            930.58
+          ],
+          [
+            984.88,
+            953.57,
+            922.51,
+            967.87,
+            944.1,
+            967.78,
+            969.03
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          13,
+          26,
+          39,
+          52
+        ],
+        "baseline_ns": 930.03,
+        "current_ns": 974.4,
+        "ratio_current_over_baseline": 1.047708138447147,
+        "samples_ns": [
+          [
+            887.37,
+            929.77,
+            947.02,
+            898.71,
+            974.35,
+            942.07,
+            930.03
+          ],
+          [
+            988.43,
+            958.42,
+            931.09,
+            1005.97,
+            979.53,
+            934.02,
+            974.4
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          14,
+          28,
+          42,
+          56
+        ],
+        "baseline_ns": 915.89,
+        "current_ns": 981.67,
+        "ratio_current_over_baseline": 1.071820851849021,
+        "samples_ns": [
+          [
+            915.89,
+            911.94,
+            942.21,
+            909.14,
+            979.58,
+            941.31,
+            912.67
+          ],
+          [
+            987.03,
+            984.95,
+            949.74,
+            981.67,
+            925.72,
+            918.85,
+            988.5
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          15,
+          30,
+          45,
+          60
+        ],
+        "baseline_ns": 933.18,
+        "current_ns": 971.12,
+        "ratio_current_over_baseline": 1.0406566793116012,
+        "samples_ns": [
+          [
+            902.03,
+            921.15,
+            943.48,
+            885.49,
+            973.4,
+            936.91,
+            933.18
+          ],
+          [
+            983.37,
+            971.12,
+            920.13,
+            983.44,
+            956.08,
+            927.2,
+            979.33
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          16,
+          32,
+          48,
+          64
+        ],
+        "baseline_ns": 933.39,
+        "current_ns": 967.95,
+        "ratio_current_over_baseline": 1.0370263234017936,
+        "samples_ns": [
+          [
+            902.81,
+            933.39,
+            956.96,
+            890.78,
+            970.74,
+            936.83,
+            919.63
+          ],
+          [
+            979.9,
+            943.6,
+            932.96,
+            1014.03,
+            981.19,
+            930.35,
+            967.95
+          ]
+        ]
+      },
+      {
+        "case": "dense_live_three",
+        "values": [
+          17,
+          34,
+          51,
+          68
+        ],
+        "baseline_ns": 922.83,
+        "current_ns": 971.84,
+        "ratio_current_over_baseline": 1.053108373156486,
+        "samples_ns": [
+          [
+            918.27,
+            922.83,
+            936.81,
+            881.68,
+            960.21,
+            933.71,
+            910.23
+          ],
+          [
+            980.02,
+            971.84,
+            947.81,
+            989.59,
+            951.44,
+            936.01,
+            976.7
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          1,
+          2,
+          3
+        ],
+        "baseline_ns": 430.23,
+        "current_ns": 377.11,
+        "ratio_current_over_baseline": 0.8765311577528299,
+        "samples_ns": [
+          [
+            428.11,
+            431.15,
+            417.1,
+            432,
+            440.31,
+            427.23,
+            430.23
+          ],
+          [
+            360.09,
+            413.55,
+            377.11,
+            401.52,
+            370.05,
+            409.39,
+            358.66
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          2,
+          4,
+          6
+        ],
+        "baseline_ns": 478.05,
+        "current_ns": 373.67,
+        "ratio_current_over_baseline": 0.7816546386361259,
+        "samples_ns": [
+          [
+            480.55,
+            410,
+            481.59,
+            408.6,
+            478.05,
+            417.36,
+            519.39
+          ],
+          [
+            367.53,
+            372.24,
+            379.65,
+            373.67,
+            358.57,
+            377.87,
+            377.86
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          3,
+          6,
+          9
+        ],
+        "baseline_ns": 425.66,
+        "current_ns": 376.15,
+        "ratio_current_over_baseline": 0.8836865103603814,
+        "samples_ns": [
+          [
+            429.75,
+            430.26,
+            418.87,
+            450.95,
+            425.27,
+            425.66,
+            425.4
+          ],
+          [
+            376.15,
+            411.11,
+            360.07,
+            405.33,
+            359.31,
+            415.36,
+            364.45
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          4,
+          8,
+          12
+        ],
+        "baseline_ns": 469.03,
+        "current_ns": 379.22,
+        "ratio_current_over_baseline": 0.8085197108926936,
+        "samples_ns": [
+          [
+            477.59,
+            432.73,
+            530.87,
+            410.76,
+            469.03,
+            428.87,
+            480.88
+          ],
+          [
+            379.31,
+            371.81,
+            383.77,
+            370.07,
+            380.34,
+            364.11,
+            379.22
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          5,
+          10,
+          15
+        ],
+        "baseline_ns": 427.46,
+        "current_ns": 359.96,
+        "ratio_current_over_baseline": 0.8420904879988771,
+        "samples_ns": [
+          [
+            426.1,
+            430.57,
+            423.49,
+            422.79,
+            432.94,
+            432.01,
+            427.46
+          ],
+          [
+            359.96,
+            413.13,
+            359.53,
+            420.14,
+            359.51,
+            410.65,
+            351.41
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          6,
+          12,
+          18
+        ],
+        "baseline_ns": 478.07,
+        "current_ns": 376.88,
+        "ratio_current_over_baseline": 0.7883364360867655,
+        "samples_ns": [
+          [
+            482.46,
+            418.23,
+            478.66,
+            424.99,
+            484.41,
+            416.42,
+            478.07
+          ],
+          [
+            398.34,
+            355.84,
+            382.14,
+            357.62,
+            365.35,
+            381.89,
+            376.88
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          7,
+          14,
+          21
+        ],
+        "baseline_ns": 426.06,
+        "current_ns": 368.66,
+        "ratio_current_over_baseline": 0.8652771910059617,
+        "samples_ns": [
+          [
+            433.89,
+            422.97,
+            425.61,
+            432.73,
+            422.74,
+            426.06,
+            430.17
+          ],
+          [
+            352.98,
+            411.97,
+            368.66,
+            411.75,
+            354.01,
+            418.87,
+            351.16
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          8,
+          16,
+          24
+        ],
+        "baseline_ns": 478.09,
+        "current_ns": 370.73,
+        "ratio_current_over_baseline": 0.7754397707544606,
+        "samples_ns": [
+          [
+            478.09,
+            427.77,
+            485.67,
+            427.01,
+            482.34,
+            409.69,
+            496.89
+          ],
+          [
+            380.26,
+            369.34,
+            382.29,
+            378.38,
+            360.52,
+            370.73,
+            364.25
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          9,
+          18,
+          27
+        ],
+        "baseline_ns": 437.66,
+        "current_ns": 375.05,
+        "ratio_current_over_baseline": 0.8569437462870722,
+        "samples_ns": [
+          [
+            438.74,
+            437.66,
+            428.79,
+            426.36,
+            439.4,
+            439.91,
+            424.41
+          ],
+          [
+            355.43,
+            410.03,
+            358.5,
+            411.75,
+            363.19,
+            403.49,
+            375.05
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          10,
+          20,
+          30
+        ],
+        "baseline_ns": 475.66,
+        "current_ns": 380.39,
+        "ratio_current_over_baseline": 0.7997098768027582,
+        "samples_ns": [
+          [
+            475.74,
+            433.85,
+            468.72,
+            544.11,
+            475.66,
+            610.04,
+            453.45
+          ],
+          [
+            352.55,
+            387.41,
+            365.1,
+            390.85,
+            367.34,
+            385.44,
+            380.39
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          11,
+          22,
+          33
+        ],
+        "baseline_ns": 420,
+        "current_ns": 387.13,
+        "ratio_current_over_baseline": 0.9217380952380952,
+        "samples_ns": [
+          [
+            420,
+            442.51,
+            418.79,
+            444.67,
+            411.98,
+            476.27,
+            417.31
+          ],
+          [
+            387.13,
+            413.96,
+            386.26,
+            385.76,
+            401.43,
+            403.93,
+            386.91
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          12,
+          24,
+          36
+        ],
+        "baseline_ns": 450.58,
+        "current_ns": 382.15,
+        "ratio_current_over_baseline": 0.848129078077145,
+        "samples_ns": [
+          [
+            442.9,
+            461.4,
+            432.19,
+            442.74,
+            471.99,
+            450.58,
+            458.27
+          ],
+          [
+            402.82,
+            361.73,
+            382.15,
+            359.78,
+            396.1,
+            354.65,
+            384.16
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          13,
+          26,
+          39
+        ],
+        "baseline_ns": 425.7,
+        "current_ns": 393.21,
+        "ratio_current_over_baseline": 0.9236786469344609,
+        "samples_ns": [
+          [
+            416.89,
+            434.83,
+            425.7,
+            450.61,
+            407.93,
+            437.53,
+            410.63
+          ],
+          [
+            412.74,
+            389.34,
+            384.69,
+            393.21,
+            385.13,
+            401.93,
+            405.77
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          14,
+          28,
+          42
+        ],
+        "baseline_ns": 444.75,
+        "current_ns": 376.23,
+        "ratio_current_over_baseline": 0.8459359190556492,
+        "samples_ns": [
+          [
+            443.54,
+            463.97,
+            427.45,
+            444.75,
+            489.99,
+            443.75,
+            453.37
+          ],
+          [
+            376.23,
+            365.19,
+            379.91,
+            359.54,
+            397.26,
+            352.36,
+            376.68
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          15,
+          30,
+          45
+        ],
+        "baseline_ns": 432.85,
+        "current_ns": 410.74,
+        "ratio_current_over_baseline": 0.9489199491740787,
+        "samples_ns": [
+          [
+            432.85,
+            447.67,
+            415.26,
+            434.35,
+            410.49,
+            442.75,
+            422.11
+          ],
+          [
+            410.74,
+            367.5,
+            413.21,
+            357.24,
+            414.57,
+            382.72,
+            421.86
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          16,
+          32,
+          48
+        ],
+        "baseline_ns": 448.84,
+        "current_ns": 373.19,
+        "ratio_current_over_baseline": 0.8314544158274664,
+        "samples_ns": [
+          [
+            430.93,
+            466.71,
+            441.41,
+            441.99,
+            457.72,
+            463.18,
+            448.84
+          ],
+          [
+            383.1,
+            359.71,
+            369.52,
+            360.78,
+            391.13,
+            373.19,
+            377.22
+          ]
+        ]
+      },
+      {
+        "case": "period_three",
+        "values": [
+          17,
+          34,
+          51
+        ],
+        "baseline_ns": 427.83,
+        "current_ns": 416.12,
+        "ratio_current_over_baseline": 0.972629315382278,
+        "samples_ns": [
+          [
+            414.73,
+            439.17,
+            424.13,
+            433.73,
+            427.83,
+            441.21,
+            408.57
+          ],
+          [
+            436.89,
+            353.52,
+            423.68,
+            363.88,
+            416.12,
+            351.48,
+            429.71
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "baseline_ns": 647.15,
+        "current_ns": 637.01,
+        "ratio_current_over_baseline": 0.9843312987715368,
+        "samples_ns": [
+          [
+            634.46,
+            635.19,
+            692.46,
+            665.8,
+            647.15,
+            621.91,
+            688.93
+          ],
+          [
+            602.28,
+            669.91,
+            637.01,
+            620.36,
+            639.59,
+            630.84,
+            637.98
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          2,
+          4,
+          6,
+          8
+        ],
+        "baseline_ns": 642.23,
+        "current_ns": 636.19,
+        "ratio_current_over_baseline": 0.9905952696074616,
+        "samples_ns": [
+          [
+            610.1,
+            662.4,
+            636.47,
+            639.49,
+            678.76,
+            671.47,
+            642.23
+          ],
+          [
+            687.37,
+            602.28,
+            610,
+            667.44,
+            642.42,
+            597.14,
+            636.19
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          3,
+          6,
+          9,
+          12
+        ],
+        "baseline_ns": 642.49,
+        "current_ns": 632.1,
+        "ratio_current_over_baseline": 0.9838285420784759,
+        "samples_ns": [
+          [
+            684.2,
+            642.49,
+            636.07,
+            689.76,
+            636.77,
+            634.19,
+            663.02
+          ],
+          [
+            617.49,
+            712.14,
+            674.06,
+            597.81,
+            596.15,
+            667.33,
+            632.1
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          4,
+          8,
+          12,
+          16
+        ],
+        "baseline_ns": 651.51,
+        "current_ns": 628.84,
+        "ratio_current_over_baseline": 0.9652039109146445,
+        "samples_ns": [
+          [
+            611.31,
+            656.64,
+            642.31,
+            651.51,
+            657.31,
+            657.62,
+            635.8
+          ],
+          [
+            652.52,
+            628.84,
+            607.29,
+            681.84,
+            654.23,
+            597.72,
+            605.59
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          5,
+          10,
+          15,
+          20
+        ],
+        "baseline_ns": 637.31,
+        "current_ns": 662.44,
+        "ratio_current_over_baseline": 1.0394313599347258,
+        "samples_ns": [
+          [
+            669.36,
+            634.43,
+            607.22,
+            662.21,
+            644.49,
+            637.31,
+            636.67
+          ],
+          [
+            627.71,
+            677.19,
+            669.36,
+            638.65,
+            623.58,
+            667.48,
+            662.44
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          6,
+          12,
+          18,
+          24
+        ],
+        "baseline_ns": 626.9,
+        "current_ns": 626.14,
+        "ratio_current_over_baseline": 0.9987876854362737,
+        "samples_ns": [
+          [
+            619.71,
+            602.24,
+            695.95,
+            626.9,
+            609.02,
+            661.15,
+            653.13
+          ],
+          [
+            669.05,
+            624.83,
+            626.14,
+            672.02,
+            672.97,
+            626.05,
+            613.04
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          7,
+          14,
+          21,
+          28
+        ],
+        "baseline_ns": 636.14,
+        "current_ns": 639.81,
+        "ratio_current_over_baseline": 1.0057691703084226,
+        "samples_ns": [
+          [
+            692.48,
+            644.17,
+            621.71,
+            608.19,
+            699.18,
+            636.14,
+            624.93
+          ],
+          [
+            624.41,
+            639.81,
+            663.32,
+            627.57,
+            600.74,
+            658.09,
+            796.14
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          8,
+          16,
+          24,
+          32
+        ],
+        "baseline_ns": 644.81,
+        "current_ns": 624.2,
+        "ratio_current_over_baseline": 0.9680370961988805,
+        "samples_ns": [
+          [
+            618.88,
+            601.73,
+            680.7,
+            658.8,
+            612.99,
+            658.08,
+            644.81
+          ],
+          [
+            658.96,
+            618.21,
+            616.76,
+            652.66,
+            673.84,
+            624.2,
+            601.22
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          9,
+          18,
+          27,
+          36
+        ],
+        "baseline_ns": 653.79,
+        "current_ns": 632.85,
+        "ratio_current_over_baseline": 0.9679713669526914,
+        "samples_ns": [
+          [
+            678.88,
+            671.16,
+            609.74,
+            608.64,
+            682.42,
+            653.79,
+            606.65
+          ],
+          [
+            624.19,
+            632.85,
+            671.63,
+            629.7,
+            614.25,
+            688.41,
+            646.47
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          10,
+          20,
+          30,
+          40
+        ],
+        "baseline_ns": 646.6,
+        "current_ns": 635.07,
+        "ratio_current_over_baseline": 0.9821682647695639,
+        "samples_ns": [
+          [
+            646.6,
+            605.81,
+            655.19,
+            670.01,
+            618.38,
+            603.29,
+            668.09
+          ],
+          [
+            636.04,
+            648.16,
+            622.24,
+            596.9,
+            659.99,
+            635.07,
+            633.01
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          11,
+          22,
+          33,
+          44
+        ],
+        "baseline_ns": 660.44,
+        "current_ns": 626.77,
+        "ratio_current_over_baseline": 0.9490188359275633,
+        "samples_ns": [
+          [
+            660.44,
+            681.19,
+            632.96,
+            608.27,
+            675.98,
+            688.26,
+            610.81
+          ],
+          [
+            636.31,
+            605.65,
+            622.67,
+            667.61,
+            626.77,
+            610.53,
+            690.81
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          12,
+          24,
+          36,
+          48
+        ],
+        "baseline_ns": 640.29,
+        "current_ns": 633.03,
+        "ratio_current_over_baseline": 0.9886613878086492,
+        "samples_ns": [
+          [
+            640.29,
+            628.18,
+            789.78,
+            665.74,
+            627.46,
+            609.21,
+            663.01
+          ],
+          [
+            605.8,
+            653.93,
+            635.98,
+            607.93,
+            661.91,
+            630.08,
+            633.03
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          13,
+          26,
+          39,
+          52
+        ],
+        "baseline_ns": 649.83,
+        "current_ns": 625.66,
+        "ratio_current_over_baseline": 0.9628056568641028,
+        "samples_ns": [
+          [
+            639.15,
+            665.55,
+            649.83,
+            624.6,
+            676.98,
+            670.64,
+            637.09
+          ],
+          [
+            648.67,
+            608.69,
+            611.74,
+            638.72,
+            625.66,
+            600.06,
+            650.69
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          14,
+          28,
+          42,
+          56
+        ],
+        "baseline_ns": 650.14,
+        "current_ns": 629.13,
+        "ratio_current_over_baseline": 0.9676838834712523,
+        "samples_ns": [
+          [
+            642.75,
+            655.83,
+            631.91,
+            664.59,
+            650.14,
+            636.91,
+            680.18
+          ],
+          [
+            607.2,
+            685.93,
+            657.14,
+            598.32,
+            595.55,
+            663.74,
+            629.13
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          15,
+          30,
+          45,
+          60
+        ],
+        "baseline_ns": 639.12,
+        "current_ns": 630.18,
+        "ratio_current_over_baseline": 0.9860120165227186,
+        "samples_ns": [
+          [
+            609.79,
+            652.79,
+            647.19,
+            636.82,
+            618.9,
+            659.75,
+            639.12
+          ],
+          [
+            653.54,
+            630.18,
+            592.96,
+            646.58,
+            666.52,
+            598.71,
+            594.37
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          16,
+          32,
+          48,
+          64
+        ],
+        "baseline_ns": 639.49,
+        "current_ns": 638.69,
+        "ratio_current_over_baseline": 0.9987490031118549,
+        "samples_ns": [
+          [
+            663.91,
+            662.92,
+            600.28,
+            601.41,
+            700.75,
+            639.49,
+            638.48
+          ],
+          [
+            635.68,
+            625.73,
+            686.39,
+            638.69,
+            604.66,
+            785.63,
+            653.55
+          ]
+        ]
+      },
+      {
+        "case": "rank_one_four",
+        "values": [
+          17,
+          34,
+          51,
+          68
+        ],
+        "baseline_ns": 631.98,
+        "current_ns": 628.2,
+        "ratio_current_over_baseline": 0.9940187980632299,
+        "samples_ns": [
+          [
+            614.42,
+            608.87,
+            691.06,
+            633.25,
+            609.92,
+            631.98,
+            659.31
+          ],
+          [
+            667.85,
+            628.2,
+            608.51,
+            663.36,
+            659.59,
+            628.06,
+            607.41
+          ]
+        ]
+      }
+    ]
+  },
+  "python_prefix_probe": {
+    "case": "finite_CRT_11_13",
+    "repetitions": 10000,
+    "samples": 7,
+    "factorized_apply_ns": 31387.43,
+    "caller_held_matrix_dot_ns": 4216.89,
+    "caller_prepared_uniform_apply_ns": 6386.48,
+    "samples_ns": [
+      [
+        32140.29,
+        31149.46,
+        31387.43,
+        31919.23,
+        31570.69,
+        31381.46,
+        30900.96
+      ],
+      [
+        4411.94,
+        4334.36,
+        4216.89,
+        4202.45,
+        4524.31,
+        4215.25,
+        4202.2
+      ],
+      [
+        6405.33,
+        6386.48,
+        6173.15,
+        6156.48,
+        6485.44,
+        6390.66,
+        6188.65
+      ]
+    ],
+    "factorized_discovered_nodes": 24,
+    "direct_dot_discovered_nodes": 24,
+    "prepared_uniform_discovered_nodes": 168,
+    "extra_nodes_from_prepared_uniform": 144,
+    "scope": "Cost probe for one repeated T and one mask; caller explicitly prepares and holds a full matrix valid on that face. Direct dot adds no joint orbit and excludes public input validation. Preparing a standalone uniform engine includes public validation but may materialize an additional joint support orbit; this is measured separately. No automatic query-matrix cache or persistence slot is added."
+  },
+  "native_affinity": {
+    "enabled": true,
+    "mechanism": "Win32 SetProcessAffinityMask",
+    "parent_allowed_mask": "0xffff",
+    "system_mask": "0xffff",
+    "selected_mask": "0x1",
+    "logical_cpu": 0,
+    "python_parent_pinned": false,
+    "processes": [
+      {
+        "pid": 1996,
+        "executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\finite_d0_baseline\\d0.exe",
+        "before_mask": "0xffff",
+        "selected_mask": "0x1",
+        "after_mask": "0x1"
+      },
+      {
+        "pid": 28224,
+        "executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+        "before_mask": "0xffff",
+        "selected_mask": "0x1",
+        "after_mask": "0x1"
+      },
+      {
+        "pid": 7800,
+        "executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\finite_d0_baseline\\d0.exe",
+        "before_mask": "0xffff",
+        "selected_mask": "0x1",
+        "after_mask": "0x1"
+      },
+      {
+        "pid": 1972,
+        "executable": "C:\\Users\\bvidd\\Documents\\Claude\\Carpeta\\src\\0_PID_system\\build\\d0.exe",
+        "before_mask": "0xffff",
+        "selected_mask": "0x1",
+        "after_mask": "0x1"
+      }
+    ]
+  },
+  "before_warm_return_reference": {
+    "scope": "Earlier long focus sample from this work session before the native exact/NEVER return moved before temporary allocations; intermediate full report stays in ignored build/.",
+    "file_sha256": "3a1176314fb2bca353804933d0000f226931939627a932ef679644e478d3aeaa",
+    "source_sha256": {
+      "d0.py": "af6747adb13c570d1acddef3fe823daf721dcff8087623fb60ec1aaed6fab6bf",
+      "components.py": "32de3bac36989307807bc3515a4ea17a1d31eded8e15dad54db2d91662f505a4",
+      "finite_d0.py": "4bc3dd9186b0387b205bb6e414ec474952aab2688b2d784ee642ca0bd3455666",
+      "nonrenewable.py": "2acecbcaa36138edbf60e9dfabaca5ca10224dbd76d31fa20e7319b9d9ee62da",
+      "d0_guarded.py": "9f9c20b2bc726f6a1a722b42b3ea025554c525b41db4cf009d61772567ad1111",
+      "d0_sqlite.py": "4857c9dc9bb33d2cc7a2756f01151435e71ce2ec487d9dd60073062a5fc152cd",
+      "d0.cpp": "5723956aa63ca717ff3e378ba3d3f9698f19ce547ac7389974dd181c3b7d710f",
+      "d0.hpp": "e66307ab642e6e396900103eab1e77fa7e9b16eb2b70f4000246dd56932a7635",
+      "d0_main.cpp": "3f93b07fd3cde676fff364aa4a2a3a7ebdf61c25a619f0e12617f9edd591cfc3",
+      "benchmark_finite_d0.py": "bd85f17ba703b424146e7c0e6fb8cc26572df4e09b80842a9bfdde91717c7af6",
+      "test_finite_d0.py": "3b151b59df2232314e2da3272a5935b9c6e004175c0f92d63ced1fe5c373eb72",
+      "test_finite_d0_sqlite.py": "43f47b4c40690ce981bd4d880b7026b9261cfbf01e4ca20597a6b6af6ef66ad4",
+      "benchmark_finite_d0_focus.py": "f360d49236ab89791276617bb37b084accda405d3183344e7dbea992cd25aab6"
+    },
+    "binary_sha256": "8ea2afc01182a76f300eb5cab19ec35bf718e935abfeba075b21508a819700af",
+    "native_cases": [
+      {
+        "name": "finite_chain",
+        "baseline_median_ns": 1242.136,
+        "current_median_ns": 2458.498,
+        "ratio_current_over_baseline": 1.9792502592308734,
+        "samples_ns": [
+          [
+            1235.54,
+            1208.753,
+            1243.197,
+            1249.981,
+            1277.615,
+            1242.136,
+            1231.442,
+            1225.552,
+            1225.576,
+            1250.578,
+            1247.505
+          ],
+          [
+            2494.058,
+            2411.414,
+            2446.311,
+            2476.57,
+            2394.537,
+            2424.164,
+            2475.263,
+            2358.978,
+            2486.779,
+            2474.722,
+            2458.498
+          ]
+        ]
+      },
+      {
+        "name": "NR_empty_background",
+        "baseline_median_ns": 1105.351,
+        "current_median_ns": 1061.53,
+        "ratio_current_over_baseline": 0.9603555793589547,
+        "samples_ns": [
+          [
+            1071.839,
+            1087.631,
+            1118.67,
+            1084.105,
+            1063.758,
+            1137.228,
+            1111.597,
+            1102.137,
+            1105.351,
+            1105.466,
+            1116.499
+          ],
+          [
+            1057.106,
+            1106.361,
+            1077.146,
+            1085.445,
+            1047.422,
+            1081.679,
+            1061.53,
+            1040.038,
+            1048.104,
+            1044.801,
+            1062.198
+          ]
+        ]
+      },
+      {
+        "name": "NR_shared_sources",
+        "baseline_median_ns": 1420.776,
+        "current_median_ns": 1626.809,
+        "ratio_current_over_baseline": 1.145014414657905,
+        "samples_ns": [
+          [
+            1430.611,
+            1502.552,
+            1417.591,
+            1417.667,
+            1416.339,
+            1419.027,
+            1420.776,
+            1417.802,
+            1424.93,
+            1421.005,
+            1451.985
+          ],
+          [
+            1654.809,
+            1643.263,
+            1623.479,
+            1626.094,
+            1627.445,
+            1626.809,
+            1622.726,
+            1625.967,
+            1625.369,
+            1767.399,
+            1739.499
+          ]
+        ]
+      }
+    ],
+    "native_uniform_geomean": 1.0346046117434633
+  },
+  "source_sha256_end": {
+    "d0.py": "af6747adb13c570d1acddef3fe823daf721dcff8087623fb60ec1aaed6fab6bf",
+    "components.py": "32de3bac36989307807bc3515a4ea17a1d31eded8e15dad54db2d91662f505a4",
+    "finite_d0.py": "4bc3dd9186b0387b205bb6e414ec474952aab2688b2d784ee642ca0bd3455666",
+    "nonrenewable.py": "2acecbcaa36138edbf60e9dfabaca5ca10224dbd76d31fa20e7319b9d9ee62da",
+    "d0_guarded.py": "9f9c20b2bc726f6a1a722b42b3ea025554c525b41db4cf009d61772567ad1111",
+    "d0_sqlite.py": "4857c9dc9bb33d2cc7a2756f01151435e71ce2ec487d9dd60073062a5fc152cd",
+    "d0.cpp": "500086859bc91f32f0f0b320ae815902f80f00a325a16f515ff64636463d8f38",
+    "d0.hpp": "e66307ab642e6e396900103eab1e77fa7e9b16eb2b70f4000246dd56932a7635",
+    "d0_main.cpp": "3f93b07fd3cde676fff364aa4a2a3a7ebdf61c25a619f0e12617f9edd591cfc3",
+    "benchmark_finite_d0.py": "bd85f17ba703b424146e7c0e6fb8cc26572df4e09b80842a9bfdde91717c7af6",
+    "test_finite_d0.py": "3b151b59df2232314e2da3272a5935b9c6e004175c0f92d63ced1fe5c373eb72",
+    "test_finite_d0_sqlite.py": "43f47b4c40690ce981bd4d880b7026b9261cfbf01e4ca20597a6b6af6ef66ad4",
+    "benchmark_finite_d0_focus.py": "af324532864cda1588849ecf285851aee313f0becf07d39f2e498b2aac253467"
+  },
+  "sources_changed_during_measurement": false
+}

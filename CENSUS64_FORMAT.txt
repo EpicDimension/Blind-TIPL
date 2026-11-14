@@ -1,0 +1,150 @@
+CENSO L0: COLA DE 64 BITS
+
+Universo fijo:
+  [18446744073675997184, 18446744073709551616)
+  [2^64-2^25, 2^64), exactamente 33.554.432 PID.
+
+Son PID del sublenguaje L0, sin límite de deltas ni de variables. No son PID
+canónicos sin límites de profundidad. El censo no modifica la numeración ni
+el evaluador. La base de censo es metadato separado de la instantánea del solver.
+
+EJECUCIÓN
+
+Windows, desde esta carpeta:
+  .\census_l0_u64_build.ps1
+  .\census_l0_u64_classify_build.ps1
+
+-ReuseExisting permite reutilizar los objetos d0-nosqlite-final ya compilados;
+el manifiesto de ejecución debe registrar sus hashes. La compilación limpia
+sin ese interruptor recompila los módulos actuales. Se requieren MSVC, GMP y
+la biblioteca SQLite del SDK de Windows. El ejecutable no requiere Python.
+
+run_census_l0_u64.py inventaría por defecto los archivos de código actuales;
+no necesita ningún manifiesto ignorado de una ejecución anterior. La opción
+--source-manifest permite usar un inventario explícito; si no existe, se usa
+el inventario actual. Los objetos disponibles se registran como evidencia
+auxiliar, sin afirmar que todos formen parte del enlace del binario.
+
+Fase 1:
+  build/census_l0_u64 OFFSET COUNT DATABASE [CHUNK_SIZE=65536] [IDENTITY]
+  build/census_l0_u64 --inspect PID...
+
+OFFSET y COUNT están en [0,2^25]. PID=2^64-2^25+OFFSET: no se representa el
+extremo exclusivo 2^64 mediante un uint64_t. El rango completo usa OFFSET=0,
+COUNT=33554432. IDENTITY identifica fuentes, binario y perfil congelados; un
+valor diferente en una base existente se rechaza. UNVERIFIED_DIRECT sirve
+únicamente para pruebas directas, no para atribuir un censo a unas fuentes.
+
+Cada chunk se publica atómicamente. Repetir el mismo recorrido omite chunks
+ya guardados sin sumar dos veces sus pesos. Un chunk solapado con otro comienzo
+o distinto tamaño se rechaza. Tras una interrupción se usa la misma identidad,
+el mismo rango y el mismo tamaño de chunk. Los máximos no sustituyen comprobar
+la continuidad de todos los intervalos.
+
+El prefiltro positivo usa las pruebas históricas de census_l0.cpp. Sólo sus
+negativos requieren Engine::analyze actual, con un Engine nuevo cada 256 PID
+reanalizados. Ese límite pertenece al validador: no introduce purgas en el
+solver de producción. Los positivos y la decodificación se contrastan por
+separado contra los motores actuales.
+
+Fase 2A, potenciales y topología:
+  build/census_l0_u64_classify domains DATABASE LIMIT WORKER WORKERS BATCH
+
+Fase 2B, control y admisión real de Flat:
+  build/census_l0_u64_classify control DATABASE LIMIT WORKER WORKERS BATCH
+  build/census_l0_u64_classify control_scoped DATABASE LIMIT WORKER WORKERS BATCH
+
+LIMIT=0 procesa todos los pendientes. Los valores predeterminados son
+WORKER=0, WORKERS=1, BATCH=128. Los workers se reparten por WordID % WORKERS.
+Cada lote cierra el SELECT, calcula fuera de una transacción y sólo toma el
+bloqueo de escritura durante el breve INSERT/COMMIT. Se puede reanudar:
+las filas ya presentes no se vuelven a clasificar.
+
+control_scoped prioriza dominios NONE/RATE/LADDER. No declara terminadas las
+clases TOTAL_FLOW/CORE_BOUNDED cuyo control todavía falte. Es útil para cerrar
+antes la unión de garantías; una firma mixta puede requerir también controles
+de palabras con prueba global. El agregador mantiene expresamente lo desconocido.
+
+La clasificación usa un Program nuevo sin Ledger compartido: la admisión no
+depende de cuántas palabras se hayan censado antes. La herramienta incluye el
+TU original l0_generic.cpp sin modificarlo y reutiliza su constructor cook_flat
+con el ControlReport recién calculado. Evita construir dos veces el grafo;
+no reemplaza las obligaciones de admisión por una aproximación topológica.
+
+ESQUEMA Y CODIFICACIONES
+
+Todos los offsets, contadores e identificadores caben en SQLite INTEGER.
+Los PID absolutos son TEXT de 20 cifras; nunca INTEGER firmado ni REAL.
+En esta cola todos tienen la misma longitud, de modo que MIN textual es exacto.
+
+pending_words:
+  id, key BLOB UNIQUE, width, ndeltas, program_json, min_pid TEXT,
+  weight_occurrences, pid_weight.
+
+  key v1: byte(1), byte(width), byte(nrows); para cada instrucción y cada rol
+  fuente/condición/destino: byte(arity), seguido de arity coordenadas byte.
+  Son las coordenadas locales normalizadas del componente actual, conservando
+  los PC y las condiciones originales. program_json es su versión legible.
+
+  weight_occurrences cuenta componentes: una palabra puede aparecer dos veces
+  en un PID. pid_weight cuenta pertenencias únicas de esa palabra a PID.
+  Ninguno de ambos permite sumar directamente la cobertura de programas.
+
+signatures:
+  id, key BLOB UNIQUE, weight, min_offset.
+
+  key es la concatenación uint32 little-endian de los WordID pendientes,
+  ordenados y sin repeticiones. Una firma representa el conjunto completo
+  de componentes no soportados de un PID; weight cuenta PID, no componentes.
+  Puede agrupar muchos PID con iguales componentes pendientes.
+
+chunks:
+  offset, count, map2bit BLOB, memberships BLOB, report_json.
+
+  map2bit: cuatro slots por byte, menos significativo primero:
+    0 = prefiltro positivo completo;
+    1 = negativo del prefiltro que Engine actual declara completo;
+    2 = Engine actual parcial, con alguna parte soportada;
+    3 = Engine actual sin partes soportadas.
+  Los slots sobrantes del último byte son cero.
+
+  memberships: pares uint32LE(global_offset, signature_id). Hay exactamente
+  un registro por PID incompleto, sólo para los estados 2 o 3 del mapa.
+
+word_domains:
+  word_id, proof_kind, global_proof, weights_json, weights2_json,
+  topology_json, cold_ns.
+
+  proof_kind: 0 NONE, 1 TOTAL_FLOW, 2 CORE_BOUNDED, 3 RATE, 4 LADDER.
+  global_proof es cierto únicamente para 1 y 2. Las dos listas de pesos son
+  certificados verificables contra las filas originales, sin volver a resolver
+  su búsqueda. topology_json describe influencias potenciales, no ejecución.
+
+word_classes:
+  word_id, proof_kind, flat, global_proof, control_label, control_reason,
+  all_clocks, regions, cycles, complex_cycles, topology_json, cold_ns.
+
+  flat es el resultado real de admisión universal con el perfil predeterminado.
+  DEFERRED en control expresa que se agotó un presupuesto de análisis. No es
+  una prueba de dificultad ni equivale a NONE/RATE/LADDER del eje numérico.
+  Una fila ausente sigue siendo desconocida. No se cuenta como rechazo ni éxito.
+
+AGREGACIÓN EXACTA POR PID
+
+Los PID históricamente completos se conservan aparte. Para cada firma restante:
+  FlatPID = todos sus WordID admiten Flat.
+  GlobalPID = todos sus WordID tienen prueba global TOTAL_FLOW/CORE_BOUNDED.
+  Unión = FlatPID O GlobalPID.
+
+No se usa TODOS(FlatWord O GlobalWord): un PID con una parte FlatScoped y otra
+GlobalNoFlat no tiene ninguna de las dos garantías para todas sus partes.
+Esas mezclas se contabilizan por separado. La ausencia de certificados no
+elimina la evaluación finita exacta del solver genérico.
+
+REPRODUCCIÓN POSIX
+
+La fuente evita APIs Windows salvo la selección de cabecera SQLite. Con C++17,
+GMP y SQLite disponibles, se puede compilar el driver con d0.cpp, l0_control.cpp,
+l0_topology.cpp, l0_generic.cpp y pid.c compilado como C. Para el clasificador,
+se excluye l0_generic.o porque su fuente ya está incluida en el TU de tooling.
+No se ha ejecutado aquí una compilación GNU/Unix.
