@@ -239,7 +239,7 @@ def admission(words, route, executable, jobs):
         with ThreadPoolExecutor(jobs) as pool:
             batches = pool.map(native_batch, ((executable, route, batch) for batch in chunks(words, 64)))
             return collect((row for result in batches for row in result), 'gmp')
-    if jobs == 1:
+    if jobs == 1 or len(words) <= 1:
         return collect((python_admission((word, route)) for word in words), 'python')
     with ProcessPoolExecutor(jobs) as pool:
         return collect(pool.map(python_admission, ((word, route) for word in words), chunksize=8), 'python')

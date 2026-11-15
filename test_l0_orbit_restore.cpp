@@ -16,10 +16,24 @@ static std::size_t graph_check(EpochGraph&original,Budget&saved){
     OrbitReserve reserve=[&](std::size_t n,std::size_t bytes){return current.reserve(n,bytes);};restored.restore_closed(closed,reserve);
     require(current.bytes<=saved.bytes,"canonical restore charges more than original");
     require(export_orbit(original)==export_orbit(restored),"restored OPEN/closed wire differs");
-    for(const auto mask:closed)for(unsigned long t:{0ul,1ul,7ul,129ul})require(original.nodes.at(mask).route->after(Z(t))==restored.nodes.at(mask).route->after(Z(t)),"restored navigation differs");
+    static const std::array<Z,4> horizons{Z(0),Z(1),Z(7),Z(129)};
+    for(const auto mask:closed){
+        const auto& live=*original.nodes.at(mask).route;
+        const auto& loaded=*restored.nodes.at(mask).route;
+        for(const auto& t:horizons)require(live.after(t)==loaded.after(t),"restored navigation differs");
+    }
     return closed.size()*4;
 }
 int main(){try{
+    for(const auto mask:std::array<OrbitMask,8>{0,1,255,256,(UINT64_C(1)<<32)-1,
+            UINT64_C(1)<<32,UINT64_C(1)<<63,std::numeric_limits<OrbitMask>::max()}){
+        std::string legacy,compact;
+        wire_z(legacy,orbit_value(mask));
+        wire_orbit_mask(compact,mask);
+        require(legacy==compact,"compact orbit mask changed the wire");
+        WireReader reader{compact};
+        require(orbit_mask(reader.z())==mask&&reader.at==compact.size(),"compact orbit mask did not roundtrip");
+    }
     // A real pre-fix native snapshot: its 0->0 edge used to cost one extra byte.
     const auto zero_snapshot=unhex("030501010403060101020101030306010200020103000001010200100102000801030000010102000103000300030003010100030501010203010302030301000200010101010102030203030304010101010001010102000201010100030303040101010200010001000101010100030103020302010001000101010301030301000302010002000303010101030103030100010001000301010003010100");
     const auto old_proofs=unhex("03070101020103000001010256180300030003000300");
@@ -43,7 +57,7 @@ int main(){try{
     std::mt19937_64 random(202610223331ull);
     for(unsigned trial=0;trial<10000;++trial){const auto n=std::size_t(1+random()%128);EpochGraph graph;Budget saved;saved.maximum=n*258+random()%(n*190+1);
         for(std::size_t j=0;j<n;++j){OrbitNode node;node.following=random()%n;if(random()%7==0)node.event=CalTerminal{0,0,1};const auto size=orbit_edge_cost(orbit_value(j),orbit_value(node.following));require(saved.reserve(1,size),"random edge budget");graph.nodes.emplace(j,std::move(node));}
-        OrbitReserve charge=[&](std::size_t nodes,std::size_t bytes){return saved.reserve(nodes,bytes);};for(std::size_t k=0;k<n*2;++k)graph.close(orbit_value(random()%n),charge);
+        OrbitReserve charge=[&](std::size_t nodes,std::size_t bytes){return saved.reserve(nodes,bytes);};for(std::size_t k=0;k<n*2;++k)graph.close(random()%n,charge);
         checked+=graph_check(graph,saved);
     }
     std::cout<<"PASS 10001 graph budgets; "<<checked<<" navigation checks\n";return 0;

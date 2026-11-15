@@ -10,7 +10,13 @@ from types import SimpleNamespace
 from d0 import (np, Support, _Cycle, _CycleNode, _Node, _natural, _vector, _public,
                 Evaluation)
 from d0_hot import row_dot
-from d0_small_power import _INTEGER_BITS, LIMIT_ERROR, check_matrix_size
+from d0_small_power import _INTEGER_BITS, LIMIT_ERROR, check_matrix_size, check_state_bits
+
+
+def _public_matrix(matrix):
+    if limit := _INTEGER_BITS.get():
+        matrix._within_budget(limit)
+    return _public(matrix.array)
 
 
 def _minimal(masks):
@@ -781,12 +787,12 @@ class GuardedUniverse:
 
     @property
     def initial_matrix(self):
-        return _public(self.program.flow.product(self.trajectory.start, len(self.trajectory.prefix)).array)
+        return _public_matrix(self.program.flow.product(self.trajectory.start, len(self.trajectory.prefix)))
 
     @property
     def cycle_matrix(self):
         t = self.trajectory
-        return _public(self.program.flow.product(t.cycle[t.phase], len(t.cycle)).array)
+        return _public_matrix(self.program.flow.product(t.cycle[t.phase], len(t.cycle)))
 
 
 class GuardedD0:
@@ -829,27 +835,28 @@ class GuardedD0:
         return 'guard', self.flow.identity
 
     def matrix_for(self, mask):
-        return _public(self.flow._matrix_for(mask).array)
+        return _public_matrix(self.flow._matrix_for(mask))
 
     def power_for(self, mask, steps):
         mask, steps = self.flow._mask(mask), _natural(steps, 'steps')
         if not steps:
+            check_matrix_size(self.width)
             return _public(self.pool._identity(self.width).array)
         leaf = self.flow.resolve(mask)
         if self.flow._invariant(leaf):
             return _public(self.flow._matrix_for(mask, leaf).power(steps).array)
         finite = self.finite_plan()
         if finite is not None:
-            return _public(finite.power(mask, steps).array)
+            return _public_matrix(finite.power(mask, steps))
         known = self.flow.products.get((mask, steps))
         if known is not None:
-            return _public(known.array)
+            return _public_matrix(known)
         result = None
         for matrix, count in self.flow._cycle_chunks(mask, steps):
             matrix = matrix.power(count) if count != 1 else matrix
             result = matrix if result is None else matrix.product(result)
         self.flow.products[mask, steps] = result
-        return _public(result.array)
+        return _public_matrix(result)
 
     def trajectory(self, mask):
         return self.flow.trajectory(mask)
@@ -873,7 +880,7 @@ class GuardedD0:
         values, steps = _vector(values, self.width), _natural(steps, 'steps')
         if not steps:
             return values
-        return self._apply(values, steps)
+        return check_state_bits(self._apply(values, steps))
 
     def _apply(self, values, steps, mask=None):
         if not steps:
@@ -917,7 +924,7 @@ class GuardedD0:
         if not values[variable]:
             return Evaluation(values, 0, 0, True)
         mask = sum(1 << i for i, v in enumerate(values) if v)
-        output = self._apply(values, 1, mask)
+        output = check_state_bits(self._apply(values, 1, mask))
         if not output[variable]:
             return Evaluation(output, 1, 1, True)
         first = None if self.flow._never_zero(variable) else self.first_zero(mask, variable)
@@ -933,7 +940,8 @@ class GuardedD0:
         mask = None if stop_variable is None else sum(1 << i for i, v in enumerate(values) if v)
         first = None if stop_variable is None else self.first_zero(mask, stop_variable)
         actual = steps if first is None else min(steps, first)
-        return Evaluation(self._apply(values, actual, mask) if actual else values, actual, first,
+        output = check_state_bits(self._apply(values, actual, mask)) if actual else values
+        return Evaluation(output, actual, first,
                           stop_variable is not None and first is not None and first <= steps)
 
 

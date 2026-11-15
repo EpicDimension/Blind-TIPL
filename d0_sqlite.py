@@ -5,9 +5,11 @@ from itertools import chain, islice
 from pathlib import Path
 import sqlite3
 from sys import getsizeof
+from time import monotonic
 
 import d0_binary as binary
-from d0_sqlite_selection import _GUARD_IMAGE_MIN, _SelectedTree, _query_ids, prepare_plan_owner_index
+from d0_sqlite_selection import (_GUARD_IMAGE_MIN, _SelectedTree, _query_ids,
+                                 checked_object, prepare_plan_owner_index)
 
 
 _META = {"format": "pid-d0-sqlite-v1", "enumeration": "pid-tree-v1"}
@@ -143,8 +145,9 @@ def _proof_image_weight(profile, blob, index, tail=None):
             (0 if tail is None else tail.retained_bytes()))
 
 
-def _write_l0_runtime(connection, ledger, counters, *, start=None, known=None, remember=False):
-    connection.execute(_RUNTIME_DDL)
+def _write_l0_runtime(connection, ledger, counters, *, start=None, known=None, remember=False,
+                      ensure_table=None):
+    (connection.execute if ensure_table is None else ensure_table)(_RUNTIME_DDL)
     previous = dict(connection.execute("SELECT key,value FROM l0_runtime WHERE key IN ('ledger','proofs')"))
     old_profile, old_proofs = previous.get('ledger'), previous.get('proofs')
     profile = (1, ledger.max_nodes, ledger.max_bytes)
@@ -420,9 +423,13 @@ def _coefficient_role(matrix, values):
     return (1 if matrix.diagonal else len(values)), values
 
 
-def _read_coefficients(blob):
+def _read_coefficients(blob, width=None):
     reader = binary.Reader(_blob(blob))
-    role, values = reader.u(), binary.read_vector(reader)
+    role = reader.u()
+    if role > 3:
+        raise ValueError("unknown D0 coefficient role")
+    expected = width if role == 1 else role or 1
+    values = binary.read_vector(reader, expected)
     reader.end()
     return role, values
 
@@ -641,7 +648,7 @@ def _small_power_value(plan, matrix_id, representative):
 
 
 def _write_journal(connection, pool, journal, object_id, entry, guard_entry, generic_entry,
-                   bind, matrix_by_sql, counters):
+                   bind, matrix_by_sql, counters, ensure_table):
     """Encode only pending facts and the objects referenced by those facts."""
     identifiers = {}
 
@@ -791,10 +798,10 @@ def _write_journal(connection, pool, journal, object_id, entry, guard_entry, gen
             identifier = resource_id(owner)
             for slot, key in changes:
                 if slot == 101:
-                    fact(identifier, slot, binary.tree_pack(key),
+                    fact(identifier, slot, binary.tree_pack(owner._edge_wire_key(key)),
                          _resource_edge_value(owner.edges[key], operator_id))
                 elif slot == 103:
-                    fact(identifier, slot, binary.tree_pack((key[0], tuple(key[1]))),
+                    fact(identifier, slot, binary.tree_pack(owner._block_wire_key(key)),
                          binary.uint(operator_id(owner.blocks[key])))
                 else:
                     record = owner._tail if slot == 104 else owner._calendar
@@ -819,7 +826,7 @@ def _write_journal(connection, pool, journal, object_id, entry, guard_entry, gen
     guarded = set(journal.objects.get(5, ()))
     guarded.update(owner for kind, owner in journal.facts if kind == 5)
     if guarded or journal.bindings.get('d0_guard_programs'):
-        connection.execute(_GUARD_DDL)
+        ensure_table(_GUARD_DDL)
     for flow in guarded:
         counters['facts_visited'] += 1
         guard_entry(flow_id(flow), flow, matrix_id)
@@ -844,7 +851,7 @@ def _write_journal(connection, pool, journal, object_id, entry, guard_entry, gen
         fact(owner, 112, b'', binary.tree_pack(pool._activities[word].snapshot()))
     for table, values in journal.bindings.items():
         if table == 'l0_programs':
-            connection.execute(_COMPONENT_DDL)
+            ensure_table(_COMPONENT_DDL)
             identifier = lambda analysis: recipe_id(analysis.recipe)
         elif table == 'd0_guard_programs':
             identifier = lambda program: flow_id(program.flow)
@@ -872,14 +879,20 @@ def _wal_reset_fixed():
 def _sqlite_busy(error):
     code = getattr(error, 'sqlite_errorcode', None)
     if code is None:
-        return str(error) == 'database is locked'
-    return (code & 0xff) == sqlite3.SQLITE_BUSY
+        # sqlite_errorcode was added in Python 3.11.
+        return str(error).partition(':')[0] in ('database is locked', 'database table is locked',
+                                                'database schema is locked')
+    return (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+class _SqliteRetryPending(sqlite3.OperationalError):
+    """A previous SQLite lock still has an active retry interval."""
 
 
 class SqliteWindow:
-    """Own a SQLite handle for a caller-delimited series of transactions."""
+    """Keep separate read and write handles for a series of transactions."""
 
-    __slots__ = ('path', '_identity', '_connection', '_readonly', '_legacy_wal',
+    __slots__ = ('path', '_identity', '_reader', '_connection', '_backoff',
                  '_wal_full', '_restore_delete', '_wal_path', '_batch_pids', '_wal_retry_pid')
 
     _BATCH_WAL_BYTES = 4 << 20
@@ -887,8 +900,8 @@ class SqliteWindow:
     def __init__(self, path, *, wal_full=False):
         """Opt into WAL only when every client uses a corrected SQLite."""
         self.path = Path(path).absolute()
-        self._identity = self._connection = self._legacy_wal = None
-        self._readonly = False
+        self._identity = self._reader = self._connection = None
+        self._backoff = [None, None]
         self._wal_full = wal_full
         self._restore_delete = False
         self._wal_path = None
@@ -911,35 +924,62 @@ class SqliteWindow:
                 error.add_note(f'SQLite window close failed: {cleanup}')
 
     def close(self):
-        handle, identity = self._connection, self._identity
+        handle, reader, identity = self._connection, self._reader, self._identity
         restore, self._restore_delete = self._restore_delete, False
-        self._connection = self._identity = self._legacy_wal = None
+        self._connection = self._reader = None
         self._wal_path = None
         self._batch_pids = self._wal_retry_pid = 0
-        if handle is None:
-            return
         try:
-            if restore and _database_identity(self.path) == identity:
-                handle.rollback()
-                handle.execute('PRAGMA busy_timeout=0')
-                if not handle.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
-                    # Another connection may take the lock after the drain.
-                    try:
-                        handle.execute('PRAGMA journal_mode=DELETE').fetchone()
-                    except sqlite3.OperationalError as error:
-                        if not _sqlite_busy(error):
-                            raise
+            if reader is not None:
+                reader.close()
+            if handle is not None and restore and _database_identity(self.path) == identity:
+                self._restore_journal(handle)
         finally:
+            if handle is not None:
+                handle.close()
+
+    @staticmethod
+    def _restore_journal(handle):
+        handle.rollback()
+        handle.execute('PRAGMA busy_timeout=0')
+        if not handle.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
+            # Another connection may take the lock after the drain.
+            try:
+                handle.execute('PRAGMA journal_mode=DELETE').fetchone()
+            except sqlite3.OperationalError as error:
+                if not _sqlite_busy(error):
+                    raise
+
+    def retry_write(self):
+        """Let an explicit save try immediately, keeping the next delay bounded."""
+        pending = self._backoff[True]
+        if pending is not None:
+            self._backoff[True] = monotonic(), pending[1]
+
+    def _clear_backoff(self, *, write):
+        self._backoff[write] = None
+
+    def _record_busy(self, *, write):
+        previous = self._backoff[write]
+        delay = 0.025 if previous is None else min(0.25, previous[1]*2)
+        self._backoff[write] = monotonic()+delay, delay
+
+    def release(self, handle):
+        if handle is not self._reader and handle is not self._connection:
             handle.close()
+
+    def _check_transactions(self):
+        if any(handle is not None and handle.in_transaction
+               for handle in (self._reader, self._connection)):
+            raise RuntimeError('SQLite cache connection already has a transaction')
 
     def finish_batch_pid(self, *, final=False):
         """Limit a reused handle after a completed PID, outside its transaction."""
+        self._check_transactions()
         handle = self._connection
-        if handle is not None and handle.in_transaction:
-            raise RuntimeError('SQLite cache connection already has a transaction')
         self._batch_pids += 1
         wal = self._wal_path
-        if wal is not None and not self._readonly and self._batch_pids >= self._wal_retry_pid:
+        if wal is not None and self._batch_pids >= self._wal_retry_pid:
             try:
                 over_budget = wal.stat().st_size >= self._BATCH_WAL_BYTES
             except OSError:
@@ -962,55 +1002,47 @@ class SqliteWindow:
         if Path(path).absolute() != self.path:
             raise ValueError('SQLite connection belongs to a different cache file')
         before = _database_identity(self.path)
-        if before is not None and before == self._legacy_wal:
-            return None
-        handle = self._connection
-        if handle is not None:
-            if handle.in_transaction:
-                raise RuntimeError('SQLite cache connection already has a transaction')
-            if self._identity == before and not (write and self._readonly):
-                return handle
+        self._check_transactions()
+        if self._identity != before:
             self.close()
-        readonly = False
-        if write:
-            handle = sqlite3.connect(self.path, isolation_level=None)
-        else:
-            uri = self.path.resolve().as_uri()
-            try:
-                handle = sqlite3.connect(uri+'?mode=rw', uri=True, isolation_level=None)
-            except sqlite3.OperationalError as error:
-                try:
-                    handle = sqlite3.connect(uri+'?mode=ro', uri=True, isolation_level=None)
-                except sqlite3.OperationalError:
-                    raise error from None
-                readonly = True
+            self._identity = before
+            self._backoff[:] = None, None
+        pending = self._backoff[write]
+        if pending is not None and monotonic() < pending[0]:
+            raise _SqliteRetryPending('database is locked')
+        handle = self._connection if write else self._reader
+        if handle is not None:
+            return handle
         try:
+            name = self.path if write else self.path.resolve().as_uri()+'?mode=ro'
+            handle = sqlite3.connect(name, uri=not write, isolation_level=None, timeout=0)
             opened = _database_identity(self.path)
             if opened is None or before is not None and opened != before:
                 raise RuntimeError('SQLite file changed during connection open')
-            # Keep the old per-operation handle lifetime for a WAL file on an
-            # SQLite version affected by the concurrent WAL-reset race.
+            self._identity = opened
             journal, = handle.execute('PRAGMA journal_mode').fetchone()
-            if journal == 'wal':
-                if not self.wal_full_available():
-                    handle.close()
-                    self._legacy_wal = opened
-                    return None
+            fixed = self.wal_full_available()
+            # The operation still uses this handle, but closes it afterward
+            # on a SQLite version affected by the concurrent WAL-reset race.
+            if journal == 'wal' and not fixed:
+                return handle
+            if write and (journal == 'wal' or self._wal_full and journal == 'delete' and fixed):
                 handle.execute('PRAGMA synchronous=FULL')
-            elif self._wal_full and journal == 'delete' and not readonly and self.wal_full_available():
-                handle.execute('PRAGMA synchronous=FULL')
-                try:
+                if journal == 'delete':
                     self._restore_delete = handle.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
-                except sqlite3.OperationalError as error:
-                    if not _sqlite_busy(error):
-                        raise
-            if journal == 'wal' or self._restore_delete:
+            if write and (journal == 'wal' or self._restore_delete):
                 _, _, filename = handle.execute('PRAGMA database_list').fetchone()
                 self._wal_path = Path(filename+'-wal')
-        except BaseException:
-            handle.close()
+        except BaseException as error:
+            if handle is not None:
+                handle.close()
+            if isinstance(error, sqlite3.OperationalError) and _sqlite_busy(error):
+                self._record_busy(write=write)
             raise
-        self._connection, self._identity, self._readonly = handle, opened, readonly
+        if write:
+            self._connection = handle
+        else:
+            self._reader = handle
         return handle
 
 
@@ -1050,6 +1082,7 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
          _memory=None):
     """Merge an explicit snapshot, committing all objects and facts atomically."""
     borrowed = connection
+    window = borrowed if _memory is None else None
     if _memory is not None:
         borrowed = connection = _memory
     elif borrowed is not None:
@@ -1076,7 +1109,20 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
 
         connection.execute("BEGIN IMMEDIATE")
         verify_file()
-        _metadata(connection, create=True)
+        schema = None if _memory is None else _memory.d0_write_schema
+        if schema is None:
+            _metadata(connection, create=True)
+            schema = frozenset()
+        ensure_table = connection.execute
+        if _memory is not None:
+            # Only the private RAM writer owns this schema. Publish its
+            # confirmed tables after SQLite commits the same transaction.
+            def ensure_table(statement):
+                nonlocal schema
+                if statement not in schema:
+                    connection.execute(statement)
+                    schema = schema | {statement}
+
         extensions = getattr(pool, '_extension_plans', {})
         activities = getattr(pool, '_activities', {})
         generic = getattr(pool, '_l0_generic', {})
@@ -1142,7 +1188,7 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
                         recipe = min(recipe, legacy) if recipe else legacy
                 if recipe:
                     if not runtime_written and not reader_table_ready:
-                        connection.execute(_RUNTIME_DDL)
+                        ensure_table(_RUNTIME_DDL)
                         reader_table_ready = True
                     _write_l0_reader(connection, owner, plan, live, recipe, counters)
                 return value
@@ -1282,8 +1328,12 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
                 prepare_plan_owner_index(connection)
             verify_file()
             connection.commit()
+            if _memory is not None:
+                _memory.d0_write_schema = schema
             if opened is not None:
                 verify_file()
+            if window is not None:
+                window._clear_backoff(write=True)
             if _images is not None:
                 _images.publish(opened, staged_guards, proof, proof_written=runtime_written)
             if _journal is not None:
@@ -1296,10 +1346,10 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
             matrix_by_sql = {}
             if ledger is not None and (not _journal.runtime_saved or ledger.proof_count != _journal.proofs_saved):
                 proof = _write_l0_runtime(connection, ledger, counters, start=_journal.proofs_saved,
-                                          known=proof, remember=_images is not None)
+                                          known=proof, remember=_images is not None, ensure_table=ensure_table)
                 runtime_written = True
             _write_journal(connection, pool, _journal, object_id, entry, guard_entry, generic_entry,
-                           bind, matrix_by_sql, counters)
+                           bind, matrix_by_sql, counters, ensure_table)
             flush_entries()
             commit()
             return counters
@@ -1312,7 +1362,7 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
             return matrix_ids[token]
         guard_ids = {}
         if pool._guard_flows:
-            connection.execute(_GUARD_DDL)
+            ensure_table(_GUARD_DDL)
         for flow in pool._guard_flows.values():
             identifier = object_id(5, binary.tree_pack(flow.object_identity))
             guard_ids[id(flow)] = identifier
@@ -1412,7 +1462,8 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
                 entry(identifier, 81, b"", binary.uint(prepared_id(word.prepared)))
         if generic:
             if ledger is not None:
-                proof = _write_l0_runtime(connection, ledger, counters, known=proof, remember=_images is not None)
+                proof = _write_l0_runtime(connection, ledger, counters, known=proof,
+                                          remember=_images is not None, ensure_table=ensure_table)
                 runtime_written = True
             for word, plan in generic.items():
                 generic_entry(word_ids[word], plan)
@@ -1452,9 +1503,10 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
         for plan in pool._resources.values():
             owner = object_id(14, _resource_identity(plan, word_ids.__getitem__))
             for key, edge in plan.edges.items():
-                entry(owner, 101, binary.tree_pack(key), _resource_edge_value(edge, resource_ids.__getitem__))
+                entry(owner, 101, binary.tree_pack(plan._edge_wire_key(key)),
+                      _resource_edge_value(edge, resource_ids.__getitem__))
             for key, operator in plan.blocks.items():
-                entry(owner, 103, binary.tree_pack((key[0], tuple(key[1]))),
+                entry(owner, 103, binary.tree_pack(plan._block_wire_key(key)),
                       binary.uint(resource_ids[operator]))
             for slot, record in ((104, plan._tail), (105, getattr(plan, '_calendar', None))):
                 if record is not None:
@@ -1466,7 +1518,7 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
             owner = object_id(17, _activity_identity(word, word_ids.__getitem__))
             entry(owner, 112, b'', binary.tree_pack(activity.snapshot()))
         if pool._analyses:
-            connection.execute(_COMPONENT_DDL)
+            ensure_table(_COMPONENT_DDL)
         bind('l0_programs', ((_program_key(pid, limits), recipe_ids[analysis.recipe])
              for (pid, limits), analysis in pool._analyses.items()))
         flush_entries()
@@ -1482,11 +1534,15 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
             counters["programs"] += connection.execute("SELECT count(*) FROM l0_programs").fetchone()[0]
         commit()
         return counters
-    except BaseException:
+    except BaseException as error:
         connection.rollback()
+        if window is not None and isinstance(error, sqlite3.OperationalError) and _sqlite_busy(error):
+            window._record_busy(write=True)
         raise
     finally:
-        if borrowed is None:
+        if window is not None:
+            window.release(connection)
+        elif borrowed is None:
             connection.close()
 
 
@@ -1525,6 +1581,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
          _images=None, _memory=None, _max_selected_bytes=None):
     """Read a consistent snapshot into a new pool; never calculate transitions."""
     import d0
+    from d0_small_power import _INTEGER_BITS
     from pid import Limits, _integer
 
     keys = None
@@ -1552,6 +1609,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
         elif not database_path.is_file():
             raise FileNotFoundError(database_path)
     borrowed = connection
+    window = borrowed if _memory is None else None
     if _memory is not None:
         borrowed = connection = _memory
     elif borrowed is not None:
@@ -1559,6 +1617,8 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
     if connection is None:
         borrowed = None
         connection = sqlite3.connect(database_path.resolve().as_uri()+"?mode=ro", uri=True, isolation_level=None)
+    quota = _INTEGER_BITS.set(0)
+    succeeded = False
     try:
         pending_proofs = None
         proof_key = proof_base = proof_tail = None
@@ -1569,6 +1629,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
         connection.execute("BEGIN")
         tables = _metadata(connection, accept_empty=_accept_empty)
         if not tables:
+            succeeded = True
             return None
         if keys is not None or not learned:
             from d0_sqlite_selection import select
@@ -1576,22 +1637,19 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             objects, selected_entries, selected_bindings, _max_selected_bytes = select(
                 connection, keys, learned, tables=tables, max_bytes=_max_selected_bytes, **options)
             if _accept_empty and not any(selected_bindings.values()):
+                succeeded = True
                 return None
         else:
             selected_entries = selected_bindings = None
-            objects = {owner: (kind, data) for owner, kind, data in
-                       connection.execute("SELECT id,kind,data FROM d0_objects")}
+            objects = {owner: checked_object(owner, kind, digest, data)
+                       for owner, kind, digest, data in
+                       connection.execute("SELECT id,kind,hash,data FROM d0_objects")}
 
         def bindings(table):
             if selected_bindings is not None:
                 return selected_bindings.get(table, ())
             return connection.execute(f'SELECT key,value FROM {table}')
 
-        for identifier, (kind, data) in objects.items():
-            if (type(identifier) is not int or identifier <= 0 or
-                    type(kind) is not int or kind <= 0):
-                raise ValueError("invalid D0 cache object")
-            objects[identifier] = kind, _blob(data)
         pool, matrices, supports, cycles, prepared = d0.Pool(), {}, {}, {}, {}
 
         def require(identifier, kind):
@@ -1617,14 +1675,15 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 continue
             reader = binary.Reader(data)
             if kind == 4:
-                owner, count = require(reader.u(), 2), reader.u()
+                owner, count = require(reader.u(), 2), reader.count()
                 states = tuple(reader.n() for _ in range(count))
                 if (not states or len(set(states)) != count or min(states) != states[0] or
                         any(mask.bit_length() > supports[owner].width for mask in states)):
                     raise ValueError("invalid D0 cycle")
                 cycles[identifier] = owner, d0._Cycle(states)
             else:
-                width, count = reader.u(), reader.u()
+                width = reader.u()
+                count = reader.count(trailer=2, maximum=width)
                 active = tuple(reader.u() for _ in range(count))
                 mid, sid = require(reader.u(), 1), require(reader.u(), 2)
                 matrix, support = matrices[mid], supports[sid]
@@ -1673,6 +1732,8 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             return value.value if type(value) is _SelectedTree else binary.tree_unpack(_blob(value))
 
         for owner, slot, key, value in entry_rows:
+            if owner in objects and objects[owner][0] > 17:
+                continue
             if slot == 141:
                 if owner not in matrices or not 4 <= matrices[owner].size <= 16 or _blob(key):
                     raise ValueError('invalid small-power owner/key')
@@ -1789,7 +1850,8 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 continue
             if slot == 65:
                 mask, reader = _read_natural(key), binary.Reader(value)
-                indices = tuple(reader.u() for _ in range(reader.u()))
+                count = reader.count(trailer=1, maximum=matrix.size)
+                indices = tuple(reader.u() for _ in range(count))
                 result = matrices[require(reader.u(), 1)]
                 reader.end()
                 expected = tuple(i for i in range(matrix.size) if any(
@@ -1835,7 +1897,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                         pool._products[matrix.identity, right.identity] = result
             elif slot == 3:
                 steps = _read_natural(key)
-                role, values = _read_coefficients(value)
+                role, values = _read_coefficients(value, matrix.size)
                 if not matrix.coefficients:
                     matrix.coefficients = {}
                 if role == 0:
@@ -1876,7 +1938,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                     raise ValueError("unknown D0 coefficient role")
             elif slot == 4:
                 reader = binary.Reader(value)
-                values = binary.read_vector(reader)
+                values = binary.read_vector(reader, matrix.size)
                 reader.end()
                 if matrix.size not in (2, 3) or len(values) != matrix.size or None in values:
                     raise ValueError("invalid D0 coefficient square")
@@ -1911,12 +1973,15 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 support.zeros[mask, variable] = steps
             elif slot == 32:
                 mask, reader = _read_natural(key), binary.Reader(value)
-                indices = tuple(reader.u() for _ in range(reader.u()))
+                count = reader.count(trailer=1, maximum=matrix.size)
+                indices = tuple(reader.u() for _ in range(count))
                 result = matrices[require(reader.u(), 1)]
                 reader.end()
-                selected = sum(1 << i for i in indices)
                 if (indices != tuple(sorted(set(indices))) or any(i >= matrix.size for i in indices) or
-                        mask.bit_length() > matrix.size or mask & ~selected or result.size != len(indices)):
+                        mask.bit_length() > matrix.size or result.size != count):
+                    raise ValueError("invalid D0 projection")
+                selected = sum(1 << i for i in indices)
+                if mask & ~selected:
                     raise ValueError("invalid D0 projection")
                 if any(int(result.array[i, j]) != int(matrix.array[a, b])
                        for i, a in enumerate(indices) for j, b in enumerate(indices)):
@@ -2418,13 +2483,27 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                     _images.reuse_proofs(*proof_key[1:], proof_base, proof_tail)
         if pending_proofs is not None:
             _proof_cache.key, _proof_cache.base, _proof_cache.tail = pending_proofs
+        succeeded = True
         return pool
     except sqlite3.Error as error:
+        if isinstance(error, sqlite3.OperationalError) and _sqlite_busy(error):
+            if window is not None:
+                window._record_busy(write=False)
+            raise
         raise ValueError("invalid D0 SQLite cache") from error
     except (TypeError, IndexError, KeyError, OverflowError) as error:
         raise ValueError("malformed component SQLite cache") from error
     finally:
-        if borrowed is None:
+        _INTEGER_BITS.reset(quota)
+        if window is not None:
+            try:
+                if connection.in_transaction:
+                    connection.rollback()
+                if succeeded:
+                    window._clear_backoff(write=False)
+            finally:
+                window.release(connection)
+        elif borrowed is None:
             connection.close()
         elif connection.in_transaction:
             connection.rollback()

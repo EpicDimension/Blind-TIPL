@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from d0 import Pool
 from finite_returns import recognition, Plan, ReturnSpec, records, restore_records
-from finite_returns_monomial import Descriptor, _Model, _Cumulant
+from finite_returns_monomial import Descriptor, _Model, _Cumulant, _merge_profiles
 
 
 def literal(rows, values):
@@ -28,6 +28,18 @@ def make_plan(rows, n):
     if certificate is None:
         raise AssertionError(('not recognized', rows))
     return Plan(SimpleNamespace(program=rows, width=n, pool=Pool()), certificate)
+
+
+def return_role_cases():
+    tail = (((5,), (), (0,)), ((2,), (), (3, 4)), ((3,), (), (1, 5)),
+            ((4,), (), (1,)), ((7,), (), (6,)))
+    yield (((0, 1), (6,), (8, 2)),) + tail, 4
+    # The first case used to admit a guard certificate that failed on activation.
+    for delta in (((0, 1), (6,), (0, 2)), ((0, 1), (0,), (8, 2)),
+                  ((0, 1), (6,), (6, 2)), ((0, 0), (6,), (8, 2)),
+                  ((0, 1), (6, 6), (8, 2)), ((0, 1), (6,), (2, 2))):
+        yield (delta,) + tail, None
+    yield (((0, 1), (6,), (8, 2)), ((5,), (), (5,))) + tail[1:], None
 
 
 def monomial_word(p, q, a, b):
@@ -164,6 +176,31 @@ class FiniteReturns(unittest.TestCase):
         n += 2
         self.check_plan(make_plan(rows, n), (4, 17, 2, 19)+(0,)*(n-6)+(1, 2), 180)
 
+    def test_merge_profiles_preserves_gaps_crossings_and_first_match(self):
+        fixed = (0, 0, 0, 10, 1)
+        slope = (0, 0, 2, 0, 1)
+        cases = (
+            (((0, 2, fixed), (5, 7, fixed)), ()),
+            (((0, 10, fixed),), ((1, 9, slope), (10, None, fixed))),
+            (((8, 10, slope), (0, 3, fixed), (2, 10, slope), (4, 4, slope)),
+             ((6, None, fixed), (0, 9, slope))),
+            (((0, None, fixed),), ((0, 4, slope), (8, 10, slope))),
+        )
+
+        def active(pieces, point):
+            return next((curve for lo, hi, curve in pieces
+                         if lo <= point and (hi is None or point < hi)), None)
+
+        for left, right in cases:
+            with self.subTest(left=left, right=right):
+                result = _merge_profiles(left, right, 1, 1)
+                for point in range(20):
+                    available = [curve for curve in (active(left, point), active(right, point))
+                                 if curve is not None]
+                    expected = min(available, key=lambda c: c[2]*point+c[3]) if available else None
+                    self.assertEqual(active(result, point), expected)
+        self.assertEqual(_merge_profiles(cases[0][0], (), 1, 1), cases[0][0])
+
     def test_terminal_guards(self):
         rows = (((0, 1), (), (2, 3)), ((2,), (), (0, 4)),
                 ((3,), (4,), (1,)), ((5,), (), (4,)))
@@ -172,6 +209,40 @@ class FiniteReturns(unittest.TestCase):
         for values in ((3, 19, 0, 0, 0, 1), (3, 19, 0, 0, 0, 0), (0, 7, 0, 2, 0, 0)):
             self.check_plan(plan, values)
         self.assertTrue(plan.guard_events)
+
+    def test_direct_return_recognition_requires_disjoint_roles(self):
+        from pid import encode, Limits
+
+        for rows, kind in return_role_cases():
+            with self.subTest(rows=rows):
+                if kind is None:
+                    with self.assertRaisesRegex(ValueError, 'disjoint and unique'):
+                        encode(rows, limits=Limits(max_depth=0))
+                    self.assertIsNone(recognition(rows, 9))
+                else:
+                    encode(rows, limits=Limits(max_depth=0))
+                    plan = make_plan(rows, 9)
+                    self.assertEqual(plan.spec.kind, kind)
+                    self.check_plan(plan, (5, 18, 0, 0, 0, 0, 0, 1, 0))
+
+    def test_direct_return_recognition_requires_valid_shape_and_indices(self):
+        rows, kind = next(return_role_cases())
+        for invalid, width in (((), 9), (((0, 1), (6,)), 9),
+                               (((0, 1), (6,), (8, 2), ()), 9),
+                               (((), (6,), (8, 2)), 9),
+                               (((0, 1, 9), (6,), (8, 2)), 10),
+                               (((0, 1), (6, 9, 10), (8, 2)), 11),
+                               (((0, 1), (6,), (8, 2, 9)), 10),
+                               (((0, 1), (-1,), (8, 2)), 9),
+                               (((0, 1), (9,), (8, 2)), 9),
+                               (((0, 1), (6,), (9, 2)), 9),
+                               (((0, 1), (6.0,), (8, 2)), 9),
+                               (((0, 1), (True,), (8, 2)), 9)):
+            with self.subTest(invalid=invalid, width=width):
+                self.assertIsNone(recognition((invalid,) + rows[1:], width))
+                self.assertIsNone(recognition(rows + (invalid,), width))
+        self.assertIsNone(recognition(rows, 8))
+        self.assertEqual(recognition([list(map(list, row)) for row in rows], 9).kind, kind)
 
     def test_euclidean_quadratic_observer(self):
         rows = (((0, 1), (), (2, 3)), ((0,), (), (1,)), ((2,), (), (0,)))

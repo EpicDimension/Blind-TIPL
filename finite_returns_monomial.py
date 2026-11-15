@@ -7,6 +7,7 @@ rational arithmetic. No input-dependent object is retained by the descriptor.
 from math import gcd
 from d0_hot import row_dot
 from d0_guarded import _add
+from d0_small_power import check_state_bits
 from finite_returns import _literal
 
 
@@ -203,24 +204,67 @@ def _envelope(candidates, start, r, z):
     return profiles[0]
 
 
-def _merge_profiles(left, right, r, z):
+def _ordered_profile(pieces):
+    previous = 0
+    for index, (lo, hi, _) in enumerate(pieces):
+        if ((index and (previous is None or previous > lo)) or
+                (hi is not None and hi <= lo)):
+            return False
+        previous = hi
+    return True
+
+
+def _profile_spans(left, right):
+    """Visit the union of both endpoint streams without sorting."""
+    a, b = iter(left), iter(right)
+    first, second = next(a, None), next(b, None)
+    if first is None and second is None:
+        return
+    lo = (second[0] if first is None else first[0] if second is None
+          else min(first[0], second[0]))
+    while first is not None or second is not None:
+        if first is not None and first[1] == lo:
+            first = next(a, None)
+        if second is not None and second[1] == lo:
+            second = next(b, None)
+        a_active = first is not None and first[0] <= lo
+        b_active = second is not None and second[0] <= lo
+        a_end = None if first is None else first[1] if a_active else first[0]
+        b_end = None if second is None else second[1] if b_active else second[0]
+        hi = b_end if a_end is None else a_end if b_end is None else min(a_end, b_end)
+        if a_active or b_active:
+            yield lo, hi, first[2] if a_active else None, second[2] if b_active else None
+        if hi is None:
+            return
+        lo = hi
+
+
+def _unordered_profile_spans(left, right):
     coarse = sorted({v for pieces in (left, right) for lo, hi, _ in pieces
                      for v in (lo, hi) if v is not None})
+
     def active(pieces, m):
         return next((c for lo, hi, c in pieces if lo <= m and (hi is None or m < hi)), None)
-    out = []
+
     for index, lo in enumerate(coarse):
         hi = coarse[index+1] if index+1 < len(coarse) else None
         a, b = active(left, lo), active(right, lo)
-        if a is None and b is None:
-            continue
+        if a is not None or b is not None:
+            yield lo, hi, a, b
+
+
+def _merge_profiles(left, right, r, z):
+    spans = (_profile_spans if _ordered_profile(left) and _ordered_profile(right)
+             else _unordered_profile_spans)
+    out = []
+    for lo, hi, a, b in spans(left, right):
         events = (sorted({lo}|_crossings(_difference(a, b), lo, hi, r, z))
                   if a is not None and b is not None else [lo])
         for index, at in enumerate(events):
             end = events[index+1] if index+1 < len(events) else hi
             best = (b if a is None else a if b is None else
                     a if _value(a, at, r, z)*b[4] <= _value(b, at, r, z)*a[4] else b)
-            if out and out[-1][2] == best:
+            if out and out[-1][1] == at and out[-1][2] == best:
                 out[-1] = out[-1][0], end, best
             else:
                 out.append((at, end, best))
@@ -520,7 +564,7 @@ class Descriptor:
         if steps < self.start:
             state = tuple(initial)
             for _ in range(steps):
-                state = _literal(self.spec.program, state)
+                state = check_state_bits(_literal(self.spec.program, state))
             return state
         cumulative, constant = self._query(initial)
         values = list(constant)
@@ -533,7 +577,7 @@ class Descriptor:
                     values[i] += q if c == 1 else c*q
         if min(values, default=0) < 0:
             raise ArithmeticError('negative original-pass reader')
-        return tuple(values)
+        return check_state_bits(tuple(values))
 
     def first_zero(self, initial, variable):
         state = tuple(initial)

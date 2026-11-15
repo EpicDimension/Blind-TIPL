@@ -6,7 +6,7 @@ from d0_binary import tree_pack, tree_unpack
 from l0_bounds import classify, finite_horizon
 from l0_clocks import certify, identity, matvec, power_apply, scalar_sum
 from l0_generic import GenericPlan, merge_snapshots
-from l0_words import (Ledger, Limits, Store, compile_leaf, leaf_cost, normalize_proof_snapshot,
+from l0_words import (Leaf, Ledger, Limits, Store, compile_leaf, leaf_cost, normalize_proof_snapshot,
                       merge_proof_snapshots)
 
 
@@ -182,6 +182,87 @@ class GenericExactTests(unittest.TestCase):
         self.assertEqual(third.proof_calls, 0)
         self.assertEqual(restored.snapshot(), saved)
 
+    def test_rejected_clock_is_reused_and_leaves_positive_quota_available(self):
+        bad = (((0,), (), (1, 2)), ((1,), (), (0,)), ((2,), (), (1,)))
+        equivalent = bad+(((2,), (), (1,)),)
+        good = (((0,), (), (1,)),)
+        values = (4, 7, 2)
+
+        ledger = Ledger(bytes=16384)
+        store = Store(bad, 3, ledger=ledger)
+        leaf = store.lookup(values)
+        before = ledger.bytes, ledger.snapshot()
+        self.assertIsNone(store.clocks_for(leaf))
+        self.assertEqual((ledger.bytes, ledger.snapshot()), before)
+        self.assertEqual(store.proof_calls, 1)
+        self.assertGreater(ledger.rejected_clocks.bytes, 0)
+        other = Store(equivalent, 3, ledger=ledger)
+        self.assertIsNone(other.clocks_for(other.lookup(values)))
+        self.assertEqual((other.proof_calls, other.proof_hits), (0, 1))
+
+        # All positives fit with the failed proof absent from the ledger.
+        # Before this change, the dead reader alone exhausted the balance.
+        tight = Ledger(bytes=2950)
+        store = Store(bad, 3, ledger=tight)
+        self.assertIsNone(store.clocks_for(store.lookup(values)))
+        admitted = Store(good, 3, ledger=tight)
+        self.assertIsNotNone(admitted.clocks_for(admitted.lookup(values)))
+
+    def test_runtime_clock_rejections_have_an_independent_bounded_cache(self):
+        ledger = Ledger(bytes=64 << 10)
+        store = Store((), 2, ledger=ledger)
+        before = ledger.snapshot()
+        for j in range(1, 80):
+            leaf = Leaf(((j, 1), (1, 0)), (), ())
+            self.assertIsNone(store.clocks_for(leaf))
+            self.assertLessEqual(ledger.rejected_clocks.bytes, ledger.max_bytes//16)
+            self.assertGreater(len(ledger.rejected_clocks.entries), 0)
+        self.assertNotIn((((1, 1), (1, 0)), (1, 0), 2048), ledger.rejected_clocks.entries)
+        self.assertEqual((ledger.bytes, ledger.snapshot()), (0, before))
+
+    def test_discarded_date_trial_has_separate_pass_counts(self):
+        from l0_dynamic import Outcome
+
+        rows = (((0, 1), (), (2,)), ((2,), (), (0,)))
+        values, horizon, stop = (1, 20001, 0), 20000, 1
+        plan = GenericPlan(rows, 3)
+        plan.store  # The bounded query offers an optional, warm date trial.
+        partial = Outcome(oracle(rows, values, 9)[0], 8, 'UP_TO', False,
+                          {'literal_passes': 8, 'jumped_passes': 0})
+        with patch.object(GenericPlan, '_probe_phase', return_value=partial) as probe:
+            result = plan.run_bounded(values, horizon, stop)
+        self.assertEqual(probe.call_count, 1)
+        self.assertEqual((result.status, result.steps), ('UP_TO', horizon))
+        self.assertEqual(result.stats['literal_passes']+result.stats['jumped_passes'], horizon)
+        self.assertEqual(result.stats['probe_literal_passes'], 8)
+
+    @static_routes
+    def test_delayed_flat_reader_resumes_after_the_exact_prefix(self):
+        from l0_flat import FlatPlan
+
+        rows = (((0, 1), (), (2,)), ((2,), (), (0,)))
+        calls = []
+        run = FlatPlan.run_bounded
+
+        def trace(plan, state, left, stop):
+            calls.append((state, left, stop))
+            return run(plan, state, left, stop)
+
+        for values, expected in (((1, 301, 0), ('UP_TO', 300)),
+                                 ((1, 290, 0), ('FOUND', 290))):
+            plan = GenericPlan(rows, 3)
+            calls.clear()
+            with (patch.object(GenericPlan, '_calendar_candidate', return_value=None),
+                  patch.object(FlatPlan, 'run_bounded', trace)):
+                result = plan.run_bounded(values, 300, 1)
+            self.assertEqual((result.status, result.steps), expected)
+            self.assertEqual(len(calls), 1)
+            state, left, stop = calls[0]
+            self.assertLess(left, 300)
+            self.assertEqual((state, stop), (oracle(rows, values, 300-left)[0], 1))
+            self.assertEqual(result.stats['literal_passes']+result.stats['jumped_passes'], result.steps)
+            self.assertNotIn('probe_literal_passes', result.stats)
+
     def test_denied_leaf_does_not_retain_global_interned_forms(self):
         ledger = Ledger(nodes=0, bytes=0)
         store = Store((((0, 1), (), (2,)),), 3, ledger=ledger)
@@ -210,6 +291,34 @@ class GenericExactTests(unittest.TestCase):
         self.assertEqual(target.run((17, 1234, 0), 1000).values, (17, 0, 0))
         with self.assertRaises(ValueError):
             target.load(snapshot)
+
+    def test_restore_keeps_the_charged_stop_prefix_in_its_mount(self):
+        rows = (((0, 1), (2,), ()),) + (((3,), (0,), (4,)),)*20
+        values = (17, 17, 1, 17, 0)
+        base = Ledger.validate_base(16, 512, None)
+        left, right = Ledger.from_base(base), Ledger.from_base(base)
+        plan = GenericPlan(rows, len(values), ledger=left)
+        snapshot = plan.export()
+
+        answer = plan.run_bounded(values, 64, 0)
+        self.assertEqual((answer.status, answer.steps), ('FOUND', 1))
+        self.assertEqual(plan.export(), snapshot)
+        prefix, charged = plan._stop_prefix, left.date_cache_bytes
+        self.assertGreater(charged, 0)
+        self.assertEqual(right.date_cache_bytes, 0)
+
+        with self.assertRaises(ValueError):
+            plan.load(snapshot[:4]+((2, (99,)),))
+        self.assertIs(plan._stop_prefix, prefix)
+        self.assertEqual(left.date_cache_bytes, charged)
+        plan.load(snapshot)
+        self.assertIs(plan._stop_prefix, prefix)
+        self.assertEqual(plan.run_bounded(values, 64, 0), answer)
+        self.assertEqual(left.date_cache_bytes, charged)
+        restored = GenericPlan.restore(rows, len(values), snapshot, ledger=right)
+        self.assertEqual(right.date_cache_bytes, 0)
+        self.assertEqual(restored.run_bounded(values, 64, 0), answer)
+        self.assertEqual(right.date_cache_bytes, charged)
 
     def test_allocation_zero_is_exact(self):
         rows = (((0, 1), (), (2,)), ((2,), (), (0,)))

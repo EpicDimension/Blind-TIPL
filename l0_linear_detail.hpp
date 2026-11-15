@@ -382,7 +382,9 @@ std::optional<Z> linear_date(const LinearCooked&plan,const LinearCycle&cycle,std
                     Z capped;mpz_sub(capped.v,limit->v,date.v);
                     mpz_sub_ui(capped.v,capped.v,1);
                     mpz_fdiv_q_ui(capped.v,capped.v,cycle.period);
-                    if(mpz_fits_ulong_p(capped.v))max=mpz_get_ui(capped.v);
+                    std::uint64_t bound;
+                    if(to_u64(capped,bound)&&bound<=std::numeric_limits<std::size_t>::max())
+                        max=static_cast<std::size_t>(bound);
                 }
                 bool residue_absent=false;
                 const auto event=algebraic_event(cycle.algebra,start,
@@ -601,31 +603,48 @@ Vector dominant_advance(const LinearCycle& cycle,const DominantSamples& samples,
     return result;
 }
 
-Z geometric_power_exact(const Z&factor,const Z&count,std::size_t budget){
-    require_power_budget(count,mpz_sizeinbase(factor.v,2),budget);
-    Z value(1);
-    if(mpz_fits_ulong_p(count.v))mpz_pow_ui(value.v,factor.v,mpz_get_ui(count.v));
-    else{
-        Z power=factor;
-        const auto bits=mpz_sizeinbase(count.v,2);
-        for(std::size_t j=0;j<bits;++j){
-            if(mpz_tstbit(count.v,static_cast<mp_bitcnt_t>(j)))mpz_mul(value.v,value.v,power.v);
-            if(j+1<bits)mpz_mul(power.v,power.v,power.v);
-        }
-    }
-    return value;
+[[noreturn]] void linear_output_exceeded(bool strict){
+    if(strict)numeric_limit::exceeded();
+    throw LinearMaterialization();
 }
 
-Z geometric_sum_exact(const Z&factor,const Z&count,std::size_t budget){
-    auto value=geometric_power_exact(factor,count,budget);
-    Z divisor=factor;
-    mpz_sub_ui(divisor.v,divisor.v,1);mpz_sub_ui(value.v,value.v,1);
+std::size_t affine_quotient_bound(const Z& affine,const Z& divisor,std::size_t bits){
+    // Bound a term using the allowed quotient and the other numerator term.
+    const auto denominator_bits=mpz_sizeinbase(divisor.v,2);
+    constexpr auto maximum=std::numeric_limits<std::size_t>::max();
+    if(bits>=maximum-denominator_bits)return maximum;
+    const auto bound=std::max(mpz_sizeinbase(affine.v,2),bits+denominator_bits);
+    return bound==maximum?bound:bound+1;
+}
+
+Z affine_quotient(Z value,const Z& drift,const Z& growth,const Z& factor,const Z& count,
+                  const Z& divisor,std::size_t budget,bool strict,std::optional<Z>& power){
+    if(budget&&!nonzero(growth)){
+        Z affine;
+        if(!affine_bit_product(affine,drift,count,affine_quotient_bound(value,divisor,budget)))
+            linear_output_exceeded(strict);
+        mpz_add(value.v,value.v,affine.v);
+    }else mpz_addmul(value.v,drift.v,count.v);
+    if(nonzero(growth)){
+        const auto limit=budget?affine_quotient_bound(value,divisor,budget):0;
+        const auto growth_bits=mpz_sizeinbase(growth.v,2);
+        if(limit&&growth_bits>limit)linear_output_exceeded(strict);
+        if(!power){
+            power=affine_power_in_bits(factor,count,limit?limit-growth_bits+1:0);
+            if(!power)linear_output_exceeded(strict);
+        }
+        Z scaled;
+        if(!affine_bit_product(scaled,growth,*power,limit))linear_output_exceeded(strict);
+        mpz_add(value.v,value.v,scaled.v);
+    }
     mpz_divexact(value.v,value.v,divisor.v);
+    if(budget&&mpz_sizeinbase(value.v,2)>budget)linear_output_exceeded(strict);
     return value;
 }
 
 Vector next_control_values(const LinearCooked&plan,const LinearCycle&cycle,const Vector&origin,
-                           const std::vector<std::size_t>*names,const Z&count,std::size_t budget){
+                           const std::vector<std::size_t>*names,const Z&count,std::size_t budget,bool strict){
+    if(strict)budget=numeric_limit::bits;
     Z exponent=count;
     mpz_sub_ui(exponent.v,exponent.v,1);
     const auto r=mpz_fdiv_q_ui(exponent.v,exponent.v,cycle.period);
@@ -643,18 +662,10 @@ Vector next_control_values(const LinearCooked&plan,const LinearCycle&cycle,const
         const auto&read=plan.readers[cycle.stops[begin+i]+r];
         auto value=linear_dot(plan.forms[read.base],origin,names);
         if(cycle.kind==6){
-            if(read.drift!=no_form){
-                const auto drift=linear_dot(plan.forms[read.drift],origin,names);
-                mpz_addmul(value.v,drift.v,exponent.v);
-            }
-            if(read.extra!=no_form){
-                const auto growth=linear_dot(plan.forms[read.extra],origin,names);
-                if(nonzero(growth)){
-                    if(!affine_power)affine_power=geometric_power_exact(cycle.factors.front(),exponent,budget);
-                    mpz_addmul(value.v,growth.v,affine_power->v);
-                }
-            }
-            mpz_divexact(value.v,value.v,divisor.v);
+            const auto drift=read.drift==no_form?Z():linear_dot(plan.forms[read.drift],origin,names);
+            const auto growth=read.extra==no_form?Z():linear_dot(plan.forms[read.extra],origin,names);
+            value=affine_quotient(std::move(value),drift,growth,cycle.factors.front(),exponent,divisor,
+                                  budget,strict,affine_power);
         }else if(nonzero(exponent)){
             if(cycle.kind==5){
                 const auto samples=algebra_samples(cycle.algebra,value,linear_dot(plan.forms[read.drift],origin,names),
@@ -670,14 +681,19 @@ Vector next_control_values(const LinearCooked&plan,const LinearCycle&cycle,const
                     if(read.extra==no_form)mpz_add(value.v,value.v,drift.v);
                     else if(read.extra==affine_form)mpz_addmul(value.v,drift.v,exponent.v);
                     else{
-                        const auto sum=geometric_sum_exact(cycle.factors[read.extra],exponent,budget);
-                        mpz_addmul(value.v,drift.v,sum.v);
+                        const auto& factor=cycle.factors[read.extra];
+                        Z denominator=factor;
+                        mpz_sub_ui(denominator.v,denominator.v,1);
+                        mpz_mul(value.v,value.v,denominator.v);
+                        mpz_sub(value.v,value.v,drift.v);
+                        std::optional<Z> power;
+                        value=affine_quotient(std::move(value),Z(),drift,factor,exponent,denominator,budget,strict,power);
                     }
                 }
             }
         }
         if(mpz_sgn(value.v)<0)throw std::logic_error("certified cycle produced a negative coordinate");
-        if(budget&&nonzero(value)&&mpz_sizeinbase(value.v,2)>budget)throw LinearMaterialization();
+        if(budget&&nonzero(value)&&mpz_sizeinbase(value.v,2)>budget)linear_output_exceeded(strict);
         out.push_back(std::move(value));
     }
     return out;
@@ -779,7 +795,7 @@ Result linear_run(const LinearCooked&plan,const std::vector<pid_row>&original,
             const auto warm_passes=static_cast<unsigned long>(cycle.warm)*phases;
             unsigned long observed=0;
             auto scan=warm_passes;
-            if((late||cycle.kind==7)&&horizon&&mpz_cmp_ui(remaining.v,scan)<0)scan=mpz_get_ui(remaining.v);
+            if(horizon&&mpz_cmp_ui(remaining.v,scan)<0)scan=mpz_get_ui(remaining.v);
             Vector probe;
             if(scan){
                 probe=values;
@@ -969,7 +985,8 @@ Result linear_run(const LinearCooked&plan,const std::vector<pid_row>&original,
                     const auto materialization_budget=late&&!plan.late_universal?std::size_t(1048576):power_budget;
                     values=exterior?next_full_values(plan,cycle,original,std::move(values),*count,materialization_budget):
                         cycle.kind==7?dominant_advance(cycle,samples(),*count,materialization_budget):
-                        next_control_values(plan,cycle,*origin,origin_names,*count,materialization_budget);
+                        next_control_values(plan,cycle,*origin,origin_names,*count,materialization_budget,
+                                            full&&numeric_limit::bits);
                     mpz_addmul_ui(stats.jumped_passes.v,count->v,phases);
                 }
             }else if(cycle.kind==2)quadratic_advance(values,rows,cycle,*count,exterior,stats);
@@ -1022,6 +1039,7 @@ std::optional<Result> try_next_full(const LinearCooked&plan,const std::vector<pi
     auto measured=stats;
     try{
         auto result=linear_run(plan,original,input,horizon,stop,true,measured,power_budget);
+        numeric_limit::check_state(result.values);
         stats=std::move(measured);
         return result;
     }catch(const LinearMaterialization&){

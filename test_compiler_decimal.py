@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from compiler.backends import GmpEvaluator, WorkerExited
-from compiler.decimal_io import format_decimal, parse_decimal
+from compiler.decimal_io import _chunk_digits, _supervised_decimal_io, format_decimal, parse_decimal
 
 
 @contextmanager
@@ -23,6 +23,10 @@ def digit_limit(limit):
 
 
 class DecimalFallback(unittest.TestCase):
+    def test_chunk_size_defaults_on_early_python_310(self):
+        with patch('compiler.decimal_io.sys', SimpleNamespace()):
+            self.assertEqual(_chunk_digits(), 4000)
+
     def test_fallback_matches_builtin_for_uneven_and_zero_chunks(self):
         rng = random.Random(11)
         limits = (sys.int_info.str_digits_check_threshold, 4300) if hasattr(sys, 'get_int_max_str_digits') else (640, 4300)
@@ -54,6 +58,24 @@ class DecimalFallback(unittest.TestCase):
         for value in (-1, True, 0.0):
             with self.assertRaisesRegex(ValueError, 'nonnegative integer'):
                 format_decimal(value)
+
+
+class SupervisedDecimal(unittest.TestCase):
+    def test_large_values_preserve_grammar_and_the_optional_fallback(self):
+        source = '1' + '0032467890'*527
+        expected = 10**(len(source)-1) + parse_decimal(source[1:])
+        for available in (True, False):
+            with self.subTest(gmp_available=available), patch.dict(sys.modules):
+                if not available:
+                    sys.modules['gmpy2'] = None
+                read, write = _supervised_decimal_io()
+                for text in (source, '0'*91+source):
+                    self.assertEqual(read(text), expected)
+                    self.assertEqual(write(expected), source)
+                with self.assertRaisesRegex(ValueError, 'nonnegative decimal'):
+                    read('+'+source)
+                with self.assertRaisesRegex(ValueError, 'nonnegative integer'):
+                    write(-expected)
 
 
 class NativeReplyDecimal(unittest.TestCase):

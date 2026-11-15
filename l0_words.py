@@ -438,10 +438,37 @@ class ProofBase:
     anchor: 'ProofBase | None' = None
 
 
+class _RejectedClocks:
+    """Exact, FIFO runtime misses. Durable proof records have their own budget."""
+
+    __slots__ = ('entries', 'bytes', 'limit')
+
+    def __init__(self, positive_limit):
+        self.entries = {}
+        self.bytes = 0
+        self.limit = min(32 << 10, positive_limit//16)
+
+    def remember(self, key):
+        matrix, row, _ = key
+        # Charge the key, dict entry and all reachable forms conservatively,
+        # even when a leaf or an intern table already owns some of them.
+        size = (128+getsizeof(matrix)+getsizeof(key)+
+                sum(getsizeof(form)+sum(map(getsizeof, form)) for form in (*matrix, row)))
+        if size > self.limit:
+            return 0
+        before = self.bytes
+        while self.bytes+size > self.limit or len(self.entries) >= 32:
+            oldest = next(iter(self.entries))
+            self.bytes -= self.entries.pop(oldest)
+        self.entries[key] = size
+        self.bytes += size
+        return self.bytes-before
+
+
 class Ledger:
     """Optional knowledge admission shared by every plan; accepted data stay."""
     __slots__ = ('max_nodes', 'max_bytes', 'nodes', 'bytes', 'proofs', '_intern', 'base', '_staged',
-                 '_new_proofs', 'date_cache_bytes')
+                 '_new_proofs', 'date_cache_bytes', 'rejected_clocks')
 
     def __init__(self, nodes=65536, bytes=8 << 20):
         if type(nodes) is not int or type(bytes) is not int or min(nodes, bytes) < 0:
@@ -449,6 +476,7 @@ class Ledger:
         self.max_nodes, self.max_bytes = nodes, bytes
         self.nodes = self.bytes = 0
         self.date_cache_bytes = 0
+        self.rejected_clocks = _RejectedClocks(bytes)
         self.proofs = {}
         self._intern = {}
         self.base = None
@@ -741,7 +769,8 @@ class Store:
     """A single deterministic binary trie, with sticky missing-branch declines."""
     __slots__ = ('program', 'width', 'limits', 'ledger', 'nodes', 'leaves',
                  'root', 'bytes', 'hits', 'misses', 'declined',
-                 'proof_calls', 'proof_hits', 'proofs', 'clock_work', '_proof_keys', '_intern', 'changed')
+                 'proof_calls', 'proof_hits', 'proofs', 'clock_work', '_proof_keys', '_intern',
+                 '_rejected_clocks', 'changed')
 
     def __init__(self, program, width, limits=None, ledger=None):
         self.program, self.width = program, width
@@ -754,6 +783,7 @@ class Store:
         self.proofs = {} if ledger is None else ledger.proofs
         self._proof_keys = set()
         self._intern = {} if ledger is None else ledger._intern
+        self._rejected_clocks = _RejectedClocks(self.limits.bytes) if ledger is None else None
         self.changed = None
 
     def _share(self, leaf):
@@ -844,6 +874,10 @@ class Store:
             self.changed(size)
         return leaf
 
+    @property
+    def rejected_clocks(self):
+        return self._rejected_clocks if self.ledger is None else self.ledger.rejected_clocks
+
     def clocks_for(self, leaf):
         if leaf.clocks is not None or leaf.failure is not None:
             return leaf.clocks
@@ -854,14 +888,28 @@ class Store:
                 self.changed()
             return None
         clocks, outputs = [], []
+        rejected = self.rejected_clocks
         for row in tuple(form for form, _ in leaf.predicates)+identity(self.width):
             key = leaf.matrix, row, self.limits.coefficient_bits
             proof = self.proofs.get(key, _MISSING)
-            if proof is not _MISSING:
+            new = proof is _MISSING
+            if not new or key in rejected.entries:
                 self.proof_hits += 1
+                if new:
+                    proof = None
             else:
                 self.proof_calls += 1
                 proof = certify(leaf.matrix, row, max_bits=self.limits.coefficient_bits)
+                if proof is None:
+                    size = rejected.remember(key)
+                    if size and self.changed is not None:
+                        self.changed(size, persisted=False)
+            if proof is None:
+                leaf.failure = 'NO_SCALAR_CLOCK'
+                if self.changed is not None:
+                    self.changed()
+                return None
+            if new:
                 size = proof_cost(proof, row)
                 if self.bytes+size > self.limits.bytes or (self.ledger is not None and
                         not self.ledger.reserve(0, size)):
@@ -889,11 +937,6 @@ class Store:
                     return None
                 self.bytes += size
                 self._proof_keys.add(key)
-            if proof is None:
-                leaf.failure = 'NO_SCALAR_CLOCK'
-                if self.changed is not None:
-                    self.changed()
-                return None
             if len(clocks) < len(leaf.predicates):
                 clocks.append(proof)
             else:

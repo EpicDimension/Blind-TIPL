@@ -26,7 +26,7 @@ class ResourceClockCycles(unittest.TestCase):
         plan, _, values, labels = prepared(rows, {0: 3, 1: 0, 2: fuel})
         solver = plan.parts[0].solver()
         active = 1 << labels[2]
-        route = solver._route(active, active | 1 << labels[0])
+        route = solver._route(active | 1 << labels[0])
         shadow = solver._shadow.__func__
         observed = []
 
@@ -54,10 +54,9 @@ class ResourceClockCycles(unittest.TestCase):
         self.assertEqual(plan.apply(changed, 3), literal(program, changed, 3))
         self.assertLessEqual(plan.pool.stats()['resource_operators']-before, 6)
         solver = plan.parts[0].solver()
-        active = 1 << labels[1]
         original_mask = sum(1 << i for i, value in enumerate(values) if value)
         changed_mask = sum(1 << i for i, value in enumerate(changed) if value)
-        self.assertIs(solver._route(active, original_mask)[1], solver._route(active, changed_mask)[1])
+        self.assertIs(solver._route(original_mask)[1], solver._route(changed_mask)[1])
 
     def test_short_queries_then_an_unbounded_incompatible_guard_query(self):
         raw, initial = incompatible_clocks()

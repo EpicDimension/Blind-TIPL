@@ -1,18 +1,44 @@
 /* Exact signs and first events of A + B*k + C*g^k, g >= 2. */
-Z affine_geometric_power(const Z& gain,std::size_t k){
-    Z power(1);
-    if(k<=std::numeric_limits<unsigned long>::max()){
-        numeric_limit::check_power(gain.v,static_cast<unsigned long>(k));
-        mpz_pow_ui(power.v,gain.v,static_cast<unsigned long>(k));
-        numeric_limit::check_integer(power.v);
-    }else{
-        Z square=gain;
-        for(;k;k>>=1){
-            if(k&1)numeric_limit::multiply(power.v,power.v,square.v);
-            if(k>1)numeric_limit::multiply(square.v,square.v,square.v);
-        }
+bool affine_bit_product(Z& out,const Z& a,const Z& b,std::size_t bits){
+    if(bits&&nonzero(a)&&nonzero(b)){
+        const auto a_bits=mpz_sizeinbase(a.v,2);
+        if(a_bits>bits||mpz_sizeinbase(b.v,2)-1>bits-a_bits)return false;
     }
-    return power;
+    mpz_mul(out.v,a.v,b.v);
+    return !bits||mpz_sizeinbase(out.v,2)<=bits;
+}
+
+std::optional<Z> affine_power_in_bits(const Z& gain,const Z& count,std::size_t bits){
+    const auto gain_bits=mpz_sizeinbase(gain.v,2);
+    bool direct=!bits;
+    if(bits){
+        Z bound;
+        set_size(bound,(bits-1)/(gain_bits-1));
+        if(mpz_cmp(count.v,bound.v)>0)return std::nullopt;
+        if(mpz_popcount(gain.v)==1){
+            const auto shift=bits-1;
+            if(shift<=std::numeric_limits<mp_bitcnt_t>::max()&&mpz_fits_ulong_p(count.v)){
+                Z result;
+                mpz_setbit(result.v,static_cast<mp_bitcnt_t>((gain_bits-1)*mpz_get_ui(count.v)));
+                return result;
+            }
+        }
+        set_size(bound,bits/gain_bits);
+        direct=mpz_cmp(count.v,bound.v)<=0;
+    }
+    Z value(1);
+    if(direct&&mpz_fits_ulong_p(count.v)){
+        mpz_pow_ui(value.v,gain.v,mpz_get_ui(count.v));
+        return value;
+    }
+    Z power=gain;
+    const auto count_bits=mpz_sizeinbase(count.v,2);
+    for(std::size_t j=0;j<count_bits;++j){
+        if(mpz_tstbit(count.v,static_cast<mp_bitcnt_t>(j))&&
+           !affine_bit_product(value,value,power,bits))return std::nullopt;
+        if(j+1<count_bits&&!affine_bit_product(power,power,power,bits))return std::nullopt;
+    }
+    return value;
 }
 
 int affine_bit_sign(const Z& affine,const Z& c,const Z& gain,std::size_t k,int left,int right){
@@ -23,15 +49,25 @@ int affine_bit_sign(const Z& affine,const Z& c,const Z& gain,std::size_t k,int l
     const bool power_two=mpz_popcount(gain.v)==1;
     const auto shift=k*(g_bits-1);
     if(power_two?shift<room:room&&k<=(room-1)/g_bits)return left;
-    Z exponential;
-    if(power_two&&shift<=std::numeric_limits<mp_bitcnt_t>::max())
+    if(power_two&&shift<=std::numeric_limits<mp_bitcnt_t>::max()){
+        Z exponential;
         mpz_mul_2exp(exponential.v,c.v,static_cast<mp_bitcnt_t>(shift));
-    else{
-        exponential=affine_geometric_power(gain,k);
-        mpz_mul(exponential.v,exponential.v,c.v);
+        const auto comparison=mpz_cmpabs(affine.v,exponential.v);
+        return comparison<0?right:comparison>0?left:0;
     }
-    const auto comparison=mpz_cmpabs(affine.v,exponential.v);
-    return comparison<0?right:comparison>0?left:0;
+
+    // Divide the comparison target rather than materializing a larger product.
+    Z threshold,divisor,index;
+    mpz_abs(threshold.v,affine.v);
+    mpz_abs(divisor.v,c.v);
+    mpz_fdiv_q(threshold.v,threshold.v,divisor.v);
+    if(!nonzero(threshold))return right;
+    set_size(index,k);
+    const auto power=affine_power_in_bits(gain,index,mpz_sizeinbase(threshold.v,2));
+    if(!power)return right;
+    const auto comparison=mpz_cmp(power->v,threshold.v);
+    if(comparison)return comparison>0?right:left;
+    return mpz_divisible_p(affine.v,c.v)?0:left;
 }
 
 int affine_geometric_sign(const Z& a,const Z& b,const Z& c,const Z& gain,std::size_t k){

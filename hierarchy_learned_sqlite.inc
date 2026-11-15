@@ -6,14 +6,14 @@ static Blob selected_support_blob(const Tree& record){
 }
 
 template<class Enqueue>
-static void select_learned_object(sqlite3_int64 kind,const Blob& data,const Enqueue& add){
+static void select_learned_object(sqlite3_int64 kind,std::string_view data,const Enqueue& add){
     const auto tree_add=[&](const Tree& node){if(node.kind)add(cache_object_id(tree_size(node)));};
     switch(kind){
     case 3: case 4: {
         Reader r(data);
         const auto first=r.u();
         if(kind==4){add(cache_object_id(first));break;}
-        const auto count=r.size();
+        const auto count=r.items(1,2,static_cast<std::size_t>(first));
         for(std::size_t i=0;i<count;++i)r.size();
         add(cache_object_id(r.u()));
         add(cache_object_id(r.u()));
@@ -37,7 +37,7 @@ static void select_learned_object(sqlite3_int64 kind,const Blob& data,const Enqu
 }
 
 template<class Enqueue>
-static void select_learned_entry(sqlite3_int64 slot,const Blob& key,const Blob& value,const Enqueue& add){
+static void select_learned_entry(sqlite3_int64 slot,std::string_view key,std::string_view value,const Enqueue& add){
     const auto tree_add=[&](const Tree& node){if(node.kind)add(cache_object_id(tree_size(node)));};
     switch(slot){
     case 1: case 2: case 8: case 81: case 96: case 102: case 103: {
@@ -59,7 +59,7 @@ static void select_learned_entry(sqlite3_int64 slot,const Blob& key,const Blob& 
     }
     case 32: case 65: {
         Reader r(value);
-        const auto count=r.size();
+        const auto count=r.items(1,1);
         for(std::size_t i=0;i<count;++i)r.u();
         add(cache_object_id(r.u()));
         return;
@@ -151,7 +151,7 @@ static Blob learned_owner_id(sqlite3_int64 id){
     return std::move(key.data);
 }
 
-static void select_learned(Sql& sql){
+static void select_learned(Sql& sql,std::unordered_set<sqlite3_int64>& verified){
     std::vector<sqlite3_int64> queue;
     std::unordered_set<sqlite3_int64> seen;
     {
@@ -170,7 +170,7 @@ static void select_learned(Sql& sql){
             insert.id(1,id);insert.step();insert.reset();
         }
     };
-    Statement object(sql,"SELECT kind,CASE WHEN kind IN (3,4,7,9,10,11,13,14,15,16,17) THEN data END "
+    Statement object(sql,"SELECT kind,hash,CASE WHEN kind IN (3,4,7,9,10,11,13,14,15,16,17) THEN data END "
                          "FROM d0_objects WHERE id=?1");
     Statement entries(sql,"SELECT slot,key,value FROM d0_entries WHERE owner=?1 AND slot IN "
                           "(1,2,5,7,8,32,65,80,81,82,88,90,91,96,100,101,102,103,104,105,110,111,120,121,129,141)");
@@ -183,7 +183,10 @@ static void select_learned(Sql& sql){
         object.id(1,id);
         if(object.step()!=SQLITE_ROW)throw std::invalid_argument("missing selected learned object");
         const auto kind=object.id(0);
-        select_learned_object(kind,object.blob(1),enqueue);
+        if(sqlite3_column_type(object.p,2)!=SQLITE_NULL){
+            if(verified.insert(id).second)check_object_hash(object,1,2);
+            select_learned_object(kind,object.blob_view(2),enqueue);
+        }
         object.reset();
         if(kind==5||kind==6){
             if(!plans_read){
@@ -193,7 +196,7 @@ static void select_learned(Sql& sql){
                 }else{
                     Statement owners(sql,"SELECT id,substr(data,1,32) FROM d0_objects WHERE kind IN (9,10,11,13,14,16,17)");
                     while(owners.step()==SQLITE_ROW){
-                        const auto prefix=owners.blob(1);
+                        const auto prefix=owners.blob_view(1);
                         Reader r(prefix);
                         if(r.u()!=3||r.size()<2)throw std::invalid_argument("invalid selected plan header");
                         read_tree(r);
@@ -215,14 +218,14 @@ static void select_learned(Sql& sql){
         entries.id(1,id);
         while(entries.step()==SQLITE_ROW){
             const auto slot=entries.id(0);
-            const auto value=entries.blob(2);
+            const auto value=entries.blob_view(2);
             if(slot!=129){
-                select_learned_entry(slot,entries.blob(1),value,enqueue);
+                select_learned_entry(slot,entries.blob_view(1),value,enqueue);
                 continue;
             }
             const auto support=selected_support_blob(read_tree(value));
             supports.blob(1,fingerprint(support));
-            while(supports.step()==SQLITE_ROW)if(supports.blob(1)==support)enqueue(supports.id(0));
+            while(supports.step()==SQLITE_ROW)if(supports.blob_view(1)==support)enqueue(supports.id(0));
             supports.reset();
         }
         entries.reset();

@@ -22,13 +22,15 @@ struct Limits {
 };
 struct Statistics {
     std::size_t literal_passes=0, row_visits=0, promotions=0;
+    std::size_t probe_literal_passes=0, probe_bounded_passes=0, probe_row_visits=0, probe_promotions=0;
     std::size_t region_compiles=0, region_hits=0, clock_failures=0;
+    std::size_t clock_checks=0, clock_rejection_hits=0, negative_clock_bytes=0;
     std::size_t matrix_products=0, cycle_hits=0, bounded_passes=0;
     std::size_t cache_regions=0, cache_bytes=0;
     std::size_t calendar_records=0, calendar_hits=0, calendar_steps=0;
     std::size_t calendar_words=0, calendar_orbits=0, calendar_proofs=0;
     std::size_t dynamic_queries=0, dynamic_jumps=0, dynamic_proofs=0;
-    Z jumped_passes;
+    Z jumped_passes, probe_jumped_passes;
 };
 struct Result {
     Vector values;
@@ -58,6 +60,7 @@ public:
     bool reserve(std::size_t nodes,std::size_t bytes);
     std::size_t nodes()const;
     std::size_t bytes()const;
+    std::size_t rejected_clock_bytes()const;
     std::size_t max_nodes()const;
     std::size_t max_bytes()const;
     std::size_t base_bytes()const;
@@ -120,6 +123,7 @@ public:
     std::size_t cache_bytes() const noexcept;
     std::size_t persistence_revision() const noexcept;
     Statistics statistics() const;
+    std::size_t literal_work() const noexcept;
     std::size_t retained_bytes() const;
     /* Declarative, versioned recipe data.  import_state replays original PCs
        and verifies proofs rather than trusting serialized matrix identities. */

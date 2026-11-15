@@ -25,11 +25,18 @@ jobs:
           - profile: MSVC
             python: "3.11"
             sanitize: false
+            sqlite: normal
             timeout: 40
           - profile: MSVC ASan
             python: "3.14"
             sanitize: true
+            sqlite: normal
             timeout: 90
+          - profile: corrected SQLite
+            python: "3.11"
+            sanitize: false
+            sqlite: corrected
+            timeout: 45
     steps:
       - uses: actions/checkout@v6
         with:
@@ -39,13 +46,46 @@ jobs:
           python-version: ${{ matrix.python }}
           architecture: x64
       - name: Install Python and GMP dependencies
-        run: python -m pip install ".[gmp]"
+        run: python -m pip install ".[dev,gmp]"
+      - name: Check Python errors
+        if: ${{ !matrix.sanitize && matrix.sqlite == 'normal' }}
+        run: python -m ruff check .
       - name: Build and run the complete suite
-        if: ${{ !matrix.sanitize }}
+        if: ${{ !matrix.sanitize && matrix.sqlite == 'normal' }}
         run: ./check.ps1
       - name: Build and run the complete suite with MSVC ASan
         if: ${{ matrix.sanitize }}
         run: ./check.ps1 -Sanitize
+      - name: Build SQLite 3.54.1 and run the shared-runtime suite
+        if: ${{ matrix.sqlite == 'corrected' }}
+        run: |
+          $bundle = (New-Item -ItemType Directory -Path build/ci-sqlite -Force).FullName
+          $archive = Join-Path $bundle sqlite-amalgamation-3540100.zip
+          Invoke-WebRequest https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip -OutFile $archive
+          $sha256 = '0A9C8E34352DAD46006AA82836D5383BFF9DC6BC9CE5A60553C05AA30E6AD1F9'
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne $sha256) {
+            throw 'Unexpected checksum for SQLite 3.54.1'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $bundle
+          $source = Join-Path $bundle sqlite-amalgamation-3540100
+          . ./build_tools.ps1
+          $locator = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $visualStudio = & $locator -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $setup = Get-NativeBuildEnvironment -VcVars (Join-Path $visualStudio 'VC/Auxiliary/Build/vcvars64.bat')
+          foreach ($name in $setup.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $setup[$name], 'Process')
+          }
+          Push-Location -LiteralPath $bundle
+          try {
+            & cl /nologo /TC /LD /O2 /MD '/DSQLITE_API=__declspec(dllexport)' /DSQLITE_THREADSAFE=1 `
+              /DSQLITE_DEFAULT_SYNCHRONOUS=2 /DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2 `
+              /DSQLITE_ENABLE_COLUMN_METADATA (Join-Path $source sqlite3.c) /Fe:sqlite3.dll
+            if ($LASTEXITCODE) { throw "SQLite compilation failed (exit $LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+          ./check.ps1 -SqliteProfile corrected -SqliteInclude $source `
+            -SqliteLibrary (Join-Path $bundle sqlite3.lib) -SqliteRuntime (Join-Path $bundle sqlite3.dll)
 
   linux:
     name: Linux / Clang ASan and UBSan

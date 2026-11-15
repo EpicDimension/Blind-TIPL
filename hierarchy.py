@@ -1,5 +1,6 @@
 """Finite execution of PID call words on an iterative event tape."""
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from math import gcd
 
@@ -1363,6 +1364,7 @@ def _date_slice(events, width, stop):
 
 
 _NO_DATE_DAG_ENTRY = object()
+_DATE_SPILL_BYTES = 1 << 20
 
 
 def _date_dag_bound(word):
@@ -1387,6 +1389,61 @@ def _date_dag_bound(word):
     return proof
 
 
+class _DateSpill:
+    """Retain overflow projections in private pools with independent ownership."""
+
+    __slots__ = ('entries', 'bytes')
+
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.bytes = 0
+
+    def discard(self, key):
+        plan, charged, _ = self.entries.pop(key)
+        self.bytes -= charged
+        vars(plan[0].pool).clear()
+
+    def remember(self, key, plan, charged, stamp, previous):
+        if charged > _DATE_SPILL_BYTES:
+            if previous is not None:
+                self.discard(key)
+            else:
+                vars(plan[0].pool).clear()
+            return
+        self.entries[key] = plan, charged, stamp
+        self.bytes += charged-(0 if previous is None else previous[1])
+        self.entries.move_to_end(key)
+        while self.bytes > _DATE_SPILL_BYTES:
+            self.discard(next(iter(self.entries)))
+
+
+def _date_in_slice(pool, spill, key, plan, previous, values, steps):
+    analysis, mapping, variable = plan
+    before = spill.bytes
+    try:
+        date = analysis.first_zero_until(tuple(map(values.__getitem__, mapping)), steps, variable)
+        stamp = analysis.pool._journal.retained
+        if previous is not None and previous[2] == stamp:
+            spill.entries.move_to_end(key)
+        else:
+            from d0_journal import restored_bytes
+
+            # Recount only on admission or growth. The mutation journal's
+            # estimate omits some of the private pools' Python containers.
+            charged = 192+mapping.__sizeof__()+restored_bytes(analysis.pool)
+            spill.remember(key, plan, charged, stamp, previous)
+        return date
+    except BaseException:
+        if key in spill.entries:
+            spill.discard(key)
+        else:
+            vars(analysis.pool).clear()
+        raise
+    finally:
+        if (journal := pool._journal) is not None:
+            journal.retained += spill.bytes-before
+
+
 def _projected_date(word, values, steps, stop):
     if word.width < 4 or len(word.program) > 256 or steps < 64 and max(values) < 4096:
         return None
@@ -1397,8 +1454,13 @@ def _projected_date(word, values, steps, stop):
     plans, rejected = cache
     key = word, stop
     plan = plans.get(key)
-    scratch = None
-    if plan is None and key not in rejected:
+    spill = getattr(pool, '_hierarchy_date_spill', None)
+    entry = None if plan is not None or spill is None else spill.entries.get(key)
+    transient = entry is not None
+    previous = None
+    if entry is not None:
+        plan, previous = entry[0], entry
+    elif plan is None and key not in rejected:
         events = _date_slice(word.program, word.width, stop)
         if events:
             from components import Analysis, _normalize, _split
@@ -1410,29 +1472,32 @@ def _projected_date(word, values, steps, stop):
                 if (journal := pool._journal) is not None:
                     journal.retained += 152+mapping.__sizeof__()
             else:
-                # The slice can be essential even after its cache is full.
                 from d0 import Pool
+                from d0_journal import Journal
 
                 scratch = Pool()
+                if spill is None:
+                    spill = pool._hierarchy_date_spill = _DateSpill()
+                    if (journal := pool._journal) is not None:
+                        journal.retained += spill.__sizeof__()+spill.entries.__sizeof__()
+                scratch._journal = Journal(False)
                 try:
                     plan = Analysis(scratch, _split(scratch, local, len(mapping))), mapping, variable
                 except BaseException:
                     vars(scratch).clear()
                     raise
+                transient = True
         elif len(rejected) < 128:
             rejected.add(key)
             if (journal := pool._journal) is not None:
                 journal.retained += 88
     if plan is None:
         return None
-    analysis, mapping, variable = plan
-    try:
+    if transient:
+        date = _date_in_slice(pool, spill, key, plan, previous, values, steps)
+    else:
+        analysis, mapping, variable = plan
         date = analysis.first_zero_until(tuple(map(values.__getitem__, mapping)), steps, variable)
-    finally:
-        if scratch is not None:
-            # Only the date escapes a transient projection. Break its pool
-            # ownership cycles immediately, including on an exception.
-            vars(scratch).clear()
     found = date.status == 'FOUND'
     return Result(values, date.steps if found else steps, date.steps if found else None, date.status, {})
 

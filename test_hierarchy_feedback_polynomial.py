@@ -4,17 +4,15 @@ from dataclasses import dataclass
 import json
 from math import comb
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 from typing import Callable
 import unittest
 
 from d0 import Pool
 from pid import Call, Limits, encode, translate
-from test_d0_sqlite import BUILD, HERE, Native
+from test_d0_sqlite import BUILD, Native
 from test_hierarchy import fixture, literal_hierarchy, native_query
-from test_hierarchy_clocks import Query, large_native, move, python_query
+from test_hierarchy_clocks import Query, large_native, move, python_query, run_large_python_batch
 
 
 def add(source, target, scratch, guards=()):
@@ -254,18 +252,17 @@ class FeedbackPolynomialTests(unittest.TestCase):
 
     def compare_large(self, native):
         horizon = (1 << 96)+3
-        for index, (name, example) in enumerate(cases(horizon-3)):
+        fixtures = tuple(cases(horizon-3))
+        result = (None if native else
+                  run_large_python_batch('test_hierarchy_feedback_polynomial', 'large_python', len(fixtures)))
+        for index, (name, example) in enumerate(fixtures):
             with self.subTest(case=name):
                 pid, _, entry, names = fixture(example.tree, example.entry)
                 checks = tuple(queries(example, horizon))
                 if native:
                     answers = large_native(pid, entry, names, checks)
                 else:
-                    command = (sys.executable, '-B', '-c',
-                               'import json,sys; from test_hierarchy_feedback_polynomial import large_python; '
-                               'print(json.dumps(large_python(int(sys.argv[1]))))', str(index))
-                    result = subprocess.run(command, cwd=HERE, check=True, capture_output=True, text=True, timeout=15)
-                    answers = json.loads(result.stdout)
+                    answers = result(index)
                 for answer, query in zip(answers, checks, strict=True):
                     self.compare_query(answer, query, names, example.date)
 

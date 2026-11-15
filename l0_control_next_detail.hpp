@@ -17,7 +17,7 @@ bool descending(const Cone&root,const Vector&a,const Vector&d,bool strict,unsign
         for(std::size_t j=0;j<d.size();++j)mpz_addmul_ui(threshold[j].v,d[j].v,early);
         if(!inequality(cone,std::move(threshold),strict))return false;
     }
-    return work.feasible(cone)!=0;
+    return work.feasible(std::move(cone))!=0;
 }
 
 /* Any affine decline that could delay an exponential exit either fails
@@ -339,7 +339,7 @@ std::optional<TripleControl> triple_control(const ControlReport&base,const PairC
             for(std::size_t k=0;k<outgoing[j].size();++k){
                 auto step=cone;
                 const auto d=pairs.histories[outgoing[j][k]].second;
-                if(append_region(step,base.regions[d],third)&&work.feasible(step)!=0){
+                if(append_region(step,base.regions[d],third)&&work.feasible(std::move(step))!=0){
                     if(++arcs>max_arcs)return std::nullopt;
                     work.retained_bytes=plus(work.retained_bytes,sizeof(std::size_t));
                     mpz_setbit(lifted.adjacency[offset[i]+index].v,static_cast<mp_bitcnt_t>(offset[j]+k));
@@ -400,7 +400,7 @@ HistoryPath history_path(const ControlReport& base,const ControlHistory& history
 bool history_allows(const ControlReport& base,const HistoryPath& path,std::size_t target,Work& work){
     if(!path.live)return false;
     auto cone=path.cone;
-    return append_region(cone,base.regions[target],path.transfer)&&work.feasible(cone)!=0;
+    return append_region(cone,base.regions[target],path.transfer)&&work.feasible(std::move(cone))!=0;
 }
 
 struct FourControl {
@@ -579,6 +579,35 @@ struct ControlScratch::Data {
 
     static std::size_t report_cost(const ControlReport& report){
         if(!report.closed())return 1024;
+        if(!report.flat()&&report.histories.empty()&&report.recipes.empty()){
+            // The unrefined graph owns just the region forms and adjacency.
+            // The classifier's peak also counts the eliminated cone tables.
+            auto cost=plus(sizeof(report),times(report.regions.capacity(),sizeof(ControlRegion)));
+            const auto add=[&](std::size_t bytes){cost=plus(cost,bytes);};
+            const auto row=[&](const Vector& values){
+                add(plus(rowbytes(values),times(values.capacity()-values.size(),sizeof(Z))));
+            };
+            add(times(report.names.capacity(),sizeof(std::size_t)));
+            add(report.label.capacity());
+            add(report.reason.capacity());
+            row(report.adjacency);
+            for(const auto& region:report.regions){
+                add(times(region.matrix.capacity(),sizeof(Vector)));
+                for(const auto& values:region.matrix)row(values);
+                for(const auto& entry:region.cone.inequalities)row(entry.first);
+                for(const auto& values:region.cone.equalities)row(values);
+                for(const auto& values:region.postwrite)row(values);
+                add(region.decisions.capacity());
+                add(times(region.face_tests.capacity(),sizeof(ControlDecision)));
+                for(const auto& decision:region.face_tests)row(decision.form);
+            }
+            for(const auto* groups:{&report.components,&report.cycles,&report.complex_cycles}){
+                add(times(groups->capacity(),sizeof(groups->front())));
+                for(const auto& group:*groups)add(times(group.capacity(),sizeof(std::size_t)));
+            }
+            for(const auto& counter:report.counters)add(plus(96,counter.first.capacity()));
+            return cost;
+        }
         const auto found=report.counters.find("peak_temp_bytes_bound");
         // The classifier's byte bound includes the retained rows and its
         // scratch. Large reports are allowed to die before another candidate.
@@ -666,6 +695,11 @@ struct UnrefinedShape {
     }
 };
 
+auto control_profile(const ControlLimits& limits){
+    return std::tie(limits.leaves,limits.queries,limits.pairs,limits.rows,limits.coefficient_bits,
+                    limits.cells,limits.work,limits.cached_cones,limits.clock_bits,limits.bytes);
+}
+
 ControlReport invariant_control(std::size_t width,const std::vector<pid_row>& program,unsigned depth,
                                 const ControlLimits& limits=ControlLimits(),bool composed=false,
                                 ControlScratch::Data* cache=nullptr){
@@ -691,16 +725,23 @@ ControlReport invariant_control(std::size_t width,const std::vector<pid_row>& pr
         if(!restricted)continue;
         try{
             auto* saved=cache?&cache->face_reports[i]:nullptr;
-            if(saved&&*saved)cache->face_bytes-=ControlScratch::Data::report_cost(**saved);
+            if(saved&&*saved){
+                cache->face_bytes-=ControlScratch::Data::report_cost(**saved);
+                if(control_profile((*saved)->profile)!=control_profile(limits))saved->reset();
+            }
             auto report=saved&&*saved?std::move(**saved):
                 classify_control_impl(width,program,limits,false,true,&candidate.second);
             if(saved)saved->reset();
-            if(!report.closed()){
+            const auto keep=[&]{
+                if(!saved||composed)return;
                 const auto cost=ControlScratch::Data::report_cost(report);
-                if(saved&&!composed&&cost<=ControlScratch::Data::max_report_bytes-cache->face_bytes){
+                if(cost<=ControlScratch::Data::max_report_bytes-cache->face_bytes){
                     cache->face_bytes+=cost;
                     saved->emplace(std::move(report));
                 }
+            };
+            if(!report.closed()){
+                keep();
                 continue;
             }
             const bool original_flat=report.flat();
@@ -709,7 +750,10 @@ ControlReport invariant_control(std::size_t width,const std::vector<pid_row>& pr
                 auto pairs=pair_control(report);
                 if(pairs.graph.flat()){
                     if(depth==3||!finish_pairs(report,pairs,composed))continue;
-                }else if(!composed||depth==2||!triples(report,pairs))continue;
+                }else if(!composed||depth==2||!triples(report,pairs)){
+                    keep();
+                    continue;
+                }
             }
             if(depth&&depth!=report.depth)continue;
             if(const auto kind=next_kind(report,2,composed)){
@@ -718,15 +762,18 @@ ControlReport invariant_control(std::size_t width,const std::vector<pid_row>& pr
             }
             // A composed face can use readers not admitted by Next. Share
             // only the unchanged candidate, with its original limits.
-            const auto cost=ControlScratch::Data::report_cost(report);
-            if(saved&&!composed&&original_flat&&cost<=ControlScratch::Data::max_report_bytes-cache->face_bytes){
-                cache->face_bytes+=cost;
-                saved->emplace(std::move(report));
-            }
+            if(original_flat)keep();
         }catch(const Deferred&){}
     }
     return {};
 }
+}
+
+void keep_unrefined_control(std::size_t width,const std::vector<pid_row>& program,
+                            ControlScratch* scratch,ControlReport&& report){
+    if(!report.closed()||report.flat()||!report.histories.empty()||!report.recipes.empty())return;
+    // Ordinary and extended classification build the same geometry before recipes.
+    if(scratch_for(scratch,width,program))keep_extended_control(scratch,std::move(report));
 }
 
 ControlReport take_extended_control(std::size_t width,const std::vector<pid_row>& program,ControlScratch* scratch){

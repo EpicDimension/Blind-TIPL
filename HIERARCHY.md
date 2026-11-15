@@ -32,6 +32,12 @@ afectan a la observación ni a sus controles. En C++ las operaciones
 correspondientes son `Engine::apply_analyzed`, `Engine::evaluate_analyzed`
 y `Engine::first_zero_known_until`. [API Python](components.py) · [API C++](d0.hpp)
 
+Las proyecciones de fecha que exceden el conjunto de planes residentes se
+guardan en motores privados. Cada motor principal reserva hasta 1 MiB de
+memoria contabilizada para estos planes regenerables. Cuando falta espacio,
+libera los menos recientes. Los planes con conocimiento durable permanecen
+en su dueño original y se guardan por las rutas SQLite habituales.
+
 ## Grupos y tramos de ejecución
 
 La receta separa grupos según las lecturas y escrituras, incluidas las de

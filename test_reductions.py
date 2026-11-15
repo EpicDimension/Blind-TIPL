@@ -12,6 +12,7 @@ from unittest.mock import patch
 from components import intern_word
 from d0 import Pool
 import d0_binary as binary
+from pid import Limits, encode
 from reductions import inactive, spec
 from test_nonrenewable import literal, step
 
@@ -166,6 +167,147 @@ class ReductionSQLite(unittest.TestCase):
                 Pool(path)
 
 
+class ReturnQuotients(unittest.TestCase):
+    limits = Limits(max_depth=0)
+    original = 6104887861
+    guarded = 18314773429
+    child = 768965533
+    initial = (11, 1, 2, 0, 3, 0)
+    large = 1 << 96
+    slow = 887145355039838406966167809732628245422440
+    slow_input = (5119, 7868, 415, 9650, 4881, 2576, 9550, 6473, 7491,
+                  4071, 1359, 6357, 80, 3221, 9826, 3732, 2661)
+
+    def test_state_stop_and_sign_modes(self):
+        from components import Pending
+        from reductions import learn_return_quotient, recognize_mode, return_quotient
+
+        pool = Pool()
+        for pid in (self.original, self.guarded):
+            analysis = pool.analyze(pid, self.limits)
+            word = analysis.parts[0].word
+            self.assertFalse(analysis.complete)
+            with self.assertRaises(Pending):
+                analysis.first_zero(self.initial, 1)
+            for pair in ((7, 2), (2, 7), (3, 3)):
+                values = (11, *pair, 1, 3, 1)
+                expected = literal(word.program, values, 73)
+                self.assertEqual(analysis.apply(values, 73), expected)
+                for variable in range(6):
+                    date = first_zero(word.program, values, variable)
+                    actual = min(73, date) if date is not None else 73
+                    with self.subTest(pid=pid, pair=pair, variable=variable):
+                        result = analysis.evaluate(values, 73, stop_variable=variable)
+                        self.assertEqual(result.values, literal(word.program, values, actual))
+                        self.assertEqual((result.steps, result.first_zero, result.terminated),
+                                         (actual, date, date is not None))
+            self.assertFalse(analysis.complete)
+            self.assertIsNone(return_quotient(word))
+            learn_return_quotient(word)
+            plan = return_quotient(word)
+            for a, b in ((7, 2), (2, 7), (3, 3)):
+                values = (11, a, b, 1, 3, 1)
+                recognized = recognize_mode(plan, values)
+                self.assertEqual(recognized is not None, pid == self.original or a > b)
+                if recognized is not None:
+                    self.assertEqual(plan._apply(values, 73), literal(word.program, values, 73))
+        original = pool.analyze(self.original, self.limits)
+        child = pool.analyze(self.child, self.limits)
+        plan = pool._return_quotients[original.parts[0].word]
+        self.assertIs(plan.modes[(0,)][0], child.recipe)
+        guarded = pool.analyze(self.guarded, self.limits)
+        # The positive residual removes the guard at every pass; the other
+        # signs retain it and use the exact evaluator for the original word.
+        modes = pool._return_quotients[guarded.parts[0].word].modes
+        self.assertEqual(tuple(modes), ((1,), (0,)))
+        self.assertIs(modes[(1,)][0], child.recipe)
+        self.assertIsNone(modes[(0,)][0])
+        self.assertEqual(original.apply(self.initial, self.large), (3, 0, 1, 9, 3, 0))
+        self.assertEqual(original.first_zero_until(self.initial, self.large, 1).steps, 1)
+        self.assertEqual(original.first_zero_global(self.initial, 2).status, 'NEVER')
+
+        # An independent component is evaluated to the actual STOP date
+        # of the quotient, with the original coordinates in the result.
+        rows = original.parts[0].word.program+(((6,), (), (7,)),)
+        pid, _ = encode(rows, limits=self.limits)
+        grouped = pool.analyze(pid, self.limits)
+        result = grouped.evaluate(self.initial+(9, 8), self.large, stop_variable=1)
+        self.assertEqual(result.values, step(rows, self.initial+(9, 8)))
+
+    def test_arms_after_generic_work_and_reuses_for_stop(self):
+        from l0_generic import GenericPlan
+        from reductions import return_quotient
+
+        pool = Pool()
+        analysis = pool.analyze(self.slow, self.limits)
+        word = analysis.parts[0].word
+        values, steps = self.slow_input, 2048
+        self.assertFalse(analysis.complete)
+        self.assertIsNone(return_quotient(word))
+        state, dates = values, [None]*len(values)
+        for index in range(1, steps+1):
+            state = step(word.program, state)
+            for v, value in enumerate(state):
+                if not value and dates[v] is None:
+                    dates[v] = index
+        self.assertEqual(analysis.apply(values, steps), state)
+        plan = return_quotient(word)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan.modes, {})
+        with patch.object(GenericPlan, 'run', side_effect=AssertionError('generic fallback')):
+            self.assertEqual(analysis.apply(values, steps), state)
+            for variable, date in enumerate(dates):
+                result = analysis.evaluate(values, steps, stop_variable=variable)
+                actual = steps if date is None else date
+                self.assertEqual(result.values, literal(word.program, values, actual))
+                self.assertEqual((result.steps, result.first_zero, result.terminated),
+                                 (actual, date, date is not None))
+        self.assertTrue(plan.modes)
+
+    def test_gmp_cross_reopen(self):
+        from test_d0_sqlite import Native
+        from test_hierarchy import native_query
+
+        scope = f'{self.slow} 0 - - -'
+        steps, values = 2048, self.slow_input
+        with Native('--unbounded') as fresh:
+            analysis = fresh.request(f'analyze {scope}')
+            first = native_query(fresh, 'applyl0', analysis['id'], values, steps)
+            before = fresh.request('stats')
+            self.assertEqual(native_query(fresh, 'applyl0', analysis['id'], values, steps), first)
+            after = fresh.request('stats')
+            self.assertGreater(after['recipes'], before['recipes'])
+            self.assertEqual(after['dynamic_queries'], before['dynamic_queries'])
+
+        with (Native('--unbounded') as native,
+              tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder):
+            path = Path(folder)/'return-quotient.sqlite'
+            pool = Pool()
+            root = pool.analyze(self.slow, self.limits)
+            equivalent = root.apply(values, steps)
+            self.assertEqual(root.apply(values, steps), equivalent)
+            pool.save(path)
+            self.assertEqual(native.request(f'loadselectedlearned 1 {scope} {path}')['loaded'], 1)
+            info = native.request(f'analyze {scope}')
+            self.assertFalse(info['complete'])
+            for _ in range(2):
+                result = native_query(native, 'applyl0', info['id'], values, steps)
+                self.assertEqual(tuple(result['values']), equivalent)
+            for stop in (1, 2):
+                wanted = root.evaluate(values, steps, stop_variable=stop)
+                result = native_query(native, 'evaluatel0', info['id'], values, steps, stop)
+                self.assertEqual((tuple(result['values']), result['steps'], result['first_zero'],
+                                  result['terminated']),
+                                 (wanted.values, wanted.steps, wanted.first_zero, wanted.terminated))
+            self.assertTrue(native.request(f'save {path}')['saved'])
+            with closing(sqlite3.connect(path)) as connection:
+                self.assertEqual(connection.execute('SELECT COUNT(*) FROM d0_objects WHERE kind=13').fetchone(), (0,))
+            reopened = Pool(path)
+            restored = reopened.analyze(self.slow, self.limits)
+            self.assertFalse(restored.complete)
+            self.assertEqual(restored.apply(values, steps), equivalent)
+
+
 class ResourceRouting(unittest.TestCase):
     @staticmethod
     def clock(period=7):
@@ -179,14 +321,14 @@ class ResourceRouting(unittest.TestCase):
         plan = source.solver()
         resource = 1 << plan.resources[0]
         masks = tuple((1 << 0) | resource | (1 << v) for v in positions)
-        first = plan._route(resource, masks[0])
+        first = plan._route(masks[0])
         self.assertEqual(len(first[0]), 0)
         self.assertEqual(len(first[1]), len(positions))
         self.assertEqual(len(plan._routes), len(positions))
         self.assertEqual(len({id(node.cycle.states) for node in plan._routes.values()}), 1)
         common = None
         for mask in masks:
-            prefix, cycle, terminal = plan._route(resource, mask)
+            prefix, cycle, terminal = plan._route(mask)
             self.assertLess(len(prefix), len(positions))
             self.assertIsNone(terminal)
             self.assertEqual(cycle[0], min(masks))
@@ -197,10 +339,10 @@ class ResourceRouting(unittest.TestCase):
             current = mask
             for state in prefix:
                 self.assertEqual(state, current)
-                current = plan.edges[resource, current].next
+                current = plan.edges[current].next
             for _ in positions:
                 expected.append(current)
-                current = plan.edges[resource, current].next
+                current = plan.edges[current].next
             self.assertEqual(tuple(cycle), tuple(expected))
             self.assertEqual(hash(cycle), hash(tuple(expected)))
             self.assertEqual(cycle[1:-1], tuple(expected[1:-1]))
@@ -215,14 +357,14 @@ class ResourceRouting(unittest.TestCase):
         plan = source.solver()
         resource = 1 << plan.resources[0]
         mask = 1 | resource | (1 << positions[0])
-        prefix, cycle, terminal = plan._route(resource, mask, limit=3)
+        prefix, cycle, terminal = plan._route(mask, limit=3)
         self.assertEqual(len(prefix), 3)
         self.assertFalse(cycle)
         self.assertEqual(len(plan.edges), 3)
         self.assertEqual(len(plan._routes), 0)
         self.assertIsNotNone(terminal)
         saved = tuple(prefix)
-        full_prefix, full_cycle, terminal = plan._route(resource, mask)
+        full_prefix, full_cycle, terminal = plan._route(mask)
         self.assertFalse(full_prefix)
         self.assertEqual(len(full_cycle), len(positions))
         self.assertIsNone(terminal)
@@ -233,21 +375,21 @@ class ResourceRouting(unittest.TestCase):
         source, positions = self.clock()
         plan = source.solver()
         active = 1 << plan.resources[0]
-        plan._route(active, 1 | active | (1 << positions[0]))
+        plan._route(1 | active | (1 << positions[0]))
         shared = next(iter(plan._routes.values())).cycle
         for carrier in (1 << 2, (1 << 0) | (1 << 2)):
             for at in positions:
                 mask = carrier | active | (1 << at)
-                prefix, cycle, terminal = plan._route(active, mask)
+                prefix, cycle, terminal = plan._route(mask)
                 self.assertGreaterEqual(len(prefix), 1)
                 self.assertLessEqual(len(prefix), len(positions))
                 self.assertEqual(prefix[0], mask)
                 self.assertIsNone(terminal)
-                self.assertIs(plan._routes[active, mask].cycle, shared)
+                self.assertIs(plan._routes[mask].cycle, shared)
                 current = mask
                 for state in prefix:
                     self.assertEqual(state, current)
-                    current = plan.edges[active, current].next
+                    current = plan.edges[current].next
                 self.assertEqual(cycle[0], current)
                 self.assertEqual(cycle[0], min(shared.states))
                 self.assertEqual(len(cycle), len(positions))
@@ -259,15 +401,15 @@ class ResourceRouting(unittest.TestCase):
         plan, active = source.solver(), 1 << 1
         for at in positions:
             mask = 1 | active | (1 << at)
-            prefix, cycle, terminal = plan._route(active, mask)
+            prefix, cycle, terminal = plan._route(mask)
             self.assertFalse(cycle)
             current = mask
             for state in prefix:
                 self.assertEqual(state, current)
-                self.assertIsNone(plan.edges[active, state].barrier)
-                current = plan.edges[active, state].next
+                self.assertIsNone(plan.edges[state].barrier)
+                current = plan.edges[state].next
             self.assertEqual(terminal, current)
-            self.assertIsNotNone(plan.edges[active, current].barrier)
+            self.assertIsNotNone(plan.edges[current].barrier)
         self.assertEqual(len({id(node.cycle) for node in plan._routes.values()}), 1)
 
 
@@ -285,7 +427,7 @@ class ResourceIntegrity(unittest.TestCase):
             plan = analysis.parts[0].solver()
             active = 1 << plan.resources[0]
             mask = 1 | active
-            plan._edge(active, mask)
+            plan._edge(mask)
             plan._block(active, (mask, mask))
             pool.save(path)
             # This is a valid two-turn operator, but the runtime orbit has
@@ -312,7 +454,7 @@ class ResourceIntegrity(unittest.TestCase):
             # bypass singleton products without weakening snapshot validation.
             active = 1 << plan.resources[0]
             mask = 1 | active
-            plan._edge(active, mask)
+            plan._edge(mask)
             plan._block(active, (mask, mask))
             pool.save(original)
             Pool(original)  # The complete valid square chain is accepted.

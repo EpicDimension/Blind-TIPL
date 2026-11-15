@@ -7,7 +7,6 @@ check the documented wire format rather than round-tripping its own encoder.
 from contextlib import contextmanager
 import importlib
 import json
-import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -18,6 +17,7 @@ from unittest.mock import patch
 
 import d0
 from d0 import Pool
+from native_test_paths import native_executable
 from pid import Limits, encode
 from test_d0 import first_zero_oracle, matrix_tuple, program_matrix, repeated
 
@@ -62,6 +62,96 @@ class RestoreCatalogTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'incompatible D0 cache metadata'):
                     load_resident(path, (7, Limits()), connection=window)
                 self.assertFalse(connection.in_transaction)
+
+    def test_selected_and_full_validation_are_atomic(self):
+        with tempfile.TemporaryDirectory(dir=BUILD if BUILD.is_dir() else HERE) as tmp:
+            path = Path(tmp)/"structural.sqlite"
+            seed = Pool()
+            prepared = seed.cook(PID)
+            seed.save(path)
+            commands = ("load ", f"loadselectedlearned 1 {PID} - - - - ")
+            for mutation in ("wide", "truncated", "sparse", "ladder", "coefficients", "hash"):
+                # Both SQLite modes traverse the same prepared core for PID.
+                damaged = path.with_name(mutation+".sqlite")
+                with database(path) as original, database(damaged) as db:
+                    original.backup(db)
+                    matrix = db.execute(
+                        "SELECT id FROM d0_objects WHERE kind=1 AND data=?", (prepared.kernel.blob,)).fetchone()[0]
+                    if mutation in ("wide", "truncated", "sparse"):
+                        payload = {
+                            "wide": u(2049)+b"\1",
+                            "truncated": u(64)+b"\6",
+                            "sparse": u(64)+b"\10"+u(1)+u(64**2)+n(1),
+                        }[mutation]
+                        db.execute("UPDATE d0_objects SET data=?,hash=? WHERE id=?",
+                                   (payload, fingerprint(payload), matrix))
+                    elif mutation == "ladder":
+                        db.execute("INSERT INTO d0_entries VALUES(?,?,?,?)", (matrix, 2, u(1 << 24), u(matrix)))
+                    elif mutation == "coefficients":
+                        db.execute("INSERT INTO d0_entries VALUES(?,?,?,?)", (matrix, 3, n(3), b"\0"+u(1 << 24)))
+                    else:
+                        db.execute("UPDATE d0_objects SET hash=X'0000000000000000' WHERE id=?", (matrix,))
+                for programs in (None, (PID,)):
+                    with self.subTest(mutation=mutation, programs=programs):
+                        pool = Pool()
+                        before = pool.stats()
+                        with self.assertRaises(ValueError):
+                            pool.load(damaged, programs=programs)
+                        self.assertEqual(pool.stats(), before)
+                        pool.load(path, programs=programs)
+                        self.assertEqual(pool.cook(PID).apply((2, 3, 5), 1), prepared.apply((2, 3, 5), 1))
+                if native_executable("d0", variable="D0_CPP_EXE").is_file():
+                    with Native() as native:
+                        for command in commands:
+                            reply = native.request(command+json.dumps(damaged.as_posix()), allow_error=True)
+                            self.assertIn("error", reply)
+                            self.assertEqual(native.request("stats")["matrices"], 0)
+                        native.request(commands[1]+json.dumps(path.as_posix()))
+                        self.assertEqual(native.request(f"cook {PID}")["width"], 3)
+
+    def test_restore_is_independent_of_numeric_query_quota(self):
+        from d0_small_power import _INTEGER_BITS, numeric_budget
+
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+            seed = Pool()
+            prepared = seed.from_matrix(((1 << 256, 1), (1, 0)))
+            prepared.power(5)
+            path = Path(tmp)/"unlimited.sqlite"
+            seed.save(path)
+            with numeric_budget(8):
+                restored = Pool(path)
+                self.assertEqual(_INTEGER_BITS.get(), 8)
+                with self.assertRaisesRegex(RuntimeError, "limite numerico"):
+                    restored.from_matrix(((1 << 256, 1), (1, 0))).apply((1, 1), 5)
+            self.assertEqual(restored.from_matrix(((1 << 256, 1), (1, 0))).apply((1, 1), 5),
+                             prepared.apply((1, 1), 5))
+
+    def test_alternate_matrix_encodings_do_not_pass_canonical_validation(self):
+        # The width-five one-bit matrix ties at four payload bytes, so the
+        # dense encoding wins. A gratuitous larger integer word also loses.
+        tied_sparse = b"\x05\x08\x01\x01\x01\x01"
+        wide_word = b"\x01\x04\x02\x00"
+        sparse_identity = b"\x01\x08\x01\x00\x01\x01"
+        unnecessarily_dense = b"\x02\x06"+(1 << 40).to_bytes(8, "little")+b"\0"*24
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+            path = Path(tmp)/"noncanonical.sqlite"
+            Pool().save(path)
+            with database(path) as db:
+                for bad, kind in ((tied_sparse, 1), (tied_sparse, 2), (wide_word, 1),
+                                  (sparse_identity, 1), (unnecessarily_dense, 1)):
+                    with self.subTest(kind=kind, bad=bad):
+                        db.execute("DELETE FROM d0_objects")
+                        db.execute("INSERT INTO d0_objects(kind,hash,data) VALUES(?,?,?)",
+                                   (kind, fingerprint(bad), bad))
+                        db.commit()
+                        with self.assertRaisesRegex(ValueError, "noncanonical"):
+                            Pool().load(path)
+                        if native_executable("d0", variable="D0_CPP_EXE").is_file():
+                            with Native() as native:
+                                reply = native.request("load "+json.dumps(path.as_posix()), allow_error=True)
+                                self.assertIn("noncanonical", reply["error"])
 
 
 def u(value):
@@ -181,14 +271,11 @@ def validate(pool):
 
 
 class Native:
-    def __init__(self):
-        configured = os.environ.get("D0_CPP_EXE")
-        candidates = ((Path(configured),) if configured else
-                      (BUILD / "d0.exe", BUILD / "d0"))
-        executable = next((path for path in candidates if path.is_file()), None)
-        if executable is None:
+    def __init__(self, *options):
+        executable = native_executable("d0", variable="D0_CPP_EXE")
+        if not executable.is_file():
             raise unittest.SkipTest("compile C++/SQLite build/d0 first")
-        self.process = subprocess.Popen([str(executable.resolve()), "--batch"],
+        self.process = subprocess.Popen([str(executable), *options, "--batch"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="ascii", bufsize=1, cwd=HERE)
 
@@ -472,9 +559,10 @@ with patch.object(d0,"_materialized_events",forbidden), patch.object(d0.Support,
         with database(self.path) as connection:
             identifier = connection.execute("SELECT max(id)+1000 FROM d0_objects").fetchone()[0]
             connection.execute("INSERT INTO d0_objects VALUES(?,?,?,?)",
-                               (identifier, 99, fingerprint(payload), payload))
-            connection.execute("INSERT INTO d0_entries VALUES(?,?,?,?)",
-                               (identifier, 987, b"\x01", b"\xffforeign-entry\x00"))
+                               (identifier, 99, b"future hash", payload))
+            connection.executemany("INSERT INTO d0_entries VALUES(?,?,?,?)",
+                                   ((identifier, slot, b"\x01", b"\xffforeign-entry\x00")
+                                    for slot in (140, 141, 987)))
         before = snapshot(self.path)
         Pool().load(self.path).save(self.path)
         self.assertEqual(snapshot(self.path), before)
@@ -644,6 +732,23 @@ with patch.object(d0,"_materialized_events",forbidden), patch.object(d0.Support,
             native.request('save '+json.dumps(restored.as_posix()))
         self.assertEqual(Pool().load(restored).from_matrix(rows).apply(values, 6),
                          repeated(rows, values, 6))
+
+    def test_cpp_dense_products_at_limb_and_budget_boundaries(self):
+        matrices = [tuple(tuple((1 << bits)-1-(i*3+j)**2 for j in range(4))
+                          for i in range(4)) for bits in (45, 63, 64)]
+        squares = [tuple(tuple(sum(rows[i][k]*rows[k][j] for k in range(4))
+                               for j in range(4)) for i in range(4)) for rows in matrices]
+        with Native() as native:
+            for matrix, square in zip(matrices, squares):
+                handle = native.matrix(matrix)
+                self.assertEqual(matrix_tuple(native.request(f'power {handle} 2')['matrix']), square)
+            native.request('save '+json.dumps(self.path.as_posix()))
+        pool = Pool().load(self.path)
+        for matrix, square in zip(matrices, squares):
+            self.assertEqual(matrix_tuple(pool.from_matrix(matrix).power(2)), square)
+        with Native('--max-bits', '91') as native:
+            handle = native.matrix(matrices[0])
+            self.assertIn('error', native.request(f'power {handle} 2', allow_error=True))
 
     def test_cpp_restores_explicit_power_shared_with_a_binary_square(self):
         from d0_binary import Reader, uint

@@ -2,6 +2,7 @@
 
 from contextlib import closing, redirect_stderr, redirect_stdout
 from io import StringIO
+import marshal
 import os
 from pathlib import Path
 import subprocess
@@ -37,7 +38,7 @@ class PythonBatch(unittest.TestCase):
                 self.out = out
                 self.rows = iter(('7\n', '3 4\n', '5 6\n', ''))
 
-            def readline(self):
+            def readline(self, _size=-1):
                 row = next(self.rows, '')
                 if row == '5 6\n' and '0 7\n' not in self.out.getvalue():
                     raise AssertionError('the preceding reply must be published')
@@ -52,8 +53,8 @@ class PythonBatch(unittest.TestCase):
 
     def test_read_ahead_error_flushes_already_available_rows(self):
         class BadFile(StringIO):
-            def readline(self):
-                row = super().readline()
+            def readline(self, size=-1):
+                row = super().readline(size)
                 if row == 'bad\n':
                     raise UnicodeError('invalid fixture')
                 return row
@@ -120,6 +121,43 @@ class PythonBatch(unittest.TestCase):
             self.assertIsNot(worker.process, first)
             saved = worker.call('evaluate', 7, '3 4')
             self.assertEqual(saved[:2], ('0 7', 0))
+
+    def test_actual_block_size_splits_without_replacing_worker(self):
+        rows = tuple((7, f'{value} 4') for value in range(1, 9))
+        limit = len(marshal.dumps(('block', ('evaluate', rows[:2])), 4))
+        with closing(PythonWorker('console', (None, False))) as worker:
+            worker.call('select', 7)
+            first = worker.process
+            with patch('pid_worker.BLOCK_BYTES', limit):
+                results = list(worker.request_many('evaluate', rows))
+            self.assertEqual([result[0] for result in results],
+                             [f'0 {value + 4}' for value in range(1, 9)])
+            self.assertIs(worker.process, first)
+
+    def test_oversized_row_keeps_prefix_and_single_frame_limit(self):
+        rows = ((7, '3 4'), (7, '0'*300+'5 4'), (7, '0'*90+'6 4'), (7, '8 4'))
+        with closing(PythonWorker('console', (None, False))) as worker:
+            worker.call('select', 7)
+            worker.call('evaluate', 7, '3 4')
+            first = worker.process
+            with patch('pid_worker.BLOCK_BYTES', 64), patch('pid_worker._FRAME_BYTES', 256):
+                before, error, large, after = worker.request_many('evaluate', rows)
+            self.assertEqual((before[0], large[0], after[0]), ('0 7', '0 10', '0 12'))
+            self.assertIsInstance(error, ValueError)
+            self.assertIn('límite de transporte', str(error))
+            self.assertIs(worker.process, first)
+
+    def test_closing_after_split_reply_keeps_worker_without_pending_rows(self):
+        rows = ((7, '3 4'), (7, '5 6'), (7, '8 9'))
+        limit = len(marshal.dumps(('block', ('evaluate', rows[:1])), 4))
+        with closing(PythonWorker('console', (None, False))) as worker:
+            worker.call('select', 7)
+            first = worker.process
+            with (patch('pid_worker.BLOCK_BYTES', limit),
+                  closing(worker.request_many('evaluate', rows)) as replies):
+                self.assertEqual(next(replies)[0], '0 7')
+            self.assertIs(worker.process, first)
+            self.assertEqual(worker.call('evaluate', 7, '5 6')[0], '0 11')
 
     def test_python_apply_many_keeps_per_row_errors_and_varied_states(self):
         with PythonEvaluator(isolated=True).session() as engine:

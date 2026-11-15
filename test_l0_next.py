@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from d0 import Pool
+from d0_small_power import LIMIT_ERROR, numeric_budget
 from l0_generic import GenericPlan, merge_snapshots, one_pass
 from l0_linear import LinearFlatPlan, _Cycle
 from test_l0_generic import static_routes
@@ -293,6 +294,32 @@ class NextCalendar(unittest.TestCase):
                 self.assertIsNotNone(got)
                 self.assertGreater(got.stats['jumped_passes'], 0)
                 self.assertEqual(got.values, literal(rows, values, 257).values)
+
+    def test_composed_readers_limit_states_and_keep_exact_dates(self):
+        horizon = 257
+        limit = 64
+        for pid, stage, values in COMPOSED_CASES:
+            with self.subTest(pid=pid):
+                rows, width = program(pid)
+                values = tuple(min(value, (1 << limit)-1) for value in values)
+                plan = GenericPlan(rows, width)
+                self.assertEqual(plan.prepare_next(stage), 3)
+                expected = literal(rows, values, horizon)
+                self.assertGreater(max(value.bit_length() for value in expected.values), limit)
+                with numeric_budget(limit):
+                    with self.assertRaisesRegex(RuntimeError, LIMIT_ERROR):
+                        plan._next.try_full(values, horizon)
+                    for stop in range(width):
+                        with self.subTest(stop=stop):
+                            want = literal(rows, values, horizon, stop).first_zero
+                            date = plan._next.run_bounded(values, horizon, stop)
+                            if want is None:
+                                self.assertIn(date.status, ('UP_TO', 'NEVER'))
+                            else:
+                                self.assertEqual((date.status, date.steps), ('FOUND', want))
+                    if pid in (COMPOSED_CASES[2][0], COMPOSED_CASES[3][0]):
+                        result = plan._next.try_full(values, 64)
+                        self.assertEqual(result.values, literal(rows, values, 64).values)
 
     def test_composed_readers_separate_huge_dates_and_state(self):
         horizon = 1 << 1024

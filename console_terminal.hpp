@@ -1,9 +1,11 @@
 #ifndef PID_CONSOLE_TERMINAL_HPP
 #define PID_CONSOLE_TERMINAL_HPP
 
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -20,13 +22,44 @@
 #include <conio.h>
 #include <io.h>
 #else
+#include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <poll.h>
+#include <system_error>
 #include <termios.h>
 #include <unistd.h>
 #endif
 
 namespace d0::console {
+
+inline constexpr std::size_t line_limit=4u<<20;
+
+inline bool read_framed_line(std::istream& stream,std::string& line,bool& oversized,
+                             std::size_t limit){
+    std::array<char,4096> chunk;
+    line.clear();
+    oversized=false;
+    for(;;){
+        stream.getline(chunk.data(),static_cast<std::streamsize>(chunk.size()));
+        if(stream.bad())return false;
+        const auto count=stream.gcount();
+        const bool more=stream.fail()&&!stream.eof();
+        const auto size=static_cast<std::size_t>(count-(count&&!more&&!stream.eof()));
+        if(size>limit-line.size()){
+            if(more){
+                stream.clear();
+                stream.ignore(std::numeric_limits<std::streamsize>::max(),'\n');
+            }
+            std::string{}.swap(line);
+            oversized=true;
+            return true;
+        }
+        line.append(chunk.data(),size);
+        if(!more)return count||!line.empty();
+        stream.clear();
+    }
+}
 
 inline bool terminal(){
 #ifdef _WIN32
@@ -69,41 +102,120 @@ inline volatile std::sig_atomic_t sweep_interrupted=0;
 inline void interrupt_sweep(int){sweep_interrupted=1;}
 
 class SweepSignal {
-    using Handler=void(*)(int);
-    Handler previous;
+    struct sigaction previous{};
+    bool installed=false;
 public:
-    SweepSignal(){sweep_interrupted=0;previous=std::signal(SIGINT,interrupt_sweep);}
-    ~SweepSignal(){if(previous!=SIG_ERR)std::signal(SIGINT,previous);}
+    SweepSignal(){
+        sweep_interrupted=0;
+        if(sigaction(SIGINT,nullptr,&previous)!=0||previous.sa_handler!=SIG_DFL)return;
+        struct sigaction action{};
+        action.sa_handler=interrupt_sweep;
+        action.sa_flags=SA_RESTART;
+        sigemptyset(&action.sa_mask);
+        installed=sigaction(SIGINT,&action,nullptr)==0;
+    }
+    ~SweepSignal(){if(installed)sigaction(SIGINT,&previous,nullptr);}
     bool stopped()const{return sweep_interrupted!=0;}
 };
 #endif
 
-enum Key { input_end=-1,up=-2,down=-3,left=-4,right=-5,erase=-6,home=-7,last=-8 };
+enum Key { input_end=-1,up=-2,down=-3,left=-4,right=-5,erase=-6,home=-7,last=-8,input_wait=-9 };
 
 #ifndef _WIN32
+inline constexpr std::array terminal_signals{SIGHUP,SIGINT,SIGQUIT,SIGTERM};
+inline termios saved_termios{};
+
+inline bool set_terminal_mode(const termios& mode){
+    int result;
+    do { result=tcsetattr(STDIN_FILENO,TCSANOW,&mode); } while(result<0&&errno==EINTR);
+    return result==0;
+}
+
+inline void restore_terminal_and_terminate(int signal){
+    // The saved mode is stable while these handlers are installed.
+    // POSIX allows tcsetattr and raise in a signal handler.
+    const int saved_errno=errno;
+    set_terminal_mode(saved_termios);
+    raise(signal); // SA_RESETHAND has restored the original default disposition.
+    errno=saved_errno;
+}
+
 class TerminalMode {
-    termios previous{};
+    std::array<struct sigaction,terminal_signals.size()> previous{};
+    std::array<bool,terminal_signals.size()> installed{};
+
+    void restore_signals(){
+        for(std::size_t i=0;i<terminal_signals.size();++i){
+            if(installed[i])sigaction(terminal_signals[i],&previous[i],nullptr);
+        }
+    }
+
 public:
     bool active=false;
     TerminalMode(){
-        if(tcgetattr(STDIN_FILENO,&previous)!=0)return;
-        auto mode=previous;
+        int result;
+        do { result=tcgetattr(STDIN_FILENO,&saved_termios); } while(result<0&&errno==EINTR);
+        if(result!=0)return;
+        struct sigaction action{};
+        action.sa_handler=restore_terminal_and_terminate;
+        action.sa_flags=SA_RESETHAND;
+        sigemptyset(&action.sa_mask);
+        for(int signal:terminal_signals)sigaddset(&action.sa_mask,signal);
+        for(std::size_t i=0;i<terminal_signals.size();++i){
+            auto signal=terminal_signals[i];
+            if(sigaction(signal,nullptr,&previous[i])!=0){
+                restore_signals();
+                return;
+            }
+            if(previous[i].sa_handler!=SIG_DFL)continue;
+            if(sigaction(signal,&action,nullptr)!=0){
+                restore_signals();
+                return;
+            }
+            installed[i]=true;
+        }
+        auto mode=saved_termios;
         mode.c_lflag&=static_cast<tcflag_t>(~(ICANON|ECHO|ISIG));
         mode.c_cc[VMIN]=1;
         mode.c_cc[VTIME]=0;
-        active=tcsetattr(STDIN_FILENO,TCSANOW,&mode)==0;
+        active=set_terminal_mode(mode);
+        if(!active)restore_signals();
     }
-    ~TerminalMode(){if(active)tcsetattr(STDIN_FILENO,TCSANOW,&previous);}
+    ~TerminalMode(){
+        if(active){
+            set_terminal_mode(saved_termios);
+            restore_signals();
+        }
+    }
+    TerminalMode(const TerminalMode&)=delete;
+    TerminalMode& operator=(const TerminalMode&)=delete;
 };
 
-inline int terminal_byte(){
-    unsigned char byte=0;
-    return read(STDIN_FILENO,&byte,1)==1?byte:input_end;
-}
-
-inline int escape_byte(){
-    pollfd pending{STDIN_FILENO,POLLIN,0};
-    return poll(&pending,1,30)>0?terminal_byte():input_end;
+inline int terminal_byte(bool escape=false){
+    using Clock=std::chrono::steady_clock;
+    using Milliseconds=std::chrono::milliseconds;
+    const auto deadline=escape?Clock::now()+Milliseconds(30):Clock::time_point{};
+    for(;;){
+        int timeout=-1;
+        if(escape){
+            const auto left=std::chrono::ceil<Milliseconds>(deadline-Clock::now()).count();
+            if(left<=0)return input_wait;
+            timeout=static_cast<int>(left);
+        }
+        pollfd pending{STDIN_FILENO,POLLIN,0};
+        const auto ready=poll(&pending,1,timeout);
+        if(ready<0){
+            if(errno==EINTR)continue;
+            throw std::system_error(errno,std::generic_category(),"poll terminal");
+        }
+        if(!ready)return input_wait;
+        unsigned char byte=0;
+        const auto count=read(STDIN_FILENO,&byte,1);
+        if(count==1)return byte;
+        if(!count||(errno==EIO&&(pending.revents&POLLHUP)))return input_end;
+        if(errno!=EINTR&&errno!=EAGAIN&&errno!=EWOULDBLOCK)
+            throw std::system_error(errno,std::generic_category(),"read terminal");
+    }
 }
 #endif
 
@@ -124,16 +236,21 @@ inline int terminal_key(){
 #else
     const auto key=terminal_byte();
     if(key!=27)return key;
-    const auto prefix=escape_byte();
+    const auto prefix=terminal_byte(true);
+    if(prefix==input_end)return input_end;
     if(prefix!='['&&prefix!='O')return 0;
-    switch(escape_byte()){
+    switch(terminal_byte(true)){
+        case input_end:return input_end;
         case 'A':return up;
         case 'B':return down;
         case 'D':return left;
         case 'C':return right;
         case 'H':return home;
         case 'F':return last;
-        case '3':return escape_byte()=='~'?erase:0;
+        case '3':{
+            const auto suffix=terminal_byte(true);
+            return suffix==input_end?input_end:suffix=='~'?erase:0;
+        }
         default:return 0;
     }
 #endif
@@ -141,19 +258,25 @@ inline int terminal_key(){
 
 inline std::optional<std::string> read_line(const std::string& prompt,
         const std::vector<const std::string*>& history,bool tty){
-    std::cout<<prompt<<std::flush;
     std::string line;
 #ifndef _WIN32
     std::optional<TerminalMode> mode;
     if(tty){mode.emplace();tty=mode->active;}
 #endif
+    std::cout<<prompt<<std::flush;
     if(!tty){
-        if(std::getline(std::cin,line))return line;
+        bool oversized=false;
+        while(read_framed_line(std::cin,line,oversized,line_limit+1)){
+            if(oversized)continue;
+            if(!line.empty()&&line.back()=='\r')line.pop_back();
+            if(line.size()<=line_limit)return line;
+        }
         return std::nullopt;
     }
     std::string draft;
     auto selection=history.size();
     std::size_t cursor=0,displayed=0;
+    bool oversized=false;
     const auto refresh=[&]{
         std::cout<<'\r'<<prompt<<line;
         const auto extra=displayed>line.size()?displayed-line.size():0;
@@ -167,10 +290,17 @@ inline std::optional<std::string> read_line(const std::string& prompt,
             std::cout<<'\n';return std::nullopt;
         }
         if(key=='\r'||key=='\n'){
-            std::cout<<'\n';return line;
+            std::cout<<'\n';
+            if(!oversized)return line;
+            line.clear();draft.clear();cursor=0;selection=history.size();displayed=0;
+            oversized=false;
+            std::cout<<prompt<<std::flush;
+            continue;
         }
         if(key==3||key==21){
-            line.clear();draft.clear();cursor=0;selection=history.size();refresh();
+            line.clear();draft.clear();cursor=0;selection=history.size();oversized=false;refresh();
+        }else if(oversized){
+            continue;
         }else if(key==up&&selection){
             if(selection==history.size())draft=line;
             line=*history[--selection];cursor=line.size();refresh();
@@ -190,6 +320,10 @@ inline std::optional<std::string> read_line(const std::string& prompt,
         }else if(key==erase&&cursor<line.size()){
             line.erase(cursor,1);refresh();
         }else if((key>=32&&key<127)||key=='\t'){
+            if(line.size()==line_limit){
+                oversized=true;
+                continue;
+            }
             const auto character=key=='\t'?' ':static_cast<char>(key);
             line.insert(line.begin()+static_cast<std::ptrdiff_t>(cursor++),character);
             if(cursor==line.size()){

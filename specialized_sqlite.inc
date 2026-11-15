@@ -146,14 +146,18 @@
             Tree(static_cast<std::size_t>(word)),indices_tree(plan.resources),vector_tree(plan.weights)})));
         for(const auto& item:plan.nodes){
             const auto& node=item.second;
-            const auto key=tuple({Tree(Z(item.first.first)),Tree(Z(item.first.second))});
+            const Z mask(item.first);
+            const auto key=tuple({Tree(plan.phase(mask)),Tree(mask)});
             store.entry(owner,101,tree_blob(key),tree_blob(tuple({Tree(std::size_t(1)),Tree(node.next),
                 Tree(node.barrier==pending?std::size_t(0):node.barrier+1),
                 Tree(static_cast<std::size_t>(resource_id(*node.op)))})));
         }
-        for(const auto& item:plan.blocks)
-            store.entry(owner,103,tree_blob(tuple({Tree(Z(item.first.first)),vector_tree(item.second.masks)})),
+        for(const auto& item:plan.blocks){
+            const auto& masks=item.second.masks;
+            const auto active=masks.empty()?Z(item.first):plan.phase(masks.front());
+            store.entry(owner,103,tree_blob(tuple({Tree(active),vector_tree(masks)})),
                         uint_blob(resource_id(*item.second.op)));
+        }
         const auto tail=[&](unsigned slot,const std::shared_ptr<Recipe>& recipe,const std::vector<std::size_t>& map){
             store.entry(owner,slot,Blob(),tree_blob(tuple({Tree(std::size_t(1)),
                 recipe?Tree(static_cast<std::size_t>(recipe_id(*recipe))):Tree(),indices_tree(map)})));

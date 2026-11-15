@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass, field
 
-from .codec import FORMAT_ID, _tree_lines, decode, encode, read_tree
+from pid import _INSTRUCTION_BUDGET
+
+from .codec import FORMAT_ID, _tree_lines, decode, encode, read_tree, remap_tree
 from .decimal_io import format_decimal, is_decimal, parse_decimal
 from .syntax import CompileError, Tokens, is_name, is_program_name
 
@@ -31,7 +33,12 @@ class Program:
         return tuple(values)
 
     def evaluate(self, evaluator, args=()):
-        values = evaluator.apply(self.pid, self.initial_values(args))
+        initial = self.initial_values(args)
+        if self.width >= 8 and type(self.outputs) is tuple and len(self.outputs) <= self.width//2:
+            project = getattr(evaluator, '_apply_projected', None)
+            if project is not None:
+                return project(self.pid, initial, self.outputs)
+        values = evaluator.apply(self.pid, initial)
         return tuple(values[index] for index in self.outputs)
 
     def to_dict(self):
@@ -53,7 +60,10 @@ def make_program(name, tree, parameters=(), constants=(), outputs=(), *, encoded
         raise ValueError("invalid program name")
     parameters, constants, outputs = tuple(parameters), tuple(constants), tuple(outputs)
     pid, indices = encode(tree) if encoded is None else encoded
-    return Program(name, pid, decode(pid), len(indices),
+    # The codec already assigned the canonical coordinates. An explicit decoding
+    # budget still uses the existing limit check when a caller runs under one.
+    canonical = decode(pid) if _INSTRUCTION_BUDGET.get() is not None else remap_tree(tree, indices, canonical=True)
+    return Program(name, pid, canonical, len(indices),
                    tuple(indices[v] for v in parameters),
                    tuple(sorted((indices[v], value) for v, value in constants if value)),
                    tuple(indices[v] for v in outputs))

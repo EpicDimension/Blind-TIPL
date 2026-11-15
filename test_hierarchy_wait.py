@@ -1,15 +1,12 @@
 """Activation at an original CALL position and STOP at complete passes."""
 
-import json
-import subprocess
-import sys
 import unittest
 
 from d0 import Pool
 from pid import Call
-from test_d0_sqlite import HERE, Native
+from test_d0_sqlite import Native
 from test_hierarchy import fixture, literal_hierarchy, native_query
-from test_hierarchy_clocks import Query, large_native, python_query
+from test_hierarchy_clocks import Query, large_native, python_query, run_large_python_batch
 
 
 def move(source, target):
@@ -123,17 +120,16 @@ class HierarchyWaitTests(unittest.TestCase):
                     self.assert_date(bounded['status'], bounded['steps'], expected[2], horizon)
 
     def compare_large(self, native=False):
-        for index, (raw, entry, queries) in enumerate(large_cases()):
+        fixtures = tuple(large_cases())
+        python_result = (None if native else
+                         run_large_python_batch('test_hierarchy_wait', 'run_large_python', len(fixtures)))
+        for index, (raw, entry, queries) in enumerate(fixtures):
             pid, _, values, names = fixture(raw, entry)
             with self.subTest(pid=pid):
                 if native:
                     answers = large_native(pid, values, names, queries)
                 else:
-                    command = (sys.executable, '-B', '-c',
-                               'import json,sys; from test_hierarchy_wait import run_large_python; '
-                               'print(json.dumps(run_large_python(int(sys.argv[1]))))', str(index))
-                    run = subprocess.run(command, cwd=HERE, check=True, capture_output=True, text=True, timeout=15)
-                    answers = json.loads(run.stdout)
+                    answers = python_result(index)
                 for answer, query in zip(answers, queries, strict=True):
                     if query.values is None:
                         self.assert_date(answer['status'], answer['steps'], query.date, query.horizon)

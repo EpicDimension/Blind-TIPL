@@ -73,6 +73,7 @@ py-modules = [
     "positive_fir",
     "reductions",
     "resources",
+    "worker_lifetime",
 ]
 
 [tool.setuptools.package-data]

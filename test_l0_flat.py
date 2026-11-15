@@ -106,6 +106,24 @@ class FlatExecutorTests(unittest.TestCase):
         result = plan.run_bounded((1, 1, 0), 129, 0)
         self.assertEqual((result.status, result.certificate), ('NEVER', 'exact-fixed-point'))
 
+    def test_direct_stop_reuses_the_already_proved_phase(self):
+        import l0_flat
+
+        rows = (((3,), (), ()), ((0, 2), (1,), (3,)),
+                ((1, 2), (3,), (0,)), ((3,), (), (1,)))
+        plan = FlatPlan(rows, 4)
+        for fuel, date, reads in ((500, 100, 4), (505, 101, 2), (506, 102, 3)):
+            values = (2, 3, fuel, 0)
+            expected = literal(rows, values, 4096, 2)
+            with self.subTest(fuel=fuel), patch('l0_flat.scalar_zero', wraps=l0_flat.scalar_zero) as reader:
+                result = plan.run_bounded(values, 4096, 2)
+                self.assertEqual((result.status, result.steps), ('FOUND', date))
+                self.assertEqual(result.stats['literal_passes']+result.stats['jumped_passes'], date)
+                self.assertEqual(reader.call_count, reads)
+            state = plan.run(values, 4096, 2)
+            self.assertEqual((state.values, state.steps, state.first_zero),
+                             (expected.values, date, date))
+
     def test_scoped_budget_exact_source_cycle_proves_never(self):
         from l0_bounds import Certificate
         rows = (((0, 1), (), (2,)), ((2,), (), (0, 1)),

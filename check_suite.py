@@ -28,9 +28,8 @@ SELF_TESTS = (
     ('test_cubic_convolution_native',),
     ('test_jordan3_native',),
     ('test_l0_core_bound',),
+    # The full L0 self-test also runs stable-core and bounded-ray.
     ('test_l0_generic',),
-    ('test_l0_generic', '--stable-core'),
-    ('test_l0_generic', '--bounded-ray'),
     ('test_matrix_intern_native',),
     ('test_recovery_checkpoint',),
     ('test_l0_lower_reader',),
@@ -56,11 +55,21 @@ def allowed_skips(wal_available):
         for test in (
             'test_native_recovery.NativeRecoveryTests.test_real_gmp_allocation_failure_under_worker_limit',
             'test_compiler_wire.NativeCompilerWireTests.test_real_oom_keeps_confirmed_binary_learning',
+            'test_compiler_batch_native.CompilerBatchNative.test_real_oom_keeps_the_batch_prefix_and_analysis_handle',
         ):
             skips[test] = 'requires a Windows Job memory limit without ASan'
+    if os.name != 'nt':
+        for name in ('test_real_memory_limit_preserves_confirmed_state',
+                     'test_parent_exit_stops_busy_child'):
+            skips[f'test_worker_lifecycle.WindowsWorkerOwnership.{name}'] = (
+                'Windows Job Objects required')
     if not hasattr(os, 'openpty'):
         for name in ('NativeReplTests', 'PythonReplTests'):
             skips[f'test_repl.{name}.test_terminal_history_is_global_and_preserves_editing'] = (
+                'requires an accessible POSIX pseudo-terminal')
+        for name in ('test_interrupted_read_and_escape', 'test_hangup_ends_input',
+                     'test_termination_restores_terminal', 'test_ignored_signal_stays_ignored'):
+            skips[f'test_repl.PosixTerminalTests.{name}'] = (
                 'requires an accessible POSIX pseudo-terminal')
     if not wal_available:
         for name in WAL_TESTS:
@@ -76,7 +85,8 @@ def allowed_skips(wal_available):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sqlite-profile', choices=('normal', 'corrected'), default='normal')
-    parser.add_argument('--native-dir', type=Path, default=BUILD)
+    parser.add_argument('--native-dir', type=Path,
+                        default=os.environ.get('PID_TEST_NATIVE_DIR') or BUILD)
     args = parser.parse_args()
 
     from d0_sqlite import SqliteWindow
@@ -96,16 +106,19 @@ def main():
             parser.exit(1, f'Missing test binary {path}\n')
         os.environ[variable] = str(path)
 
-    for name in sorted({*DRIVERS.values(), *DISCOVERED_DRIVERS, *(row[0] for row in SELF_TESTS),
-                        'test_sqlite_profile'}):
+    required = {*DRIVERS.values(), *DISCOVERED_DRIVERS, *(row[0] for row in SELF_TESTS),
+                'test_sqlite_profile'}
+    if hasattr(os, 'openpty'):
+        required.add('test_console_terminal_native')
+    for name in sorted(required):
         if not (path := native_executable(name)).is_file():
             parser.exit(1, f'Missing test binary {path}\n')
+    BUILD.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=BUILD, prefix='sqlite-profile-') as folder:
         native = native_executable('test_sqlite_profile')
         path = Path(folder) / 'wal.sqlite'
         corrected = args.sqlite_profile == 'corrected'
-        arguments = (str(path),) if corrected else ()
-        probe = subprocess.run((native, args.sqlite_profile, *arguments), cwd=ROOT,
+        probe = subprocess.run((native, args.sqlite_profile, str(path)), cwd=ROOT,
                                check=True, stdout=subprocess.PIPE, text=True)
         print(f'Native SQLite {probe.stdout.strip()}', flush=True)
         if corrected:

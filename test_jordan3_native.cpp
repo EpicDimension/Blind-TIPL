@@ -18,11 +18,48 @@ static d0::Vector ordinary(const d0::Vector& modulus,unsigned long t){
         if(t)power=d0::small_power::multiply_mod(power,power,modulus);}return result;
 }
 int main(){using d0::Z;std::mt19937_64 rng(202610220201);std::size_t checks=0,rows=0;
-    auto scalar=[](const Z& root,mpz_srcptr t){Z out;mpz_pow_ui(out.v,root.v,mpz_get_ui(t));return out;};
+    auto scalar=[](const Z& root,mpz_srcptr t){if(mpz_sgn(t)<0)throw std::runtime_error("negative scalar exponent");Z out;mpz_pow_ui(out.v,root.v,mpz_get_ui(t));return out;};
     for(unsigned long c:{2ul,3ul,4ul,5ul,17ul,257ul,65537ul}){
         Z root(c);d0::Vector modulus(3);mpz_pow_ui(modulus[0].v,root.v,3);
         mpz_mul(modulus[1].v,root.v,root.v);mpz_mul_si(modulus[1].v,modulus[1].v,-3);mpz_mul_ui(modulus[2].v,root.v,3);
         Triple base;mpz_set_ui(base[1].v,1);std::vector<Triple> bank{base},old{base};
+        std::vector<Triple> empty;
+        const auto edge_scalar=[](const Z&,mpz_srcptr)->Z{
+            throw std::runtime_error("unit coefficients do not call scalar power");
+        };
+        for(auto* ladder:{&bank,&empty}){
+            const auto before=ladder->size();
+            for(unsigned long t:{0ul,1ul}){
+                const Z exponent(t);
+                const auto got=d0::jordan3_power::coefficients(root,exponent.v,*ladder,edge_scalar);
+                const auto expected=ordinary(modulus,t);
+                for(std::size_t j=0;j<3;++j)if(mpz_cmp(got[j].v,expected[j].v))
+                    throw std::runtime_error("unit Jordan coefficient");
+                ++checks;
+            }
+            Z negative;
+            mpz_set_si(negative.v,-1);
+            bool rejected=false;
+            try{d0::jordan3_power::coefficients(root,negative.v,*ladder,edge_scalar);}
+            catch(const std::invalid_argument&){rejected=true;}
+            if(!rejected||ladder->size()!=before)throw std::runtime_error("Jordan edge modified its ladder");
+        }
+        for(unsigned long t:{17ul,4096ul,4233ul}){
+            const Z exponent(t);
+            const auto got=d0::jordan3_power::coefficients(root,exponent.v,empty,scalar);
+            const auto expected=ordinary(modulus,t);
+            for(std::size_t j=0;j<3;++j)if(mpz_cmp(got[j].v,expected[j].v))
+                throw std::runtime_error("Jordan coefficient from empty ladder");
+            if((t<4096||mpz_popcount(root.v)==1)?!empty.empty():empty.size()!=13)
+                throw std::runtime_error("unexpected Jordan ladder growth");
+            ++checks;
+        }
+        for(std::size_t bit=0;bit<empty.size();++bit){
+            const auto expected=ordinary(modulus,1ul<<bit);
+            for(std::size_t j=0;j<3;++j)if(mpz_cmp(empty[bit][j].v,expected[j].v))
+                throw std::runtime_error("Jordan seed is not canonical");
+            ++rows;
+        }
         for(unsigned long t=2;t<129;++t){Z count(t);const auto got=d0::jordan3_power::coefficients(root,count.v,bank,scalar);const auto expected=ordinary(modulus,t);
             for(std::size_t j=0;j<3;++j)if(mpz_cmp(got[j].v,expected[j].v))throw std::runtime_error("small Jordan coefficient");++checks;}
         for(unsigned i=0;i<18;++i){const auto exact=ordinary(modulus,1ul<<i);if(i==0)old.clear();else old.emplace_back();

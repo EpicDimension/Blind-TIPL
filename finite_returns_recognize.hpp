@@ -1,6 +1,20 @@
 #ifndef PID_FINITE_RETURNS_RECOGNIZE_HPP
 #define PID_FINITE_RETURNS_RECOGNIZE_HPP
 namespace pid_finite_returns { namespace detail {
+inline bool valid_roles(const pid_row& row, std::size_t width) {
+    if (!row.size[0]) return false;
+    unsigned long variables[6];
+    auto end = variables;
+    for (unsigned role = 0; role < 3; ++role) {
+        if (row.size[role] > 2) return false;
+        for (unsigned j = 0; j < row.size[role]; ++j) {
+            const auto v = row.variable[role][j];
+            if (v >= width || std::find(variables, end, v) != end) return false;
+            *end++ = v;
+        }
+    }
+    return true;
+}
 struct Private {std::vector<std::size_t> pcs;Banks banks;};
 inline std::optional<Private> private_banks(const Rows&rows){Private p;std::set<std::size_t>owned;
     for(std::size_t i=0;i<rows.size();++i)if(rows[i].size[0]==2){p.pcs.push_back(i);p.banks.push_back({rows[i].variable[0][0],rows[i].variable[0][1]});for(auto v:p.banks.back())if(!owned.insert(v).second)return {};}
@@ -64,7 +78,17 @@ inline std::optional<Spec> euclid_certificate(const Rows&rows,std::size_t width,
 }
 } // detail
 inline std::optional<Spec> recognize(std::size_t width,const Rows&rows){using namespace detail;
-    if(rows.empty())return {};bool guarded=false;std::size_t delta_count=0,delta_pc=0;for(std::size_t pc=0;pc<rows.size();++pc){guarded|=rows[pc].size[1]!=0;if(rows[pc].size[0]==2){++delta_count;delta_pc=pc;}}
+    bool guarded = false;
+    std::size_t delta_count = 0, delta_pc = 0;
+    for (std::size_t pc = 0; pc < rows.size(); ++pc) {
+        const auto& row = rows[pc];
+        if (!valid_roles(row, width)) return {};
+        guarded |= row.size[1] != 0;
+        if (row.size[0] == 2) {
+            ++delta_count;
+            delta_pc = pc;
+        }
+    }
     if(!delta_count)return {};auto priv=private_banks(rows);if(guarded){auto p=potential_ages(rows,width);if(p)return p;}
     if(priv){auto selected=return_core(rows,priv->banks);bool core_guard=false;for(auto pc:selected)core_guard|=rows[pc].size[1]!=0;
         auto external=core_guard?std::optional<std::size_t>{}:finite_events(rows,priv->banks,selected);

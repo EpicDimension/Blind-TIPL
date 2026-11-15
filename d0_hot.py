@@ -29,9 +29,12 @@ class _Scatter:
 
     def apply(self, values, steps):
         output = [0]*len(values)
+        limit = _INTEGER_BITS.get()
         for target, value in zip(self.power(steps), values):
             if target >= 0:
                 output[target] += value
+                if limit and output[target].bit_length() > limit:
+                    raise RuntimeError(LIMIT_ERROR)
         return tuple(output)
 
     def snapshot(self):

@@ -21,7 +21,27 @@ static Matrix old_power(Matrix value,unsigned long exponent){auto out=identity(v
 static bool same(const Matrix&a,const Matrix&b){return a.n==b.n&&power::detail::same(a.a,b.a);}
 static std::vector<Matrix> make_basis(const Matrix&a){std::vector<Matrix> out;out.reserve(a.n);out.push_back(identity(a.n));out.push_back(a);while(out.size()<a.n)out.push_back(product(out.back(),a));return out;}
 static std::vector<const Matrix*> pointers(const std::vector<Matrix>&basis){std::vector<const Matrix*> out;for(const auto&matrix:basis)out.push_back(&matrix);return out;}
+static void repeated_power_width_selftest(){
+    Matrix repeated=identity(4);
+    for(std::size_t i=0;i<repeated.n;++i)mpz_set_ui(repeated.a[i*repeated.n+i].v,3);
+    const auto basis=make_basis(repeated);
+    const auto reduction=power::modulus(repeated,pointers(basis));
+    for(unsigned bits:{32u,64u})for(bool below:{true,false}){
+        Z exponent;
+        mpz_setbit(exponent.v,bits);
+        if(below)mpz_sub_ui(exponent.v,exponent.v,1);
+        std::vector<Vector> ladder;
+        const d0::numeric_limit::Scope limit(128);
+        bool rejected=false;
+        try{power::coefficients(reduction,ladder,exponent.v);}
+        catch(const std::runtime_error&){rejected=true;}
+        require(rejected,"repeated root exceeded the arithmetic budget");
+        const bool within_u64=bits<64||below;
+        require((ladder.size()==1)==within_u64,"repeated root used the wrong exponent tier");
+    }
+}
 static void selftest(){
+    repeated_power_width_selftest();
     std::mt19937_64 rng(202610220251);std::size_t queries=0;
     for(std::size_t trial=0;trial<1200;++trial){const auto n=std::size_t(4)+trial%3;Matrix a;a.n=n;a.a.resize(n*n);for(auto&value:a.a){auto small=static_cast<long>(rng()%5);if(trial%5==0)small-=2;mpz_set_si(value.v,small);}
         auto basis=make_basis(a);auto refs=pointers(basis);auto reduction=power::modulus(a,refs);require(power::validate_basis(a,reduction,refs),"canonical basis was rejected");std::vector<Vector> ladder;

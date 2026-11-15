@@ -5,18 +5,17 @@ PID_C_EXE can select another compiler/sanitizer build. No historical modules
 are imported, and expected trees come from public decode, not its event stream.
 """
 
+from decimal import Decimal
 from itertools import product
 import json
-import os
-from pathlib import Path
 import random
 import subprocess
 import unittest
 
+from native_test_paths import native_executable
 from pid import Call, Limits, decode, encode, translate
 
 
-HERE = Path(__file__).resolve().parent
 U = lambda variable: ((variable,), (), ())
 
 
@@ -59,16 +58,9 @@ def translate_case(number, source=Limits(), target=Limits()):
 class CConformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        configured = os.environ.get("PID_C_EXE")
-        if configured:
-            cls.executable = Path(configured).resolve()
-            if not cls.executable.is_file():
-                raise FileNotFoundError(f"PID_C_EXE does not exist: {cls.executable}")
-        else:
-            candidates = (HERE / "build" / "pid.exe", HERE / "build" / "pid")
-            cls.executable = next((p for p in candidates if p.is_file()), None)
-            if cls.executable is None:
-                raise unittest.SkipTest("compile build/pid first, or set PID_C_EXE")
+        cls.executable = native_executable("pid", variable="PID_C_EXE", require_override=True)
+        if not cls.executable.is_file():
+            raise unittest.SkipTest("compile build/pid first, or set PID_C_EXE")
 
     def assert_batch(self, cases):
         cases = list(cases)
@@ -256,6 +248,25 @@ class CConformanceTests(unittest.TestCase):
             cases.append(translate_case(343, Limits(max_depth=0)))
         self.assert_batch(cases)
 
+    def test_embedded_nul_rejects_the_entire_batch_row(self):
+        malformed = (
+            b"\x00", b"\x00decode 1", b"decode\x00 1", b"decode 1\x00",
+            b"translate 1\x00 " + b"9" * 16384,
+            b"decode 1 --max-instructions 1\x00 --max-instructions 0",
+        )
+        commands = b"\r\n".join(command + b"\r\ndecode 1" for command in malformed)
+        # An unterminated bad row still has one response at EOF.
+        commands += b"\r\n \t\r\ntranslate 1\x00"
+        process = subprocess.run(
+            [str(self.executable), "--batch"], input=commands,
+            capture_output=True, timeout=30,
+        )
+        self.assertEqual(process.returncode, 1)
+        self.assertEqual([json.loads(line) for line in process.stdout.splitlines()],
+                         [None, tree_events(decode(1))] * len(malformed) + [None])
+        self.assertEqual(process.stderr.splitlines(),
+                         [b"invalid command or limits"] * (len(malformed) + 1))
+
     def test_optional_instruction_limit(self):
         program = (Call(U(0), (Call(U(1), (U(2),)),)),)
         explicit_returns = program + (U(3),)
@@ -283,16 +294,25 @@ class CConformanceTests(unittest.TestCase):
         self.assertEqual(process.stdout, "null\n")
         self.assertEqual(process.stderr, "instruction limit exceeded\n")
 
+    def test_decode_across_staging_thresholds(self):
+        # Each row and its separator take 16 bytes. Cross the first allocation,
+        # subsequent growth steps and the spill boundary with the same row.
+        self.assert_batch((f"decode {count} - - 1 -", tree_events((U(0),) * count))
+                          for count in (512, 513, 1024, 1025, 2048, 2049, 4096, 4097, 8193))
+
     def test_staged_large_decode_and_late_failure(self):
-        # Rows each reading a fresh variable exceed the in-memory output
-        # buffer. The unrestricted space needs an actual decoding walk.
-        program = tuple(U(i) for i in range(1024))
-        number = encode(program)[0]
-        self.assert_batch((
-            (f"decode {number} --max-instructions 1023", None),
-            (f"decode {number} --max-instructions 1024", tree_events(program)),
-            ("decode 1", tree_events(decode(1))),
-        ))
+        # The unrestricted space needs an actual decoding walk. At either
+        # size the last row exceeds the budget, after staging earlier rows.
+        cases = []
+        for count in (1024, 4097):
+            program = tuple(U(i) for i in range(count))
+            number = str(Decimal(encode(program)[0]))
+            cases.extend((
+                (f"decode {number} --max-instructions {count - 1}", None),
+                (f"decode {number} --max-instructions {count}", tree_events(program)),
+                decode_case(1),
+            ))
+        self.assert_batch(cases)
 
     def test_single_command_defaults_and_errors(self):
         for arguments, expected in (

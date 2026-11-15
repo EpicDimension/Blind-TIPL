@@ -1,6 +1,5 @@
 """Guarded compiler snapshots prove their symbolic origin, not just their shape."""
 import json
-import os
 from pathlib import Path
 import random
 import shutil
@@ -10,7 +9,7 @@ from unittest.mock import patch
 
 import d0
 from d0 import Pool
-from d0_binary import tree_pack, tree_unpack
+from d0_binary import tree_pack
 from d0_guarded import Facts, Flow, _clean
 from test_d0_guarded_sqlite import branch_shape
 from test_d0_sqlite import Native, database, fingerprint
@@ -242,7 +241,6 @@ class GuardedCompilerSqliteIntegrityTests(GuardedCompilerIntegrityTests):
             loaded = next(iter(pool._guard_flows.values()))
             self.assertEqual(loaded.resolve(7).rows, self.fixture()[0].resolve(7).rows)
 
-    @unittest.skipUnless(os.environ.get('D0_CPP_EXE'), 'provide current SQLite engine with D0_CPP_EXE')
     def test_native_sqlite_load_is_atomic_after_semantic_corruption(self):
         for name, path in self.forged_files():
             with self.subTest(name=name), Native() as native:

@@ -2,11 +2,12 @@
 import json
 from random import Random
 import subprocess
+from tempfile import TemporaryFile
 import unittest
 
 from d0_binary import tree_pack, tree_unpack
 from l0_generic import GenericPlan
-from native_test_paths import native_executable, native_timeout
+from native_test_paths import BUILD, native_executable, native_timeout
 
 def require_native_driver():
     path = native_executable('test_l0_generic', variable='L0_GENERIC_EXE',
@@ -16,8 +17,7 @@ def require_native_driver():
     raise unittest.SkipTest('build the native L0 driver or set L0_GENERIC_EXE')
 
 
-def native(rows, values, horizon, stop=None, snapshot=None):
-    executable = require_native_driver()
+def wire_request(rows, values, horizon, stop, snapshot):
     parts = [str(len(values)), str(len(rows)), str(horizon), str(-1 if stop is None else stop),
              '2' if snapshot is None else '3']
     for row in rows:
@@ -27,13 +27,22 @@ def native(rows, values, horizon, stop=None, snapshot=None):
     parts.extend(map(str, values))
     if snapshot is not None:
         parts.append(tree_pack(snapshot).hex())
-    process = subprocess.run([executable, '--protocol'], input=' '.join(parts)+'\n',
+    return ' '.join(parts)+'\n'
+
+
+def wire_reply(state, snapshot):
+    return tuple(map(int, state.split())), tree_unpack(bytes.fromhex(snapshot))
+
+
+def native(rows, values, horizon, stop=None, snapshot=None):
+    executable = require_native_driver()
+    process = subprocess.run([executable, '--protocol'],
+                             input=wire_request(rows, values, horizon, stop, snapshot),
                              capture_output=True, text=True, timeout=native_timeout(30), check=False)
     if process.returncode:
         raise AssertionError(process.stderr)
     lines = process.stdout.splitlines()
-    result = tuple(map(int, lines[0].split()))
-    return result, tree_unpack(bytes.fromhex(lines[1]))
+    return wire_reply(lines[0], lines[1])
 
 
 class GenericWire(unittest.TestCase):
@@ -224,6 +233,7 @@ class GenericWire(unittest.TestCase):
 
     def test_random(self):
         rng = Random(2026102201)
+        batch = []
         for trial in range(500):
             n = rng.randrange(1, 11)
             rows = []
@@ -241,12 +251,42 @@ class GenericWire(unittest.TestCase):
             stop = rng.choice([None, *range(n)])
             plan = GenericPlan(rows, n)
             expected = plan.run(values, horizon, stop)
-            got, native_snapshot = native(rows, values, horizon, stop, plan.export())
-            self.assertEqual(got[1], expected.steps, (trial, rows, values, horizon, stop))
-            self.assertEqual(got[2:], expected.values, (trial, rows, values, horizon, stop))
-            restored = GenericPlan.restore(rows, n, native_snapshot)
+            request = wire_request(rows, values, horizon, stop, plan.export())
+            batch.append(((trial, rows, values, horizon, stop), expected, request))
+            if len(batch) == 32:
+                self.check_roundtrips(batch)
+                batch.clear()
+        if batch:
+            self.check_roundtrips(batch)
+
+    def check_roundtrips(self, batch):
+        BUILD.mkdir(exist_ok=True)
+        trials = batch[0][0][0], batch[-1][0][0]
+        try:
+            # Each protocol row constructs its own native Program. Use a file
+            # so a blocked stdin pipe cannot bypass the Windows timeout.
+            with TemporaryFile(dir=BUILD) as source:
+                for _, _, request in batch:
+                    source.write(request.encode('ascii'))
+                source.seek(0)
+                process = subprocess.run([self.executable, '--protocol'], stdin=source,
+                                         capture_output=True, timeout=native_timeout(30))
+        except subprocess.TimeoutExpired as error:
+            completed = (error.stdout or b'').count(b'\n')//2
+            stderr = (error.stderr or b'').decode(errors='replace')
+            self.fail(f'Wire trials {trials} timed out after {completed}/{len(batch)} replies\n{stderr}')
+        stderr = process.stderr.decode(errors='replace')
+        self.assertEqual(process.returncode, 0, (trials, stderr))
+        lines = process.stdout.decode('ascii').splitlines()
+        self.assertEqual(len(lines), 2*len(batch), (trials, stderr))
+        for (context, expected, _), state, image in zip(batch, lines[::2], lines[1::2], strict=True):
+            _, rows, values, horizon, stop = context
+            got, native_snapshot = wire_reply(state, image)
+            self.assertEqual(got[1], expected.steps, context)
+            self.assertEqual(got[2:], expected.values, context)
+            restored = GenericPlan.restore(rows, len(values), native_snapshot)
             again = restored.run(values, horizon, stop)
-            self.assertEqual((again.steps, again.values), (expected.steps, expected.values))
+            self.assertEqual((again.steps, again.values), (expected.steps, expected.values), context)
 
     def test_dead_big(self):
         rows = (((0, 1), (), (2,)), ((3,), (), (4, 5)), ((4,), (), (3,)),

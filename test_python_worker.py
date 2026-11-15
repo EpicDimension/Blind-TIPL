@@ -1,10 +1,11 @@
 """Exercise worker loss independently of host memory and native build profiles."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager, redirect_stdout
 from importlib.util import find_spec
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -28,6 +29,29 @@ def stop(worker):
     process.kill()
     process.wait()
     return process
+
+
+@contextmanager
+def at_cache_capacity(worker):
+    from pid_worker import _receive, _send_start
+
+    connection = worker.cache.connection
+    page_size, = connection.execute('PRAGMA page_size').fetchone()
+    page_count, = connection.execute('PRAGMA page_count').fetchone()
+    worker.drop()
+    code = ("import sys; import pid_worker as w; "
+            "w._CACHE_BYTES=int(sys.argv[2]); w._main(sys.argv[1])")
+
+    def start():
+        process = worker.process = subprocess.Popen(
+            (sys.executable, '-B', '-c', code, worker.service, str(page_count*page_size)),
+            cwd=Path(__file__).resolve().parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        _send_start(process.stdin, worker.options, worker.cache, tuple(worker.pending_disk), worker._recent)
+        if _receive(process.stdout) != 'ready':
+            raise AssertionError('bounded recovery worker did not start')
+
+    with patch.object(worker, '_start', side_effect=start):
+        yield page_size
 
 
 class PythonRecovery(unittest.TestCase):
@@ -110,6 +134,24 @@ class PythonRecovery(unittest.TestCase):
                 evaluator.apply(7, (65535, 1))
             self.assertEqual(evaluator.apply(7, (8, 9)), (0, 17))
             self.assertIs(evaluator._worker.process, process)
+
+    def test_compiler_attributes_execution_errors_once_in_unary_and_batch(self):
+        from pid import encode
+
+        pid, _ = encode((((0,), (), ()),)*4)
+        message = 'Python: instruction limit exceeded'
+        for isolated in (False, True):
+            with (self.subTest(isolated=isolated),
+                  PythonEvaluator(isolated=isolated, max_instructions=3).session() as engine):
+                with self.assertRaises(EvaluationError) as caught:
+                    engine.apply(pid, (1,))
+                self.assertEqual(str(caught.exception), message)
+                rows = list(engine.apply_many(((pid, (1,)), (7, (3, 4)), (pid, (2,)))))
+                self.assertIsInstance(rows[0], EvaluationError)
+                self.assertEqual(str(rows[0]), message)
+                self.assertEqual(rows[1], (0, 7))
+                self.assertIsInstance(rows[2], EvaluationError)
+                self.assertEqual(str(rows[2]), message)
 
     def test_compact_framing_rejects_invalid_length_and_truncated_payload(self):
         from pid_worker import _COMPACT_FLAG, _SIZE, _compact_request, _compact_response, _receive
@@ -280,6 +322,116 @@ class PythonRecovery(unittest.TestCase):
             (line, growth, _), = worker.request('evaluate', 7, '3 4')
             self.assertEqual((line, growth), ('0 7', 0))
 
+    def test_full_child_journal_discards_unconfirmed_state_in_both_services(self):
+        from pid import encode
+
+        for service, options in (('console', (None, False)), ('compiler', (100_000, 1 << 20))):
+            with self.subTest(service=service), closing(PythonWorker(service, options)) as worker:
+                if service == 'console':
+                    worker.call('select', 7)
+                    warm_request = ('evaluate', 7, '3 4')
+                else:
+                    warm_request = ('apply', 7, (3, 4))
+                worker.call(*warm_request)
+                connection = worker.cache.connection
+                confirmed = tuple(connection.iterdump())
+
+                # Constrain the child to the existing SQLite pages, so the
+                # confirmed image fits but a substantial new plan does not.
+                with at_cache_capacity(worker) as page_size:
+                    length = max(240, min(1000, page_size//32))
+                    pid, names = encode(tuple(((i,), (), (i+1,)) for i in range(length)))
+                    pressure = ('select', pid) if service == 'console' else ('apply', pid, (1,)*len(names))
+                    worker._start()
+                    rejected = worker.process
+                    with self.assertRaisesRegex(WorkerStopped, 'copia de recuperación'):
+                        worker.call(*pressure)
+                    self.assertIsNone(worker.process)
+                    self.assertIsNotNone(rejected.poll())
+                    self.assertEqual(tuple(connection.iterdump()), confirmed)
+
+                    # The replacement is still at the same capacity. A
+                    # request whose recovery facts are already known works.
+                    result = worker.call(*warm_request)
+                    self.assertEqual(result[:2], ('0 7', 0) if service == 'console' else (0, 7))
+                    self.assertIsNot(worker.process, rejected)
+                    self.assertEqual(tuple(connection.iterdump()), confirmed)
+
+    def test_full_child_fallback_preserves_confirmed_debt_for_disk(self):
+        from pid import encode
+
+        BUILD.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=BUILD, prefix='worker-full-') as folder:
+            path = Path(folder)/'knowledge.sqlite'
+            Pool().save(path)
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TRIGGER deny_object BEFORE INSERT ON d0_objects "
+                           "BEGIN SELECT RAISE(ABORT,'unavailable disk cache'); END")
+            with closing(PythonWorker('console', (str(path), False))) as worker:
+                worker.call('select', 7)
+                self.assertEqual(worker.call('evaluate', 7, '3 4')[0], '0 7')
+                self.assertEqual(worker.pending_disk, {7})
+                running = worker.process
+
+                # Disk-only failure retains its own classification.
+                with self.assertRaisesRegex(RuntimeError, 'SQLite: unavailable disk cache') as error:
+                    worker.call('leave', 7, True)
+                self.assertNotIsInstance(error.exception, WorkerStopped)
+                self.assertIs(worker.process, running)
+                self.assertIsNone(running.poll())
+                confirmed = tuple(worker.cache.connection.iterdump())
+
+                with at_cache_capacity(worker) as page_size:
+                    length = max(240, min(1000, page_size//32))
+                    pid, _ = encode(tuple(((i,), (), (i+1,)) for i in range(length)))
+                    with self.assertRaisesRegex(WorkerStopped, 'copia de recuperación'):
+                        worker.call('select', pid)
+                    self.assertIsNone(worker.process)
+                    self.assertEqual(worker.pending_disk, {7})
+                    self.assertEqual(tuple(worker.cache.connection.iterdump()), confirmed)
+
+                    with closing(sqlite3.connect(path)) as db:
+                        db.execute('DROP TRIGGER deny_object')
+                    self.assertGreater(worker.call('leave', 7, True)[0], 0)
+                    self.assertFalse(worker.pending_disk)
+            analysis = Pool().load(path, programs=[7]).analyze(7)
+            self.assertIn(3, analysis.parts[0].word.prepared.support.nodes)
+
+    def test_interrupted_console_block_preserves_only_the_published_prefix(self):
+        from console import _BatchOutput, _ManagedSession
+
+        rows = (('3 4', '3 4'), ('3 0', '3 0'), ('9 0', '9 0'))
+        for during in ('confirmation', 'publication'):
+            with self.subTest(during=during), closing(_ManagedSession(None, batch=True)) as session:
+                self.assertEqual(session.select(7).width, 2)
+                process = session.worker.process
+                target = session.worker if during == 'confirmation' else session
+                method = '_reply' if during == 'confirmation' else '_write_evaluation'
+                original = getattr(target, method)
+
+                def interrupt_after(*args):
+                    result = original(*args)
+                    signal.raise_signal(signal.SIGINT)
+                    return result
+
+                with redirect_stdout(StringIO()) as stdout, session.interrupts():
+                    output = _BatchOutput()
+                    with patch.object(target, method, side_effect=interrupt_after):
+                        session.evaluate_many(rows, '2> ', output)
+                    transcript = stdout.getvalue().splitlines()
+                    self.assertEqual([line for line in transcript if line.startswith('2> ')], ['2> 3 4'])
+                    self.assertIn('0 7', transcript)
+                    self.assertIsNone(session.worker.process)
+                    self.assertIsNotNone(process.poll())
+
+                    with closing(CacheWrites(session.worker.cache.snapshot())) as confirmed:
+                        analysis = load(None, _memory=confirmed, programs=[7]).analyze(7)
+                        support = analysis.parts[0].word.prepared.support
+                        self.assertIn(3, support.nodes)
+                        self.assertNotIn(1, support.nodes)
+                    result = session.worker.call('evaluate', 7, '8 9')
+                    self.assertEqual(result[:2], ('0 17', 0))
+
     def test_unconfirmed_worker_exit_keeps_prior_in_memory_facts(self):
         with closing(PythonWorker('console', (None, False))) as worker:
             (width, size, _), = worker.request('select', 7)
@@ -418,6 +570,26 @@ class PythonRecovery(unittest.TestCase):
             self.assertEqual(evaluator.apply(7, (3, 9)), (0, 12))
             self.assertIsNot(evaluator._worker.process, first)
 
+    def test_ram_console_only_probes_snapshot_after_worker_replacement(self):
+        from console import _ConsoleWorker
+
+        with closing(CacheWrites()) as memory, closing(MemoryCache()) as supervisor:
+            with closing(_ConsoleWorker((None, False), memory, set())) as worker:
+                with patch.object(worker, 'load_resident', wraps=worker.load_resident) as load:
+                    for action, args in (('select', (7,)), ('evaluate', (7, '3 4')),
+                                         ('select', (1,))):
+                        tuple(worker.request(action, args))
+                        supervisor.apply(memory.take())
+                    load.assert_not_called()
+
+            with closing(CacheWrites(supervisor.snapshot())) as restored:
+                with closing(_ConsoleWorker((None, False), restored, set())) as worker:
+                    with patch.object(worker, 'load_resident', wraps=worker.load_resident) as load:
+                        analysis = worker._select(7)
+                        load.assert_called_once_with(None, (7, worker.limits), _memory=restored)
+                    self.assertIn(3, analysis.parts[0].word.prepared.support.nodes)
+                    self.assertEqual(analysis.apply((3, 4)), (0, 7))
+
     def test_recent_recovery_shares_children_and_keeps_later_pids_lazy(self):
         from compiler.backends import _CompilerWorker
         from console import _ConsoleWorker
@@ -549,6 +721,49 @@ class PythonRecovery(unittest.TestCase):
                 prepared = restored.analyze(7).parts[0].word.prepared
                 self.assertIn(3, prepared.support.nodes)
                 self.assertEqual(restored.analyze(7).evaluate((3, 4), 8, stop_variable=0), expected)
+
+    def test_ram_checkpoint_reuses_schema_after_commit_and_revalidates_new_images(self):
+        from d0_journal import Journal
+        from d0_sqlite import checkpoint
+
+        def prepare(pid):
+            pool = Pool()
+            pool._journal = Journal(True)
+            pool.analyze(pid)
+            return pool
+
+        def metadata_queries(statements):
+            return [sql for sql in statements if 'SELECT name FROM sqlite_master' in sql]
+
+        first = prepare(7)
+        with closing(CacheWrites()) as source, closing(MemoryCache()) as parent:
+            with patch.object(source, 'commit', side_effect=sqlite3.OperationalError('failed commit')):
+                with self.assertRaisesRegex(sqlite3.OperationalError, 'failed commit'):
+                    checkpoint(first, None, _memory=source)
+            self.assertFalse(source.present)
+            self.assertEqual(source.take(), [])
+            self.assertFalse(source.connection.execute('SELECT name FROM sqlite_master').fetchall())
+
+            checkpoint(first, None, _memory=source)
+            parent.apply(source.take())
+            statements = []
+            source.connection.set_trace_callback(statements.append)
+            checkpoint(prepare(8), None, _memory=source)
+            parent.apply(source.take())
+            self.assertFalse(metadata_queries(statements))
+            self.assertFalse(any(sql.startswith('CREATE TABLE') for sql in statements))
+
+            with closing(CacheWrites(parent.snapshot())) as restored:
+                statements = []
+                restored.connection.set_trace_callback(statements.append)
+                checkpoint(prepare(9), None, _memory=restored)
+                self.assertEqual(len(metadata_queries(statements)), 1)
+                parent.apply(restored.take())
+                self.assertEqual(load(None, _memory=restored, programs=[9]).analyze(9).width, 3)
+
+            source.close()
+            checkpoint(prepare(7), None, _memory=source)
+            self.assertEqual(load(None, _memory=source, programs=[7]).analyze(7).width, 2)
 
 
 class NativeAdapterRecovery(unittest.TestCase):

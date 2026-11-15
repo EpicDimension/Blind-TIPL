@@ -35,6 +35,7 @@ struct Matrix {
     /* Internal immutable-matrix profile; Engine rebuilds it for caller input. */
     mutable bool profiled = false, fits64 = false;
     mutable std::uint64_t maximum = 0;
+    mutable std::size_t max_bits = 0, total_bits = 0;
     mutable std::vector<std::size_t> offsets, columns;
     mutable std::vector<std::uint64_t> small;
 };
@@ -76,7 +77,7 @@ struct BoundedZero { BoundedStatus status=BoundedStatus::up_to; Z steps; };
 struct ProjectionEvaluation { Projection projection; Z first_zero; bool terminated=false, has_first_zero=false; };
 struct ChildAnalysis {Analysis analysis;std::vector<std::size_t> map;pid_row header={};};
 struct ProgramRequest {Z pid;pid_limits limits{};};
-enum class RecoveryKind { analysis, word, prepared, matrix, support };
+enum class RecoveryKind { analysis, word, prepared, matrix, support, guarded_word_prepared };
 struct RecoveryId {RecoveryKind kind;std::size_t id;};
 struct RecoveryCheckpoint {
     std::string changes;
@@ -125,6 +126,7 @@ public:
     static bool wal_full_available() noexcept;
     void close();
     void finish_batch_pid(bool final=false);
+    void retry_write() noexcept;
     std::size_t retained_bytes()const noexcept;
 };
 // A worker-local SQLite image. An empty path holds the image entirely in RAM.
@@ -154,7 +156,7 @@ class Engine {
                           std::vector<RecoveryId>* recovery_ids=nullptr);
     void write_checkpoint(Checkpoint&,const std::vector<std::string>* keys,bool write_ledger=true,
                           std::vector<RecoveryId>* recovery_ids=nullptr) const;
-    void write_console_checkpoint(Checkpoint&,const std::string& key,bool bind,
+    void write_console_checkpoint(Checkpoint&,const std::string& key,unsigned bindings,
                                   std::vector<RecoveryId>* recovery_ids=nullptr) const;
     Stats own_stats() const;
     std::size_t own_retained_bytes(bool seed_guards=false) const;
@@ -221,12 +223,13 @@ public:
     ConsoleCacheStats console_cache_stats() const noexcept;
     // Cheap check for the active root after its binding has been checkpointed.
     bool console_checkpoint_pending() const noexcept;
-    void track_recovery_cache();
+    void track_recovery_cache(bool preserve_guard_preparation=false);
     RecoveryCheckpoint checkpoint_recovery(RecoveryCache&,const std::vector<RecoveryId>& ids,
                                            std::size_t remaining_bytes);
     RecoveryCheckpoint checkpoint_recovery_for(RecoveryCache&,mpz_srcptr pid,const pid_limits* limits,
                                                std::size_t remaining_bytes);
-    std::vector<RecoveryId> restore_recovery(RecoveryCache&,std::vector<RecoveryId> ids);
+    std::vector<RecoveryId> restore_recovery(RecoveryCache&,std::vector<RecoveryId> ids,
+                                             bool preserve_guard_preparation=false);
     std::size_t checkpoint_console(const std::string& path,const ProgramRequest& program,
                                    SqliteWindow* window=nullptr);
     void save(const std::string& path) const;

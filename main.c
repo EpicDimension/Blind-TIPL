@@ -27,13 +27,16 @@ static int limits(pid_limits *l, char **args)
 }
 
 enum { REQUEST_ERROR = 1, OUTPUT_ERROR };
+enum { DECODE_INLINE_CAPACITY = 8192, DECODE_MEMORY_CAPACITY = 64 * 1024 };
 
 typedef struct {
     FILE *spill;
+    char *bytes;
     size_t used;
+    size_t capacity;
     mpz_ptr remaining;
     const char *error;
-    char bytes[8192];
+    char initial[DECODE_INLINE_CAPACITY];
 } DecodeOutput;
 
 static int reject(const char *message)
@@ -55,6 +58,34 @@ static char *variable_json(char *out, unsigned long value)
     length = (size_t)(end - start);
     memcpy(out, start, length);
     return out + length;
+}
+
+static int extend_output(DecodeOutput *output)
+{
+    if (!output->spill && output->capacity < DECODE_MEMORY_CAPACITY) {
+        size_t capacity = output->capacity * 2;
+        char *expanded;
+        if (output->bytes == output->initial) {
+            expanded = malloc(capacity);
+            if (expanded) memcpy(expanded, output->initial, output->used);
+        } else {
+            expanded = realloc(output->bytes, capacity);
+        }
+        if (expanded) {
+            output->bytes = expanded;
+            output->capacity = capacity;
+            return 0;
+        }
+    }
+    /* Keep the existing buffer for disk I/O, even if growth failed. */
+    if (!output->spill) output->spill = tmpfile();
+    if (!output->spill ||
+            fwrite(output->bytes, 1, output->used, output->spill) != output->used) {
+        output->error = "could not stage decode output";
+        return 1;
+    }
+    output->used = 0;
+    return 0;
 }
 
 static int event(int kind, const pid_row *row, void *context)
@@ -94,15 +125,7 @@ static int event(int kind, const pid_row *row, void *context)
         *end++ = ']';
     }
     length = (size_t)(end - data);
-    if (output->used + length > sizeof(output->bytes)) {
-        if (!output->spill) output->spill = tmpfile();
-        if (!output->spill ||
-                fwrite(output->bytes, 1, output->used, output->spill) != output->used) {
-            output->error = "could not stage decode output";
-            return 1;
-        }
-        output->used = 0;
-    }
+    if (output->used + length > output->capacity && extend_output(output)) return 1;
     memcpy(output->bytes + output->used, data, length);
     output->used += length;
     return 0;
@@ -118,10 +141,10 @@ static int publish(DecodeOutput *output)
     }
     if (putchar('[') == EOF) return OUTPUT_ERROR;
     if (spill) {
-        count = fread(output->bytes, 1, sizeof(output->bytes), spill);
+        count = fread(output->bytes, 1, output->capacity, spill);
         while (count) {
             if (fwrite(output->bytes, 1, count, stdout) != count) return OUTPUT_ERROR;
-            count = fread(output->bytes, 1, sizeof(output->bytes), spill);
+            count = fread(output->bytes, 1, output->capacity, spill);
         }
         if (ferror(spill)) {
             fputs("could not read staged decode output\n", stderr);
@@ -145,13 +168,16 @@ static int decode_request(const mpz_t pid, const pid_limits *source, mpz_ptr lim
         limit = NULL;
     }
     output.spill = NULL;
+    output.bytes = output.initial;
     output.used = 0;
+    output.capacity = sizeof(output.initial);
     output.remaining = limit;
     output.error = NULL;
     status = pid_decode(pid, source, event, &output);
     if (status) status = reject(output.error ? output.error : pid_error(status));
     else status = publish(&output);
     if (output.spill) fclose(output.spill);
+    if (output.bytes != output.initial) free(output.bytes);
     return status;
 }
 
@@ -198,10 +224,14 @@ static int batch(void)
 {
     char *line = NULL;
     size_t used = 0, capacity = 0;
-    int ch, failed = 0;
+    int ch, failed = 0, invalid = 0;
     do {
         ch = getchar();
         if (ch != '\n' && ch != EOF) {
+            if (invalid || ch == '\0') {
+                invalid = 1;
+                continue;
+            }
             if (used + 1 >= capacity) {
                 char *next;
                 size_t count = capacity ? capacity * 2 : 256;
@@ -211,6 +241,11 @@ static int batch(void)
                 line = next; capacity = count;
             }
             line[used++] = (char)ch;
+        } else if (invalid) {
+            failed = 1;
+            if (reject("invalid command or limits") == OUTPUT_ERROR) break;
+            invalid = 0;
+            used = 0;
         } else if (used) {
             char *args[10], *token;
             int count = 0;

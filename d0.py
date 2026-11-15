@@ -12,9 +12,10 @@ from types import MappingProxyType
 
 import numpy as np
 
-from d0_binary import matrix_pack, matrix_unpack
-from d0_small_power import (_INTEGER_BITS, LIMIT_ERROR, MATRIX_BITS, MATRIX_CELLS,
-                            check_integer_bits, check_integer_row,
+from d0_binary import Reader, matrix_pack, matrix_unpack
+from d0_small_power import (_AGGREGATE_BITS, _INTEGER_BITS, LIMIT_ERROR, MATRIX_CELLS,
+                            bounded_binomial, bounded_product, check_integer_bits,
+                            check_integer_row, check_state_bits,
                             check_matrix_bits, check_matrix_size, check_product_bits,
                             Binomial as _Binomial,
                             weighted_functional_power as _functional_power,
@@ -66,6 +67,50 @@ def _large_matmul(left, right):
     return left @ right
 
 
+def _gather_product(left, right):
+    zero = (0,)*left.size
+    rows = []
+    for source in left.scalar_rows:
+        if source:
+            k, coefficient = source[0]
+            following = right.scalar_rows[k]
+            if following:
+                j, value = following[0]
+                rows.append(zero[:j]+(coefficient*value,)+zero[j+1:])
+                continue
+        rows.append(zero)
+    return tuple(rows)
+
+
+def _sparse_product(left, right):
+    n = left.size
+    for kernel in (left, right):
+        reader = Reader(kernel.blob)
+        reader.u()
+        if reader.u() != 8 or reader.u() > n*n//16:
+            return None
+
+    def entries(array):
+        rows = [[] for _ in range(n)]
+        i, j = array.nonzero()
+        for row, col, coefficient in zip(i.tolist(), j.tolist(), array[i, j].tolist()):
+            rows[row].append((col, int(coefficient)))
+        return rows
+
+    a, b = entries(left.array), entries(right.array)
+    # Concentrated inputs can still generate many products at low density.
+    if sum(len(b[k]) for row in a for k, _ in row) > n*n:
+        return None
+    rows = []
+    for row in a:
+        dest = [0]*n
+        for k, coefficient in row:
+            for j, value in b[k]:
+                dest[j] += coefficient*value
+        rows.append(tuple(dest))
+    return tuple(rows)
+
+
 def _natural(value, label="value"):
     if type(value) is int:
         if value < 0:
@@ -89,7 +134,7 @@ def _vector(values, width):
         values = tuple(_natural(v) for v in values)
     if len(values) != width:
         raise ValueError("wrong input width")
-    return values
+    return check_state_bits(values)
 
 
 def _freeze(rows, blob=None):
@@ -467,12 +512,14 @@ class _Matrix:
     __slots__ = ("pool", "array", "size", "maximum", "row_sum_bound", "identity", "small",
                  "is_zero", "is_identity", "diagonal", "live", "powers", "squares", "projections",
                  "live_kernel", "coefficients", "coefficient_squares", "scalar_rows", "gather", "rank_factor",
-                 "blob", "binomial", "polynomial", "transient", "direct_rows", "scatter", "_reach")
+                 "blob", "binomial", "polynomial", "transient", "direct_rows", "scatter", "_reach",
+                 "_total_bits")
 
     def __init__(self, pool, rows, identity, blob):
         self.pool, self.identity, self.size = pool, identity, len(rows)
         self.blob = blob
         self.array, self.maximum = _freeze(rows, blob)
+        self._total_bits = None
         self.row_sum_bound = max(map(sum, rows), default=0)
         self.is_zero = not self.maximum
         self.is_identity = (not self.size or
@@ -607,8 +654,9 @@ class _Matrix:
         limit = _INTEGER_BITS.get()
         if limit:
             bound_bits = self.row_sum_bound.bit_length()+max(values).bit_length()
-            if bound_bits > limit or bound_bits*n > MATRIX_BITS:
-                result, remaining = [], MATRIX_BITS
+            aggregate = _AGGREGATE_BITS.get()
+            if bound_bits > limit or bound_bits*n > aggregate:
+                result, remaining = [], aggregate
                 for value in self._bounded_rows(values, limit):
                     remaining -= value.bit_length() or 1
                     if remaining < 0:
@@ -678,7 +726,7 @@ class _Matrix:
     def _bounded_product(self, other, limit):
         n = self.size
         output = [[0]*n for _ in range(n)]
-        remaining = MATRIX_BITS
+        remaining = _AGGREGATE_BITS.get()
         for column, values in enumerate(other.array.T):
             for row, value in zip(output, self._bounded_rows(tuple(map(int, values)), limit)):
                 remaining -= value.bit_length() or 1
@@ -687,11 +735,18 @@ class _Matrix:
                 row[column] = value
         return tuple(map(tuple, output))
 
-    def _within_budget(self, limit):
-        if self.size*self.size > MATRIX_CELLS or self.maximum.bit_length() > limit:
+    def _within_budget(self, limit, width=None):
+        cells = self.size*self.size
+        total_cells = cells if width is None else width*width
+        maximum_bits = self.maximum.bit_length() or 1
+        aggregate = _AGGREGATE_BITS.get()-(total_cells-cells)
+        if total_cells > MATRIX_CELLS or maximum_bits > limit or cells > aggregate:
             raise RuntimeError(LIMIT_ERROR)
-        if (self.maximum.bit_length() or 1)*self.size*self.size > MATRIX_BITS:
-            check_matrix_bits(self.array, limit, maximum=self.maximum)
+        if maximum_bits*cells > aggregate:
+            if self._total_bits is None:
+                self._total_bits = sum(int(value).bit_length() or 1 for value in self.array.flat)
+            if self._total_bits > aggregate:
+                raise RuntimeError(LIMIT_ERROR)
         return self
 
     def product(self, other):
@@ -712,7 +767,7 @@ class _Matrix:
             return known._within_budget(limit) if limit else known
         self.pool._stats["matrix_products"] += 1
         bound_bits = self.row_sum_bound.bit_length()+other.maximum.bit_length() if limit else 0
-        if limit and (bound_bits > limit or bound_bits*n*n > MATRIX_BITS):
+        if limit and (bound_bits > limit or bound_bits*n*n > _AGGREGATE_BITS.get()):
             rows = self._bounded_product(other, limit)
         elif n == 1:
             rows = ((self.small[0]*other.small[0],),)
@@ -720,17 +775,21 @@ class _Matrix:
             a, b, c, d = self.small
             e, f, g, h = other.small
             rows = ((a*e+b*g, a*f+b*h), (c*e+d*g, c*f+d*h))
+        elif self.gather and other.gather and n == other.size:
+            rows = _gather_product(self, other)
         else:
             bound = self.row_sum_bound*other.maximum
             dtype = _dtype(bound)
-            left = self.array.astype(dtype, copy=False)
-            right = other.array.astype(dtype, copy=False)
-            if (dtype is object and n <= 64 and self.maximum.bit_length() >= 1024 and
-                    other.maximum.bit_length() >= 1024):
-                output = _large_matmul(left, right)
-            else:
-                output = left @ right
-            rows = tuple(tuple(int(v) for v in row) for row in output)
+            rows = _sparse_product(self, other) if dtype is object and n >= 32 and n == other.size else None
+            if rows is None:
+                left = self.array.astype(dtype, copy=False)
+                right = other.array.astype(dtype, copy=False)
+                if (dtype is object and n <= 64 and self.maximum.bit_length() >= 1024 and
+                        other.maximum.bit_length() >= 1024):
+                    output = _large_matmul(left, right)
+                else:
+                    output = left @ right
+                rows = tuple(tuple(int(v) for v in row) for row in output)
         result = self.pool._matrix(rows)
         self.pool._products[cache_key] = result
         if (journal := self.pool._journal) is not None:
@@ -1072,6 +1131,20 @@ class _Matrix:
         limit = _INTEGER_BITS.get()
         if type(binomial := self.binomial) is tuple:
             rows, square = binomial
+            if limit:
+                from d0_hot import row_dot
+
+                first = tuple(row_dot(row, values) for row in rows)
+                if not any(first):
+                    return values
+                second = tuple(row_dot(row, values) for row in square) if steps > 1 else ()
+                pairs = bounded_binomial(steps, 2, limit) if any(second) else 0
+                output = [check_integer_bits(value+bounded_product(steps, delta, limit))
+                          for value, delta in zip(values, first)]
+                if pairs:
+                    for i, quadratic in enumerate(second):
+                        output[i] = check_integer_bits(output[i]+bounded_product(pairs, quadratic, limit))
+                return check_state_bits(tuple(output))
             first = []
             for row in rows:
                 total = 0
@@ -1092,12 +1165,12 @@ class _Matrix:
                 result = []
                 for value, delta in zip(values, first):
                     result.append(value+steps*delta)
-                return check_integer_row(tuple(result)) if limit else tuple(result)
+                return tuple(result)
             pairs = steps*(steps-1)//2
             result = []
             for value, delta, quadratic in zip(values, first, second):
                 result.append(value+steps*delta+pairs*quadratic)
-            return check_integer_row(tuple(result)) if limit else tuple(result)
+            return tuple(result)
         if self.diagonal:
             if self.size == 1:
                 factor = self.coefficients.get(steps)
@@ -1152,14 +1225,26 @@ class _Matrix:
                 self.pool._stats['matrix_vectors'] += 1
                 scalar = 0
                 for j, c in row:
+                    if limit:
+                        check_product_bits(c, values[j], limit)
                     scalar += values[j] if c == 1 else c*values[j]
+                    if limit and scalar.bit_length() > limit:
+                        raise RuntimeError(LIMIT_ERROR)
                 if not scalar:
                     return (0,)*self.size
-                scalar *= self._rank_scale(steps)
+                scale = self._rank_scale(steps)
+                if limit:
+                    check_product_bits(scalar, scale, limit)
+                scalar *= scale
                 result = []
                 for c in u:
-                    result.append(scalar if c == 1 else c*scalar)
-                return check_integer_row(tuple(result)) if limit else tuple(result)
+                    if limit:
+                        check_product_bits(c, scalar, limit)
+                    value = scalar if c == 1 else c*scalar
+                    if limit and value.bit_length() > limit:
+                        raise RuntimeError(LIMIT_ERROR)
+                    result.append(value)
+                return check_state_bits(tuple(result))
             first = self.dot(values)
             if not any(first):
                 return first
@@ -1168,8 +1253,13 @@ class _Matrix:
                 return first
             result = []
             for value in first:
-                result.append(value*factor)
-            return check_integer_row(tuple(result)) if limit else tuple(result)
+                if limit:
+                    check_product_bits(value, factor, limit)
+                product = value*factor
+                if limit and product.bit_length() > limit:
+                    raise RuntimeError(LIMIT_ERROR)
+                result.append(product)
+            return check_state_bits(tuple(result))
         first = self.dot(values)
         if first == values or not any(first):
             return first
@@ -1307,6 +1397,8 @@ class D0:
 
     @property
     def matrix(self):
+        if limit := _INTEGER_BITS.get():
+            self.kernel._within_budget(limit, self.width)
         if self._active_identity:
             return _public(self.kernel.array)
         check_matrix_size(self.width)
@@ -1390,7 +1482,7 @@ class D0:
         steps, values = _natural(steps, "steps"), _vector(values, self.width)
         if not steps:
             return values
-        return self._apply(values, steps)
+        return check_state_bits(self._apply(values, steps))
 
     def _apply(self, values, steps, mask=None):
         if not steps:
@@ -1418,10 +1510,13 @@ class D0:
     def power(self, steps):
         steps = _natural(steps, "steps")
         if not steps:
+            check_matrix_size(self.width)
             return _public(self.pool._identity(self.width).array)
         result = self.kernel.power(steps)
         if self._active_identity:
             return _public(result.array)
+        if limit := _INTEGER_BITS.get():
+            result._within_budget(limit, self.width)
         check_matrix_size(self.width)
         full = [[0]*self.width for _ in range(self.width)]
         for i, original_i in enumerate(self.active):
@@ -1441,7 +1536,7 @@ class D0:
         if not values[variable]:
             return Evaluation(values, 0, 0, True)
         mask = sum(1 << i for i, value in enumerate(values) if value)
-        output = self._apply(values, 1, mask)
+        output = check_state_bits(self._apply(values, 1, mask))
         if not output[variable]:
             return Evaluation(output, 1, 1, True)
         first = self.first_zero(mask, variable)
@@ -1462,7 +1557,8 @@ class D0:
                     mask |= 1 << i
             first = self.first_zero(mask, stop_variable)
         actual = steps if first is None else min(steps, first)
-        return Evaluation(self._apply(values, actual, mask) if actual else values, actual, first,
+        output = check_state_bits(self._apply(values, actual, mask)) if actual else values
+        return Evaluation(output, actual, first,
                           stop_variable is not None and first is not None and first <= steps)
 
 

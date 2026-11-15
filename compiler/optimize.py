@@ -135,18 +135,33 @@ def _materialize_outputs(tree, seeds, outputs):
 
 def _alpha_minimum(tree, seeds, outputs, encoded):
     # Only labels introduced together in a role can exchange their index priority.
+    best = tree, seeds, outputs
+    if len(tree) > 64:
+        return best, encoded
     seen, pairs = set(), []
+    together = {}
     for count, row in enumerate(_rows(tree), 1):
         if count > 64:
-            return (tree, seeds, outputs), encoded
+            return best, encoded
         for role in row:
-            fresh = [v for v in role if v not in seen]
+            fresh = []
+            for v in role:
+                if v not in seen:
+                    fresh.append(v)
+                elif (partner := together.get(v)) is not None and partner not in role:
+                    del together[v], together[partner]
             if len(fresh) == 2:
                 pairs.append(fresh)
                 if len(pairs) > 4:
-                    return (tree, seeds, outputs), encoded
+                    return best, encoded
+                a, b = fresh
+                together[a], together[b] = b, a
             seen.update(fresh)
-    best = tree, seeds, outputs
+    # If each role contains both labels or neither, swapping leaves every
+    # encoded operand set unchanged and cannot improve the rank.
+    pairs = [(a, b) for a, b in pairs if a not in together]
+    if not pairs:
+        return best, encoded
     labels = dict(zip(seen, seen))
     for flags in product((False, True), repeat=len(pairs)):
         if not any(flags):
@@ -174,22 +189,55 @@ def _swap_neighbors(tree):
             yield tree[:cut] + (right, left) + tree[cut + 2:]
 
 
+def _same_root(tree, candidate):
+    if tree is candidate:
+        return True
+    if len(tree) != len(candidate):
+        return False
+    for left, right in zip(tree, candidate):
+        if left is right:
+            continue
+        if isinstance(left, Call):
+            # Liveness and specialization keep the child body. Comparing by
+            # identity here avoids a recursive comparison of deep calls.
+            if not isinstance(right, Call) or left.body is not right.body or left.header != right.header:
+                return False
+        elif left != right:
+            return False
+    return True
+
+
 def minimize(tree, constants, outputs):
     seeds = dict(constants)
     live = _live_rows(tree, outputs)
-    specialized = _live_rows(_specialize(tree, seeds), outputs)
+    specialized = _specialize(tree, seeds)
+    groups = [live]
+    if not _same_root(tree, specialized):
+        specialized = _live_rows(specialized, outputs)
+        if not _same_root(live, specialized):
+            groups.append(specialized)
     best = tree, seeds, outputs
     encoded = encode(tree)
-    for rows in (live, specialized):
+    ranked = [tree]
+    for rows in groups:
         moved, result = _coalesce(rows, seeds, outputs)
         variants = [(rows, outputs)]
         if moved is not rows:
             variants.append((moved, result))
         for variant, result in variants:
+            if result is outputs and _same_root(variant, tree):
+                continue
             candidate = _materialize_outputs(variant, seeds, result)
-            rank = encode(candidate[0])
-            if rank[0] < encoded[0]:
-                encoded, best = rank, candidate
+            rows_only = candidate[0]
+            for previous in ranked:
+                if _same_root(rows_only, previous):
+                    # Exact ties retain the first variant and its coordinate maps.
+                    break
+            else:
+                ranked.append(rows_only)
+                rank = encode(rows_only)
+                if rank[0] < encoded[0]:
+                    encoded, best = rank, candidate
     rows, values, result = best
     for variant in _swap_neighbors(rows):
         rank = encode(variant)

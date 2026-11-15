@@ -4,9 +4,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .codec import remap_tree
-from .decimal_io import parse_decimal
+from .decimal_io import is_decimal, parse_decimal
 from .programs import Program, make_program
-from .syntax import CompileError, Token, Tokens, is_decimal, is_name, is_program_name
+from .syntax import CompileError, Token, Tokens, is_name, is_program_name
 
 
 @dataclass(slots=True)

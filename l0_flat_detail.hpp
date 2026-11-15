@@ -167,6 +167,8 @@ FlatRun flat_run(FlatCooked&plan,const Vector&input,mpz_srcptr horizon,std::opti
         if(cycle_id==missing||node!=plan.cycles[cycle_id].nodes.front()||mpz_cmp_ui(remaining.v,static_cast<unsigned long>(plan.cycles[cycle_id].word.phases))<0){if(scalar()){out.terminated=true;break;}continue;}
         if(direct){auto advance=flat_direct_jump(plan.cycles[cycle_id],out.values,mpz_get_ui(remaining.v),local_stop,details);if(advance.finished){out.never=true;mpz_set(out.steps.v,horizon);mpz_add(stats.jumped_passes.v,stats.jumped_passes.v,remaining.v);return out;}
             if(nonzero(advance.words)){const auto phases=static_cast<unsigned long>(plan.cycles[cycle_id].word.phases);Z passes;mpz_mul_ui(passes.v,advance.words.v,phases);mpz_add(out.steps.v,out.steps.v,passes.v);mpz_sub(remaining.v,remaining.v,passes.v);mpz_add(stats.jumped_passes.v,stats.jumped_passes.v,passes.v);push(advance.words,1,cycle_id);if(advance.permanent&&local_stop)out.never=true;}
+            if(advance.stop_phase&&nonzero(advance.words)&&flat_find(plan,out.values,out.mask,cap)==node)
+                advance.critical=advance.stop_phase;
             if(advance.critical){for(std::size_t phase=0;phase<=*advance.critical;++phase)if(scalar()){out.terminated=true;break;}}
             else if(!nonzero(advance.words)&&scalar())out.terminated=true;
             if(out.terminated)break;continue;

@@ -6,16 +6,19 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 from threading import Event, Thread
-from time import monotonic
+from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from d0 import Pool
+from native_test_paths import native_executable
 from pid import Limits, decode, encode
 from test_hierarchy import NESTED_GUARD, fixture, literal_hierarchy
 
@@ -35,17 +38,11 @@ def python_command():
 
 
 def native_command(name='console', variable='D0_CONSOLE_EXE'):
-    configured = os.environ.get(variable)
-    if configured is None and name == 'console':
-        configured = os.environ.get('D0_REPL_EXE')
-    if configured:
-        path = Path(configured).resolve()
-        if not path.is_file():
-            raise FileNotFoundError(path)
-    else:
-        path = next((p for p in (BUILD/f'{name}.exe', BUILD/name) if p.is_file()), None)
-        if path is None:
-            raise unittest.SkipTest(f'compile the GMP {name} executable or set {variable}')
+    path = native_executable(name, variable=variable, require_override=True,
+                             legacy_variable='D0_REPL_EXE' if name == 'console' else None)
+    if not path.is_file():
+        override = f' or set {variable}' if variable else ''
+        raise unittest.SkipTest(f'compile the GMP {name} executable{override}')
     return [str(path)]
 
 
@@ -71,9 +68,11 @@ class Terminal:
     def __init__(self, command):
         import pty
         import selectors
+        import termios
 
         self.master, slave = pty.openpty()
         try:
+            self.initial = termios.tcgetattr(slave)
             self.child = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, cwd=HERE)
         except BaseException:
             os.close(self.master)
@@ -92,7 +91,13 @@ class Terminal:
             self.child.kill()
         self.child.wait(timeout=5)
         self.reader.close()
+        if self.master is not None:
+            os.close(self.master)
+
+    def hangup(self):
+        self.reader.unregister(self.master)
         os.close(self.master)
+        self.master = None
 
     def expect(self, token):
         deadline = monotonic()+5
@@ -113,6 +118,88 @@ class Terminal:
         os.write(self.master, line+b'\n')
         if token is not None:
             self.expect(token)
+
+
+@unittest.skipUnless(hasattr(os, 'openpty'), 'requires an accessible POSIX pseudo-terminal')
+class PosixTerminalTests(unittest.TestCase):
+    @staticmethod
+    def driver():
+        return native_command('test_console_terminal_native', None)
+
+    def test_interrupted_read_and_escape(self):
+        import termios
+
+        with Terminal(self.driver()) as terminal:
+            terminal.expect(b'test> ')
+            sleep(0.05)
+            os.kill(terminal.child.pid, signal.SIGWINCH)
+            terminal.expect(b'!')
+            # Interruption while an escape is incomplete must leave the overall wait bounded.
+            os.write(terminal.master, b'\x1b[')
+            os.kill(terminal.child.pid, signal.SIGWINCH)
+            terminal.expect(b'!')
+            sleep(0.06)
+            terminal.enter(b'\x1b[A', b'line=history, delivered=1')
+            self.assertEqual(terminal.child.wait(timeout=5), 0)
+            self.assertEqual(termios.tcgetattr(terminal.master), terminal.initial)
+
+    def test_hangup_ends_input(self):
+        for command, prompt in ((self.driver(), b'test> '), (python_command(), b'0> ')):
+            with self.subTest(command=command), Terminal(command) as terminal:
+                terminal.expect(prompt)
+                terminal.hangup()
+                self.assertEqual(terminal.child.wait(timeout=5), 0)
+
+    def test_termination_restores_terminal(self):
+        import termios
+
+        wrapper = (
+            'import os, resource, sys; '
+            'resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); '
+            'os.execv(sys.argv[1], sys.argv[1:])'
+        )
+        termination = (signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM)
+        for shell, signals in ((native_command(), (*termination, signal.SIGINT)),
+                               (python_command(), termination)):
+            command = [sys.executable, '-c', wrapper, *shell]
+            for sig in signals:
+                with self.subTest(command=shell, signal=sig), Terminal(command) as terminal:
+                    terminal.expect(b'0> ')
+                    self.assertFalse(termios.tcgetattr(terminal.master)[3] & termios.ICANON)
+                    os.kill(terminal.child.pid, sig)
+                    self.assertEqual(terminal.child.wait(timeout=5), -sig)
+                    self.assertEqual(termios.tcgetattr(terminal.master), terminal.initial)
+
+    def test_ignored_signal_stays_ignored(self):
+        wrapper = (
+            'import os, signal, sys; '
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+            'signal.signal(signal.SIGINT, signal.SIG_IGN); '
+            'os.execv(sys.argv[1], sys.argv[1:])'
+        )
+        python_probe = '''
+import console
+import signal
+
+edit = console._Terminal._edit
+def check(*args):
+    assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+    return edit(*args)
+
+console._Terminal._edit = staticmethod(check)
+raise SystemExit(console.main())
+'''
+        for shell in (native_command(), [sys.executable, '-B', '-c', python_probe]):
+            command = [sys.executable, '-c', wrapper, *shell]
+            with self.subTest(shell=shell), Terminal(command) as terminal:
+                terminal.expect(b'0> ')
+                os.kill(terminal.child.pid, signal.SIGTERM)
+                os.kill(terminal.child.pid, signal.SIGINT)
+                terminal.enter(b'7', b'2> ')
+                terminal.enter(b'3 4', b'0 7\r\n')
+                terminal.enter(b'0', b'0> ')
+                terminal.enter(b'0')
+                self.assertEqual(terminal.child.wait(timeout=5), 0)
 
 
 class ConsoleContract:
@@ -197,6 +284,65 @@ class ConsoleContract:
             self.assert_event(events[0], 0, metric=True)
             self.assert_event(events[1], 2, ('0 7',), metric=True)
             self.assertEqual(list(folder.iterdir()), [])
+
+    def test_oversized_line_cannot_exit_or_restart_console(self):
+        limit = 4 << 20
+        padding = ' '*limit
+        pipe_input = f'0{padding}\n{padding[:-1]}{MOVE}\n0{padding}\n3 4\n0\n0\n'
+        del padding
+        events = self.assert_console(pipe_input)
+        del pipe_input
+        self.assertEqual(len(events), 4)
+        self.assert_event(events[0], 0, metric=True)
+        self.assert_event(events[1], 2, ('0 7',), metric=True)
+        self.assert_event(events[2], 2, metric=True, zero=True)
+        self.assert_event(events[3], 0)
+
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            folder = Path(directory)
+            batch = folder/'entries.txt'
+            padding = ' '*limit
+            with batch.open('w', encoding='utf-8-sig', newline='') as source:
+                source.writelines(('0', padding, f'\r\n{MOVE}\r\n2 3\r\n0', padding, '\r\n',
+                                   'é'*(limit//2+1), '\n3 4\r\n0', padding))
+            del padding
+            result = run_console(self.command, folder=folder, batch=batch.name)
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
+            lines = ['<metric>' if METRIC.fullmatch(line) and line != ZERO_METRIC else line
+                     for line in result.stdout.splitlines()]
+            self.assertEqual(lines, [
+                '0> 7', '<metric>', '2> 2 3', '0 5', '<metric>', '2> 3 4', '0 7', '<metric>',
+                '2> ', ZERO_METRIC, '0> ',
+            ])
+
+    def test_quantities_over_bit_limit_are_ignored_and_zero_padding_is_valid(self):
+        excessive = '1'+'0'*350000
+        padded = '0'*350000+'5'
+        events = self.assert_console(f'{MOVE}\n{excessive}\n1-{excessive}\n({padded}) 2\n0\n0\n')
+        self.assertEqual(len(events), 6)
+        self.assert_event(events[0], 0, metric=True)
+        self.assert_event(events[1], 2)
+        self.assert_event(events[2], 2)
+        self.assert_event(events[3], 2, ('(0) 7',), metric=True)
+        self.assert_event(events[4], 2, metric=True, zero=True)
+        self.assert_event(events[5], 0)
+
+    def test_state_quantity_exact_bit_boundary(self):
+        from compiler.decimal_io import format_decimal
+        from d0_small_power import CONSOLE_BITS
+
+        maximal = 1 << CONSOLE_BITS
+        below, above = format_decimal(maximal-1), format_decimal(maximal)
+        self.assertEqual(len(above), len(below))
+        # PID 1 consumes the entire input. Output size cannot affect this test.
+        events = self.assert_console(f'1\n{below}\n{above}\n0\n0\n')
+        self.assertEqual(len(events), 5)
+        self.assert_event(events[0], 0, metric=True)
+        self.assert_event(events[1], 1, ('0',), metric=True)
+        self.assert_event(events[2], 1)
+        self.assert_event(events[3], 1, metric=True, zero=True)
+        self.assert_event(events[4], 0)
 
     def test_eof_persists_the_active_pid_without_explicit_return(self):
         BUILD.mkdir(exist_ok=True)
@@ -376,12 +522,61 @@ class ConsoleContract:
 
 
 class PythonReplTests(ConsoleContract, unittest.TestCase):
+    def test_console_uses_local_decimal_conversion(self):
+        import console
+
+        if hasattr(sys, 'get_int_max_str_digits'):
+            before = sys.get_int_max_str_digits()
+            with patch.object(console, '_run', return_value=0):
+                self.assertEqual(console.main([]), 0)
+            self.assertEqual(sys.get_int_max_str_digits(), before)
+
+        with patch.object(console, 'CONSOLE_BITS', 8):
+            self.assertEqual(console._input('000255', 1), ([255], [], None))
+            self.assertIsNone(console._input('256', 1))
+            self.assertEqual(console._input('(000254-255)', 1), ([0], [0], (0, 254, 255)))
+            self.assertIsNone(console._input('255-256', 1))
+        decimal = '1'+'3'*4500
+        with patch.dict(os.environ, {'PYTHONINTMAXSTRDIGITS': '640'}):
+            events = self.assert_console(f'{MOVE}\n({decimal})\n0\n0\n')
+        self.assert_event(events[1], 2, (f'(0) {decimal}',), metric=True)
+
+        # The managed subprocess also supports the technical JSON worker. Test
+        # the local path directly to exercise decimal_io with the normal limit.
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(console._run(None, io.StringIO(f'{MOVE}\n({decimal})')), 0)
+        self.assertIn(f'(0) {decimal}\n', output.getvalue())
+
     command = python_command()
     console_name = 'console.py'
 
     def test_no_arguments_selects_interactive_python(self):
         events = self.assert_console('0\n')
         self.assertEqual(events, [(0, [])])
+
+    def test_posix_calculation_preserves_inherited_sigint(self):
+        import console
+        from d0_journal import Journal
+
+        def apply(values):
+            self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+            return (0, sum(values))
+
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            with patch.object(console.os, 'name', 'posix'):
+                with self.subTest(mode='supervised'):
+                    session = object.__new__(console._ManagedSession)
+                    with session.interrupts():
+                        self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+                with self.subTest(mode='direct'), redirect_stdout(io.StringIO()) as out:
+                    analysis = SimpleNamespace(pool=SimpleNamespace(_journal=Journal(False)),
+                                               apply=apply)
+                    self.assertTrue(console._evaluate(analysis, ([3, 4], (), None)))
+                    self.assertTrue(out.getvalue().startswith('0 7\n'))
+        finally:
+            signal.signal(signal.SIGINT, previous)
 
     def test_batch_restart_releases_shared_python_caches(self):
         import console

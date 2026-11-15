@@ -1,16 +1,40 @@
 #include "l0_control.hpp"
 #include "l0_dominant.hpp"
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace d0 { namespace l0 {
+namespace {
+int compare_negated(const Vector& a,const Vector& b){
+    const auto count=std::min(a.size(),b.size());
+    for(std::size_t i=0;i<count;++i){
+        const auto left=mpz_sgn(a[i].v),right=-mpz_sgn(b[i].v);
+        if(left!=right)return left-right;
+        if(left){
+            const auto magnitude=mpz_cmpabs(a[i].v,b[i].v);
+            if(magnitude)return (left>0)==(magnitude>0)?1:-1;
+        }
+    }
+    return 0;
+}
+}
 bool ControlRowLess::operator()(const Vector&a,const Vector&b)const{
     const auto count=std::min(a.size(),b.size());
     for(std::size_t i=0;i<count;++i){const auto c=mpz_cmp(a[i].v,b[i].v);if(c)return c<0;}
     return a.size()<b.size();
+}
+bool ControlRowLess::operator()(const Vector& a,Negated b)const{
+    const auto comparison=compare_negated(a,b.row);
+    return comparison?comparison<0:a.size()<b.row.size();
+}
+bool ControlRowLess::operator()(Negated a,const Vector& b)const{
+    const auto comparison=compare_negated(b,a.row);
+    return comparison?comparison>0:a.row.size()<b.size();
 }
 bool ControlReport::all_clocks()const{
     if(!flat())return false;for(const auto&r:recipes)if(!r.admitted)return false;return true;
@@ -25,10 +49,21 @@ std::size_t bits(const Mat&m){std::size_t out=0;for(const auto&r:m)out=std::max(
 std::size_t rowbytes(const Vector&r){std::size_t cost=plus(64,times(16,r.size()));for(const auto&v:r)if(mpz_sgn(v.v))cost=plus(cost,plus(24,(mpz_sizeinbase(v.v,2)+7)/8));return cost;}
 std::size_t matbytes(const Mat&m){std::size_t cost=48;for(const auto&r:m)cost=plus(cost,rowbytes(r));return cost;}
 Vector neg(Vector r){for(auto&v:r)mpz_neg(v.v,v.v);return r;}
+bool negative_leading_coefficient(const Vector& row){
+    for(const auto& value:row){
+        const auto sign=mpz_sgn(value.v);
+        if(sign)return sign<0;
+    }
+    return false;
+}
 Vector normal(Vector r,bool equality=false){
-    Z divisor;for(const auto&v:r)mpz_gcd(divisor.v,divisor.v,v.v);
+    Z divisor;
+    for(const auto&v:r){
+        mpz_gcd(divisor.v,divisor.v,v.v);
+        if(mpz_cmp_ui(divisor.v,1)==0)break;
+    }
     if(!mpz_sgn(divisor.v))return {};
-    if(equality){for(const auto&v:r)if(mpz_sgn(v.v)){if(mpz_sgn(v.v)<0)mpz_neg(divisor.v,divisor.v);break;}}
+    if(equality&&negative_leading_coefficient(r))mpz_neg(divisor.v,divisor.v);
     if(mpz_cmp_ui(divisor.v,1))for(auto&v:r)mpz_divexact(v.v,v.v,divisor.v);
     return r;
 }
@@ -45,23 +80,67 @@ Mat matmul(const Mat&a,const Mat&b){Mat out;out.reserve(a.size());for(const auto
 Z dot(const Vector&r,const Vector&v){Z out;for(std::size_t i=0;i<r.size();++i)if(mpz_sgn(r[i].v)&&mpz_sgn(v[i].v))mpz_addmul(out.v,r[i].v,v[i].v);return out;}
 void u(std::string&out,std::size_t n){while(n>=128){out.push_back(static_cast<char>((n&127)|128));n>>=7;}out.push_back(static_cast<char>(n));}
 void keyrow(std::string&out,const Vector&r){
-    u(out,r.size());for(const auto&v:r){const auto sign=mpz_sgn(v.v);out.push_back(static_cast<char>(sign+1));auto n=sign?(mpz_sizeinbase(v.v,2)+7)/8:0;u(out,n);auto at=out.size();out.resize(at+n);if(n)mpz_export(&out[at],&n,-1,1,0,0,v.v);}
-}
-std::string conekey(const Cone&c){std::string out;u(out,c.inequalities.size());for(const auto&p:c.inequalities){keyrow(out,p.first);out.push_back(p.second?1:0);}u(out,c.equalities.size());for(const auto&r:c.equalities)keyrow(out,r);return out;}
-std::string regionkey(const Region&r){std::string out;for(const auto&v:r.matrix)keyrow(out,v);out+=conekey(r.cone);u(out,r.decisions.size());for(auto v:r.decisions)out.push_back(static_cast<char>(v));return out;}
-bool inequality(Cone&cone,Vector row,bool strict){
-    row=normal(std::move(row));if(row.empty())return !strict;
-    auto canonical=normal(row,true);if(cone.equalities.count(canonical))return !strict;
-    auto opposite=neg(row);auto other=cone.inequalities.find(opposite);
-    if(other!=cone.inequalities.end()){
-        if(strict||other->second)return false;cone.inequalities.erase(other);cone.equalities.insert(std::move(canonical));return true;
+    u(out,r.size());
+    for(const auto&v:r){
+        const auto sign=mpz_sgn(v.v);
+        out.push_back(static_cast<char>(sign+1));
+        auto bytes=sign?(mpz_sizeinbase(v.v,2)+7)/8:0;
+        u(out,bytes);
+        if(!bytes)continue;
+        const auto at=out.size();
+        out.resize(at+bytes);
+        mpz_export(&out[at],&bytes,-1,1,0,0,v.v);
     }
-    auto found=cone.inequalities.find(row);if(found==cone.inequalities.end())cone.inequalities.emplace(std::move(row),strict);else found->second|=strict;return true;
+}
+void append_cone_key(std::string& out,const Cone& cone){
+    u(out,cone.inequalities.size());
+    for(const auto& item:cone.inequalities){
+        keyrow(out,item.first);
+        out.push_back(item.second?1:0);
+    }
+    u(out,cone.equalities.size());
+    for(const auto& row:cone.equalities)keyrow(out,row);
+}
+std::string regionkey(const Region&r){std::string out;for(const auto&v:r.matrix)keyrow(out,v);append_cone_key(out,r.cone);u(out,r.decisions.size());for(auto v:r.decisions)out.push_back(static_cast<char>(v));return out;}
+template<class Row>
+bool primitive_inequality(Cone&cone,Row&& row,bool strict){
+    if(row.empty())return !strict;
+    const ControlRowLess::Negated opposite{row};
+    const bool flip=negative_leading_coefficient(row);
+    if(flip?cone.equalities.count(opposite):cone.equalities.count(row))return !strict;
+    auto other=cone.inequalities.find(opposite);
+    if(other!=cone.inequalities.end()){
+        if(strict||other->second)return false;
+        cone.inequalities.erase(other);
+        Vector canonical(std::forward<Row>(row));
+        if(flip)for(auto& value:canonical)mpz_neg(value.v,value.v);
+        cone.equalities.insert(std::move(canonical));
+        return true;
+    }
+    auto inserted=cone.inequalities.try_emplace(std::forward<Row>(row),strict);
+    if(!inserted.second)inserted.first->second|=strict;
+    return true;
+}
+bool inequality(Cone&cone,Vector row,bool strict){
+    return primitive_inequality(cone,normal(std::move(row)),strict);
+}
+bool canonical_equality(Cone&cone,Vector row){
+    if(row.empty()||cone.equalities.count(row))return true;
+    const auto same=cone.inequalities.find(row);
+    if(same!=cone.inequalities.end()){
+        if(same->second)return false;
+        cone.inequalities.erase(same);
+    }
+    const auto opposite=cone.inequalities.find(ControlRowLess::Negated{row});
+    if(opposite!=cone.inequalities.end()){
+        if(opposite->second)return false;
+        cone.inequalities.erase(opposite);
+    }
+    cone.equalities.insert(std::move(row));
+    return true;
 }
 bool equality(Cone&cone,Vector row){
-    row=normal(std::move(row),true);if(row.empty()||cone.equalities.count(row))return true;
-    auto opposite=neg(row);for(const auto*p:{&row,&opposite}){auto i=cone.inequalities.find(*p);if(i!=cone.inequalities.end()){if(i->second)return false;cone.inequalities.erase(i);}}
-    cone.equalities.insert(std::move(row));return true;
+    return canonical_equality(cone,normal(std::move(row),true));
 }
 struct Deferred:std::runtime_error{using std::runtime_error::runtime_error;};
 struct Work {
@@ -75,7 +154,8 @@ struct Work {
         counts["peak_temp_bytes_bound"]=std::max(counts["peak_temp_bytes_bound"],size);
         if(size>limits.bytes)throw Deferred("CONTROL_TEMP_BYTE_BUDGET");
     }
-    int feasible(const Cone&);
+    int feasible(const Cone&,Cone* disposable=nullptr);
+    int feasible(Cone&& cone){return feasible(cone,&cone);}
 };
 Vector eliminate(const Vector&row,const Vector&equality_row,std::size_t pivot){
     if(!mpz_sgn(row[pivot].v))return row;
@@ -85,15 +165,24 @@ Vector eliminate(const Vector&row,const Vector&equality_row,std::size_t pivot){
 }
 bool fm_insert(std::map<Vector,bool,ControlRowLess>&rows,Vector row,bool strict){
     if(row.empty())return !strict;
-    auto other=rows.find(neg(row));if(other!=rows.end()&&(strict||other->second))return false;
+    auto other=rows.find(ControlRowLess::Negated{row});if(other!=rows.end()&&(strict||other->second))return false;
     auto found=rows.try_emplace(std::move(row),strict);
     if(!found.second)found.first->second|=strict;
     return true;
 }
-int feasible_raw(const Cone&cone,Work&w){
+int feasible_raw(const Cone&cone,Work&w,Cone* disposable){
     const auto width=!cone.inequalities.empty()?cone.inequalities.begin()->first.size():!cone.equalities.empty()?cone.equalities.begin()->size():0;
     w.space(times(plus(cone.inequalities.size(),cone.equalities.size()),width),plus(cone.inequalities.size(),cone.equalities.size()));
-    auto rows=cone.inequalities;std::vector<Vector> eq(cone.equalities.begin(),cone.equalities.end());
+    using Rows=decltype(cone.inequalities);
+    Rows rows=disposable?Rows(std::move(disposable->inequalities)):Rows(cone.inequalities);
+    std::vector<Vector> eq;
+    if(disposable){
+        eq.reserve(disposable->equalities.size());
+        while(!disposable->equalities.empty()){
+            auto first=disposable->equalities.extract(disposable->equalities.begin());
+            eq.push_back(std::move(first.value()));
+        }
+    }else eq.assign(cone.equalities.begin(),cone.equalities.end());
     const auto n=!rows.empty()?rows.begin()->first.size():!eq.empty()?eq[0].size():0;
     while(!eq.empty()){
         w.charge();std::stable_sort(eq.begin(),eq.end(),[](const Vector&a,const Vector&b){
@@ -101,12 +190,18 @@ int feasible_raw(const Cone&cone,Work&w){
         auto erow=std::move(eq.front());eq.erase(eq.begin());if(erow.empty())continue;
         std::size_t pivot=0;while(!mpz_sgn(erow[pivot].v))++pivot;
         std::map<Vector,bool,ControlRowLess> fresh;
-        for(const auto&p:rows){
+        for(auto next=rows.begin();next!=rows.end();){
+            const auto item=next++;
+            const auto& p=*item;
             w.charge(n);
             if(!mpz_sgn(p.first[pivot].v)){
                 // Rows with no pivot coefficient are already primitive.
                 if(bits(p.first)>w.limits.coefficient_bits)return -1;
-                if(!fm_insert(fresh,p.first,p.second))return 0;
+                const auto opposite=fresh.find(ControlRowLess::Negated{p.first});
+                if(opposite!=fresh.end()&&(p.second||opposite->second))return 0;
+                const auto strict=p.second;
+                auto result=fresh.insert(rows.extract(item));
+                if(!result.inserted)result.position->second|=strict;
                 continue;
             }
             auto row=eliminate(p.first,erow,pivot);
@@ -138,7 +233,13 @@ int feasible_raw(const Cone&cone,Work&w){
         using Item=decltype(rows)::value_type;
         std::vector<const Item*> pos,negative;
         std::map<Vector,bool,ControlRowLess> fresh;
-        for(const auto&p:rows){auto sign=mpz_sgn(p.first[pivot].v);if(sign>0)pos.push_back(&p);else if(sign<0)negative.push_back(&p);else fresh.insert(p);}
+        for(auto next=rows.begin();next!=rows.end();){
+            const auto item=next++;
+            const auto sign=mpz_sgn(item->first[pivot].v);
+            if(sign>0)pos.push_back(&*item);
+            else if(sign<0)negative.push_back(&*item);
+            else fresh.insert(rows.extract(item));
+        }
         for(const auto*a:pos)for(const auto*b:negative){
             w.charge(n);++pairs_used;Vector row(n);
             for(std::size_t i=0;i<n;++i){
@@ -154,10 +255,10 @@ int feasible_raw(const Cone&cone,Work&w){
         rows=std::move(fresh);++w.counts["projection_pivots"];
     }
 }
-int Work::feasible(const Cone&cone){
-    auto key=conekey(cone);auto found=memo.find(key);if(found!=memo.end()){++counts["cone_hits"];return found->second;}
+int Work::feasible(const Cone&cone,Cone* disposable){
+    std::string key;append_cone_key(key,cone);auto found=memo.find(key);if(found!=memo.end()){++counts["cone_hits"];return found->second;}
     if(++counts["queries"]>limits.queries)throw Deferred("CONTROL_QUERY_BUDGET");
-    const auto result=feasible_raw(cone,*this);++counts[result<0?"unknown_conservative":result?"feasible":"infeasible"];
+    const auto result=feasible_raw(cone,*this,disposable);++counts[result<0?"unknown_conservative":result?"feasible":"infeasible"];
     const auto cost=plus(times(key.size(),2),128);
     if(memo.size()<limits.cached_cones&&cost<=limits.bytes/2-std::min(memo_bytes,limits.bytes/2)){memo_bytes+=cost;memo.emplace(std::move(key),result);}
     return result;
@@ -357,15 +458,62 @@ Vector edges(const std::vector<Region>&rr,Work&w,bool early_nonflat){
     Vector out;out.reserve(rr.size());
     const bool witness=early_nonflat&&rr.size()>=16&&rr.size()<=128;
     Vector definite;if(witness)definite.reserve(rr.size());
-    for(const auto&left:rr){std::map<Vector,Vector,ControlRowLess> cache;
-        auto transform=[&](const Vector&form){auto found=cache.find(form);if(found!=cache.end())return found->second;
-            w.charge(times(form.size(),form.size()));w.space(times(cache.size()+1,form.size()),rr.size());auto row=normal(rowmul(form,left.matrix));cache.emplace(form,row);return row;};
+    for(const auto&left:rr){
+        // The forms are keys owned by the immutable regions for this search.
+        std::map<std::reference_wrapper<const Vector>,Vector,ControlRowLess> cache;
+        auto transform=[&](const Vector&form)->const Vector&{
+            const auto key=std::cref(form);
+            const auto found=cache.find(key);
+            if(found!=cache.end())return found->second;
+            w.charge(times(form.size(),form.size()));
+            w.space(times(cache.size()+1,form.size()),rr.size());
+            return cache.emplace(key,normal(rowmul(form,left.matrix))).first->second;
+        };
+        // A contradiction with the source cone also holds after adding more
+        // constraints. Stop at the first cache miss to preserve the order
+        // and budget of the transformations in the full check below.
+        auto cached_conflict=[&](const Cone& right){
+            for(const auto& item:right.inequalities){
+                const auto found=cache.find(std::cref(item.first));
+                if(found==cache.end())return false;
+                const auto& row=found->second;
+                const bool strict=item.second;
+                if(row.empty()){
+                    if(strict)return true;
+                    continue;
+                }
+                const ControlRowLess::Negated opposite{row};
+                const auto other=left.cone.inequalities.find(opposite);
+                if(other!=left.cone.inequalities.end()&&(strict||other->second))return true;
+                if(strict&&(negative_leading_coefficient(row)?left.cone.equalities.count(opposite):
+                                                               left.cone.equalities.count(row)))return true;
+            }
+            for(const auto& form:right.equalities){
+                const auto found=cache.find(std::cref(form));
+                if(found==cache.end())return false;
+                const auto& row=found->second;
+                if(row.empty())continue;
+                const auto same=left.cone.inequalities.find(row);
+                if(same!=left.cone.inequalities.end()&&same->second)return true;
+                const auto opposite=left.cone.inequalities.find(ControlRowLess::Negated{row});
+                if(opposite!=left.cone.inequalities.end()&&opposite->second)return true;
+            }
+            return false;
+        };
         Z mask;if(witness)definite.emplace_back();
-        for(std::size_t j=0;j<rr.size();++j){++w.counts["edge_tests"];auto cone=left.cone;bool possible=true;
-            for(const auto&p:rr[j].cone.inequalities)if(!inequality(cone,transform(p.first),p.second)){possible=false;break;}
-            if(possible)for(const auto&r:rr[j].cone.equalities)if(!equality(cone,transform(r))){possible=false;break;}
+        for(std::size_t j=0;j<rr.size();++j){
+            ++w.counts["edge_tests"];
+            const auto& right=rr[j].cone;
+            if(cached_conflict(right)){++w.counts["direct_edge_contradictions"];continue;}
+            auto cone=left.cone;bool possible=true;
+            for(const auto&p:right.inequalities)if(!primitive_inequality(cone,transform(p.first),p.second)){possible=false;break;}
+            if(possible)for(const auto&r:right.equalities){
+                auto row=transform(r);
+                if(negative_leading_coefficient(row))for(auto& value:row)mpz_neg(value.v,value.v);
+                if(!canonical_equality(cone,std::move(row))){possible=false;break;}
+            }
             if(!possible){++w.counts["direct_edge_contradictions"];continue;}
-            const auto feasible=w.feasible(cone);
+            const auto feasible=w.feasible(std::move(cone));
             if(feasible!=0)mpz_setbit(mask.v,static_cast<mp_bitcnt_t>(j));
             if(witness&&feasible>0)mpz_setbit(definite.back().v,static_cast<mp_bitcnt_t>(j));
         }
@@ -552,7 +700,7 @@ PairControl pair_control(const ControlReport&base){
         const auto prefix=matmul(middle.matrix,left.matrix);
         for(auto k=mpz_scan1(base.adjacency[j].v,0);k<count;k=mpz_scan1(base.adjacency[j].v,k+1)){
             auto cone=common;
-            if(append_region(cone,base.regions[k],prefix)&&work.feasible(cone)!=0)
+            if(append_region(cone,base.regions[k],prefix)&&work.feasible(std::move(cone))!=0)
                 mpz_setbit(lifted.adjacency[id].v,static_cast<mp_bitcnt_t>(ids[j*count+k]));
         }
     }

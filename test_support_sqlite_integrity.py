@@ -1,6 +1,5 @@
 """Local support certificates reject poisoned SQLite dates and Boolean edges."""
 import json
-import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -200,7 +199,6 @@ class SupportCertificateTests(unittest.TestCase):
             self.assertEqual(flow.first_zero(15, 2), 3)
             self.assertIsNone(flow.first_zero(15, 3))
 
-    @unittest.skipUnless(os.environ.get('D0_CPP_EXE'), 'provide current SQLite engine with D0_CPP_EXE')
     def test_native_bad_load_preserves_empty_engine_and_then_loads_valid_cache(self):
         for path in (*self.corruptions(), self.forged_edge(), *self.guarded_corruptions()):
             self.assert_hashes(path)
@@ -216,6 +214,81 @@ class SupportCertificateTests(unittest.TestCase):
                 native.request('load '+json.dumps(self.good.as_posix()))
                 handle = native.matrix(CHAIN)
                 self.assertEqual(native.request(f'firstzero {handle} 7 2')['step'], 3)
+
+    def opaque_fixture(self, selected):
+        path = self.folder/f'future-{selected}.sqlite3'
+        pool = Pool()
+        pool.analyze(7)
+        pool.save(path)
+        kind = 18
+        data = b'\x00\xfffuture object\x00'
+        digest = fingerprint(data)
+        with database(path) as db:
+            owner = db.execute('INSERT INTO d0_objects(kind,hash,data) VALUES(?,?,?)',
+                               (kind, digest, data)).lastrowid
+            entries = ((owner, 1, b'\x00node\xff', b'\xff\x00future value'),
+                       (owner, 1000, b'\x00', b'\x01\x00\xff'))
+            db.executemany('INSERT INTO d0_entries VALUES(?,?,?,?)', entries)
+        return path, (owner, kind, digest, data), entries
+
+    def assert_opaque_records(self, path, future, entries, bindings):
+        with database(path) as db:
+            self.assertEqual(db.execute('SELECT id,kind,hash,data FROM d0_objects WHERE kind>17').fetchall(),
+                             [future])
+            self.assertEqual(db.execute('SELECT owner,slot,key,value FROM d0_entries WHERE owner=? '
+                                        'ORDER BY slot,key', (future[0],)).fetchall(), list(entries))
+            self.assertEqual(db.execute('SELECT count(*) FROM l0_programs').fetchone(), (bindings,))
+
+    def read_python_with_opaque_records(self, path, selected, pids):
+        pool = Pool().load(path, programs=pids if selected else None, learned=True)
+        self.assertEqual(pool.stats()['analyses'], len(pids))
+        state = pool.analyze(7).evaluate((3, 4), 1 << 96, stop_variable=0)
+        self.assertEqual((state.values, state.steps, state.first_zero, state.terminated),
+                         ((0, 7), 1, 1, True))
+        return pool
+
+    def read_native_with_opaque_records(self, native, path, selected, pids):
+        quoted = json.dumps(path.as_posix())
+        if selected:
+            roots = ' '.join(f'{pid} - - - -' for pid in pids)
+            self.assertEqual(native.request(f'loadselectedlearned {len(pids)} {roots} {quoted}')['loaded'],
+                             len(pids))
+        else:
+            self.assertIs(native.request(f'load {quoted}')['loaded'], True)
+        before = native.request('stats')
+        ids = {pid: native.request(f'analyze {pid}')['id'] for pid in pids}
+        after = native.request('stats')
+        self.assertEqual((after['analyses'], after['analysis_hits']),
+                         (before['analyses'], before['analysis_hits']+len(pids)))
+        identifier = ids[7]
+        self.assertEqual(native.request(f'evaluatel0 {identifier} {1 << 96} 0 2 3 4'),
+                         {'values': [0, 7], 'steps': 1, 'first_zero': 1, 'terminated': True})
+
+    def test_python_checkpoints_preserve_opaque_future_records(self):
+        for selected in (False, True):
+            with self.subTest(selected=selected):
+                path, future, entries = self.opaque_fixture(selected)
+                pool = self.read_python_with_opaque_records(path, selected, (7,))
+                pool.analyze(1)
+                pool.save(path)
+                self.assert_opaque_records(path, future, entries, 2)
+                self.read_python_with_opaque_records(path, selected, (7, 1))
+
+    def test_cross_checkpoints_preserve_opaque_future_records(self):
+        for selected in (False, True):
+            with self.subTest(selected=selected), Native() as native:
+                path, future, entries = self.opaque_fixture(selected)
+                self.read_native_with_opaque_records(native, path, selected, (7,))
+                native.request('analyze 3')
+                self.assertEqual(native.request(f'save {json.dumps(path.as_posix())}'), {'saved': True})
+                self.assert_opaque_records(path, future, entries, 2)
+
+                pool = self.read_python_with_opaque_records(path, selected, (7, 3))
+                pool.analyze(1)
+                pool.save(path)
+                self.assert_opaque_records(path, future, entries, 3)
+                with Native() as reopened:
+                    self.read_native_with_opaque_records(reopened, path, selected, (7, 3, 1))
 
 
 if __name__ == '__main__':

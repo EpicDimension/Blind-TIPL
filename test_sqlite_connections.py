@@ -1,4 +1,4 @@
-"""Transactions on a handle shared by successive explicit SQLite operations."""
+"""SQLite read and write windows, bounded contention and durable checkpoints."""
 
 from contextlib import closing, redirect_stdout
 from io import StringIO
@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from d0 import Pool
 from d0_journal import Journal
-from d0_sqlite import SqliteWindow, _CacheConnection, checkpoint, load, load_resident
+from d0_sqlite import (SqliteWindow, _CacheConnection, _SqliteRetryPending, checkpoint,
+                       load, load_resident)
 from pid import Limits
 
 
@@ -35,8 +36,11 @@ class CacheConnectionTests(unittest.TestCase):
                 self.assertGreater(checkpoint(pool, self.path, connection=connection)['written_bytes'], 0)
                 self.assertIsNotNone(load_resident(self.path, request, connection=connection))
                 self.assertIsNone(load_resident(self.path, (11, Limits()), connection=connection))
-                opened.assert_called_once()
+                self.assertEqual(opened.call_count, 2)
+                self.assertEqual(opened.call_args.args[0], self.path.as_uri()+'?mode=ro')
+            reader = connection.acquire(self.path, write=False)
             handle = connection.acquire(self.path, write=True)
+            self.assertIsNot(reader, handle)
             self.assertFalse(handle.in_transaction)
             with closing(connect(self.path, isolation_level=None, timeout=0)) as outside:
                 outside.execute('BEGIN IMMEDIATE')
@@ -48,6 +52,8 @@ class CacheConnectionTests(unittest.TestCase):
             self.assertIsNotNone(load_resident(self.path, (11, Limits()), connection=connection))
         with self.assertRaises(sqlite3.ProgrammingError):
             handle.execute('SELECT 1')
+        with self.assertRaises(sqlite3.ProgrammingError):
+            reader.execute('SELECT 1')
 
     def test_failed_checkpoint_rolls_back_without_losing_the_journal(self):
         seed = Pool()
@@ -64,6 +70,7 @@ class CacheConnectionTests(unittest.TestCase):
             with self.assertRaisesRegex(sqlite3.IntegrityError, 'refused'):
                 checkpoint(pool, self.path, connection=connection)
             self.assertFalse(handle.in_transaction)
+            self.assertIsNone(connection._backoff[True])
             self.assertTrue(pool._journal)
             self.assertIsNone(load_resident(self.path, (7, Limits()), connection=connection))
             with closing(sqlite3.connect(self.path)) as outside:
@@ -100,38 +107,142 @@ class CacheConnectionTests(unittest.TestCase):
                 load(self.path, connection=connection)
             self.assertTrue(handle.in_transaction)
             handle.rollback()
+            reader = connection.acquire(self.path, write=False)
             with patch('d0_sqlite_selection.select', side_effect=ValueError('invalid')):
                 with self.assertRaisesRegex(ValueError, 'invalid'):
                     load_resident(self.path, (7, Limits()), connection=connection)
-            self.assertFalse(handle.in_transaction)
+            self.assertFalse(reader.in_transaction)
             self.assertIsNotNone(load_resident(self.path, (7, Limits()), connection=connection))
             with self.assertRaisesRegex(ValueError, 'different cache file'):
                 connection.acquire(self.path.with_name('another.sqlite'), write=True)
 
-    def test_readonly_fallback_reopens_for_a_write(self):
+    def test_readonly_handle_remains_independent_of_writes_and_wal_mode(self):
         pool = Pool()
         pool._journal = Journal(True)
         pool.analyze(7)
         checkpoint(pool, self.path)
-        connect = sqlite3.connect
-
-        def reject_read_write(path, *args, **kwargs):
-            if isinstance(path, str) and path.endswith('?mode=rw'):
-                raise sqlite3.OperationalError('read-only permission')
-            return connect(path, *args, **kwargs)
-
-        with _CacheConnection(self.path) as connection:
-            with patch('d0_sqlite.sqlite3.connect', side_effect=reject_read_write) as opened:
+        with SqliteWindow(self.path, wal_full=True) as connection:
+            with patch('d0_sqlite._wal_reset_fixed', return_value=True), patch(
+                'd0_sqlite.sqlite3.connect', wraps=sqlite3.connect
+            ) as opened:
                 self.assertIsNotNone(load_resident(self.path, (7, Limits()), connection=connection))
-                self.assertEqual(opened.call_count, 2)
+                opened.assert_called_once_with(self.path.as_uri()+'?mode=ro', uri=True,
+                                               isolation_level=None, timeout=0)
             readonly = connection.acquire(self.path, write=False)
+            self.assertEqual(readonly.execute('PRAGMA journal_mode').fetchone(), ('delete',))
             with self.assertRaises(sqlite3.OperationalError):
                 readonly.execute('CREATE TABLE should_not_exist(x)')
             pool.analyze(11)
             checkpoint(pool, self.path, connection=connection)
-            with self.assertRaises(sqlite3.ProgrammingError):
-                readonly.execute('SELECT 1')
+            self.assertIs(connection.acquire(self.path, write=False), readonly)
             self.assertIsNotNone(load_resident(self.path, (11, Limits()), connection=connection))
+
+    def test_write_lock_backs_off_without_discarding_pending_facts(self):
+        pool = Pool()
+        pool._journal = Journal(True)
+        pool.analyze(7)
+        checkpoint(pool, self.path)
+        pool.analyze(11)
+        trace = []
+        with SqliteWindow(self.path) as window, closing(sqlite3.connect(self.path, timeout=0)) as peer:
+            writer = window.acquire(self.path, write=True)
+            writer.set_trace_callback(trace.append)
+            peer.execute('BEGIN IMMEDIATE')
+            with patch('d0_sqlite.monotonic', return_value=0.0) as clock:
+                for count, delay in enumerate((0.025, 0.05, 0.1, 0.2, 0.25, 0.25), 1):
+                    with self.assertRaisesRegex(sqlite3.OperationalError, 'database is locked'):
+                        checkpoint(pool, self.path, connection=window)
+                    self.assertTrue(pool._journal)
+                    self.assertFalse(writer.in_transaction)
+                    self.assertEqual(trace.count('BEGIN IMMEDIATE'), count)
+                    with self.assertRaises(_SqliteRetryPending):
+                        checkpoint(pool, self.path, connection=window)
+                    self.assertEqual(trace.count('BEGIN IMMEDIATE'), count)
+                    self.assertIsNotNone(load_resident(self.path, (7, Limits()), connection=window))
+                    self.assertIsNone(load_resident(self.path, (11, Limits()), connection=window))
+                    clock.return_value += delay
+                clock.return_value -= 0.001
+                window.retry_write()
+                with self.assertRaisesRegex(sqlite3.OperationalError, 'database is locked'):
+                    checkpoint(pool, self.path, connection=window)
+                self.assertEqual(trace.count('BEGIN IMMEDIATE'), 7)
+                self.assertTrue(pool._journal)
+                peer.rollback()
+                with self.assertRaises(_SqliteRetryPending):
+                    checkpoint(pool, self.path, connection=window)
+                self.assertEqual(trace.count('BEGIN IMMEDIATE'), 7)
+                window.retry_write()
+                self.assertGreater(checkpoint(pool, self.path, connection=window)['written_bytes'], 0)
+            self.assertFalse(pool._journal)
+            self.assertIsNone(window._backoff[True])
+            self.assertIsNotNone(load_resident(self.path, (11, Limits()), connection=window))
+
+    def test_read_lock_is_transient_and_a_replaced_file_retries_immediately(self):
+        seed = Pool()
+        seed.analyze(7)
+        seed.save(self.path)
+        with SqliteWindow(self.path) as window, patch('d0_sqlite.monotonic', return_value=0.0):
+            reader = window.acquire(self.path, write=False)
+            with closing(sqlite3.connect(self.path, timeout=0)) as peer:
+                peer.execute('BEGIN EXCLUSIVE')
+                with self.assertRaisesRegex(sqlite3.OperationalError, 'database is locked'):
+                    load_resident(self.path, (7, Limits()), connection=window)
+                self.assertFalse(reader.in_transaction)
+                with self.assertRaises(_SqliteRetryPending):
+                    load_resident(self.path, (7, Limits()), connection=window)
+                peer.rollback()
+            window.close()
+            replacement = self.path.with_name('replacement.sqlite')
+            other = Pool()
+            other.analyze(11)
+            other.save(replacement)
+            replacement.replace(self.path)
+            self.assertIsNotNone(load_resident(self.path, (11, Limits()), connection=window))
+
+    def test_transient_open_lock_uses_the_same_retry_interval(self):
+        seed = Pool()
+        seed.analyze(7)
+        seed.save(self.path)
+        request = 7, Limits()
+        with SqliteWindow(self.path) as window, patch('d0_sqlite.monotonic', return_value=0.0) as clock:
+            locked = sqlite3.OperationalError('database schema is locked: main')
+            with patch('d0_sqlite.sqlite3.connect', side_effect=locked) as opened:
+                with self.assertRaisesRegex(sqlite3.OperationalError, 'schema is locked'):
+                    load_resident(self.path, request, connection=window)
+                with self.assertRaises(_SqliteRetryPending):
+                    load_resident(self.path, request, connection=window)
+                opened.assert_called_once()
+            clock.return_value = 0.025
+            self.assertIsNotNone(load_resident(self.path, request, connection=window))
+            self.assertIsNone(window._backoff[False])
+
+    def test_worker_leave_retries_unblocked_disk_before_backoff_expires(self):
+        from console import _ConsoleWorker
+        from pid_worker import CacheWrites
+
+        seed = Pool()
+        seed.analyze(7)
+        seed.save(self.path)
+        memory = CacheWrites()
+        self.addCleanup(memory.close)
+        worker = _ConsoleWorker((str(self.path), True), memory, set())
+        self.addCleanup(worker.close)
+        with (patch('d0_sqlite.monotonic', return_value=0.0),
+              closing(sqlite3.connect(self.path, timeout=0)) as peer):
+            peer.execute('BEGIN IMMEDIATE')
+            selected, = worker.request('select', (11,))
+            self.assertEqual(selected[-1], 11)
+            self.assertEqual(worker.pending_disk, {11})
+            with self.assertRaisesRegex(RuntimeError, 'database is locked') as failure:
+                tuple(worker.request('leave', (11, True)))
+            self.assertIs(type(failure.exception.__cause__), sqlite3.OperationalError)
+            self.assertEqual(worker.pending_disk, {11})
+            self.assertIsNone(load_resident(self.path, (11, Limits())))
+            peer.rollback()
+            result, = worker.request('leave', (11, True))
+            self.assertEqual(result[-1], (11,))
+            self.assertEqual(worker.pending_disk, set())
+        self.assertEqual({pid for pid, _ in Pool().load(self.path)._analyses}, {7, 11})
 
     def test_existing_wal_keeps_independent_handles_on_affected_sqlite(self):
         pool = Pool()
@@ -145,10 +256,12 @@ class CacheConnectionTests(unittest.TestCase):
             with patch('d0_sqlite._wal_reset_fixed', return_value=False):
                 self.assertIsNotNone(load_resident(self.path, (7, Limits()), connection=connection))
                 self.assertIsNone(connection._connection)
+                self.assertIsNone(connection._reader)
                 pool.analyze(11)
                 checkpoint(pool, self.path, connection=connection)
                 self.assertIsNone(connection._connection)
                 self.assertIsNotNone(load_resident(self.path, (11, Limits()), connection=connection))
+                self.assertIsNone(connection._reader)
             with closing(sqlite3.connect(self.path)) as outside:
                 self.assertEqual(outside.execute('PRAGMA journal_mode').fetchone(), ('wal',))
 
@@ -157,7 +270,36 @@ class CacheConnectionTests(unittest.TestCase):
                 handle = connection.acquire(self.path, write=True)
                 self.assertEqual(handle.execute('PRAGMA synchronous').fetchone(), (2,))
                 self.assertIsNotNone(load_resident(self.path, (11, Limits()), connection=connection))
-                self.assertIs(handle, connection.acquire(self.path, write=False))
+                self.assertIsNot(handle, connection.acquire(self.path, write=False))
+
+    def test_legacy_wal_transient_open_and_write_share_the_backoff(self):
+        pool = Pool()
+        pool._journal = Journal(True)
+        pool.analyze(7)
+        checkpoint(pool, self.path)
+        pool.analyze(11)
+        connect = sqlite3.connect
+        with SqliteWindow(self.path) as window, closing(connect(self.path, timeout=0)) as peer:
+            self.assertEqual(peer.execute('PRAGMA journal_mode=WAL').fetchone(), ('wal',))
+            peer.execute('BEGIN IMMEDIATE')
+            with (patch('d0_sqlite._wal_reset_fixed', return_value=False),
+                  patch('d0_sqlite.monotonic', return_value=0.0) as clock,
+                  patch('d0_sqlite.sqlite3.connect', wraps=connect) as opened):
+                with self.assertRaisesRegex(sqlite3.OperationalError, 'database is locked'):
+                    checkpoint(pool, self.path, connection=window)
+                self.assertIsNone(window._connection)
+                self.assertTrue(pool._journal)
+                opened.assert_called_once()
+                with self.assertRaises(_SqliteRetryPending):
+                    checkpoint(pool, self.path, connection=window)
+                opened.assert_called_once()
+                peer.rollback()
+                clock.return_value = 0.025
+                self.assertGreater(checkpoint(pool, self.path, connection=window)['written_bytes'], 0)
+                self.assertIsNotNone(load_resident(self.path, (11, Limits()), connection=window))
+                self.assertIsNone(window._reader)
+                self.assertIsNone(window._connection)
+            self.assertFalse(pool._journal)
 
     def test_wal_full_is_explicit_and_requires_fixed_sqlite(self):
         with patch('d0_sqlite._wal_reset_fixed', return_value=False):

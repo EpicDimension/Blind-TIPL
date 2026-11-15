@@ -1,11 +1,13 @@
 """Exact structural partition and clock parity between Python and portable GMP."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
+from tempfile import TemporaryFile
 import unittest
 
 from l0_classify import classify_control, graph_class
-from native_test_paths import native_executable
+from native_test_paths import BUILD, native_executable, native_timeout
 from test_l0_total_regression import random_cases
 
 
@@ -39,34 +41,77 @@ def description(report):
             [(int(r.admitted), r.warm, r.period) for r in report.recipes]]
 
 
+def request(case):
+    parts = [len(case.values), len(case.rows)]
+    for row in case.rows:
+        for role in row:
+            parts.extend((len(role), *role))
+    return ' '.join(map(str, parts))+'\n'
+
+
 class NativeControl(unittest.TestCase):
+    def check_reply(self, case, line):
+        got = json.loads(line)
+        expected = json.loads(json.dumps(description(classify_control(case.rows, len(case.values)))))
+        if got[0] == expected[0] == 'DEFERRED':
+            # Object sizes differ between Python and GMP. Both discard the
+            # partial graph, but may exhaust different budgets first.
+            got[1] = expected[1]
+        self.assertEqual(got, expected, (case.rows, len(case.values)))
+
+    def run_shard(self, exe, cases, offset):
+        label = f'native control shard {offset}'
+        try:
+            # A Windows stdin pipe can block before communicate checks its timeout.
+            with TemporaryFile(dir=BUILD) as source:
+                source.writelines(request(case).encode('ascii') for case in cases)
+                source.seek(0)
+                run = subprocess.run([str(exe)], stdin=source, capture_output=True,
+                                     timeout=native_timeout(60))
+        except subprocess.TimeoutExpired as error:
+            complete = (error.stdout or b'').count(b'\n')
+            pending = f'case {offset+2*complete}' if complete < len(cases) else 'process exit'
+            stderr = (error.stderr or b'').decode(errors='replace')
+            self.fail(f'{label} timed out after {error.timeout}s with '
+                      f'{complete}/{len(cases)} replies, pending {pending}\n{stderr}')
+        self.assertEqual(run.returncode, 0, (label, run.stderr))
+        self.assertEqual(run.stderr, b'', label)
+        replies = run.stdout.decode('ascii').splitlines(keepends=True)
+        self.assertEqual(len(replies), len(cases), label)
+        self.assertTrue(all(line.endswith('\n') for line in replies), f'{label}: incomplete reply')
+        return replies
+
+    def check_windows(self, exe, cases):
+        BUILD.mkdir(exist_ok=True)
+        replies = ['']*len(cases)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            shards = [pool.submit(self.run_shard, exe, cases[offset::2], offset)
+                      for offset in range(min(2, len(cases)))]
+            for offset, shard in enumerate(shards):
+                replies[offset::2] = shard.result()
+        for case, line in zip(cases, replies, strict=True):
+            self.check_reply(case, line)
+
     def test_exact_graph_and_clocks(self):
         exe = native_executable('test_l0_control_native', variable='L0_CONTROL_EXE',
                                 legacy='l0_control_native/test_l0_control_native')
         if not exe.is_file():
             self.skipTest('build_l0_control.ps1 first')
+        count = int(os.environ.get('L0_CONTROL_CASES', 500))
+        cases = random_cases(202610212301, count)
+        if os.name == 'nt':
+            self.check_windows(exe, list(cases))
+            return
         process = subprocess.Popen([str(exe)], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, encoding='ascii', bufsize=1)
         try:
-            count = int(os.environ.get('L0_CONTROL_CASES', 500))
-            for case in random_cases(202610212301, count):
-                parts = [len(case.values), len(case.rows)]
-                for row in case.rows:
-                    for role in row:
-                        parts.extend((len(role), *role))
-                process.stdin.write(' '.join(map(str, parts))+'\n')
+            for case in cases:
+                process.stdin.write(request(case))
                 process.stdin.flush()
                 line = process.stdout.readline()
                 self.assertTrue(line, 'native control process exited')
-                got = json.loads(line)
-                expected = json.loads(json.dumps(description(classify_control(
-                    case.rows, len(case.values)))))
-                if got[0] == expected[0] == 'DEFERRED':
-                    # Object sizes differ between Python and GMP. Both discard
-                    # the whole partial graph; the first exhausted budget may differ.
-                    got[1] = expected[1]
-                self.assertEqual(got, expected, (case.rows, len(case.values)))
+                self.check_reply(case, line)
         finally:
             process.stdin.close()
             process.stdin = None

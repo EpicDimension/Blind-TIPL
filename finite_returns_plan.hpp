@@ -63,10 +63,23 @@ private:
             B triangle=length*(length-num(1))/num(2);for(std::size_t i=0;i<width;++i)values[i]=values[i]+length*d[i]+triangle*dd[i];elapsed=elapsed+length;if(steps)*steps=*steps-length;
         }return {values,{}};
     }
-    std::optional<std::size_t>guard_event(const B&mask,const B&positive,const std::vector<std::size_t>&inactive){using namespace detail;B bits=mask;
-        for(std::size_t delay=1;delay<=2*width+2;++delay){for(const auto&r:rows){bool enabled=true;for(unsigned k=0;k<r.size[1];++k)enabled&=bit(positive,r.variable[1][k]);for(unsigned k=0;k<r.size[0];++k)enabled&=bit(bits,r.variable[0][k]);if(!enabled)continue;
-                if(r.size[0]==1)clear(bits,r.variable[0][0]);for(unsigned k=0;k<r.size[2];++k)set(bits,r.variable[2][k]);}
-            for(auto v:inactive)if(bit(bits,v))return delay;}
+    std::optional<std::size_t>guard_event(const B&mask,const B&positive,const std::vector<std::size_t>&inactive){
+        using namespace detail;
+        B bits=mask,previous;
+        for(std::size_t delay=1;delay<=2*width+2;++delay){
+            mpz_set(previous.v,bits.v);
+            for(const auto& row:rows){
+                bool enabled=true;
+                for(unsigned k=0;k<row.size[1];++k)enabled&=bit(positive,row.variable[1][k]);
+                for(unsigned k=0;k<row.size[0];++k)enabled&=bit(bits,row.variable[0][k]);
+                if(!enabled)continue;
+                if(row.size[0]==1)clear(bits,row.variable[0][0]);
+                for(unsigned k=0;k<row.size[2];++k)set(bits,row.variable[2][k]);
+            }
+            for(auto v:inactive)if(bit(bits,v))return delay;
+            // The enabled guards are frozen, so this pass will repeat the same mask.
+            if(bits==previous)return {};
+        }
         return {};
     }
     Result guarded(V values,std::optional<B>steps,std::optional<std::size_t>variable){using namespace detail;B elapsed;std::set<std::size_t>writes;for(const auto&r:rows)for(unsigned k=0;k<r.size[2];++k)writes.insert(r.variable[2][k]);

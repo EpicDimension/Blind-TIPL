@@ -3,6 +3,11 @@ import numpy as np
 from itertools import chain
 
 
+# Decoding can expand a two-byte zero or identity payload into a dense matrix.
+# This ceiling belongs to SQLite structure and is independent of numeric_budget.
+CACHE_MATRIX_CELLS = 1 << 22
+
+
 def uint(value):
     out = bytearray()
     while value >= 128:
@@ -73,6 +78,13 @@ class Reader:
     def s(self):
         value = self.n()
         return -(value//2)-1 if value & 1 else value//2
+
+    def count(self, *, minimum=1, trailer=0, maximum=None):
+        count = self.u()
+        available = len(self.data)-self.position-trailer
+        if count > available//minimum or maximum is not None and count > maximum:
+            raise ValueError("invalid D0 cache count")
+        return count
 
     def end(self):
         if self.position != len(self.data):
@@ -174,6 +186,25 @@ def matrix_pack(rows):
     return dense
 
 
+def _cache_cells(width):
+    if width and width > CACHE_MATRIX_CELLS//width:
+        raise ValueError("D0 cache matrix dimensions exceed restore limit")
+    return width*width
+
+
+def _sparse_terms(reader, cells, *, binary=False):
+    count, position = reader.count(minimum=3, maximum=cells), -1
+    terms = []
+    for _ in range(count):
+        position += reader.u()+1
+        value = reader.n()
+        if position >= cells or not value or (binary and value != 1):
+            raise ValueError("invalid sparse D0 cache position/value")
+        terms.append((position, value))
+    reader.end()
+    return terms
+
+
 def matrix_unpack(blob):
     # Up to 64 cells, every sparse gap and count takes one byte.
     if type(blob) is bytes and len(blob) >= 2 and blob[0] <= 8:
@@ -195,11 +226,16 @@ def matrix_unpack(blob):
                          for i in range(0, n*n, n))
     reader = Reader(blob)
     n, code = reader.u(), reader.u()
-    cells = n*n
-    if code == 0:
-        flat = (0,)*cells
-    elif code == 1:
-        flat = tuple(int(i//n == i % n) for i in range(cells))
+    cells = _cache_cells(n)
+    payload = len(blob)-reader.position
+    reencode = True
+    if code <= 1:
+        reader.end()
+        if code == 0:
+            return ((0,)*n,)*n
+        if not n:
+            raise ValueError("noncanonical D0 matrix encoding")
+        return tuple((0,)*i+(1,)+(0,)*(n-i-1) for i in range(n))
     elif code == 2:
         data = reader.take((cells+7)//8)
         if cells % 8 and data[-1] >> (cells % 8):
@@ -207,25 +243,49 @@ def matrix_unpack(blob):
         flat = tuple((data[i//8] >> (i % 8)) & 1 for i in range(cells))
     elif 3 <= code <= 6:
         size = 1 << (code-3)
-        flat = tuple(map(int, np.frombuffer(reader.take(cells*size), dtype="<u"+str(size))))
+        array = np.frombuffer(reader.take(cells*size), dtype="<u"+str(size))
+        flat = tuple(map(int, array))
+        if cells <= 16:
+            maximum, count = max(flat, default=0), cells-flat.count(0)
+            # Here the sparse count, gaps and magnitude lengths fit one byte.
+            sparse = 1+2*count+sum((value.bit_length()+7)//8 for value in flat if value)
+            if sparse < payload:
+                raise ValueError("noncanonical D0 matrix encoding")
+            reencode = False
+        else:
+            maximum, count = int(array.max(initial=0)), int(np.count_nonzero(array))
+            reencode = 1+3*count < payload
+        if maximum < (2 if size == 1 else 1 << (4*size)):
+            raise ValueError("noncanonical D0 matrix encoding")
     elif code == 7:
+        if cells > len(blob)-reader.position:
+            raise ValueError("truncated D0 cache magnitude matrix")
         flat = tuple(reader.n() for _ in range(cells))
     elif code == 8:
-        count, position = reader.u(), -1
-        if count > cells:
-            raise ValueError("invalid sparse cache count")
+        terms = _sparse_terms(reader, cells)
+        count = len(terms)
+        maximum = max((value for _, value in terms), default=0)
+        bits = maximum.bit_length()
+        if not maximum or maximum == 1 and count == n and all(pos % (n+1) == 0 for pos, _ in terms):
+            raise ValueError("noncanonical D0 matrix encoding")
+        if bits == 1:
+            dense = (cells+7)//8
+        elif bits <= 64:
+            dense = cells*next(size for size in (1, 2, 4, 8) if bits <= 8*size)
+        else:
+            lengths = ((value.bit_length()+7)//8 for _, value in terms)
+            dense = cells-count+sum(size+len(uint(size)) for size in lengths)
+        if payload >= dense:
+            raise ValueError("noncanonical D0 matrix encoding")
+        reencode = False
         flat = [0]*cells
-        for _ in range(count):
-            position += reader.u()+1
-            value = reader.n()
-            if position >= cells or not value:
-                raise ValueError("invalid sparse cache position/value")
+        for position, value in terms:
             flat[position] = value
     else:
         raise ValueError("unknown D0 matrix encoding")
     reader.end()
     rows = tuple(tuple(flat[i*n:(i+1)*n]) for i in range(n))
-    if matrix_pack(rows) != blob:
+    if reencode and matrix_pack(rows) != blob:
         raise ValueError("noncanonical D0 matrix encoding")
     return rows
 
@@ -275,11 +335,16 @@ def support_unpack(blob):
     """Recover validated binary columns without materializing integer rows."""
     reader = Reader(blob)
     n, code = reader.u(), reader.u()
-    cells = n*n
+    cells = _cache_cells(n)
+    payload = len(blob)-reader.position
     if code == 0:
-        columns = (0,)*n
+        reader.end()
+        return (0,)*n
     elif code == 1:
-        columns = tuple(1 << i for i in range(n))
+        reader.end()
+        if not n:
+            raise ValueError("noncanonical D0 support")
+        return tuple(1 << i for i in range(n))
     elif code == 2:
         data = reader.take((cells+7)//8)
         if cells % 8 and data[-1] >> (cells % 8):
@@ -299,22 +364,24 @@ def support_unpack(blob):
             packed = np.packbits(rows.T, axis=1, bitorder="little")
             columns = tuple(int.from_bytes(c, "little") for c in packed)
     elif code == 8:
-        count, position = reader.u(), -1
-        if count > cells:
-            raise ValueError("invalid sparse cache count")
+        terms = _sparse_terms(reader, cells, binary=True)
+        if (not terms or payload >= (cells+7)//8 or
+                len(terms) == n and all(pos % (n+1) == 0 for pos, _ in terms)):
+            raise ValueError("noncanonical D0 support")
         columns = [0]*n
-        for _ in range(count):
-            position += reader.u()+1
-            if position >= cells or reader.n() != 1:
-                raise ValueError("invalid binary sparse cache position/value")
+        for position, _ in terms:
             i, j = divmod(position, n)
             columns[j] |= 1 << i
         columns = tuple(columns)
     else:
         raise ValueError("nonbinary D0 support")
     reader.end()
-    if support_pack(columns) != blob:
-        raise ValueError("noncanonical D0 support")
+    if code == 2:
+        count = sum(map(int.bit_count, columns))
+        if not count or count == n and all(column == 1 << i for i, column in enumerate(columns)):
+            raise ValueError("noncanonical D0 support")
+        if 1+3*count < payload and support_pack(columns) != blob:
+            raise ValueError("noncanonical D0 support")
     return columns
 
 
@@ -322,9 +389,9 @@ def vector(values):
     return uint(len(values))+b"".join(b"\0" if v is None else b"\1"+signed(v) for v in values)
 
 
-def read_vector(reader):
+def read_vector(reader, maximum=None):
     values = []
-    for _ in range(reader.u()):
+    for _ in range(reader.count(maximum=maximum)):
         present = reader.u()
         if present > 1:
             raise ValueError("invalid D0 coefficient flag")
@@ -442,6 +509,8 @@ def _read_tree(data, position, length, *, offsets=None):
                     shift += 7
             if tag == 3:
                 if count:
+                    if count > length-position:
+                        raise ValueError("truncated D0 tree tuple")
                     stack.append([count, []])
                     continue
                 value = ()

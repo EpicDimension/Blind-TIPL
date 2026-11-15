@@ -14,7 +14,7 @@ import unittest
 from d0 import Pool
 from finite_returns import Plan, recognition
 from native_test_paths import native_executable
-from test_finite_returns import literal, monomial_word, multi_word
+from test_finite_returns import literal, monomial_word, multi_word, return_role_cases
 
 ROOT=Path(__file__).resolve().parent
 OUT=ROOT/'build'/'plan_finite_returns'
@@ -78,6 +78,11 @@ def write_fixtures(directory):
         queries+=1
 
     for case in directed_cases():add(*case)
+    initial = (5, 18, 0, 0, 0, 0, 0, 1, 0)
+    for rows, expected in return_role_cases():
+        proof = recognition(rows, len(initial))
+        assert (None if proof is None else proof.kind) == expected
+        add(rows, len(initial), initial, 12)
     # This clock lasts 2**2048 passes while an unrelated observer grows
     # exponentially. A termination query must never materialize that growth.
     rows=(((6,),(),(0,1)),((7,),(),(2,3)),((8,),(),(10,11)),

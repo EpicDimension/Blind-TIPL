@@ -105,10 +105,11 @@ inline V literal(const std::vector<pid_row>&rows,V x,B*flow=nullptr){
     return x;
 }
 template<class Iter> inline M matrix(Iter first,Iter last,std::size_t n){
+    d0::numeric_limit::check_matrix_cells(n);
     M out=eye(n);for(;first!=last;++first){const auto&r=*first;if(r.size[1]||r.size[0]!=1)throw std::logic_error("monomial matrix is not an ordinary fixed face");
         auto& amount=out[r.variable[0][0]];
         for(std::size_t j=0;j<n;++j)if(mpz_sgn(amount[j].v)){
-            for(unsigned k=0;k<r.size[2];++k){auto& target=out[r.variable[2][k]][j];mpz_add(target.v,target.v,amount[j].v);}
+            for(unsigned k=0;k<r.size[2];++k){auto& target=out[r.variable[2][k]][j];d0::numeric_limit::add(target.v,target.v,amount[j].v);}
             mpz_set_ui(amount[j].v,0);
         }
     }return out;
@@ -178,13 +179,95 @@ inline Bound first_root(const Curve&c,const B&lo,const Bound&hi,const B&r,const 
     auto events=crossings(c,lo,hi,r,z);events.push_back(lo);unique(events);for(const auto&m:events)if(zero(value(c,m,r,z)))return m;return {};
 }
 inline const Curve*active(const std::vector<Piece>&pieces,const B&m){for(const auto&p:pieces)if(p.lo<=m&&(!p.hi||m<*p.hi))return &p.c;return nullptr;}
-inline std::vector<Piece> merge_profiles(const std::vector<Piece>&left,const std::vector<Piece>&right,const B&r,const B&z){
-    std::vector<B>coarse;for(const auto*ps:{&left,&right})for(const auto&p:*ps){coarse.push_back(p.lo);if(p.hi)coarse.push_back(*p.hi);}unique(coarse);std::vector<Piece>out;
-    for(std::size_t j=0;j<coarse.size();++j){const B&lo=coarse[j];Bound hi=j+1<coarse.size()?Bound(coarse[j+1]):Bound{};const Curve*a=active(left,lo),*b=active(right,lo);if(!a&&!b)continue;
-        std::vector<B>events{lo};if(a&&b){auto extra=crossings(difference(*a,*b),lo,hi,r,z);events.insert(events.end(),extra.begin(),extra.end());unique(events);}
-        for(std::size_t k=0;k<events.size();++k){Bound end=k+1<events.size()?Bound(events[k+1]):hi;const Curve*best=!a?b:!b?a:value(*a,events[k],r,z)*b->denominator<=value(*b,events[k],r,z)*a->denominator?a:b;
-            if(!out.empty()&&equal(out.back().c,*best))out.back().hi=end;else out.push_back({events[k],end,*best});}
-    }return out;
+inline bool ordered_profile(const std::vector<Piece>& pieces){
+    const Piece* previous=nullptr;
+    for(const auto& piece:pieces){
+        if((previous&&(!previous->hi||*previous->hi>piece.lo))||
+           (piece.hi&&*piece.hi<=piece.lo))return false;
+        previous=&piece;
+    }
+    return true;
+}
+
+inline const B* earlier_endpoint(const B* a,const B* b){
+    return !a?b:!b||*a<=*b?a:b;
+}
+
+struct ProfileCursor{
+    const std::vector<Piece>& pieces;
+    std::size_t index=0;
+
+    const Piece* current()const{return index<pieces.size()?&pieces[index]:nullptr;}
+    void advance(const B& lo){
+        const auto* piece=current();
+        if(piece&&piece->hi&&*piece->hi==lo)++index;
+    }
+    const Curve* curve(const B& lo)const{
+        const auto* piece=current();
+        return piece&&piece->lo<=lo?&piece->c:nullptr;
+    }
+    const B* boundary(const Curve* curve)const{
+        const auto* piece=current();
+        if(!piece)return nullptr;
+        if(!curve)return &piece->lo;
+        return piece->hi?&*piece->hi:nullptr;
+    }
+};
+
+inline void append_profile_piece(std::vector<Piece>& out,const B& lo,const B* hi,const Curve& curve){
+    Bound end=hi?Bound(*hi):Bound{};
+    if(!out.empty()&&out.back().hi&&*out.back().hi==lo&&equal(out.back().c,curve))
+        out.back().hi=std::move(end);
+    else out.push_back({lo,std::move(end),curve});
+}
+
+inline void merge_profile_span(std::vector<Piece>& out,const B& lo,const B* hi,
+                               const Curve* a,const Curve* b,const B& r,const B& z){
+    if(!a||!b){
+        if(a||b)append_profile_piece(out,lo,hi,*(a?a:b));
+        return;
+    }
+    auto events=crossings(difference(*a,*b),lo,hi?Bound(*hi):Bound{},r,z);
+    events.push_back(lo);
+    unique(events);
+    for(std::size_t i=0;i<events.size();++i){
+        const auto& at=events[i];
+        const B* end=i+1<events.size()?&events[i+1]:hi;
+        const auto& best=value(*a,at,r,z)*b->denominator<=value(*b,at,r,z)*a->denominator?*a:*b;
+        append_profile_piece(out,at,end,best);
+    }
+}
+
+inline std::vector<Piece> merge_profiles(const std::vector<Piece>& left,const std::vector<Piece>& right,
+                                         const B& r,const B& z){
+    std::vector<Piece> out;
+    if(ordered_profile(left)&&ordered_profile(right)){
+        ProfileCursor a{left},b{right};
+        auto lo=earlier_endpoint(a.boundary(nullptr),b.boundary(nullptr));
+        while(lo){
+            a.advance(*lo);
+            b.advance(*lo);
+            const auto* lhs=a.curve(*lo);
+            const auto* rhs=b.curve(*lo);
+            const auto* hi=earlier_endpoint(a.boundary(lhs),b.boundary(rhs));
+            merge_profile_span(out,*lo,hi,lhs,rhs,r,z);
+            lo=hi;
+        }
+        return out;
+    }
+
+    std::vector<B> coarse;
+    for(const auto* pieces:{&left,&right})for(const auto& piece:*pieces){
+        coarse.push_back(piece.lo);
+        if(piece.hi)coarse.push_back(*piece.hi);
+    }
+    unique(coarse);
+    for(std::size_t i=0;i<coarse.size();++i){
+        const auto& lo=coarse[i];
+        const auto* hi=i+1<coarse.size()?&coarse[i+1]:nullptr;
+        merge_profile_span(out,lo,hi,active(left,lo),active(right,lo),r,z);
+    }
+    return out;
 }
 inline std::vector<Piece> envelope(const std::vector<std::vector<Piece>>&candidates,const B&start,const B&r,const B&z){
     std::vector<std::vector<Piece>>profiles;profiles.reserve(candidates.size());for(const auto&ps:candidates){std::vector<Piece> clipped;for(const auto&p:ps)if(!p.hi||*p.hi>start)clipped.push_back({maximum(start,p.lo),p.hi,p.c});profiles.push_back(std::move(clipped));}
@@ -302,12 +385,21 @@ public:
         const auto period=p_*q_/std::gcd(p_,q_);
         const auto direct=period>=4?std::min(std::min(period,std::size_t(11))*96,65536/rows_.size()):0;
         if(steps<size(start_)||(mpz_cmp_ui(steps.v,static_cast<unsigned long>(direct))<=0&&modest(initial))){
-            V x=initial;const auto count=index(steps);for(std::size_t j=0;j<count;++j)x=literal(rows_,std::move(x));return x;
+            V x=initial;
+            const auto count=index(steps);
+            for(std::size_t j=0;j<count;++j){
+                x=literal(rows_,std::move(x));
+                d0::numeric_limit::check_state(x);
+            }
+            return x;
         }
         V out;auto cumulative=query(initial,out);
         for(std::size_t j=0;j<W_.rows.size();++j){const auto& row=W_.rows[j];if(row.empty())continue;
             B q=cumulative.at(steps-size(j));if(!zero(q))for(const auto&term:row)add_product(out[term.first],term.second,q);}
-        for(const auto&x:out)if(sign(x)<0)throw std::logic_error("negative original monomial reader");return out;
+        for(const auto&x:out)if(sign(x)<0)throw std::logic_error("negative original monomial reader");
+        // Signed lag terms can cancel. Check the reconstructed state at its boundary.
+        d0::numeric_limit::check_state(out);
+        return out;
     }
     bool first_zero(const V&initial,std::size_t variable,B&answer)const{
         using namespace mono_detail;V x=initial;const bool positive_reader=mpz_tstbit(positive_mask_.v,static_cast<mp_bitcnt_t>(variable))!=0;std::size_t streak=0;

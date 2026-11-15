@@ -41,6 +41,56 @@ def _affine(a, b, relation):
     return (a+(relation == 'GE')-b-1)//-b
 
 
+def power_in_bits(gain, count, bits):
+    """Return g**k when it fits; ambiguous powers use bounded squaring."""
+    if not bits:
+        return pow(gain, count)
+    lower = gain.bit_length()-1
+    if count > (bits-1)//lower:
+        return None
+    if not gain & (gain-1):
+        return 1 << (lower*count)
+    if count <= bits//(lower+1):
+        return pow(gain, count)
+    result, factor = 1, gain
+    while count:
+        if count & 1:
+            if result.bit_length()+factor.bit_length()-1 > bits:
+                return None
+            result *= factor
+            if result.bit_length() > bits:
+                return None
+        count >>= 1
+        if count:
+            if 2*factor.bit_length()-1 > bits:
+                return None
+            factor *= factor
+            if factor.bit_length() > bits:
+                return None
+    return result
+
+
+def _compare_growth(growth, gain, k, target):
+    """Compare growth*g**k to target without creating a larger power."""
+    bits = target.bit_length()
+    shift = (gain.bit_length()-1)*k
+    g_bits = growth.bit_length()
+    if g_bits+shift > bits:
+        return 1
+    power_two = not gain & (gain-1)
+    if g_bits+(shift if power_two else gain.bit_length()*k) < bits:
+        return -1
+    if power_two:
+        return _sign((growth << shift)-target)
+    threshold, remainder = divmod(target, growth)
+    if not threshold:
+        return 1
+    power = power_in_bits(gain, k, threshold.bit_length())
+    if power is None:
+        return 1
+    return _sign(power-threshold) or -bool(remainder)
+
+
 def _geometric(a, c, gain, relation, limit):
     drift = c*(gain-1)
     if relation == 'STOP':
@@ -56,9 +106,7 @@ def _geometric(a, c, gain, relation, limit):
         horizon = min(horizon, limit-1)
     date = sum_index(gain, target, horizon)
     if date is not None and relation == 'STOP':
-        exponent = (gain.bit_length()-1)*date
-        power = pow(gain, date) if gain & (gain-1) else 1 << exponent
-        if power != 1+(gain-1)*target:
+        if _compare_growth(1, gain, date, 1+(gain-1)*target):
             return None
     return date
 
@@ -105,24 +153,11 @@ def first(a, b, c, gain, relation, limit=None):
     if not last:
         return None
 
-    factor_bits = gain.bit_length()
-    exact_bits = not gain & (gain-1)
-    growth_bits = growth.bit_length()
-
     def sign_at(k):
         linear = a+b*k
         if not linear or _sign(linear) == direction:
             return direction
-        size = linear.bit_length()
-        shift = (factor_bits-1)*k
-        if growth_bits+shift > size:
-            return direction
-        if growth_bits+(shift if exact_bits else factor_bits*k) < size:
-            return -direction
-        # The lower bit bound keeps this product below twice the bit
-        # length of the linear term when a precise comparison is needed.
-        exponential = growth << shift if exact_bits else growth*pow(gain, k)
-        return direction*_sign(exponential-abs(linear))
+        return direction*_compare_growth(growth, gain, k, abs(linear))
 
     turn = None
     if changes_direction:

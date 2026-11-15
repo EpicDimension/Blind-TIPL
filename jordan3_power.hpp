@@ -30,11 +30,20 @@ inline void power_two(Z& exponent,std::size_t bit){
    scalar square is needed to extend it; old SQLite rows remain valid. */
 template<class ScalarPower>Triple coefficients(const Z& root,mpz_srcptr count,
         std::vector<Triple>& ladder,ScalarPower scalar){
+    if(mpz_cmp_ui(count,2)<0){
+        if(mpz_sgn(count)<0)throw std::invalid_argument("negative Jordan exponent");
+        Triple unit;
+        mpz_set_ui(unit[mpz_sgn(count)!=0].v,1);
+        return unit;
+    }
     const auto highest=mpz_sizeinbase(count,2)-1;Z factor,root_square,exponent,choose;
     mpz_mul(root_square.v,root.v,root.v);
     if(mpz_popcount(root.v)==1||(mpz_cmp_ui(count,4096)<0&&ladder.size()<=highest)){
         mpz_sub_ui(exponent.v,count,2);factor=scalar(root,exponent.v);
     }else{
+        if(ladder.empty()){
+            Triple base;mpz_set_ui(base[1].v,1);ladder.push_back(std::move(base));
+        }
         while(ladder.size()<=highest){
             if(ladder.size()==1){Triple base;mpz_set_ui(base[2].v,1);ladder.push_back(std::move(base));continue;}
             power_two(exponent,ladder.size()-1);pairs(choose,exponent);

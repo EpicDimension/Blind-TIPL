@@ -104,15 +104,23 @@ def _validate(source, path):
 
 
 def _execute(expressions, evaluator, optimize):
+    from .backends import EvaluationError
+
     globals_by_scope = {}
     for expression in expressions:
         values = globals_by_scope.setdefault(expression.scope, {})
         try:
             program = compile_parsed_expression(expression.actions, optimize=optimize, all_outputs=True,
                                                 globals=values)
-            result = program.evaluate(evaluator)
+        except CompileError:
+            raise
         except (ValueError, RuntimeError) as error:
             raise CompileError(str(error), expression.start) from error
+        try:
+            result = program.evaluate(evaluator)
+        except EvaluationError as error:
+            error._at_source(expression.start)
+            raise
         if expression.target is None:
             yield result
         else:

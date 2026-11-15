@@ -3,16 +3,14 @@
 import json
 from pathlib import Path
 from random import Random
-import subprocess
-import sys
 import tempfile
 import unittest
 
 from d0 import Pool
 from pid import Call, Limits, encode, translate
-from test_d0_sqlite import BUILD, HERE, Native
-from test_hierarchy import fixture, literal_hierarchy, native_query
-from test_hierarchy_clocks import Query, large_native, python_query
+from test_d0_sqlite import BUILD, Native
+from test_hierarchy import fixture, literal_hierarchy, literal_hierarchy_queries, native_query
+from test_hierarchy_clocks import Query, large_native, python_query, run_large_python_batch
 
 
 def move(source, target):
@@ -126,15 +124,16 @@ class BoundedChildTests(unittest.TestCase):
     def compare_literal(self, native=None):
         pool = Pool()
         random = Random(49104)
+        horizons = (0, 1, 4, 9, 64)
         for raw, entry in small_programs():
             for initial in (entry, *(tuple(random.randrange(4) for _ in entry) for _ in range(3))):
                 pid, tree, values, names = fixture(raw, initial)
                 plan = pool.analyze(pid)
                 identifier = None if native is None else native.request(f'analyze {pid}')['id']
-                later = tuple(literal_hierarchy(tree, values, 64, v)[2] for v in range(len(names)))
-                for horizon in (0, 1, 4, 9, 64):
+                literal_result = literal_hierarchy_queries(tree, values, horizons)
+                for horizon in horizons:
                     for stop in (None, *range(len(names))):
-                        expected = literal_hierarchy(tree, values, horizon, stop)
+                        expected = literal_result(horizon, stop)
                         with self.subTest(pid=pid, horizon=horizon, stop=stop):
                             if native is None:
                                 evaluated = python_query(plan, values, horizon, stop, True)
@@ -149,20 +148,19 @@ class BoundedChildTests(unittest.TestCase):
                                         native_query(native, 'firstzerountil', identifier, values, horizon, stop))
                                 self.assert_date(date, expected[2], horizon)
                                 if date['status'] == 'NEVER':
-                                    self.assertIsNone(later[stop])
+                                    self.assertIsNone(literal_result(horizons[-1], stop)[2])
 
     def compare_large(self, native=False):
-        for index, (raw, entry, queries) in enumerate(large_programs()):
+        fixtures = tuple(large_programs())
+        python_result = (None if native else
+                         run_large_python_batch('test_hierarchy_bounded', 'run_large_python', len(fixtures)))
+        for index, (raw, entry, queries) in enumerate(fixtures):
             pid, _, values, names = fixture(raw, entry)
             with self.subTest(pid=pid):
                 if native:
                     answers = large_native(pid, values, names, queries)
                 else:
-                    command = (sys.executable, '-B', '-c',
-                               'import json,sys; from test_hierarchy_bounded import run_large_python; '
-                               'print(json.dumps(run_large_python(int(sys.argv[1]))))', str(index))
-                    run = subprocess.run(command, cwd=HERE, check=True, capture_output=True, text=True, timeout=15)
-                    answers = json.loads(run.stdout)
+                    answers = python_result(index)
                 for answer, q in zip(answers, queries, strict=True):
                     if q.values is None:
                         self.assert_date(answer, q.date, q.horizon)

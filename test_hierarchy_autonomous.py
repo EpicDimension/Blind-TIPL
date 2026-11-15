@@ -3,16 +3,14 @@
 import json
 from pathlib import Path
 from random import Random
-import subprocess
-import sys
 import tempfile
 import unittest
 
 from d0 import Pool
 from pid import Call
-from test_d0_sqlite import BUILD, HERE, Native
+from test_d0_sqlite import BUILD, Native
 from test_hierarchy import fixture, literal_hierarchy, native_query
-from test_hierarchy_clocks import Query, large_native, move, python_query
+from test_hierarchy_clocks import Query, large_native, move, python_query, run_large_python_batch
 
 
 def copy(source, first, second):
@@ -161,17 +159,16 @@ def run_large_python(index):
 
 class AutonomousClockTests(unittest.TestCase):
     def compare_large(self, native):
-        for index, (name, raw, entry, queries) in enumerate(large_cases()):
+        cases = tuple(large_cases())
+        result = (None if native else
+                  run_large_python_batch('test_hierarchy_autonomous', 'run_large_python', len(cases)))
+        for index, (name, raw, entry, queries) in enumerate(cases):
             with self.subTest(case=name):
                 pid, _, values, names = fixture(raw, entry)
                 if native:
                     answers = large_native(pid, values, names, queries)
                 else:
-                    command = (sys.executable, '-B', '-c',
-                               'import json,sys; from test_hierarchy_autonomous import run_large_python; '
-                               'print(json.dumps(run_large_python(int(sys.argv[1]))))', str(index))
-                    run = subprocess.run(command, cwd=HERE, check=True, capture_output=True, text=True, timeout=15)
-                    answers = json.loads(run.stdout)
+                    answers = result(index)
                 for answer, q in zip(answers, queries, strict=True):
                     if q.values is not None:
                         self.assertEqual(tuple(answer['values']), tuple(q.values[v] for v in names))

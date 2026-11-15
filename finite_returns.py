@@ -13,6 +13,7 @@ from sys import getsizeof
 
 from d0 import Support, _next_support
 from d0_guarded import _add
+from pid import _integer
 
 
 def _eye(n):
@@ -302,12 +303,40 @@ def _potential_ages(rows, width):
 
 def recognition(program, width):
     rows = program
-    if type(rows) is not tuple or any(type(row) is not tuple or
-                                    any(type(role) is not tuple for role in row) for row in rows):
-        rows = tuple(tuple(tuple(role) for role in row) for row in rows)
-    if not rows or not any(len(row[0]) == 2 for row in rows):
+    try:
+        if type(width) is not int:
+            width = _integer(width, 'width')
+        if type(rows) is not tuple or any(type(row) is not tuple or
+                                        any(type(role) is not tuple for role in row) for row in rows):
+            rows = tuple(tuple(tuple(role) for role in row) for row in rows)
+    except (TypeError, ValueError):
         return None
-    guarded = any(row[1] for row in rows)
+    normalized = None
+    has_delta = guarded = False
+    for pc, row in enumerate(rows):
+        if len(row) != 3:
+            return None
+        sources, guards, targets = row
+        if not 1 <= len(sources) <= 2 or len(guards) > 2 or len(targets) > 2:
+            return None
+        variables = sources + guards + targets
+        if any(type(v) is not int for v in variables):
+            try:
+                row = tuple(tuple(_integer(v, 'variable') for v in role) for role in row)
+            except (TypeError, ValueError):
+                return None
+            if normalized is None:
+                normalized = list(rows)
+            normalized[pc] = row
+            variables = row[0] + row[1] + row[2]
+        if min(variables) < 0 or max(variables) >= width or len(set(variables)) != len(variables):
+            return None
+        has_delta |= len(sources) == 2
+        guarded |= bool(guards)
+    if not has_delta:
+        return None
+    if normalized is not None:
+        rows = tuple(normalized)
     private = _private(rows)
     if guarded:
         proof = _potential_ages(rows, width)

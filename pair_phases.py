@@ -146,8 +146,8 @@ class Phase(ResourcePlan):
             return bool(self.active >> self.owner.rindex[v] & 1)
         return bool(mask >> v & 1)
 
-    def _edge(self, active, mask):
-        key = active, mask
+    def _edge(self, mask):
+        key = mask
         known = self.edges.get(key)
         if known is not None:
             return known
@@ -229,12 +229,12 @@ class Phase(ResourcePlan):
         operator = get_operator(self.word.pool, self.word.pool._matrix(tuple(dense)), tuple(debits))
         result = self.edges[key] = Edge(mask, barrier, operator)
         if (journal := self.owner._journal()) is not None:
-            journal.extension(self.word, owned=88+result.__sizeof__())
+            journal.extension(self.word, owned=32+result.__sizeof__())
         return result
 
     def _record_block(self, _key):
         if (journal := self.owner._journal()) is not None:
-            journal.extension(self.word, owned=112)
+            journal.extension(self.word, owned=56)
 
 
 class Plan:
@@ -387,7 +387,7 @@ class Plan:
             mask = _mask(state)
             fuels = tuple(state[v] if sign < 0 else 0 for sign, (_, v) in zip(mode, self.spec.pairs))
             fuel_cap = cap if cap is not None else max(fuels+tuple(state[v] for v in self.spec.resources), default=0)+1
-            route = phase._route(0, mask, limit=steps, stop=observed, probe=state, cap=fuel_cap)
+            route = phase._route(mask, limit=steps, stop=observed, probe=state, cap=fuel_cap)
             zero = self._zero(route, observed) if variable is not None else None
             limit = steps if zero is None else zero if steps is None else min(steps, zero)
             event = phase._event(0, route, state, limit, fuel_cap, capped)

@@ -28,6 +28,19 @@ class CompilerBudgetTests(unittest.TestCase):
         with evaluator.session():
             self.check_adapter(evaluator)
 
+    def test_compiler_applies_quota_to_each_materialized_integer(self):
+        with PythonEvaluator(max_bits=9, isolated=False).session() as evaluator:
+            self.assertEqual(evaluator.apply(7, (511, 0)), (0, 511))
+            with self.assertRaises(EvaluationError):
+                evaluator.apply(7, (512, 0))
+            with self.assertRaises(EvaluationError):
+                evaluator.apply(7, (511, 1))
+
+    def test_compiler_explicit_quota_can_exceed_the_default(self):
+        width = (1 << 20)+1
+        with PythonEvaluator(max_bits=width, isolated=False).session() as evaluator:
+            self.assertEqual(evaluator.apply(1, (1 << (width-1),)), (0,))
+
     def check_adapter(self, evaluator):
         self.assertEqual(evaluator.apply(7, (3, 4)), (0, 7))
         tree = (((0,), (), ()),) * 4
@@ -112,6 +125,22 @@ class ProtocolBudgetTests(unittest.TestCase):
                                       "first_zero": None, "terminated": False})
         self.assertEqual(replies[2], {"values": [0, 7], "steps": 1,
                                       "first_zero": 1, "terminated": True})
+
+    def test_state_is_checked_before_queries_can_return_without_using_it(self):
+        maximum = (1 << 32)-1
+        oversized = 1 << 40
+        replies = self.batch((
+            "analyze 7",
+            f"firstzeroknown 0 0 2 {maximum} 0",
+            f"firstzeroknown 0 0 2 {oversized} 0",
+            f"evaluatel0 0 1 1 2 {oversized} 0",
+            f"applyl0 0 0 2 {oversized} 0",
+            "firstzeroknown 0 0 2 3 4",
+        ), "--max-bits", 32)
+        self.assertEqual(replies[1], {"step": 1})
+        for response in replies[2:5]:
+            self.assertEqual(response, {"error": "input integer bit limit exceeded"})
+        self.assertEqual(replies[5], {"step": 1})
 
     def test_mask_metadata_uses_response_byte_limit(self):
         prepared, trajectory, mask = self.batch(("matrix 2 1 0 0 1",

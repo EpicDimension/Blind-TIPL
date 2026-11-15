@@ -25,19 +25,19 @@ template<class Power> inline bool weighted_functional_power(const Matrix& a,mpz_
         std::array<std::size_t,16> positions,path;positions.fill(missing);std::size_t length=0,current=source;
         while(current!=missing&&positions[current]==missing){positions[current]=length;path[length++]=current;current=destinations[current];}
         Z factor(1);std::size_t target;
-        if(mpz_cmp_ui(exponent,static_cast<unsigned long>(length))<0){const auto steps=static_cast<std::size_t>(mpz_get_ui(exponent));target=path[steps];for(std::size_t i=0;i<steps;++i)mpz_mul(factor.v,factor.v,weights[path[i]]->v);}
+        if(mpz_cmp_ui(exponent,static_cast<unsigned long>(length))<0){const auto steps=static_cast<std::size_t>(mpz_get_ui(exponent));target=path[steps];for(std::size_t i=0;i<steps;++i)numeric_limit::multiply(factor.v,factor.v,weights[path[i]]->v);}
         else if(current==missing)continue;
         else{
             const auto start=positions[current],period=length-start;Z count,gain(1);mpz_sub_ui(count.v,exponent,static_cast<unsigned long>(start));
             const auto phase=static_cast<std::size_t>(mpz_fdiv_q_ui(count.v,count.v,static_cast<unsigned long>(period)));
-            for(std::size_t i=start;i<length;++i)mpz_mul(gain.v,gain.v,weights[path[i]]->v);
+            for(std::size_t i=start;i<length;++i)numeric_limit::multiply(gain.v,gain.v,weights[path[i]]->v);
             Z base_count,difference;
             if(mpz_cmp_ui(exponent,static_cast<unsigned long>(n-period))>=0){mpz_sub_ui(base_count.v,exponent,static_cast<unsigned long>(n-period));mpz_fdiv_q_ui(base_count.v,base_count.v,static_cast<unsigned long>(period));}
             mpz_sub(difference.v,count.v,base_count.v);Z small=power(gain,difference.v);
             bool found=false;for(const auto& cached:powers)if(!mpz_cmp(cached.gain.v,gain.v)&&!mpz_cmp(cached.count.v,base_count.v)){factor=cached.value;found=true;break;}
             if(!found){factor=power(gain,base_count.v);powers.push_back({std::move(gain),std::move(base_count),factor});}
-            for(std::size_t i=0;i<start+phase;++i)mpz_mul(small.v,small.v,weights[path[i]]->v);
-            if(mpz_cmp_ui(small.v,1))mpz_mul(factor.v,factor.v,small.v);
+            for(std::size_t i=0;i<start+phase;++i)numeric_limit::multiply(small.v,small.v,weights[path[i]]->v);
+            if(mpz_cmp_ui(small.v,1))numeric_limit::multiply(factor.v,factor.v,small.v);
             target=path[start+phase];
         }
         out.a[target*n+source]=std::move(factor);
@@ -107,12 +107,36 @@ inline Vector coefficients(const Vector&modulus,std::vector<Vector>&ladder,mpz_s
     for(std::size_t i=0;i<n;++i){if(detail::nonzero(modulus[i])){++nonzero;position=i;one=mpz_cmp_ui(modulus[i].v,1)==0;}auto value=static_cast<long>(detail::choose(static_cast<unsigned long>(n),static_cast<unsigned long>(i)));if((n-i)%2==0)value=-value;if(mpz_cmp_si(modulus[i].v,value))unipotent=false;}
     if(!nonzero)return mpz_cmp_ui(exponent,static_cast<unsigned long>(n))>=0?Vector(n):detail::unit(n,static_cast<std::size_t>(mpz_get_ui(exponent)));
     if(nonzero==1&&one){if(mpz_cmp_ui(exponent,static_cast<unsigned long>(n))<0)return detail::unit(n,static_cast<std::size_t>(mpz_get_ui(exponent)));const auto period=static_cast<unsigned long>(n-position);const auto phase=(mpz_fdiv_ui(exponent,period)+period-static_cast<unsigned long>(position)%period)%period;return detail::unit(n,position+phase);}
-    if(unipotent){Vector out(n);Z value;for(std::size_t j=0;j<n;++j){mpz_bin_ui(value.v,exponent,static_cast<unsigned long>(j));for(std::size_t i=0;i<=j;++i){const auto scale=detail::choose(static_cast<unsigned long>(j),static_cast<unsigned long>(i));if((j-i)%2)mpz_submul_ui(out[i].v,value.v,scale);else mpz_addmul_ui(out[i].v,value.v,scale);}}return out;}
+    if(unipotent&&!numeric_limit::bits){Vector out(n);Z value;for(std::size_t j=0;j<n;++j){mpz_bin_ui(value.v,exponent,static_cast<unsigned long>(j));for(std::size_t i=0;i<=j;++i){const auto scale=detail::choose(static_cast<unsigned long>(j),static_cast<unsigned long>(i));if((j-i)%2)mpz_submul_ui(out[i].v,value.v,scale);else mpz_addmul_ui(out[i].v,value.v,scale);}}return out;}
+    if(unipotent){
+        Vector out(n);Z count,left,right;
+        for(std::size_t i=0;i<n;++i){
+            numeric_limit::binomial(left.v,exponent,static_cast<unsigned long>(i));
+            mpz_sub_ui(count.v,exponent,static_cast<unsigned long>(i+1));
+            numeric_limit::binomial(right.v,count.v,static_cast<unsigned long>(n-1-i));
+            numeric_limit::multiply(out[i].v,left.v,right.v);
+            if((n-1-i)%2)mpz_neg(out[i].v,out[i].v);
+        }
+        return out;
+    }
     if(mpz_sgn(modulus.back().v)>0&&mpz_divisible_ui_p(modulus.back().v,static_cast<unsigned long>(n))){
         Z root;mpz_divexact_ui(root.v,modulus.back().v,static_cast<unsigned long>(n));bool repeated=true;Z root_power(1),expected;
         for(std::size_t degree=1;degree<=n;++degree){mpz_mul(root_power.v,root_power.v,root.v);mpz_mul_ui(expected.v,root_power.v,detail::choose(static_cast<unsigned long>(n),static_cast<unsigned long>(degree)));if(degree%2==0)mpz_neg(expected.v,expected.v);if(mpz_cmp(expected.v,modulus[n-degree].v)){repeated=false;break;}}
-        if(repeated&&mpz_fits_ulong_p(exponent)){Vector out(n);Z count,a,b;mpz_sub_ui(count.v,exponent,static_cast<unsigned long>(n-1));Z power=detail::integer_power(root,count.v);
-            for(std::size_t end=n;end;){const auto i=--end;mpz_bin_ui(a.v,exponent,static_cast<unsigned long>(i));mpz_sub_ui(count.v,exponent,static_cast<unsigned long>(i+1));mpz_bin_ui(b.v,count.v,static_cast<unsigned long>(n-1-i));mpz_mul(out[i].v,a.v,b.v);mpz_mul(out[i].v,out[i].v,power.v);if((n-1-i)%2)mpz_neg(out[i].v,out[i].v);if(i)mpz_mul(power.v,power.v,root.v);}return out;
+        if(repeated&&mpz_sizeinbase(exponent,2)<=64){
+            Vector out(n);Z count,a,b;
+            mpz_sub_ui(count.v,exponent,static_cast<unsigned long>(n-1));
+            Z power=detail::integer_power(root,count.v);
+            for(std::size_t end=n;end;){
+                const auto i=--end;
+                numeric_limit::binomial(a.v,exponent,static_cast<unsigned long>(i));
+                mpz_sub_ui(count.v,exponent,static_cast<unsigned long>(i+1));
+                numeric_limit::binomial(b.v,count.v,static_cast<unsigned long>(n-1-i));
+                numeric_limit::multiply(out[i].v,a.v,b.v);
+                numeric_limit::multiply(out[i].v,out[i].v,power.v);
+                if((n-1-i)%2)mpz_neg(out[i].v,out[i].v);
+                if(i)numeric_limit::multiply(power.v,power.v,root.v);
+            }
+            return out;
         }
     }
     Vector out;Z remaining;mpz_set(remaining.v,exponent);std::size_t bit=0;

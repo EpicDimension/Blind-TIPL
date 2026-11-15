@@ -1,5 +1,7 @@
 """Finite hierarchy compared with a literal interpreter of the original tree."""
 
+import json
+import subprocess
 import sys
 import unittest
 from concurrent.futures import ProcessPoolExecutor
@@ -7,42 +9,72 @@ from itertools import count
 from unittest.mock import patch
 
 from d0 import Pool
+from native_test_paths import native_executable, native_timeout
 from pid import Call, Limits, decode, encode
 from test_d0_sqlite import Native
 
 
+def _literal_hierarchy_pass(program, state):
+    for instruction in program:
+        if isinstance(instruction, Call):
+            sources, guards, targets = instruction.header
+            timer = sources[0]
+            completed = 0
+            for _ in range(state[timer]):
+                if any(not state[v] for v in guards):
+                    break
+                _literal_hierarchy_pass(instruction.body, state)
+                completed += 1
+            state[timer] -= completed
+            for variable in targets:
+                state[variable] += completed
+            continue
+        sources, guards, targets = instruction
+        if any(not state[v] for v in guards):
+            continue
+        amount = min(state[v] for v in sources)
+        for variable in sources:
+            state[variable] -= amount
+        for variable in targets:
+            state[variable] += amount
+
+
 def literal_hierarchy(program, values, steps, stop=None):
     state = list(values)
-
-    def one_pass(body):
-        for instruction in body:
-            if isinstance(instruction, Call):
-                sources, guards, targets = instruction.header
-                timer = sources[0]
-                completed = 0
-                for _ in range(state[timer]):
-                    if any(not state[v] for v in guards):
-                        break
-                    one_pass(instruction.body)
-                    completed += 1
-                state[timer] -= completed
-                for variable in targets:
-                    state[variable] += completed
-                continue
-            sources, guards, targets = instruction
-            if any(not state[v] for v in guards):
-                continue
-            amount = min(state[v] for v in sources)
-            for variable in sources:
-                state[variable] -= amount
-            for variable in targets:
-                state[variable] += amount
-
     for elapsed in range(steps+1):
         found = stop is not None and not state[stop]
         if found or elapsed == steps:
             return tuple(state), elapsed, elapsed if found else None, found
-        one_pass(program)
+        _literal_hierarchy_pass(program, state)
+
+
+def literal_hierarchy_queries(program, values, horizons):
+    """Observe one literal trajectory at requested root horizons and first zeros."""
+    horizons = set(horizons)
+    last = max(horizons)
+    state = list(values)
+    samples = {}
+    first_zeros = [None]*len(state)
+    for elapsed in range(last+1):
+        hits = [v for v, value in enumerate(state) if not value and first_zeros[v] is None]
+        if hits or elapsed in horizons:
+            sample = tuple(state)
+            if elapsed in horizons:
+                samples[elapsed] = sample
+            first = elapsed, sample
+            for v in hits:
+                first_zeros[v] = first
+        if elapsed < last:
+            _literal_hierarchy_pass(program, state)
+
+    def answer(horizon, stop=None):
+        zero = None if stop is None else first_zeros[stop]
+        if zero is not None and zero[0] <= horizon:
+            elapsed, sample = zero
+            return sample, elapsed, elapsed, True
+        return samples[horizon], horizon, None, False
+
+    return answer
 
 
 def fixture(raw, values):
@@ -503,6 +535,46 @@ class NativeHierarchyTests(unittest.TestCase):
             self.assertEqual(native.request('hierarchyworkers 2')['workers'], 2)
             out = native_query(native, 'evaluatel0', meta['id'], values, 500, stop)
         self.assertEqual((tuple(out['values']), out['steps'], out['first_zero'], out['terminated']), expected)
+
+    def test_nested_independent_lanes_resume_after_either_budget_error(self):
+        executable = native_executable('d0', variable='D0_CPP_EXE')
+        if not executable.is_file():
+            self.skipTest('compile C++/SQLite build/d0 first')
+
+        def move(source, target):
+            return (source,), (), (target,)
+
+        def part(start):
+            outer, outer_done, inner, inner_done, source, sink, copy = range(start, start+7)
+            body = (((source,), (), (sink, copy)), move(copy, source))
+            nested = (Call(move(inner, inner_done), body), move(inner_done, inner))
+            return Call(move(outer, outer_done), nested), move(outer_done, outer)
+
+        raw = (((0, 1), (), (2,)), move(2, 1), *part(3), *part(10))
+        pid, tree, values, names = fixture(raw, (307, 1, 0, 3, 0, 9, 0, 2, 7, 0, 3, 0, 9, 0, 3, 11, 0))
+        stop = names.index(0)
+
+        def evaluate(state):
+            return ' '.join(map(str, ('evaluatel0', 0, 500, stop, len(state), *state)))
+
+        normal = evaluate(values)
+        # Warm the same scheduling keys. The larger sinks keep the masks and bit buckets.
+        commands = [f'analyze {pid}', 'hierarchyworkers 2', *[normal]*4]
+        for sink in (8, 15):
+            overflowing = list(values)
+            overflowing[names.index(sink)] = (1 << 16)-3
+            commands.extend((evaluate(overflowing), normal))
+        run = subprocess.run((executable, '--max-bits', '16', '--batch'),
+                             input='\n'.join(commands)+'\n', encoding='utf-8', capture_output=True,
+                             timeout=native_timeout(15), check=True)
+        self.assertEqual(run.stderr, '')
+        analysis, workers, *replies = map(json.loads, run.stdout.splitlines())
+        self.assertEqual([p['calls'] for p in analysis['parts']], [0, 2, 2])
+        self.assertEqual(workers, {'workers': 2})
+        state, steps, first, terminated = literal_hierarchy(tree, values, 500, stop)
+        good = dict(values=list(state), steps=steps, first_zero=first, terminated=terminated)
+        error = {'error': 'La evaluacion supera el limite numerico de la consola.'}
+        self.assertEqual(replies, [good]*4 + [error, good, error, good])
 
     def test_shared_additive_sinks_and_prepared_span(self):
         with Native() as native:

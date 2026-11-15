@@ -85,6 +85,48 @@ class NativeRecoveryTests(unittest.TestCase):
         self.assertEqual(replies, [dict(values=[0, amount + 4], steps=1, first_zero=1, terminated=True)
                                    for amount in magnitudes])
 
+    def test_rejected_journal_restores_previous_power_and_discards_unconfirmed_growth(self):
+        rejected = "power 0 23"
+        matrix, first, failed, after, repeated, stats = self.batch(
+            ("matrix 2 1 1 1 0", "power 0 8", rejected, "stats", "power 0 8", "stats"),
+            fault=(rejected, "journal_full"))
+        self.assertEqual(matrix["id"], 0)
+        self.assertEqual(failed, {"error": "GMP recovery journal is full"})
+        self.assertEqual(after["power_misses"], 0)
+        self.assertEqual(repeated, first)
+        self.assertEqual((stats["power_hits"], stats["power_misses"]), (1, 0))
+
+    def test_recovery_preserves_lazy_guard_and_following_public_ids(self):
+        commands = (
+            "analyze 3", "analysis 0", "stats", "analysis 0", "describe 0",
+            "matrix 1 2", "cook 3", "analysis 0", "stats", "analysis 0", "matrix 1 3",
+        )
+        regular = self.batch(commands)
+        recovered = self.batch(commands, fault=("stats", "before_request"))
+        self.assertIsNone(regular[1]["parts"][0]["prepared_id"])
+        self.assertEqual(regular[4], {"error": "unknown handle"})
+        self.assertEqual(regular[5]["id"], 0)
+        self.assertEqual(regular[7]["parts"][0]["prepared_id"], regular[6]["id"])
+        for command, expected, actual in zip(commands, regular, recovered):
+            with self.subTest(command=command):
+                if command == "stats":
+                    self.assertEqual(actual, {"error": "GMP worker ran out of memory"})
+                else:
+                    self.assertEqual(actual, expected)
+
+    def test_console_journal_rejection_keeps_prior_selection_usable(self):
+        with TemporaryDirectory(dir=BUILD, prefix="journal-rejected-") as folder:
+            script = Path(folder) / "batch.txt"
+            script.write_text("7\n3 4\n0\n3\n7\n3 4\n0\n", encoding="utf-8")
+            env = dict(os.environ, PID_TEST_WORKER_REQUEST="3",
+                       PID_TEST_WORKER_BOUNDARY="journal_full")
+            result = subprocess.run((self.console, "--batch", script), env=env, encoding="utf-8",
+                                    capture_output=True, timeout=35, check=True)
+            self.assertEqual(result.stderr.splitlines(), ["GMP recovery journal is full"])
+            lines = [line for line in result.stdout.splitlines() if " KB, " not in line]
+            self.assertEqual(lines, ["0> 7", "2> 3 4", "0 7", "2> 0", "0> 3",
+                                     "0> 7", "2> 3 4", "0 7", "2> 0", "0> "])
+
     def test_console_batch_keeps_transcript_and_resumes_after_lost_row(self):
         with TemporaryDirectory(dir=BUILD, prefix="oom-block-") as folder:
             directory=Path(folder)

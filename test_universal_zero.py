@@ -1,6 +1,5 @@
 """Structural NEVER proofs avoid an unrelated orbit, preserving requested dates."""
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -125,7 +124,6 @@ class UniversalNeverTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         Pool(bad)
 
-    @unittest.skipUnless(os.environ.get('D0_CPP_EXE'), 'provide current engine with D0_CPP_EXE')
     def test_native_preserves_structural_never_with_no_nodes(self):
         build = HERE/'build'
         build.mkdir(exist_ok=True)

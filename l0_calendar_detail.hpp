@@ -269,16 +269,20 @@ struct EpochGraph {
         Z following=mask;auto event=tag_step(word,rows,following,signs,word.stop);++computations;
         const auto following_key=orbit_mask(following);if(nodes.size()<max_nodes&&reserve(1,orbit_edge_cost(mask,following)))nodes.emplace(key,OrbitNode{following_key,event,{}});return {std::move(following),event};
     }
-    void prefix(const OrbitPath&path,const std::shared_ptr<OrbitRoute>&join,const OrbitReserve&reserve){
+    void prefix(OrbitPath&&path,const std::shared_ptr<OrbitRoute>&join,const OrbitReserve&reserve){
         if(path.empty()||!join)return;for(const auto mask:path)if(!nodes.count(mask))return;
-        if(!reserve(0,144*path.size()+64))return;auto segment=std::make_shared<OrbitPath>(path);auto child=join;
+        if(!reserve(0,144*path.size()+64))return;
+        // Retain the exact-sized path when possible without keeping spare capacity.
+        auto segment=path.capacity()==path.size()?std::make_shared<OrbitPath>(std::move(path)):
+                                                 std::make_shared<OrbitPath>(path);
+        auto child=join;
         const bool fixed=join->kind>=OrbitRoute::Kind::prefix_fixed;
         const auto end=fixed?nullptr:join->kind==OrbitRoute::Kind::prefix?static_cast<const OrbitPrefix*>(join.get())->end:join.get();
         const auto value=fixed?static_cast<const OrbitPrefix*>(join.get())->fixed:0;
-        for(std::size_t j=path.size();j>0;--j){std::shared_ptr<OrbitRoute> route;
+        for(std::size_t j=segment->size();j>0;--j){std::shared_ptr<OrbitRoute> route;
             if(fixed)route=std::make_shared<OrbitPrefix>(child->distance()+1,j-1,segment,join,value,join->kind==OrbitRoute::Kind::prefix_terminal);
             else route=std::make_shared<OrbitPrefix>(child->distance()+1,j-1,segment,join,end);
-            nodes[path[j-1]].route=route;child=std::move(route);}
+            nodes[(*segment)[j-1]].route=route;child=std::move(route);}
     }
     std::shared_ptr<OrbitRoute> cycle(const OrbitPath&path,std::size_t split,const OrbitReserve&reserve){
         const auto length=path.size()-split;for(std::size_t j=split;j<path.size();++j)if(!nodes.count(path[j]))return {};
@@ -286,21 +290,27 @@ struct EpochGraph {
         for(std::size_t j=1;j<shared->size();++j)if((*shared)[j]<(*shared)[first])first=j;std::rotate(shared->begin(),shared->begin()+first,shared->end());
         for(std::size_t j=0;j<shared->size();++j)nodes[(*shared)[j]].route=std::make_shared<OrbitCycle>(shared,j);return nodes[path[split]].route;
     }
-    void close(const Z&start,const OrbitReserve&reserve,const std::set<OrbitMask>*allowed=nullptr){
-        OrbitPath path;std::map<OrbitMask,std::size_t> positions;OrbitMask current=orbit_mask(start);
+    void close(OrbitMask current,const OrbitReserve&reserve,const std::set<OrbitMask>*allowed=nullptr){
+        OrbitPath path;std::map<OrbitMask,std::size_t> positions;
         for(;;){auto key=current;auto node=nodes.find(key);if(node==nodes.end()||(allowed&&!allowed->count(key)))return;
-            if(node->second.route){prefix(path,node->second.route,reserve);return;}
-            auto repeated=positions.find(key);if(repeated!=positions.end()){auto join=cycle(path,repeated->second,reserve);OrbitPath tail(path.begin(),path.begin()+repeated->second);prefix(tail,join,reserve);return;}
-            if(node->second.event){if(reserve(0,128)){node->second.route=std::make_shared<OrbitTerminal>(current);}prefix(path,node->second.route,reserve);return;}
+            if(node->second.route){prefix(std::move(path),node->second.route,reserve);return;}
+            auto repeated=positions.find(key);if(repeated!=positions.end()){
+                auto join=cycle(path,repeated->second,reserve);
+                path.resize(repeated->second);
+                prefix(std::move(path),join,reserve);
+                return;
+            }
+            if(node->second.event){if(reserve(0,128)){node->second.route=std::make_shared<OrbitTerminal>(current);}prefix(std::move(path),node->second.route,reserve);return;}
             positions.emplace(key,path.size());path.push_back(current);current=node->second.following;
         }
     }
+    void close(const Z&start,const OrbitReserve&reserve){close(orbit_mask(start),reserve);}
     void restore_closed(const std::set<OrbitMask>&allowed,const OrbitReserve&reserve){
         // Heads first prevent sorted masks from splitting a retained prefix.
         std::set<OrbitMask> incoming;
         for(const auto mask:allowed){const auto&node=nodes.at(mask);if(!node.event&&allowed.count(node.following))incoming.insert(node.following);}
-        for(const auto mask:allowed)if(!incoming.count(mask)&&!nodes.at(mask).route)close(orbit_value(mask),reserve,&allowed);
-        for(const auto mask:allowed)if(!nodes.at(mask).route)close(orbit_value(mask),reserve,&allowed);
+        for(const auto mask:allowed)if(!incoming.count(mask)&&!nodes.at(mask).route)close(mask,reserve,&allowed);
+        for(const auto mask:allowed)if(!nodes.at(mask).route)close(mask,reserve,&allowed);
         for(const auto mask:allowed)if(!nodes.at(mask).route)throw std::invalid_argument("calendar closed routes exceed budget");
     }
     CalAnswer known(const Z&,const Z&count,const std::shared_ptr<OrbitRoute>&route){
@@ -314,15 +324,38 @@ struct EpochGraph {
             Z before=out.mask;auto edge=next(word,rows,out.mask,reserve,max_nodes);out.mask=std::move(edge.first);++out.operations;
             if(edge.second){out.mask=std::move(before);out.terminal=edge.second;close(start,reserve);return out;}
             mpz_add_ui(out.words.v,out.words.v,1);++period;
-            if(checkpoint==orbit_mask(out.mask)){close(start,reserve);Z remaining;mpz_sub(remaining.v,length.v,out.words.v);const auto tail=mpz_fdiv_ui(remaining.v,static_cast<unsigned long>(period));
-                for(unsigned long j=0;j<tail;++j){auto follow=next(word,rows,out.mask,reserve,max_nodes);out.mask=std::move(follow.first);++out.operations;if(follow.second)throw std::logic_error("terminal inside cached checked orbit");}out.words=length;return out;}
+            if(checkpoint==orbit_mask(out.mask)){close(start,reserve);Z remaining;mpz_sub(remaining.v,length.v,out.words.v);const auto tail=orbit_remainder(remaining,period);
+                for(std::size_t j=0;j<tail;++j){auto follow=next(word,rows,out.mask,reserve,max_nodes);out.mask=std::move(follow.first);++out.operations;if(follow.second)throw std::logic_error("terminal inside cached checked orbit");}out.words=length;return out;}
             if(period==power){checkpoint=orbit_mask(out.mask);if(power<=std::numeric_limits<std::size_t>::max()/2)power*=2;period=0;}
         }close(start,reserve);return out;
     }
 };
+void wire_orbit_mask(std::string&out,OrbitMask mask){
+    if constexpr(sizeof(OrbitMask)<=sizeof(std::size_t))wire_int(out,static_cast<std::size_t>(mask));
+    else{
+        out.push_back(1);
+        std::size_t bytes=0;
+        for(auto remaining=mask;remaining;remaining>>=8)++bytes;
+        wire_u(out,bytes);
+        for(std::size_t j=0;j<bytes;++j){out.push_back(static_cast<char>(mask&255));mask>>=8;}
+    }
+}
 std::string export_orbit(const EpochGraph&graph){
-    std::string out;wire_tuple(out,3);wire_int(out,1);wire_tuple(out,graph.nodes.size());for(const auto&entry:graph.nodes){wire_tuple(out,3);wire_z(out,orbit_value(entry.first));wire_z(out,orbit_value(entry.second.following));wire_int(out,entry.second.event?1:0);}
-    std::size_t closed=0;for(const auto&entry:graph.nodes)if(entry.second.route)++closed;wire_tuple(out,closed);for(const auto&entry:graph.nodes)if(entry.second.route)wire_z(out,orbit_value(entry.first));return out;
+    std::string out;
+    wire_tuple(out,3);
+    wire_int(out,1);
+    wire_tuple(out,graph.nodes.size());
+    std::size_t closed=0;
+    for(const auto& [mask,node]:graph.nodes){
+        wire_tuple(out,3);
+        wire_orbit_mask(out,mask);
+        wire_orbit_mask(out,node.following);
+        wire_int(out,node.event?1:0);
+        if(node.route)++closed;
+    }
+    wire_tuple(out,closed);
+    for(const auto& [mask,node]:graph.nodes)if(node.route)wire_orbit_mask(out,mask);
+    return out;
 }
 CalAnswer epoch_orbit(const CalWord&word,const std::vector<pid_row>&rows,const Z&start,
         const std::vector<int>&signs,const Z&length,std::optional<std::size_t>stop){

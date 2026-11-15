@@ -558,5 +558,105 @@ class SessionTests(unittest.TestCase):
                 self.assertFalse(hasattr(empty, '_l0_generic'))
 
 
+class ClockRestoreBoundaryTests(unittest.TestCase):
+    # Check both historic and current wire tables on the widened path.
+    cases = (((1 << 20), 1), ((1 << 20)+1, 1), ((1 << 20)+1, 2))
+
+    def setUp(self):
+        BUILD.mkdir(exist_ok=True)
+        folder = tempfile.TemporaryDirectory(dir=BUILD, prefix='proof boundary ')
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def fixture(self, reconstructed_bits, version, *, corrupt=False):
+        from l0_clocks import certify
+        from l0_words import _pack_proofs, _proof_records
+
+        path = self.folder/f'input-{reconstructed_bits}-{version}.sqlite3'
+        pool, (pid, _) = seed_proof_roots(path)
+        nodes, size, records = _proof_records(pool._l0_ledger.snapshot())
+        # For r=[2] or [4], b=r, d=r(m-1), (r m² - r m)=m d.
+        # The reconstructed second pass crosses the old native cap. No encoded
+        # integer reaches it, and the historical discovery profile is smaller.
+        old_check = 1 << 20
+        m = 1 << (old_check//2-1)
+        reader = (1 << (reconstructed_bits-old_check+1),)
+        self.assertEqual((reader[0]*m*m).bit_length(), reconstructed_bits)
+        key = ((m,),), reader, 20
+        self.assertIsNone(certify(*key[:2], max_bits=key[2]))
+        encoded = 0, 1, m + corrupt, (reader,), ((reader[0]*(m-1),),)
+        self.assertLess(encoded[-1][0][0].bit_length(), old_check)
+        records[key] = encoded
+        # The transient at coordinates 3 and 0 disappears before the
+        # two remaining signed phases are repeated with factor 6.
+        phases = ((0, 0, 0, 0), (0, 0, 2, 0), (0, 3, 0, 0), (1, 0, 0, 0))
+        records[phases, (0, -1, 0, 1), 20] = (
+            4, 2, 6, ((0, -36, 0, 0), (0, 0, -72, 0)),
+            ((0, -180, 0, 0), (0, 0, -360, 0)))
+        if version == 1:
+            snapshot = (1, nodes, size, tuple((*k, value) for k, value in records.items()))
+        else:
+            snapshot = _pack_proofs(nodes, size, records)
+        with closing(sqlite3.connect(path)) as db, db:
+            update = db.execute("UPDATE l0_runtime SET value=? WHERE key='proofs'",
+                                (tree_pack(snapshot),))
+            self.assertEqual(update.rowcount, 1)
+        return path, pid, records
+
+    def check_python(self, path, pid, records):
+        from l0_words import _proof_records
+
+        pool = Pool().load(path, programs=[(pid, L0)], learned=True)
+        self.assertEqual(pool.stats()['analyses'], 1)
+        loaded = _proof_records(pool._l0_ledger.snapshot())[2]
+        self.assertTrue(loaded == records, 'historical shared proof records differ')
+        analysis = pool.analyze(pid, L0)
+        result = analysis.evaluate((7, 3, 5), 1000, stop_variable=2)
+        self.assertEqual((result.values, result.steps, result.first_zero, result.terminated),
+                         ((12, 8, 0), 1, 1, True))
+        return pool
+
+    def test_python_accepts_structural_identities_across_native_boundary(self):
+        for count, version in self.cases:
+            with self.subTest(reconstructed_bits=count, version=version):
+                self.check_python(*self.fixture(count, version))
+
+    def test_native_full_and_selected_reopen_preserve_wide_historical_proofs(self):
+        from test_d0_sqlite import Native
+
+        for count, version in self.cases:
+            with self.subTest(reconstructed_bits=count, version=version):
+                path, pid, records = self.fixture(count, version)
+                for selected in (False, True):
+                    with self.subTest(selected=selected):
+                        target = path.with_name(f'native-{count}-{version}-{selected}.sqlite3')
+                        command = f'loadselectedlearned 1 {pid} 0 - - -' if selected else 'load'
+                        loaded = 1 if selected else True
+                        with Native() as native:
+                            self.assertEqual(native.request(f'{command} "{path}"')['loaded'], loaded)
+                            identifier = native.request(f'analyze {pid} 0 - - -')['id']
+                            evaluated = native.request(f'evaluatel0 {identifier} 1000 2 3 7 3 5')
+                            self.assertEqual(evaluated, {'values': [12, 8, 0], 'steps': 1,
+                                                         'first_zero': 1, 'terminated': True})
+                            date = native.request(f'firstzerountil {identifier} 1 2 3 7 3 5')
+                            self.assertEqual(date, {'status': 'FOUND', 'steps': 1})
+                            self.assertEqual(native.request(f'save "{target}"'), {'saved': True})
+                        reopened = self.check_python(target, pid, records)
+                        reopened.save(target)
+                        with Native() as native:
+                            self.assertEqual(native.request(f'{command} "{target}"')['loaded'],
+                                             loaded)
+
+    def test_native_and_python_still_reject_false_wide_identities(self):
+        from test_d0_sqlite import Native
+
+        path, pid, _ = self.fixture((1 << 20)+1, 2, corrupt=True)
+        with self.assertRaisesRegex(ValueError, 'invalid structural L0 clock identity'):
+            Pool().load(path, programs=[(pid, L0)], learned=True)
+        with Native() as native:
+            result = native.request(f'load "{path}"', allow_error=True)
+            self.assertEqual(result, {'error': 'global clock identity fails'})
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -170,6 +170,24 @@ class UniformD0Tests(unittest.TestCase):
                         self.assertEqual(matvec(power, basis),
                                          repeated(matrix, basis, steps))
 
+    def test_sparse_products_preserve_exact_coefficients_and_interning(self):
+        for width, degrees, bits in ((8, 1, 8), (32, 2, 48), (64, 4, 1024)):
+            rng = random.Random(width)
+            matrices = [tuple(tuple((1 << bits) + i + j if j in columns else 0
+                                    for j in range(width))
+                              for i, columns in enumerate(rng.sample(range(width), degrees)
+                                                          for _ in range(width)))
+                        for _ in range(2)]
+            left, right = matrices
+            expected = tuple(tuple(sum(a*right[k][j] for k, a in enumerate(row) if a)
+                                   for j in range(width)) for row in left)
+            pool = Pool()
+            a, b = (pool.from_matrix(matrix).kernel for matrix in matrices)
+            result = a.product(b)
+            self.assertEqual(matrix_tuple(result.array), expected)
+            self.assertIs(result, pool.from_matrix(expected).kernel)
+            self.assertIs(result, a.product(b))
+
     def test_cubic_powers_signed_coefficients_and_large_unipotent(self):
         cases = (((2, 1, 1), (1, 1, 1), (1, 1, 2)),
                  ((1, 2, 0), (0, 1, 1), (2, 0, 1)),

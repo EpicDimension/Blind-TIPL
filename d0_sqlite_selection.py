@@ -1,6 +1,7 @@
 """Read the SQLite dependency closure of a batch of program bindings."""
 
-from d0_binary import Reader, fingerprint, natural, support_pack, tree_fields, tree_unpack
+import d0_binary as binary
+from d0_binary import Reader, natural, support_pack, tree_fields, tree_unpack
 
 
 _BINDINGS = ('d0_programs', 'd0_guard_programs', 'l0_programs')
@@ -32,6 +33,16 @@ class _SelectedTree:
         self.image = image
 
 
+def checked_object(identifier, kind, digest, data):
+    if type(identifier) is not int or identifier <= 0 or type(kind) is not int or kind <= 0:
+        raise ValueError("invalid D0 cache object")
+    if type(data) is not bytes:
+        raise ValueError("expected a D0 cache BLOB")
+    if kind <= 17 and (type(digest) is not bytes or binary.fingerprint(data) != digest):
+        raise ValueError("invalid D0 cache object hash")
+    return kind, data
+
+
 def _has_owner_index(connection):
     return connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='index' AND name=? AND tbl_name='d0_objects'",
@@ -59,7 +70,7 @@ def _object_links(kind, data):
         first = reader.u()
         if kind == 4:
             return (first,)
-        for _ in range(reader.u()):
+        for _ in range(reader.count(trailer=2, maximum=first)):
             reader.u()
         return reader.u(), reader.u()
     if kind == 7:
@@ -94,7 +105,7 @@ def _entry_links(slot, key, value):
         return (reader.u(),)
     if slot in (32, 65):
         reader = Reader(value)
-        for _ in range(reader.u()):
+        for _ in range(reader.count(trailer=1)):
             reader.u()
         return (reader.u(),)
     if slot in _REUSED_TREES:
@@ -155,15 +166,15 @@ def select(connection, keys, learned, *, tables=None, guard_image_bytes=0, max_b
     while pending:
         batch, pending = pending, set()
         word_owners = []
-        for identifier, kind, data in _query_ids(connection, batch,
-                 f'SELECT id,kind,{object_data} FROM d0_objects WHERE id IN ({{}})'):
+        for identifier, kind, digest, data in _query_ids(connection, batch,
+                 f'SELECT id,kind,hash,{object_data} FROM d0_objects WHERE id IN ({{}})'):
             if max_bytes is not None:
                 if data is None:
                     raise SelectionLimit
                 max_bytes -= len(data)+64
                 if max_bytes < 0:
                     raise SelectionLimit
-            objects[identifier] = kind, data
+            objects[identifier] = checked_object(identifier, kind, digest, data)
             pending.update(_object_links(kind, data))
             if learned and kind in (5, 6):
                 word_owners.append(identifier)
@@ -216,7 +227,7 @@ def select(connection, keys, learned, *, tables=None, guard_image_bytes=0, max_b
                 # This older slot identifies its shared support by columns.
                 data = support_pack(tree_unpack(value))
                 pending.update(identifier for identifier, blob in connection.execute(
-                    'SELECT id,data FROM d0_objects WHERE kind=2 AND hash=?', (fingerprint(data),))
+                    'SELECT id,data FROM d0_objects WHERE kind=2 AND hash=?', (binary.fingerprint(data),))
                                if blob == data)
         pending.discard(None)
         if any(type(i) is not int or not 0 < i < 1 << 63 for i in pending):

@@ -10,7 +10,8 @@ from .decimal_io import format_decimal, parse_decimal
 
 
 def _read(path):
-    return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8-sig")
+    return (sys.stdin.read().removeprefix("\ufeff") if path == "-" else
+            Path(path).read_text(encoding="utf-8-sig"))
 
 
 def _source_name(path):

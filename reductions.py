@@ -5,6 +5,9 @@ query data; only their three-way signs select durable, shared derived recipes.
 """
 from bisect import bisect_left
 from dataclasses import dataclass
+from sys import getsizeof
+
+from d0_small_power import _INTEGER_BITS
 
 
 def inactive(program):
@@ -158,21 +161,30 @@ class ReducedPlan:
         known = self.modes.get(mode)
         if known is not None:
             return known
-        from components import _split
-        rows = self._rows(mode)
-        mapping = tuple(sorted({v for row in rows for role in row for v in role}))
-        if rows:
-            positions = {v: i for i, v in enumerate(mapping)}
-            events = tuple((0, tuple(tuple(positions[v] for v in role) for role in row)) for row in rows)
-            recipe = _split(self.word.pool, events, len(mapping))
-            if not recipe.complete:
-                raise ValueError('invalid reduced finite-source certificate')
-        else:
-            recipe = None
-        known = self.modes[mode] = recipe, mapping
+        known = self.modes[mode] = self._build(mode)
+        _, mapping = known
         if (journal := self.word.pool._journal) is not None:
             journal.fact(13, self, 100, mode, 88+mode.__sizeof__()+mapping.__sizeof__())
         return known
+
+    def _build(self, mode, *, recognize_return=False):
+        from components import _split
+        rows = self._rows(mode)
+        mapping = tuple(sorted({v for row in rows for role in row for v in role}))
+        if not rows:
+            return None, ()
+        positions = {v: i for i, v in enumerate(mapping)}
+        projected = tuple(tuple(tuple(positions[v] for v in role) for role in row) for row in rows)
+        if recognize_return:
+            from finite_returns import recognition
+            if recognition(projected, len(mapping)) is None:
+                return None, ()
+        recipe = _split(self.word.pool, tuple((0, row) for row in projected), len(mapping))
+        if not recipe.complete:
+            if recognize_return:
+                return None, ()
+            raise ValueError('invalid reduced certificate')
+        return recipe, mapping
 
     def _project(self, values):
         if not self.spec.pairs:
@@ -250,6 +262,48 @@ def get_plan(word):
         if (journal := word.pool._journal) is not None:
             journal.add(13, known, 192+32*len(certificate.pairs))
     return known
+
+
+def learn_return_quotient(word):
+    """Consider reductions once the original evaluator has done enough work."""
+    pool = word.pool
+    if word.width > 64 or len(word.program) > 256 or _INTEGER_BITS.get():
+        return
+    cache = getattr(pool, '_return_quotients', None)
+    journal = pool._journal
+    if cache is None:
+        cache = pool._return_quotients = {}
+        if journal is not None:
+            journal.retained += getsizeof(cache)
+    if word not in cache:
+        certificate = spec(word.program, word.width)
+        room = getsizeof(cache)
+        plan = cache[word] = None if certificate is None else ReducedPlan(word, certificate)
+        if journal is not None:
+            from d0_journal import runtime_bytes
+            journal.retained += getsizeof(cache)-room+runtime_bytes(plan, (word,))
+
+
+def return_quotient(word):
+    """The accelerator is local to RAM; the original word stays pending."""
+    cache = getattr(word.pool, '_return_quotients', None)
+    return None if cache is None or _INTEGER_BITS.get() else cache.get(word)
+
+
+def recognize_mode(plan, values):
+    journal = plan.word.pool._journal
+    mode = plan._mode(values)
+    derived = plan.modes.get(mode)
+    if derived is None:
+        if len(plan.modes) >= 8:
+            return None
+        room = getsizeof(plan.modes)
+        derived = plan.modes[mode] = plan._build(mode, recognize_return=True)
+        if journal is not None:
+            journal.retained += (getsizeof(plan.modes)-room+getsizeof(mode)
+                                 +getsizeof(derived)+getsizeof(derived[1]))
+    if derived[0] is not None:
+        return plan
 
 
 def restore_plan(word, dead, pairs, records, recipes):

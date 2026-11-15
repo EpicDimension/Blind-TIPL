@@ -3,8 +3,6 @@
 import re
 from dataclasses import dataclass
 
-from .decimal_io import is_decimal
-
 BASE64_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ$abcdefghijklmnopqrstuvwxyz_"
 _NAME_CHARS = re.escape(BASE64_ALPHABET)
 _NAME = re.compile(rf"[{_NAME_CHARS}]+")

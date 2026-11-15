@@ -172,10 +172,10 @@ class NumericResources(unittest.TestCase):
         source, positions = ResourceRouting.clock(31)
         plan = source.solver()
         active = 1 << plan.resources[0]
-        plan._route(active, 1 | active | (1 << positions[0]))
+        plan._route(1 | active | (1 << positions[0]))
         masks = tuple(1 | active | (1 << at) for at in positions)
-        mask = max(masks, key=lambda candidate: len(plan._route(active, candidate)[0]))
-        self.assertGreater(len(plan._route(active, mask)[0]), 3)
+        mask = max(masks, key=lambda candidate: len(plan._route(candidate)[0]))
+        self.assertGreater(len(plan._route(mask)[0]), 3)
         initial = tuple((10**100 if active >> i & 1 else 1) if mask >> i & 1 else 0
                         for i in range(source.width))
         before = len(source.pool._products)

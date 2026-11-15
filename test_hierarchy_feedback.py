@@ -3,17 +3,15 @@
 import json
 from pathlib import Path
 from random import Random
-import subprocess
-import sys
 import tempfile
 import unittest
 
 from d0 import Pool
 from pid import Call, Limits, decode, encode, translate
-from test_d0_sqlite import BUILD, HERE, Native
+from test_d0_sqlite import BUILD, Native
 from test_hierarchy import fixture, literal_hierarchy, native_query
 from test_hierarchy_autonomous import copy
-from test_hierarchy_clocks import Query, large_native, move, python_query
+from test_hierarchy_clocks import Query, large_native, move, python_query, run_large_python_batch
 
 
 DRIFT = (((2, 3), (), (4, 5)), copy(4, 2, 6), move(5, 3))
@@ -236,17 +234,16 @@ class FeedbackTests(unittest.TestCase):
             self.assertEqual((answer['status'], answer['steps']), ('UP_TO', query.horizon))
 
     def compare_large(self, native):
-        for index, (name, raw, entry, queries) in enumerate(cases(1 << 96)):
+        fixtures = tuple(cases(1 << 96))
+        result = (None if native else
+                  run_large_python_batch('test_hierarchy_feedback', 'run_large_python', len(fixtures)))
+        for index, (name, raw, entry, queries) in enumerate(fixtures):
             pid, _, values, names = fixture(raw, entry)
             with self.subTest(case=name):
                 if native:
                     answers = large_native(pid, values, names, queries)
                 else:
-                    command = (sys.executable, '-B', '-c',
-                               'import json,sys; from test_hierarchy_feedback import run_large_python; '
-                               'print(json.dumps(run_large_python(int(sys.argv[1]))))', str(index))
-                    result = subprocess.run(command, cwd=HERE, check=True, capture_output=True, text=True, timeout=15)
-                    answers = json.loads(result.stdout)
+                    answers = result(index)
                 for answer, query in zip(answers, queries, strict=True):
                     self.assert_query(answer, query, names)
                     if query.values is None and query.date is None and any(

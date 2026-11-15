@@ -551,8 +551,18 @@ inline Vector coordinates(const Vector& relation,unsigned shift,Z count,Budget& 
     const auto path=order*order;
     /* A nonpermutation companion can branch within a return path. Avoid
        squaring it at all when the requested exponent is beyond this budget. */
-    if(budget.limits.power_bits<std::numeric_limits<unsigned long>::max()/path-2&&
-       mpz_cmp_ui(count.v,static_cast<unsigned long>(path*(budget.limits.power_bits+2)))>0) throw Decline{};
+    const auto power_bits=budget.limits.power_bits;
+    const auto native_max=std::numeric_limits<unsigned long>::max()/path;
+    if(native_max>=2&&power_bits<=native_max-2){
+        if(mpz_cmp_ui(count.v,static_cast<unsigned long>(path*(power_bits+2)))>0)throw Decline{};
+    }else{
+        // Production admits companion order up to 16, so path fits GMP's ui.
+        Z threshold;
+        mpz_import(threshold.v,1,1,sizeof power_bits,0,0,&power_bits);
+        mpz_add_ui(threshold.v,threshold.v,2);
+        mpz_mul_ui(threshold.v,threshold.v,static_cast<unsigned long>(path));
+        if(mpz_cmp(count.v,threshold.v)>0)throw Decline{};
+    }
     Table matrix(order,Vector(order));
     for(std::size_t i=0;i<order;++i) {
         if(shift) mpz_set_ui(matrix[i][i].v,1);

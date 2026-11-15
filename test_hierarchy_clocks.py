@@ -2,15 +2,14 @@
 
 from dataclasses import dataclass
 import json
-import os
-from pathlib import Path
 import subprocess
 import sys
 import unittest
 
 from d0 import Pool
+from native_test_paths import native_executable
 from pid import Call, decode
-from test_d0_sqlite import BUILD, HERE, Native
+from test_d0_sqlite import HERE, Native
 from test_hierarchy import fixture, literal_hierarchy, native_query
 
 
@@ -273,18 +272,82 @@ def run_large_python(index):
             for q in queries]
 
 
+def run_large_python_batch(module, runner, count):
+    command = (sys.executable, '-B', '-c',
+               'import importlib, json, sys\n'
+               'run = getattr(importlib.import_module(sys.argv[1]), sys.argv[2])\n'
+               'for index in sys.argv[3:]:\n'
+               '    print(json.dumps(run(int(index))), flush=True)\n',
+               module, runner)
+    results = []
+    for offset in range(0, count, 8):
+        end = min(offset+8, count)
+        retry_one = False
+        while len(results) < end:
+            first = len(results)
+            limit = first+1 if retry_one else end
+            retry_one = False
+            problem, timed_out = None, False
+            try:
+                run = subprocess.run((*command, *map(str, range(first, limit))), cwd=HERE,
+                                     capture_output=True, timeout=15)
+            except subprocess.TimeoutExpired as exc:
+                stdout, stderr = exc.stdout or b'', exc.stderr or b''
+                problem, timed_out = f'timed out after {exc.timeout}s', True
+            except OSError as exc:
+                stdout, stderr = b'', b''
+                problem = str(exc)
+            else:
+                stdout, stderr = run.stdout, run.stderr
+                if run.returncode:
+                    problem = f'exited with status {run.returncode}'
+
+            lines = stdout.splitlines()
+            if lines and not stdout.endswith(b'\n'):
+                lines.pop()
+                problem = problem or 'unterminated reply'
+            expected = limit-first
+            if len(lines) != expected and problem is None:
+                problem = f'got {len(lines)} complete replies for {expected} cases'
+            if problem and len(lines) >= expected:
+                # Report a failed exit or extra output even after the last reply.
+                lines = lines[:expected-1]
+                timed_out = False
+            for index, line in enumerate(lines, first):
+                try:
+                    answer = json.loads(line)
+                    if not isinstance(answer, list):
+                        raise ValueError('expected a list of query results')
+                except ValueError as exc:
+                    answer = AssertionError(f'{module} case {index}: invalid reply: {exc}')
+                results.append(answer)
+            if problem:
+                if timed_out and expected > 1:
+                    # The pending case may have received only part of its time.
+                    retry_one = True
+                else:
+                    details = stderr.decode(errors='replace')
+                    results.append(AssertionError(f'{module} case {len(results)}: {problem}\n{details}'))
+
+    def result(index):
+        answer = results[index]
+        if isinstance(answer, AssertionError):
+            raise answer
+        return answer
+
+    return result
+
+
 def large_native(pid, values, names, queries):
-    configured = os.environ.get('D0_CPP_EXE')
-    candidates = (Path(configured),) if configured else (BUILD/'d0.exe', BUILD/'d0')
-    executable = next((path for path in candidates if path.is_file()), None)
-    if executable is None:
+    executable = native_executable('d0', variable='D0_CPP_EXE')
+    if not executable.is_file():
         raise unittest.SkipTest('compile the C++ engine first')
     lines = [f'analyze {pid} - - - -']
     for q in queries:
         mode = 'firstzerountil' if q.values is None else 'applyl0' if q.stop is None else 'evaluatel0'
         stop = () if q.stop is None else (names.index(q.stop),)
         lines.append(' '.join(map(str, (mode, 0, q.horizon, *stop, len(values), *values))))
-    run = subprocess.run([str(executable.resolve()), '--batch'], input='\n'.join(lines)+'\n',
+    run = subprocess.run([str(executable), '--batch'], input='\n'.join(lines)+'\n',
                          cwd=HERE, check=True, capture_output=True, text=True, timeout=15)
     analysis, *answers = map(json.loads, run.stdout.splitlines())
     if analysis.get('id') != 0 or len(answers) != len(queries):
@@ -341,15 +404,13 @@ class HierarchyClockTests(unittest.TestCase):
             self.compare_small(native)
 
     def test_python_large_clocks(self):
-        for index, (name, raw, values, queries) in enumerate(large_cases()):
+        cases = tuple(large_cases())
+        result = run_large_python_batch('test_hierarchy_clocks', 'run_large_python', len(cases))
+        for index, (name, raw, values, queries) in enumerate(cases):
             with self.subTest(case=name):
                 _, _, _, names = fixture(raw, values)
-                command = (sys.executable, '-B', '-c',
-                           'import json,sys; from test_hierarchy_clocks import run_large_python; '
-                           'print(json.dumps(run_large_python(int(sys.argv[1]))))', str(index))
-                run = subprocess.run(command, cwd=HERE, check=True, capture_output=True, text=True, timeout=15)
-                for result, query in zip(json.loads(run.stdout), queries, strict=True):
-                    self.assert_query(result, query, names)
+                for answer, query in zip(result(index), queries, strict=True):
+                    self.assert_query(answer, query, names)
 
     def test_native_large_clocks(self):
         for name, raw, values, queries in large_cases():

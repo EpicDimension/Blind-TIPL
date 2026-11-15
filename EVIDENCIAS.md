@@ -18,6 +18,28 @@ pueden regenerar de los informes que resumen una exploración anterior.
 | Compilador | [Manual](compiler/README.md), [pruebas](test_compiler.py) | La suite valida importaciones y ambos motores. `python -B test_compiler_differential.py --mode long --require-native` contrasta el optimizador con la ejecución literal. |
 | Perfiles completos y sanitizadores | [Runner](check_suite.py), [Windows](VALIDATION.md#addresssanitizer-en-windows), [Linux y CI](VALIDATION.md#ci) | `./check.ps1` y `./check.ps1 -Sanitize` ejecutan la suite con binarios separados en Windows. Para ASan y UBSan en Linux, usa las opciones de Clang que recoge Validación. |
 
+## Registrar una ejecución activa
+
+Usa [record_validation.py](record_validation.py) desde la raíz de la copia.
+Guarda el comando exacto, commit, estado de Git, plataforma, versión de
+Python y bibliotecas, variables del perfil, tiempo de pared y resultado.
+El manifiesto identifica el log por SHA-256. Cada `--artifact` añade la
+huella del ejecutable, runtime o fichero de resultados que se le indique.
+Conserva el manifiesto junto a su log y los resultados de esa ejecución.
+
+```powershell
+python -B record_validation.py --artifact build/d0.exe --artifact build/pid.exe build/evidence/windows.json -- powershell -NoProfile -File check.ps1
+python -B record_validation.py --artifact build/msvc-asan/d0.exe build/evidence/windows-asan.json -- powershell -NoProfile -File check.ps1 -Sanitize
+python -B record_validation.py --artifact build/d0.exe build/evidence/recovery.json -- python -B -m unittest -v test_native_recovery test_python_worker test_worker_lifecycle
+```
+
+En el perfil SQLite corregido, usa los argumentos de encabezados, biblioteca
+y DLL del [comando de validación](README.md#comprobar). Registra como
+artefactos la DLL y el binario de ese perfil. El log identifica el runtime
+privado que carga el runner. Usa un nombre nuevo para cada pasada, también
+en los bancos diferenciales y de latencia. Ejecuta los perfiles de entrega
+desde un commit limpio para poder reconstruir el código medido.
+
 ## Informes históricos
 
 Un informe histórico conserva sus cifras y las condiciones de medida de su

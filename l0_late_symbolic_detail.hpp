@@ -21,7 +21,7 @@ struct LateScale {
         if(mpz_cmp(exponent.v,threshold.v)>=0)return b;
         // Only ambiguous comparisons construct the power. Here its size is
         // bounded by twice the width of the existing constant.
-        if(!power)power=geometric_power_exact(gain,exponent,0);
+        if(!power)power=affine_power_in_bits(gain,exponent,0);
         auto value=term.constant;
         mpz_addmul(value.v,term.growth.v,power->v);
         return mpz_sgn(value.v);

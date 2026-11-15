@@ -138,9 +138,11 @@ def restore_identity(word, tag, record, recipes):
 
 def pair_records(plan, operator_id):
     for (mode, active), phase in plan.phases.items():
-        for (_, mask), edge in phase.edges.items():
+        for mask, edge in phase.edges.items():
             yield 110, (mode, active, mask), (edge.next, edge.barrier, operator_id(edge.op))
-        for (_, states), operator in phase.blocks.items():
+        for states, operator in phase.blocks.items():
+            if isinstance(states, int):
+                continue  # An empty shadow has no persistent pair block.
             yield 111, (mode, active, tuple(states)), operator_id(operator)
 
 
@@ -165,7 +167,7 @@ def restore_pair_records(plan, records, operators):
                 following, barrier, oid = value
                 if oid not in operators:
                     raise ValueError('missing pair operator')
-                expected = phase._edge(0, at)
+                expected = phase._edge(at)
                 if expected.next != following or expected.barrier != barrier or expected.op is not operators[oid]:
                     raise ValueError('pair edge differs from original PC operations')
             else:
@@ -175,7 +177,7 @@ def restore_pair_records(plan, records, operators):
                     raise ValueError('invalid pair block')
                 # Check each block in exactly the order recorded by its masks.
                 for a, b in zip(at, at[1:]):
-                    edge = phase.edges.get((0, a))
+                    edge = phase.edges.get(a)
                     if edge is None or edge.barrier is not None or edge.next != b:
                         raise ValueError('disconnected pair block')
                 if phase._block(0, at) is not operators[value]:

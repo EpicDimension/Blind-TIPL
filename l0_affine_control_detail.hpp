@@ -106,7 +106,7 @@ bool early_affine_geometric(const ControlRecipe& recipe,Work& work){
         if(!equality(late,clock.seconds[r])||!inequality(late,neg(clock.drifts[r]),true))continue;
         auto threshold=clock.bases[r];
         for(std::size_t j=0;j<threshold.size();++j)mpz_addmul_ui(threshold[j].v,clock.drifts[r][j].v,16);
-        if(inequality(late,std::move(threshold),danger.relation==1)&&work.feasible(late)!=0)return false;
+        if(inequality(late,std::move(threshold),danger.relation==1)&&work.feasible(std::move(late))!=0)return false;
     }
     return true;
 }

@@ -15,21 +15,29 @@ _MPZ = None
 _INTEGER_BITS = ContextVar('integer_bits', default=0)
 CONSOLE_BITS = 1 << 20
 MATRIX_CELLS = 1 << 20
-MATRIX_BITS = 1 << 26
+MATRIX_BITS = 1 << 28
+_AGGREGATE_BITS = ContextVar('aggregate_bits', default=MATRIX_BITS)
 LIMIT_ERROR = 'La evaluacion supera el limite numerico de la consola.'
 
 
 @contextmanager
-def numeric_budget(bits):
+def numeric_budget(bits, *, aggregate_bits=None):
     """Bound materialized integers within this evaluation. Zero is unlimited."""
     bits = index(bits)
     if bits < 0:
         raise ValueError('numeric budget must be nonnegative')
+    if aggregate_bits is not None:
+        aggregate_bits = index(aggregate_bits)
+        if aggregate_bits < 1:
+            raise ValueError('aggregate budget must be positive')
+    aggregate_token = None if aggregate_bits is None else _AGGREGATE_BITS.set(aggregate_bits)
     token = _INTEGER_BITS.set(bits)
     try:
         yield
     finally:
         _INTEGER_BITS.reset(token)
+        if aggregate_token is not None:
+            _AGGREGATE_BITS.reset(aggregate_token)
 
 
 def check_output_bits(values, bits):
@@ -51,9 +59,12 @@ def check_integer_bits(value):
 def check_state_bits(values):
     limit = _INTEGER_BITS.get()
     if limit:
-        check_output_bits(values, MATRIX_BITS)
-        if any(value.bit_length() > limit for value in values):
-            raise RuntimeError(LIMIT_ERROR)
+        remaining = _AGGREGATE_BITS.get()
+        for value in values:
+            bits = value.bit_length() or 1
+            if bits > limit or bits > remaining:
+                raise RuntimeError(LIMIT_ERROR)
+            remaining -= bits
     return values
 
 
@@ -65,12 +76,12 @@ def check_integer_row(values):
 
 
 def check_matrix_size(width):
-    if width*width > MATRIX_CELLS and _INTEGER_BITS.get():
+    if _INTEGER_BITS.get() and width*width > min(MATRIX_CELLS, _AGGREGATE_BITS.get()):
         raise RuntimeError(LIMIT_ERROR)
 
 
 def check_matrix_bits(rows, limit, *, maximum=None):
-    remaining = MATRIX_BITS
+    remaining = _AGGREGATE_BITS.get()
     for row in rows:
         for value in row:
             bits = int(value).bit_length()
@@ -85,6 +96,36 @@ def check_product_bits(left, right, limit):
     """Reject an oversized nonzero product using its exact bit lower bound."""
     if left and right and left.bit_length()+right.bit_length()-1 > limit:
         raise RuntimeError(LIMIT_ERROR)
+
+
+def bounded_product(left, right, limit):
+    if limit:
+        check_product_bits(left, right, limit)
+    result = left*right
+    if limit and result.bit_length() > limit:
+        raise RuntimeError(LIMIT_ERROR)
+    return result
+
+
+def binomial_exceeds_bits(n, k, limit):
+    """Prove C(n,k) needs more than limit bits, or leave the decision exact."""
+    if k < 0 or k > n:
+        return False
+    k = min(k, n-k)
+    if not k:
+        return limit < 1
+    # Every (n-i)/(k-i) in the product is at least n/k.
+    log_lower = (n//k).bit_length()-1
+    return k > (limit-1)//log_lower
+
+
+def bounded_binomial(n, k, limit):
+    if limit and binomial_exceeds_bits(n, k, limit):
+        raise RuntimeError(LIMIT_ERROR)
+    result = comb(n, k)
+    if limit and result.bit_length() > limit:
+        raise RuntimeError(LIMIT_ERROR)
+    return result
 
 
 def check_power_bits(base, count, limit):
@@ -210,6 +251,10 @@ def jordan3_coefficients(root, count, ladder):
     therefore exposes the scalar power needed for one square per new bit.
     Small unseen exponents use the scalar directly without extending a bank.
     """
+    if count < 2:
+        if count < 0:
+            raise ValueError("negative Jordan exponent")
+        return (0, 1, 0) if count else (1, 0, 0)
     limit = _INTEGER_BITS.get()
     check_power_bits(root, count-2, limit)
     highest = count.bit_length()-1
@@ -217,6 +262,8 @@ def jordan3_coefficients(root, count, ladder):
     if count < 4096 and len(ladder) <= highest:
         factor = scalar_power(root, count-2)
     else:
+        if not ladder:
+            ladder.append((0, 1, 0))
         while len(ladder) <= highest:
             if len(ladder) == 1:
                 ladder.append((0, 0, 1))
@@ -578,6 +625,7 @@ def weighted_functional_power(owner, steps):
     if not steps:
         return owner.pool._identity(n)
     result, powers = [[0]*n for _ in range(n)], {}
+    limit = _INTEGER_BITS.get()
     for source in range(n):
         positions, path, vertex = [-1]*n, [], source
         while vertex >= 0 and positions[vertex] < 0:
@@ -588,7 +636,7 @@ def weighted_functional_power(owner, steps):
         if steps < len(path):
             target = path[steps]
             for v in path[:steps]:
-                factor *= weights[v]
+                factor = bounded_product(factor, weights[v], limit)
         elif vertex < 0:
             continue
         else:
@@ -597,7 +645,7 @@ def weighted_functional_power(owner, steps):
             quotient, phase = divmod(steps-start, period)
             gain = 1
             for v in path[start:]:
-                gain *= weights[v]
+                gain = bounded_product(gain, weights[v], limit)
             # A tail has at most n-period vertices. One low cycle power
             # therefore serves every column; corrections have exponent <=n.
             base = max(0, steps-(n-period))//period
@@ -606,8 +654,8 @@ def weighted_functional_power(owner, steps):
                 powers[key] = scalar_power(gain, base)
             factor = scalar_power(gain, quotient-base)
             for v in (*path[:start], *path[start:start+phase]):
-                factor *= weights[v]
-            factor = powers[key] if factor == 1 else factor*powers[key]
+                factor = bounded_product(factor, weights[v], limit)
+            factor = powers[key] if factor == 1 else bounded_product(factor, powers[key], limit)
             target = path[start+phase]
         result[target][source] = factor
     return owner.pool._matrix(tuple(map(tuple, result)))
@@ -1044,7 +1092,9 @@ class Plan:
             m = nonzero[0][0]
             reduced = m+(remaining-m) % (n-m)
             return (0,)*reduced+(1,)+(0,)*(n-reduced-1)
-        if self.modulus == _UNIPOTENT[n]:
+        limit = _INTEGER_BITS.get()
+        unipotent = self.modulus == _UNIPOTENT[n]
+        if unipotent and not limit:
             # t^T = sum_j binom(T,j) (t-1)^j modulo (t-1)^n.
             # This uses O(n) big-integer operations even for an enormous T.
             choose = [1]
@@ -1053,19 +1103,21 @@ class Plan:
             return check_integer_row(tuple(sum((-1)**(j-i)*choose[j]*comb(j, i)
                                                for j in range(i, n)) for i in range(n)))
         root, remainder = divmod(self.modulus[-1], n)
-        if (not remainder and root > 1 and
+        if unipotent or (not remainder and root > 1 and
                 all(value == (-1)**(n-i+1)*comb(n, i)*root**(n-i)
                     for i, value in enumerate(self.modulus))):
             # Taylor reduction at the sole root c. Share c^(T-n+1) instead
             # of computing n powers or constructing a scalar square ladder.
             factor, coefficients = scalar_power(root, remaining-n+1), [0]*n
             for i in range(n-1, -1, -1):
-                coefficient = factor*comb(remaining, i)*comb(remaining-i-1, n-1-i)
+                left = bounded_binomial(remaining, i, limit)
+                right = bounded_binomial(remaining-i-1, n-1-i, limit)
+                coefficient = bounded_product(bounded_product(factor, left, limit), right, limit)
                 coefficients[i] = -coefficient if (n-1-i) & 1 else coefficient
-                factor *= root
-            return check_integer_row(tuple(coefficients))
+                if i:
+                    factor = bounded_product(factor, root, limit)
+            return tuple(coefficients)
         result, bit = None, 0
-        limit = _INTEGER_BITS.get()
         while remaining:
             if bit == len(self.ladder):
                 previous = self.ladder[-1]

@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from compiler.backends import GmpEvaluator, WorkerExited, WorkerMemoryError
+from compiler.decimal_io import format_decimal
 from d0 import Pool
 from native_test_paths import BUILD, native_timeout
 from pid import encode
@@ -210,6 +211,35 @@ class NativeCompilerWireTests(unittest.TestCase):
             self.assertIn('error', read_json(response))
         self.assertEqual(valid, b'U' + compact_state(0, 7))
 
+    def test_custom_quota_agrees_across_state_encodings(self):
+        meta, text, small, large_reply, *failures = self.exchange(
+            b'Tanalyze 7', b'Tapplyl0 0 1 2 511 0', compact(0, 511, 0), large(0, 511, 0),
+            b'Tapplyl0 0 1 2 512 0', compact(0, 512, 0), large(0, 512, 0),
+            options=('--max-bits', '9'))
+        self.assertEqual(read_json(meta)['id'], 0)
+        self.assertEqual(read_json(text), {'values': [0, 511]})
+        self.assertEqual(small, b'U' + compact_state(0, 511))
+        self.assertEqual(large_reply, small)
+        for response in failures:
+            self.assertEqual(read_json(response), {'error': 'input integer bit limit exceeded'})
+
+    def test_custom_quota_can_exceed_the_default_in_text_and_binary(self):
+        width = (1 << 20) + 1
+        value = 1 << (width-1)
+        text_request = f'Tapplyl0 0 1 1 {format_decimal(value)}'.encode('ascii')
+        _, text, binary = self.exchange(b'Tanalyze 1', text_request, large(0, value),
+                                        options=('--max-bits', str(width)))
+        self.assertEqual(read_json(text), {'values': [0]})
+        self.assertEqual(binary, b'U' + compact_state(0))
+
+    def test_child_diagnostics_name_the_invalid_coordinate(self):
+        meta, part, call, valid = self.exchange(
+            b'Tanalyze 7', b'Tchild 0 3 0', b'Tchild 0 0 3', compact(0, 3, 4))
+        self.assertEqual(read_json(meta)['id'], 0)
+        self.assertEqual(read_json(part), {'error': 'part index outside analysis'})
+        self.assertEqual(read_json(call), {'error': 'unknown direct call'})
+        self.assertEqual(valid, b'U' + compact_state(0, 7))
+
     def test_compiler_adapter_and_stop_cross_sqlite(self):
         compact_program, _ = encode(tuple(((i,), (), ()) for i in range(8)))
         variable_program, _ = encode(tuple(((i,), (), ()) for i in range(9)))
@@ -269,3 +299,84 @@ class NativeCompilerWireTests(unittest.TestCase):
             self.assertEqual(engine.apply(7, (3, 4)), (0, 7))
             self.assertEqual(engine.apply(22512575, (5, 1, 0, 0)), (0, 32, 0, 0))
             self.assertEqual(engine._request(process, 'stats', 'stats')['successor_computations'], 0)
+
+    def test_public_handles_survive_replacement_in_the_same_session(self):
+        with (patch.dict(os.environ, PID_TEST_WORKER_REQUEST='stats',
+                         PID_TEST_WORKER_BOUNDARY='before_request'),
+              GmpEvaluator(self.executable).session() as engine):
+            process = engine._process
+            engine._request(process, 'analyze 1', 'analyze')
+            analysis = engine._request(process, 'analyze 7', 'analyze')
+            identifier = analysis['id']
+            command = f'applyl0 {identifier} 1 2 3 4'
+            self.assertEqual(engine._request(process, command, 'applyl0'), {'values': [0, 7]})
+            inspect = f'analysis {identifier}'
+            confirmed = engine._request(process, inspect, 'analysis')
+            self.assertEqual(confirmed['id'], identifier)
+            with self.assertRaises(WorkerMemoryError):
+                engine._request(process, 'stats', 'stats')
+            self.assertEqual(engine._request(process, inspect, 'analysis'), confirmed)
+            self.assertEqual(engine._request(process, command, 'applyl0'), {'values': [0, 7]})
+
+
+class CompilerBatchAttributionTests(unittest.TestCase):
+    rows = ((1, 2), (3, 4), (5, 6))
+    results = ((0, 3), (0, 7), (0, 11))
+
+    def test_transport_failure_before_submission_retries_the_whole_batch(self):
+        for stage in ('_supports_batch', '_prepare'):
+            with self.subTest(stage=stage):
+                engine = GmpEvaluator('scripted-driver')
+                failure = WorkerExited('transport closed before evaluating rows')
+                prepare = (failure, 0) if stage == '_prepare' else (0,)
+                probe = (failure, True) if stage == '_supports_batch' else (True, True)
+                with (patch.object(engine, '_supports_batch', side_effect=probe),
+                      patch.object(engine, '_prepare', side_effect=prepare),
+                      patch.object(engine, '_send_request') as send,
+                      patch.object(engine, '_read_block', return_value=(row for row in self.results)),
+                      patch.object(engine, '_transport_error', return_value=failure) as recover):
+                    actual = list(engine._apply_block(7, 2, self.rows))
+                self.assertEqual(actual, list(self.results))
+                recover.assert_called_once_with(failure)
+                send.assert_called_once_with(
+                    None, 'applymany 3\napplyl0 0 1 2 1 2\napplyl0 0 1 2 3 4\napplyl0 0 1 2 5 6',
+                    'applymany', block=True)
+
+    def test_repeated_preparation_failure_is_reported_for_the_whole_batch(self):
+        engine = GmpEvaluator('scripted-driver')
+        failure = WorkerExited('transport closed before evaluating rows')
+        with (patch.object(engine, '_supports_batch', return_value=True),
+              patch.object(engine, '_prepare', side_effect=failure) as prepare,
+              patch.object(engine, '_send_request') as send,
+              patch.object(engine, '_transport_error', return_value=failure)):
+            actual = list(engine._apply_block(7, 2, self.rows))
+        self.assertEqual(len(actual), len(self.rows))
+        for error in actual:
+            self.assertIsInstance(error, WorkerExited)
+            self.assertIn('preparar el lote', str(error))
+        self.assertEqual(prepare.call_count, 2)
+        send.assert_not_called()
+
+    def test_ambiguous_transport_failure_keeps_prefix_and_never_replays(self):
+        for fail_at in ('send', 'read'):
+            with self.subTest(fail_at=fail_at):
+                engine = GmpEvaluator('scripted-driver')
+                failure = WorkerExited('transport closed after possible submission')
+
+                def replies():
+                    yield self.results[0]
+                    raise failure
+
+                with (patch.object(engine, '_supports_batch', return_value=True),
+                      patch.object(engine, '_prepare', return_value=0),
+                      patch.object(engine, '_send_request',
+                                   side_effect=failure if fail_at == 'send' else None) as send,
+                      patch.object(engine, '_read_block', return_value=replies()),
+                      patch.object(engine, '_apply_value') as apply_one,
+                      patch.object(engine, '_transport_error', return_value=failure) as recover):
+                    actual = list(engine._apply_block(7, 2, self.rows))
+                expected = [failure]*3 if fail_at == 'send' else [self.results[0], failure, failure]
+                self.assertEqual(actual, expected)
+                send.assert_called_once()
+                apply_one.assert_not_called()
+                recover.assert_called_once_with(failure)

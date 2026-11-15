@@ -16,6 +16,28 @@ using d0::Z;
 void require(bool condition,const char* why){
     if(!condition)throw std::runtime_error(why);
 }
+void environment(const char* key,const char* value){
+#ifdef _WIN32
+    require(_putenv_s(key,value?value:"")==0,"cannot set worker memory test environment");
+#else
+    require((value?setenv(key,value,1):unsetenv(key))==0,"cannot set worker memory test environment");
+#endif
+}
+void memory_policy(){
+    using d0::worker::memory_limit;
+    constexpr auto mib=std::size_t{1}<<20;
+    constexpr auto normal=d0::worker::address_sanitized?0:1024*mib;
+    environment("PID_WORKER_MEMORY_MB",nullptr);
+    environment("PID_TEST_SANITIZED",nullptr);
+    environment("ASAN_OPTIONS","detect_leaks=0");
+    require(memory_limit()==normal,"ASAN_OPTIONS changed the default worker memory limit");
+    environment("PID_TEST_SANITIZED","0");
+    require(memory_limit()==normal,"false suite profile changed the worker memory limit");
+    environment("PID_TEST_SANITIZED","1");
+    require(memory_limit()==0,"sanitized suite could not select its memory policy");
+    environment("PID_WORKER_MEMORY_MB","24");
+    require(memory_limit()==24*mib,"explicit worker memory limit lost precedence");
+}
 void expected(const d0::ExactEvaluation& result,std::size_t width,
               unsigned long count,unsigned long first,unsigned long last){
     require(result.values.size()==width,"recovered state width");
@@ -26,10 +48,135 @@ void expected(const d0::ExactEvaluation& result,std::size_t width,
     if(stopped)require(result.has_first_zero&&mpz_cmp_ui(result.first_zero.v,count)==0,"recovered STOP date");
     require(mpz_cmp_ui(result.steps.v,count)==0,"recovered time");
 }
+
+struct ScratchDatabase {
+    std::filesystem::path path;
+
+    ScratchDatabase(const std::filesystem::path& directory,const char* name){
+        const auto stamp=std::chrono::steady_clock::now().time_since_epoch().count();
+        path=directory/(std::string(name)+"-"+std::to_string(stamp)+".sqlite");
+    }
+    ~ScratchDatabase(){
+        std::error_code ignored;
+        std::filesystem::remove(path,ignored);
+    }
+    std::string name()const{return path.u8string();}
+};
+
+void load_tracked_engine(const std::filesystem::path& directory){
+    const Z move(7ul),one(1ul),three(3ul),guarded(9ul),eight(8ul);
+    const ScratchDatabase file(directory,"tracked-restore");
+    const auto path=file.name();
+    Engine seed;
+    seed.cook(move.v);
+    seed.save(path);
+    Engine measured;
+    measured.track_console_cache(false);
+    measured.load(path);
+    require(measured.console_retained_bytes()>measured.retained_bytes(),
+            "load discarded the memory-only tracker");
+
+    RecoveryCache journal;
+    Engine restored;
+    restored.track_recovery_cache();
+    restored.require_console_checkpoint();
+    require(!restored.checkpoint_recovery(journal,{},1u<<20).journal_full,
+            "empty tracked snapshot failed");
+    require(restored.empty(),"tracking made an empty engine nonempty");
+    const auto before=restored.console_cache_stats();
+    require(before.checkpoints==1&&before.full_checkpoints==1,"missing tracked snapshot counters");
+    restored.load(path);
+    const auto after=restored.console_cache_stats();
+    require(after.checkpoints==before.checkpoints&&after.full_checkpoints==before.full_checkpoints,
+            "load discarded the recovery tracker");
+    const auto cooked=restored.cook(move.v);
+    expected(restored.evaluate_exact(cooked.id,{Z(3ul),Z(7ul)},eight.v,0),2,1,0,10);
+    require(restored.console_checkpoint_pending(),"loaded objects were not marked for publication");
+    const auto loaded=restored.checkpoint_recovery(journal,{{RecoveryKind::prepared,cooked.id}},1u<<20);
+    require(!loaded.changes.empty()&&!loaded.journal_full,"loaded objects were not published");
+    require(restored.console_cache_stats().full_checkpoints==2,"loaded objects did not establish a base");
+    restored.trajectory(cooked.id,three.v);
+    const auto extra=restored.cook(guarded.v);
+    const auto learned=restored.checkpoint_recovery(journal,{{RecoveryKind::prepared,extra.id}},1u<<20);
+    require(!learned.changes.empty()&&!learned.journal_full,"tracking did not record subsequent learning");
+    require(restored.console_cache_stats().full_checkpoints==2,"learning forced a new full checkpoint");
+
+    Engine reopened;
+    const auto ids=reopened.restore_recovery(journal,{loaded.ids.at(0),learned.ids.at(0)});
+    require(reopened.cook(move.v).id==ids.at(0).id,"loaded prepared PID missing in journal");
+    require(reopened.cook(guarded.v).id==ids.at(1).id,"incremental prepared PID missing in journal");
+    expected(reopened.evaluate_exact(ids[0].id,{Z(3ul),Z(7ul)},one.v,0),2,1,0,10);
+}
+
+void prepared_console_checkpoints(const std::filesystem::path& directory){
+    const Z eight(8ul),three(3ul);
+    for(unsigned long pid:{7ul,9ul}){
+        const bool guarded=pid==9ul;
+        const Z mask(guarded?7ul:1ul);
+        const Vector values=guarded?Vector{Z(3ul),Z(1ul),Z(7ul)}:Vector{Z(3ul),Z(7ul)};
+        const ScratchDatabase file(directory,"prepared-checkpoint");
+        const auto path=file.name();
+        const d0::ProgramRequest request{Z(pid),{}};
+        Engine engine;
+        engine.track_console_cache(true);
+        // Exercise adding either kind of PID binding after the other was saved.
+        if(guarded){
+            engine.analyze(request.pid.v);
+            require(engine.checkpoint_console(path,request)>0,"analyzed root was not checkpointed");
+        }
+        const auto cooked=engine.cook(request.pid.v);
+        engine.trajectory(cooked.id,mask.v);
+        require(engine.checkpoint_console(path,request)>0,"prepared root was not checkpointed");
+        engine.trajectory(cooked.id,three.v);
+        require(engine.checkpoint_console(path,request)>0,"new prepared facts were not checkpointed");
+        if(!guarded){
+            engine.analyze(request.pid.v);
+            require(engine.checkpoint_console(path,request)>0,"second PID binding was not checkpointed");
+        }
+        const auto stats=engine.console_cache_stats();
+        require(stats.full_checkpoints==0,"tracked prepared roots forced a full checkpoint");
+        require(engine.checkpoint_console(path,request)==0,"prepared no-op checkpoint wrote data");
+        const auto hot=engine.console_cache_stats();
+        require(hot.empty_checkpoints==stats.empty_checkpoints+1&&
+                hot.objects_visited==stats.objects_visited&&hot.facts_visited==stats.facts_visited,
+                "an already saved prepared root did not use its empty checkpoint");
+
+        Engine reopened;
+        require(reopened.load_selected(path,{request},true)==1,"prepared PID was not selected");
+        const auto restored=reopened.cook(request.pid.v);
+        const auto analyzed=reopened.analyze(request.pid.v);
+        const auto hits=reopened.stats();
+        require(hits.cook_hits==1&&hits.analysis_hits==1,"one of the two PID bindings was lost");
+        reopened.trajectory(restored.id,mask.v);
+        reopened.trajectory(restored.id,three.v);
+        require(reopened.stats().successor_computations==hits.successor_computations,
+                "incremental prepared checkpoint lost learned successors");
+        expected(reopened.evaluate_exact(restored.id,values,eight.v,0),values.size(),1,0,10);
+        expected(reopened.evaluate_analyzed(analyzed.id,values,eight.v,0),values.size(),1,0,10);
+
+        const ScratchDatabase other(directory,"prepared-rebase");
+        require(engine.checkpoint_console(other.name(),request)>0,"rebase did not save the root");
+        require(engine.console_cache_stats().full_checkpoints==1,"new database did not trigger rebase");
+    }
+
+    const ScratchDatabase file(directory,"prepared-late-tracker");
+    const auto path=file.name();
+    const d0::ProgramRequest request{Z(7ul),{}};
+    Engine late;
+    const auto cooked=late.cook(request.pid.v);
+    late.trajectory(cooked.id,Z(1ul).v);
+    late.track_console_cache(true);
+    require(late.checkpoint_console(path,request)>0,"late tracker did not save its base");
+    require(late.console_cache_stats().full_checkpoints==1,"incomplete manifest skipped the full save");
+    late.trajectory(cooked.id,three.v);
+    require(late.checkpoint_console(path,request)>0,"late tracker did not save new facts");
+    require(late.console_cache_stats().full_checkpoints==1,"late tracker repeated its full save");
+}
 }
 
 int main(int argc,char** argv){
     try{
+        memory_policy();
         if(!RecoveryCache::available())return 0;
         constexpr std::size_t plenty=1u<<20;
         RecoveryCache working;
@@ -98,6 +245,11 @@ int main(int argc,char** argv){
         const auto before=reopened.stats().successor_computations;
         reopened.trajectory(ids[4].id,Z(3ul).v);
         require(before==reopened.stats().successor_computations,"recomputed saved successor");
+        const auto scratch=argc==2?std::filesystem::u8path(argv[1]):
+            std::filesystem::current_path()/"build";
+        std::filesystem::create_directories(scratch);
+        load_tracked_engine(scratch);
+        prepared_console_checkpoints(scratch);
         if(argc==2){
             const auto path=std::filesystem::u8path(argv[1]);
             const auto number=std::chrono::steady_clock::now().time_since_epoch().count();

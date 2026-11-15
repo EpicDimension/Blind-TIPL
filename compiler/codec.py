@@ -126,8 +126,18 @@ def format_tree(source, *, source_name=None):
     return decompile(compile_tree(source, source_name=source_name)[0])
 
 
-def remap_tree(tree, name_to_name):
-    """Copy a tree through an injective mapping, preserving CALL boundaries."""
+def _canonical_role(role, indices):
+    if not role:
+        return ()
+    first = indices[role[0]]
+    if len(role) == 1:
+        return (first,)
+    second = indices[role[1]]
+    return (first, second) if first < second else (second, first)
+
+
+def remap_tree(tree, name_to_name, *, canonical=False):
+    """Copy a tree by label. For an encoded tree, order each role by its index."""
     stack = [(iter(tree), [], None)]
     while True:
         rows, body, header = stack[-1]
@@ -140,7 +150,12 @@ def remap_tree(tree, name_to_name):
             stack[-1][1].append(Call(header, tree))
         else:
             row = node.header if isinstance(node, Call) else node
-            mapped = tuple(tuple(name_to_name[v] for v in role) for role in row)
+            if canonical:
+                sources, guards, targets = row
+                mapped = (_canonical_role(sources, name_to_name), _canonical_role(guards, name_to_name),
+                          _canonical_role(targets, name_to_name))
+            else:
+                mapped = tuple(tuple(name_to_name[v] for v in role) for role in row)
             if isinstance(node, Call):
                 stack.append((iter(node.body), [], mapped))
             else:

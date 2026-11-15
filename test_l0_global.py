@@ -1,7 +1,6 @@
 """Global first-zero decisions require an input-independent finite quotient."""
 from random import Random
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -258,7 +257,6 @@ class PublicGlobalFirstZeroTests(unittest.TestCase):
             restored.save(path)
             self.assertEqual(Pool(path).analyze(number, PIDLimits(max_depth=0)).complete, before_complete)
 
-    @unittest.skipUnless(os.environ.get('D0_CPP_EXE'), 'provide current global SQLite engine with D0_CPP_EXE')
     def test_native_public_calls_rate_known_and_sqlite(self):
         from pid import Call, Limits as PIDLimits
         from test_d0_sqlite import Native

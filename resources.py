@@ -12,7 +12,9 @@ from finite_delta import closure
 from nonrenewable import _mask
 from d0 import _EMPTY_MATRIX_CACHE, _Masks, np
 from d0_guarded import _add
-from d0_small_power import checked_power
+from d0_small_power import (_INTEGER_BITS, LIMIT_ERROR, binomial_exceeds_bits,
+                            bounded_binomial, bounded_product, check_integer_bits,
+                            check_state_bits, checked_power)
 
 
 def eligible(program, finite=None):
@@ -125,13 +127,28 @@ def _ceil_log(base, target):
     return high
 
 
-def _series(coefficients, count, cap=None):
+def _series(coefficients, count, cap=None, *, date=False):
+    limit = 0 if date or cap is not None else _INTEGER_BITS.get()
+    if (limit or cap is not None) and any(c < 0 for c in coefficients):
+        # Signed terms can cancel, so only the exact total decides.
+        total = sum(c*comb(count, j+1) for j, c in enumerate(coefficients) if c and count > j)
+        return min(total, cap) if cap is not None else check_integer_bits(total)
     total = 0
     for j, c in enumerate(coefficients):
         if c and count > j:
+            if cap is not None:
+                remaining = cap-total
+                if c > 0 and (remaining <= c or binomial_exceeds_bits(
+                        count, j+1, ((remaining-1)//c).bit_length())):
+                    return cap
+            elif limit and binomial_exceeds_bits(count, j+1, limit-c.bit_length()+1):
+                raise RuntimeError(LIMIT_ERROR)
             total += c*comb(count, j+1)
-            if cap is not None and total >= cap:
-                return cap
+            if cap is not None:
+                if total >= cap:
+                    return cap
+            elif limit and total.bit_length() > limit:
+                raise RuntimeError(LIMIT_ERROR)
     return total
 
 
@@ -173,7 +190,7 @@ def _crossing(recipe, row, values, remaining):
         a, b = coefficients
         linear = 2*a-b
         count = max(0, (isqrt(linear*linear+8*b*remaining)-linear)//(2*b))
-        return count+(_series(coefficients, count) < remaining)
+        return count+(_series(coefficients, count, remaining, date=True) < remaining)
     # Choose one positive term by its power-of-two bound, then take its exact root.
     best = None
     for j, c in enumerate(coefficients, 1):
@@ -187,7 +204,7 @@ def _crossing(recipe, row, values, remaining):
     count = degree-1+_ceil_root(needed, degree)
     # Discrete convexity keeps each Newton step at or above the first crossing.
     while True:
-        total = _series(coefficients, count)
+        total = _series(coefficients, count, date=True)
         slope = sum(c*comb(count-1, j) for j, c in enumerate(coefficients) if c and count > j)
         step = (total-remaining)//slope
         if not step:
@@ -196,21 +213,31 @@ def _crossing(recipe, row, values, remaining):
 
 
 def _consumption(recipe, row, values, count, cap):
+    if not count:
+        return 0
     if type(recipe) is int:
         initial = _debit(row, values)
         if not initial:
             return 0
         if recipe == 1:
-            amount = initial*count
+            amount = bounded_product(initial, count, _INTEGER_BITS.get()) if cap is None else initial*count
         elif not recipe:
             amount = initial
+        elif count == 1:
+            amount = initial
         else:
-            power = (checked_power(recipe, count) if cap is None else
-                     _power_cap(recipe, count, (cap+initial-1)//initial*(recipe-1)+1))
+            if cap is None:
+                limit = _INTEGER_BITS.get()
+                # The last term alone bounds the nonnegative geometric sum.
+                if limit and (count-1)*(recipe.bit_length()-1)+initial.bit_length() > limit:
+                    raise RuntimeError(LIMIT_ERROR)
+                power = pow(recipe, count)
+            else:
+                power = _power_cap(recipe, count, (cap+initial-1)//initial*(recipe-1)+1)
             amount = initial*(power-1)//(recipe-1)
     else:
         amount = _series(tuple(_debit(row, values) for row in recipe), count, cap)
-    return amount if cap is None else min(amount, cap)
+    return check_integer_bits(amount) if cap is None else min(amount, cap)
 
 
 def _macro_apply(operator, known, values, count, cap):
@@ -604,14 +631,15 @@ class Operator:
         kind, live, data = known
         if kind == 2:
             result = data.state(values, count)
-            return result if cap is None else tuple(min(v, cap) for v in result)
+            return check_state_bits(result) if cap is None else tuple(min(v, cap) for v in result)
         result = [0]*len(values)
+        limit = _INTEGER_BITS.get() if cap is None else 0
         if not kind:
             for i, base in zip(live, data):
                 factor = checked_power(base, count) if cap is None else _power_cap(base, count, cap)
-                value = values[i]*factor
+                value = bounded_product(values[i], factor, limit)
                 result[i] = value if cap is None else min(value, cap)
-            return tuple(result)
+            return check_state_bits(tuple(result)) if cap is None else tuple(result)
         for i in live:
             result[i] = values[i]
         term, choose = tuple(result), 1
@@ -620,19 +648,25 @@ class Operator:
         for degree in range(1, maximum+1):
             following = [0]*len(values)
             for i, j, c in data:
-                value = following[i]+c*term[j]
+                value = following[i]+bounded_product(c, term[j], limit)
+                if limit and value.bit_length() > limit:
+                    raise RuntimeError(LIMIT_ERROR)
                 following[i] = value if cap is None else min(value, cap)
             term = tuple(following)
             if not any(term):
                 break
-            if cap is None or choose < cap or not monotone:
+            if limit:
+                choose = bounded_binomial(count, degree, limit)
+            elif cap is None or choose < cap or not monotone:
                 choose = choose*(count-degree+1)//degree
                 if cap is not None and monotone:
                     choose = min(choose, cap)
             for i in live:
-                value = result[i]+choose*term[i]
+                value = result[i]+bounded_product(choose, term[i], limit)
+                if limit and value.bit_length() > limit:
+                    raise RuntimeError(LIMIT_ERROR)
                 result[i] = value if cap is None else min(value, cap)
-        return tuple(result)
+        return check_state_bits(tuple(result)) if cap is None else tuple(result)
 
     def after(self, previous):
         rows = []
@@ -800,20 +834,20 @@ class _RouteSpan(_MaskView):
 
 class _WalkSpan(_MaskView):
     """Bounded queries share already-known edges without recording a false end."""
-    __slots__ = ('plan', 'active', 'mask', 'start')
+    __slots__ = ('plan', 'mask', 'start')
 
-    def __init__(self, plan, active, mask, length, start=0):
-        self.plan, self.active, self.mask = plan, active, mask
+    def __init__(self, plan, mask, length, start=0):
+        self.plan, self.mask = plan, mask
         self.start, self.length, self._hash = start, length, None
 
     def __iter__(self):
         mask = self.mask
-        edges, active = self.plan.edges, self.active
+        edges = self.plan.edges
         for _ in range(self.start):
-            mask = edges[active, mask].next
+            mask = edges[mask].next
         for _ in range(self.length):
             yield mask
-            mask = edges[active, mask].next
+            mask = edges[mask].next
 
     def __getitem__(self, position):
         if isinstance(position, slice):
@@ -821,7 +855,7 @@ class _WalkSpan(_MaskView):
             if step == 1:
                 if begin == 0 and end == self.length:
                     return self
-                return _WalkSpan(self.plan, self.active, self.mask,
+                return _WalkSpan(self.plan, self.mask,
                                  max(0, end-begin), self.start+begin)
             return tuple(self[i] for i in range(begin, end, step))
         if position < 0:
@@ -1144,8 +1178,8 @@ class ResourcePlan:
         return Analysis(self.word.pool, recipe)._first_zero(
             tuple(values[v] for v in mapping), mapping.index(variable))
 
-    def _edge(self, active, mask):
-        key = active, mask
+    def _edge(self, mask):
+        key = mask
         known = self.edges.get(key)
         if known is not None:
             return known
@@ -1182,12 +1216,11 @@ class ResourcePlan:
         op = get_operator(self.word.pool, self.word.pool._matrix(tuple(dense)), tuple(debits))
         known = self.edges[key] = Edge(mask, barrier, op)
         if (journal := self.word.pool._journal) is not None:
-            journal.fact(14, self, 101, key, 88+known.__sizeof__())
+            journal.fact(14, self, 101, key, 32+known.__sizeof__())
         return known
 
-    def _route(self, active, mask, limit=None, stop=None, probe=None, cap=None):
-        key = active, mask
-        known = self._routes.get(key)
+    def _route(self, mask, limit=None, stop=None, probe=None, cap=None):
+        known = self._routes.get(mask)
         if known is not None:
             return _route_views(known)
         states, seen = [], {}
@@ -1197,7 +1230,7 @@ class ResourcePlan:
             debit = (0,)*len(self.resources)
         join = None
         while True:
-            join = self._routes.get((active, current))
+            join = self._routes.get(current)
             if join is not None:
                 break
             if current in seen:
@@ -1206,21 +1239,21 @@ class ResourcePlan:
                 rotation = cyclic.index(min(cyclic))
                 cycle = _RouteCycle(cyclic[rotation:]+cyclic[:rotation])
                 for phase, state in enumerate(cycle.states):
-                    self._routes[active, state] = _RouteCycleNode(cycle, phase)
-                _account(self.word.pool, cycle, overhead=len(cycle.states)*136)
+                    self._routes[state] = _RouteCycleNode(cycle, phase)
+                _account(self.word.pool, cycle, overhead=len(cycle.states)*80)
                 states = states[:pivot]
-                join = self._routes[active, current]
+                join = self._routes[current]
                 break
             if ((limit is not None and len(states) == limit) or
                     stop is not None and not current >> stop & 1):
                 # Query horizon / observed zero, not a durable barrier fact.
                 # Reuse edges instead of retaining a new array for each limit.
-                return _WalkSpan(self, active, mask, len(states)), (), current
-            edge = self._edge(active, current)
+                return _WalkSpan(self, mask, len(states)), (), current
+            edge = self._edge(current)
             if edge.barrier is not None:
                 cycle = _RouteCycle((current,), current)
-                join = self._routes[active, current] = _RouteCycleNode(cycle, 0)
-                _account(self.word.pool, cycle, overhead=136)
+                join = self._routes[current] = _RouteCycleNode(cycle, 0)
+                _account(self.word.pool, cycle, overhead=80)
                 break
             if probe is not None:
                 following, extra = edge.op.dot(probe)
@@ -1228,7 +1261,7 @@ class ResourcePlan:
                 if any(f and d >= f for f, d in zip(fuel, debit)):
                     # A numeric threshold is private to this query. Retain
                     # the exact edge, but never a false support barrier.
-                    return _WalkSpan(self, active, mask, len(states)), (), current
+                    return _WalkSpan(self, mask, len(states)), (), current
                 probe = tuple(min(v, cap) for v in following)
             seen[current] = len(states)
             states.append(current)
@@ -1237,21 +1270,23 @@ class ResourcePlan:
         following = join
         for i in range(len(states)-1, -1, -1):
             state = states[i]
-            following = self._routes[active, state] = _RouteNode(
+            following = self._routes[state] = _RouteNode(
                 following.distance+1, join.cycle, join.phase, segment, i, join)
         if states:
-            _account(self.word.pool, segment, overhead=len(states)*152)
-        return _route_views(self._routes[key])
+            _account(self.word.pool, segment, overhead=len(states)*96)
+        return _route_views(self._routes[mask])
 
     def _block(self, active, states):
-        key = active, states
+        # The first mask determines the phase of a nonempty block. Only
+        # empty blocks need a phase key to retain their SQLite identity.
+        key = states if states else active
         known = self.blocks.get(key)
         if known is None:
             if states:
                 masks = iter(states)
-                known = self._edge(active, next(masks)).op
+                known = self._edge(next(masks)).op
                 for mask in masks:
-                    known = self._edge(active, mask).op.after(known)
+                    known = self._edge(mask).op.after(known)
             else:
                 known = get_operator(self.word.pool, self.word.pool._identity(self.word.width),
                                      ((),)*len(self.resources))
@@ -1261,7 +1296,16 @@ class ResourcePlan:
 
     def _record_block(self, key):
         if (journal := self.word.pool._journal) is not None:
-            journal.fact(14, self, 103, key, 112)
+            journal.fact(14, self, 103, key, 56)
+
+    def _edge_wire_key(self, mask):
+        return mask & self._rbits, mask
+
+    def _block_wire_key(self, key):
+        if isinstance(key, int):
+            return key, ()
+        masks = tuple(key)
+        return masks[0] & self._rbits, masks
 
     def _without_reserves(self, values):
         result = list(values)
@@ -1500,6 +1544,7 @@ class ResourcePlan:
 
     def _literal(self, values, cap=None):
         result = list(values)
+        limit = _INTEGER_BITS.get() if cap is None else 0
         for sources, guards, targets in self.word.program:
             if guards and (not result[guards[0]] or len(guards) == 2 and not result[guards[1]]):
                 continue
@@ -1523,8 +1568,10 @@ class ResourcePlan:
                 result[a] = 0
             for target in targets:
                 value = result[target]+amount
+                if limit and value.bit_length() > limit:
+                    raise RuntimeError(LIMIT_ERROR)
                 result[target] = min(value, cap) if cap is not None and not self.weights[target] else value
-        return tuple(result)
+        return check_state_bits(tuple(result)) if cap is None else tuple(result)
 
     def _advance(self, active, route, values, steps, cap=None, capped=None):
         values, debit = self._shadow(active, route, values, steps, cap, capped)
@@ -1542,14 +1589,15 @@ class ResourcePlan:
             potential = sum(w*v for w, v in zip(self.weights, values))
             if not potential:
                 return self._tail_apply(values, steps)
-            active = _mask(values) & self._rbits
+            mask = _mask(values)
+            active = mask & self._rbits
             if not active:
                 if self._calendar is None:
                     if steps <= 2 and len(self.word.program) <= 32:
                         for _ in range(steps):
                             values = self._literal(values)
                         return values
-                    if self._wakes_current(_mask(values)):
+                    if self._wakes_current(mask):
                         values = self._literal(values)
                         steps -= 1
                         continue
@@ -1565,7 +1613,7 @@ class ResourcePlan:
                 continue
             cap, capped = potential+1, {}
             probe = tuple(min(v, cap) for v in values)
-            route = self._route(active, _mask(values), steps, probe=probe, cap=cap)
+            route = self._route(mask, steps, probe=probe, cap=cap)
             event = self._event(active, route, probe, steps, cap, capped)
             safe = steps if event is None else event-1
             if safe:
@@ -1598,9 +1646,10 @@ class ResourcePlan:
                 return None if first is None else elapsed+first
             cap, capped = potential+1, {}
             values = tuple(v if w else min(v, cap) for v, w in zip(values, self.weights))
-            active = _mask(values) & self._rbits
+            mask = _mask(values)
+            active = mask & self._rbits
             if not active and self._calendar_safe:
-                if self._calendar is None and self._wakes_current(_mask(values)):
+                if self._calendar is None and self._wakes_current(mask):
                     values = self._literal(values, cap)
                     elapsed += 1
                     continue
@@ -1615,7 +1664,7 @@ class ResourcePlan:
                 values = self._literal(values, cap)
                 elapsed += event+1
                 continue
-            route = self._route(active, _mask(values), stop=variable, probe=values, cap=cap)
+            route = self._route(mask, stop=variable, probe=values, cap=cap)
             prefix, cycle, barrier = route
             masks = chain(prefix, cycle, () if barrier is None else (barrier,))
             zero = next((i for i, mask in enumerate(masks) if not mask >> variable & 1), None)
@@ -1661,7 +1710,7 @@ def restore_plan(word, resources, weights, edges, blocks):
         # Re-derive only the original instruction cuts, not any numeric input
         # orbit. Interned matrices/operators make this an equality check and
         # preserve all learned powers instead of accepting an unchecked debit.
-        expected = plan._edge(*key)
+        expected = plan._edge(key[1])
         if expected.next != following or expected.barrier != barrier or expected.op is not op:
             raise ValueError('resource edge differs from original cuts')
     for key, op in blocks.items():
@@ -1671,7 +1720,7 @@ def restore_plan(word, resources, weights, edges, blocks):
             raise ValueError('invalid resource block')
         previous = None
         for mask in key[1]:
-            edge = plan.edges.get((key[0], mask))
+            edge = plan.edges.get(mask)
             if edge is None or edge.barrier is not None or previous is not None and previous != mask:
                 raise ValueError('resource block lacks exact linked edges')
             previous = edge.next

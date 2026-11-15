@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from importlib.util import find_spec
 import json
-from itertools import groupby
+from itertools import chain, groupby
 from pathlib import Path
 from struct import Struct, error as StructError
 import subprocess
@@ -11,20 +11,29 @@ from threading import Thread
 from weakref import finalize
 
 from pid import DEFAULT_MAX_INSTRUCTIONS, instruction_budget
+from worker_lifetime import reap_worker
 
 from .decimal_io import format_decimal, parse_decimal
 
 
 _DEFAULT_BITS = 1 << 20
+_MAX_PID_BITS = 1 << 20
+_DEFAULT_STATE_BITS = 1 << 20
 _MAX_WIDTH = 1 << 18
 # Compiler wire v1. The frame length excludes its four-byte prefix.
 _WIRE_WIDTH = 8
 # Leave room for the supervisor's recovery envelope.
 _WIRE_MAX_BYTES = (128 << 20)-64
+_BOUNDED_WIRE_BYTES = (4 << 20)+1
 _WIRE_SIZE = Struct("<I")
 _WIRE_WIDE_APPLY = Struct("<IBQB")
 _WIRE_APPLY = tuple(Struct("<IB" + "Q"*(width+1)) for width in range(_WIRE_WIDTH+1))
 _WIRE_STATE = tuple(Struct("<" + "Q"*width) for width in range(_WIRE_WIDTH+1))
+# Compiler batch v1 shares the outer framing. Each row has its own tag and size.
+_WIRE_BATCH = Struct("<IBQIB")
+_WIRE_BATCH_ROW = Struct("<IB")
+_WIRE_PROJECT = Struct("<IBQII")
+_PROJECT_MIN_OMITTED_BYTES = 1024
 
 
 def _response_integer(text):
@@ -36,6 +45,16 @@ def _response_integer(text):
 class EvaluationError(RuntimeError):
     """The requested engine could not evaluate a compiled program."""
 
+    _source_location = None
+
+    def _at_source(self, token):
+        self.source_name, self.line, self.column = token.source_name, token.line, token.column
+        self._source_location = token.location
+
+    def __str__(self):
+        message = super().__str__()
+        return message if self._source_location is None else f"{self._source_location}: {message}"
+
 
 class WorkerExited(EvaluationError):
     """The native transport stopped before completing a request."""
@@ -45,7 +64,7 @@ class WorkerMemoryError(EvaluationError):
     """The native supervisor recovered after an allocation failure."""
 
 
-def _pack_apply(identifier, values):
+def _pack_apply(identifier, values, max_bytes):
     width = len(values)
     layout = _WIRE_APPLY[width]
     try:
@@ -53,7 +72,7 @@ def _pack_apply(identifier, values):
     except StructError:
         sizes = tuple((value.bit_length()+7)//8 for value in values)
         size = _WIRE_WIDE_APPLY.size-4+4*width+sum(sizes)
-        if size > _WIRE_MAX_BYTES:
+        if size > max_bytes:
             raise EvaluationError("La entrada supera el límite de transporte de GMP.")
         packet = bytearray(_WIRE_WIDE_APPLY.pack(size, ord("L"), identifier, width))
         for value, length in zip(values, sizes):
@@ -87,27 +106,26 @@ def _budget(max_instructions, max_bits):
             raise ValueError("evaluation limits must be positive integers")
 
 
-def _check_size(pid, values, max_bits):
-    if max_bits is None:
-        return
-    if len(values) > _MAX_WIDTH or pid.bit_length() > _DEFAULT_BITS:
-        raise EvaluationError("La entrada supera el presupuesto del intérprete.")
-    remaining = _DEFAULT_BITS
+def _state_fits(values, max_bits):
+    # A larger explicit quota must permit at least one full-sized coordinate.
+    remaining = max(_DEFAULT_STATE_BITS, max_bits)
     for value in values:
         bits = value.bit_length() or 1
         if bits > max_bits or bits > remaining:
-            raise EvaluationError("La entrada supera el presupuesto del intérprete.")
+            return False
         remaining -= bits
+    return True
+
+
+def _check_size(pid, values, max_bits):
+    if max_bits is not None and (len(values) > _MAX_WIDTH or pid.bit_length() > _MAX_PID_BITS
+                                 or not _state_fits(values, max_bits)):
+        raise EvaluationError("La entrada supera el presupuesto del intérprete.")
 
 
 def _check_result_size(values, max_bits):
-    if max_bits is not None:
-        from d0_small_power import check_output_bits
-
-        try:
-            check_output_bits(values, max_bits)
-        except RuntimeError as error:
-            raise EvaluationError("El resultado supera el presupuesto del intérprete.") from error
+    if max_bits is not None and not _state_fits(values, max_bits):
+        raise EvaluationError("El resultado supera el presupuesto del intérprete.")
 
 
 def _checked_rows(requests, max_bits):
@@ -137,6 +155,115 @@ def _bounded_blocks(rows, charge):
         occupied += size
     if block:
         yield block
+
+
+def _text_apply_blocks(rows):
+    def charge(values):
+        # Decimal digits are <= bit_length for nonnegative operands.
+        return 128+sum(1+max(1, value.bit_length()) for value in values)
+
+    return _bounded_blocks(rows, charge)
+
+
+def _batch_layout(width):
+    return _WIRE_STATE[width] if width <= _WIRE_WIDTH else Struct(f"<{width}Q")
+
+
+def _binary_blocks(rows, width, max_bytes, max_rows):
+    header = _WIRE_BATCH.size-_WIRE_SIZE.size
+    compact_size = 1+width*8
+    wide_size = 1+width*_WIRE_SIZE.size
+    payload_limit = max_bytes-header-_WIRE_SIZE.size
+    plan = []
+    occupied = header
+    for values in rows:
+        lengths = None
+        size = compact_size
+        if size > payload_limit or any(value.bit_length() > 64 for value in values):
+            size = wide_size
+            if size <= payload_limit:
+                lengths = tuple((value.bit_length()+7)//8 for value in values)
+                size += sum(lengths)
+        row_bytes = _WIRE_SIZE.size+size
+        if plan and (occupied+row_bytes > max_bytes or len(plan) == max_rows):
+            yield plan
+            plan = []
+            occupied = header
+        if size > payload_limit:
+            # The block cap is independent of the limit of a single apply.
+            yield [(values, 0, None)]
+        else:
+            plan.append((values, size, lengths))
+            occupied += row_bytes
+    if plan:
+        yield plan
+
+
+def _pack_binary_block(identifier, width, rows):
+    total = _WIRE_BATCH.size+sum(_WIRE_SIZE.size+size for _, size, _ in rows)
+    packet = bytearray(total)
+    _WIRE_BATCH.pack_into(packet, 0, total-_WIRE_SIZE.size, ord('B'), identifier, width, len(rows))
+    layout = _batch_layout(width)
+    cursor = _WIRE_BATCH.size
+    for values, size, lengths in rows:
+        _WIRE_BATCH_ROW.pack_into(packet, cursor, size, ord('U') if lengths is None else ord('L'))
+        cursor += _WIRE_BATCH_ROW.size
+        if lengths is None:
+            layout.pack_into(packet, cursor, *values)
+            cursor += layout.size
+        else:
+            for length, value in zip(lengths, values):
+                _WIRE_SIZE.pack_into(packet, cursor, length)
+                cursor += _WIRE_SIZE.size
+                end = cursor+length
+                packet[cursor:end] = value.to_bytes(length, 'little')
+                cursor = end
+    return packet
+
+
+def _pack_projected(identifier, values, indices, max_bytes):
+    width = len(values)
+    lengths = None
+    if any(value.bit_length() > 64 for value in values):
+        lengths = tuple((value.bit_length()+7)//8 for value in values)
+    operands = 8*width if lengths is None else 4*width+sum(lengths)
+    tag_at = _WIRE_PROJECT.size+4*len(indices)
+    size = tag_at+1+operands
+    if size-_WIRE_SIZE.size > max_bytes:
+        return None
+    packet = bytearray(size)
+    _WIRE_PROJECT.pack_into(packet, 0, size-_WIRE_SIZE.size, ord('P'), identifier, width, len(indices))
+    for offset, at in enumerate(indices):
+        _WIRE_SIZE.pack_into(packet, _WIRE_PROJECT.size+4*offset, at)
+    packet[tag_at] = ord('U') if lengths is None else ord('L')
+    cursor = tag_at+1
+    if lengths is None:
+        _batch_layout(width).pack_into(packet, cursor, *values)
+    else:
+        for length, value in zip(lengths, values):
+            _WIRE_SIZE.pack_into(packet, cursor, length)
+            cursor += 4
+            packet[cursor:cursor+length] = value.to_bytes(length, 'little')
+            cursor += length
+    return packet
+
+
+def _unpack_magnitudes(data, cursor, width):
+    values = []
+    total = len(data)
+    unpack_size = _WIRE_SIZE.unpack_from
+    from_bytes = int.from_bytes
+    for _ in range(width):
+        if total-cursor < _WIRE_SIZE.size:
+            return None
+        size, = unpack_size(data, cursor)
+        cursor += _WIRE_SIZE.size
+        end = cursor+size
+        if end > total or size and data[end-1] == 0:
+            return None
+        values.append(from_bytes(data[cursor:end], 'little'))
+        cursor = end
+    return tuple(values) if cursor == total else None
 
 
 class PythonEvaluator:
@@ -293,11 +420,11 @@ class _CompilerWorker:
                     analysis = pool.analyze(pid, self.limits)
                 state = analysis.apply(values, 1)
         except (ImportError, TypeError, ValueError, ArithmeticError, RuntimeError) as error:
-            raise EvaluationError(f"Python: {error}") from error
+            raise EvaluationError(str(error)) from error
         result = _check_output(state, len(values), "Python")
         _check_result_size(result, bits)
         if self.checkpoint_pending(pool):
-            self.checkpoint(pool, None, _memory=self.memory)
+            self.memory.checkpoint(self.checkpoint, pool)
         return result
 
     def request(self, action, args):
@@ -319,6 +446,8 @@ class GmpEvaluator:
         self._in_session = False
         self._analyses = {}
         self._batch_supported = None
+        self._binary_batch = None
+        self._projection_supported = None
 
     def _command_line(self):
         options = []
@@ -402,6 +531,8 @@ class GmpEvaluator:
         if "error" in response:
             if response["error"] == "GMP worker ran out of memory":
                 raise WorkerMemoryError(f"GMP ({operation}): {response['error']}")
+            if response["error"] == "compiler result bit budget exceeded":
+                raise EvaluationError("El resultado supera el presupuesto del intérprete.")
             raise EvaluationError(f"GMP ({operation}): {response['error']}")
         return response
 
@@ -428,22 +559,24 @@ class GmpEvaluator:
             if len(data) == 1+layout.size:
                 return layout.unpack_from(data, 1)
         elif tag == ord("L") and len(data) >= 2 and data[1] == width:
-            cursor = 2
-            values = []
-            view = memoryview(data)
-            for _ in range(width):
-                if len(data)-cursor < _WIRE_SIZE.size:
-                    break
-                size, = _WIRE_SIZE.unpack_from(data, cursor)
-                cursor += _WIRE_SIZE.size
-                end = cursor+size
-                if end > len(data) or size and data[end-1] == 0:
-                    break
-                values.append(int.from_bytes(view[cursor:end], "little"))
-                cursor = end
-            if len(values) == width and cursor == len(data):
-                return tuple(values)
+            values = _unpack_magnitudes(data, 2, width)
+            if values is not None:
+                return values
         elif tag == ord("J"):
+            GmpEvaluator._decode_reply(data[1:], operation)
+        raise WorkerExited(f"Respuesta inválida de GMP durante {operation}.")
+
+    @staticmethod
+    def _read_binary_batch_state(process, width, operation="applymany"):
+        data = GmpEvaluator._read_frame(process, operation)
+        tag = data[0]
+        if tag == ord('U') and len(data) == 1+width*8:
+            return _batch_layout(width).unpack_from(data, 1)
+        if tag == ord('W'):
+            values = _unpack_magnitudes(data, 1, width)
+            if values is not None:
+                return values
+        if tag == ord('J'):
             GmpEvaluator._decode_reply(data[1:], operation)
         raise WorkerExited(f"Respuesta inválida de GMP durante {operation}.")
 
@@ -452,6 +585,7 @@ class GmpEvaluator:
             self._command_line(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        self._process = process
         # Drain a separate pipe even while an engine is busy or has crashed.
         # Stderr is diagnostic only and cannot become a successful JSON frame.
         tail = bytearray()
@@ -465,12 +599,11 @@ class GmpEvaluator:
                 except OSError:
                     pass
 
-        reader = Thread(target=drain, daemon=True)
-        reader.start()
-        self._diagnostics = reader, tail
-        self._process = process
-        process._pid_compiler_wire = False
         try:
+            reader = Thread(target=drain, daemon=True)
+            reader.start()
+            self._diagnostics = reader, tail
+            process._pid_compiler_wire = False
             try:
                 reply = self._request(process, "compilerwire 1", "compilerwire")
             except EvaluationError as error:
@@ -490,21 +623,18 @@ class GmpEvaluator:
         process, self._process = self._process, None
         diagnostics, self._diagnostics = self._diagnostics, None
         self._analyses.clear()
+        self._binary_batch = None
+        self._projection_supported = None
         if process is None:
             return None, ""
-        if failed and process.poll() is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-        try:
-            process.stdin.close()
-        except OSError:
-            pass
-        process.stdout.close()
-        status = process.wait()
+        status = reap_worker(process, force=failed)
+        if diagnostics is None:
+            process.stderr.close()
+            return status, ""
         reader, tail = diagnostics
         reader.join(timeout=1)
+        if status is None:
+            return -1, "GMP no terminó en el plazo de cierre."
         return status, tail.decode("utf-8", "replace").strip()
 
     @contextmanager
@@ -559,18 +689,28 @@ class GmpEvaluator:
         _, diagnostic = self._close(failed=True)
         return WorkerExited(f"{error} {diagnostic}") if diagnostic else error
 
-    def _apply(self, pid, values):
+    def _apply(self, pid, values, projection=None):
         try:
             width = len(values)
             identifier = self._prepare(pid, width)
             process = self._process
+            if projection is not None and process._pid_compiler_wire and self._projection_supported is not False:
+                max_bytes = _WIRE_MAX_BYTES if self.max_bits is None else _BOUNDED_WIRE_BYTES
+                packet = _pack_projected(identifier, values, projection, max_bytes)
+                if packet is not None and self._supports_projection(process):
+                    self._send_bytes(process, packet, "applyprojected")
+                    state = self._read_binary_batch_state(process, len(projection), "applyprojected")
+                    _check_result_size(state, self.max_bits)
+                    return state
             if process._pid_compiler_wire and width <= _WIRE_WIDTH:
-                self._send_bytes(process, _pack_apply(identifier, values), "applyl0")
+                max_bytes = _WIRE_MAX_BYTES if self.max_bits is None else _BOUNDED_WIRE_BYTES
+                self._send_bytes(process, _pack_apply(identifier, values, max_bytes), "applyl0")
                 state = self._read_binary_state(process, "applyl0", width)
                 _check_result_size(state, self.max_bits)
-                return state
-            command = self._apply_command(identifier, values)
-            return self._state_reply(self._request(process, command, "applyl0"), width)
+            else:
+                command = self._apply_command(identifier, values)
+                state = self._state_reply(self._request(process, command, "applyl0"), width)
+            return state if projection is None else tuple(state[i] for i in projection)
         except WorkerExited as error:
             failure = self._transport_error(error)
             if failure is error:
@@ -582,9 +722,72 @@ class GmpEvaluator:
             self._close(failed=True)
             raise
 
-    def _supports_batch(self):
+    def _supports_projection(self, process):
+        if self._projection_supported is None:
+            try:
+                reply = self._request(process, "compilerproject 1", "compilerproject")
+            except EvaluationError as error:
+                if str(error) != "GMP (compilerproject): unknown operation":
+                    raise
+                self._projection_supported = False
+            else:
+                if type(reply.get("compilerproject")) is not int or reply["compilerproject"] != 1:
+                    raise WorkerExited("Versión incompatible de la proyección binaria de GMP.")
+                self._projection_supported = True
+        return self._projection_supported
+
+    def _apply_projected(self, pid, values, indices):
+        # This is an input-side estimate. Require substantial omitted
+        # magnitudes before trying the additional transport capability.
+        width = len(values)
+        wide_text_budget = width > _WIRE_WIDTH and (self.max_bits is None or self.max_bits > _DEFAULT_BITS)
+        if (width > _MAX_WIDTH or wide_text_budget or
+                any(type(at) is not int or not 0 <= at < width for at in indices)):
+            state = self.apply(pid, values)
+            return tuple(state[at] for at in indices)
+        selected = set(indices)
+        omitted = 0
+        for at, value in enumerate(values):
+            if type(value) is not int:
+                state = self.apply(pid, values)
+                return tuple(state[i] for i in indices)
+            bits = value.bit_length()
+            if at not in selected and bits > 64:
+                omitted += (bits+7)//8
+                if omitted >= _PROJECT_MIN_OMITTED_BYTES:
+                    break
+        else:
+            state = self.apply(pid, values)
+            return tuple(state[at] for at in indices)
+        _check_input(pid, values)
+        _check_size(pid, values, self.max_bits)
+        # Send one copy of each coordinate. Rebuild repetitions in Python
+        # without charging multiple copies against the response frame.
+        unique = tuple(dict.fromkeys(indices))
+        if self._in_session:
+            state = self._apply(pid, values, unique)
+        else:
+            with self.session():
+                state = self._apply(pid, values, unique)
+        if len(unique) == len(indices):
+            return state
+        selected_values = dict(zip(unique, state))
+        return tuple(selected_values[at] for at in indices)
+
+    def _supports_batch(self, *, binary=False):
         if self._process is None:
             self._start()
+        if binary and self._process._pid_compiler_wire and self._binary_batch is None:
+            try:
+                reply = self._request(self._process, "compilerbatch 1", "compilerbatch")
+            except EvaluationError as error:
+                if str(error) != "GMP (compilerbatch): unknown operation":
+                    raise
+                self._binary_batch = False
+            else:
+                if type(reply.get("compilerbatch")) is not int or reply["compilerbatch"] != 1:
+                    raise WorkerExited("Versión incompatible del lote binario de GMP.")
+                self._binary_batch = True
         if self._batch_supported is None:
             try:
                 reply = self._request(self._process, "applymany 0", "applymany")
@@ -604,13 +807,17 @@ class GmpEvaluator:
         except EvaluationError as error:
             return error
 
-    def _read_block(self, count, width):
+    def _read_block(self, count, width, *, binary=False):
         process = self._process
         try:
             while count:
                 try:
-                    reply = self._read_reply(process, "applymany")
-                    result = self._state_reply(reply, width)
+                    if binary:
+                        result = self._read_binary_batch_state(process, width)
+                        _check_result_size(result, self.max_bits)
+                    else:
+                        reply = self._read_reply(process, "applymany")
+                        result = self._state_reply(reply, width)
                 except WorkerExited:
                     count = 0
                     raise
@@ -627,7 +834,10 @@ class GmpEvaluator:
             # close. Drain without accumulating large state vectors.
             while count:
                 try:
-                    self._read_control(process, "applymany")
+                    if binary:
+                        self._read_frame(process, "applymany")
+                    else:
+                        self._read_control(process, "applymany")
                 except WorkerExited:
                     self._close(failed=True)
                     break
@@ -636,54 +846,92 @@ class GmpEvaluator:
                     raise
                 count -= 1
 
-    def _apply_block(self, pid, width, pending):
+    def _apply_block(self, pid, width, pending, *, binary_rows=None):
         from contextlib import closing
 
-        cursor = 0
-        while cursor < len(pending):
-            if len(pending)-cursor == 1:
-                yield self._apply_value(pid, pending[cursor])
+        if len(pending) < 2 and binary_rows is None:
+            for values in pending:
+                yield self._apply_value(pid, values)
+            return
+
+        completed = 0
+        try:
+            for attempt in range(2):
+                try:
+                    supported = self._supports_batch(binary=binary_rows is not None)
+                    identifier = self._prepare(pid, width) if supported else None
+                    break
+                except WorkerExited as error:
+                    failure = self._transport_error(error)
+                    if attempt:
+                        failure = WorkerExited(f"No se pudo preparar el lote de GMP: {failure}")
+                        yield from (failure for _ in pending)
+                        return
+            if identifier is None:
+                for values in pending:
+                    yield self._apply_value(pid, values)
                 return
-            try:
-                if not self._supports_batch():
-                    for values in pending[cursor:]:
-                        yield self._apply_value(pid, values)
-                    return
-                identifier = self._prepare(pid, width)
-                messages = [self._apply_command(identifier, row) for row in pending[cursor:]]
+            if binary_rows is not None and not self._binary_batch:
+                # The fallback has a different encoding and byte budget.
+                for block in _text_apply_blocks(pending):
+                    yield from self._apply_block(pid, width, block)
+                return
+            # A broken write can still deliver rows to the peer. Only a reply
+            # confirms a row; rows from this frame cannot be replayed.
+            if binary_rows is not None:
+                self._send_bytes(self._process, _pack_binary_block(identifier, width, binary_rows), "applymany")
+                results = self._read_block(len(pending), width, binary=True)
+            else:
+                messages = [self._apply_command(identifier, row) for row in pending]
                 command = "\n".join((f"applymany {len(messages)}", *messages))
                 self._send_request(self._process, command, "applymany", block=True)
-                with closing(self._read_block(len(messages), width)) as replies:
-                    for result in replies:
-                        cursor += 1
-                        yield result
-            except WorkerExited as error:
-                cursor += 1
-                yield self._transport_error(error)
-            except (EvaluationError, OSError) as error:
-                yield from (error if isinstance(error, EvaluationError) else EvaluationError(str(error))
-                            for _ in pending[cursor:])
-                return
-            except KeyboardInterrupt:
-                self._close(failed=True)
-                raise
+                results = self._read_block(len(pending), width)
+            with closing(results) as replies:
+                for result in replies:
+                    completed += 1
+                    yield result
+        except WorkerExited as error:
+            failure = self._transport_error(error)
+            yield from (failure for _ in range(completed, len(pending)))
+        except (EvaluationError, OSError) as error:
+            failure = error if isinstance(error, EvaluationError) else EvaluationError(str(error))
+            yield from (failure for _ in range(completed, len(pending)))
+        except KeyboardInterrupt:
+            self._close(failed=True)
+            raise
 
     def _apply_groups(self, requests):
+        from pid_worker import BLOCK_BYTES, BLOCK_ROWS
+
+        frame_limit = _WIRE_MAX_BYTES if self.max_bits is None else _BOUNDED_WIRE_BYTES
+        max_binary_bytes = min(BLOCK_BYTES, frame_limit)
+
         def key(row):
             pid, values = row
             return (pid, len(values)) if not isinstance(values, EvaluationError) else (None, None)
-
-        def charge(values):
-            # Decimal digits are <= bit_length for nonnegative operands.
-            return 128+sum(1+max(1, value.bit_length()) for value in values)
 
         for (pid, width), group in groupby(_checked_rows(requests, self.max_bits), key=key):
             rows = (values for _, values in group)
             if pid is None:
                 yield from rows
                 continue
-            for block in _bounded_blocks(rows, charge):
-                yield from self._apply_block(pid, width, block)
+            if (width <= _MAX_WIDTH and self._binary_batch is not False and
+                    (self._process is None or self._process._pid_compiler_wire)):
+                first = next(rows)
+                second = next(rows, None)
+                if second is None:
+                    yield self._apply_value(pid, first)
+                    continue
+                rows = chain((first, second), rows)
+                del first, second
+                for plan in _binary_blocks(rows, width, max_binary_bytes, BLOCK_ROWS):
+                    if not plan[0][1]:
+                        yield self._apply_value(pid, plan[0][0])
+                    else:
+                        yield from self._apply_block(pid, width, [row[0] for row in plan], binary_rows=plan)
+            else:
+                for block in _text_apply_blocks(rows):
+                    yield from self._apply_block(pid, width, block)
 
     def apply_many(self, requests):
         """Yield a state or EvaluationError for each independent (PID, values) pair."""

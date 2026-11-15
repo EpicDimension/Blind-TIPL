@@ -9,6 +9,8 @@ import struct
 import subprocess
 import sys
 
+from worker_lifetime import reap_worker
+
 
 _SIZE = struct.Struct('<I')
 # The high bit marks words instead of marshal. The remaining bits give the payload size.
@@ -28,6 +30,7 @@ BLOCK_ROWS = 32
 BLOCK_BYTES = 1 << 20
 _NO_MEMORY = 'La copia de recuperación en RAM alcanzó su límite.'
 _FRAME_ERROR = 'El mensaje del trabajador supera el límite de transporte.'
+_RECOVERY_REJECTED = 'recovery rejected'
 _EXIT_MEMORY = 71
 _EXIT_FRAME = 73
 _EXIT_SERIALIZATION = 74
@@ -44,11 +47,24 @@ class _FrameTooLarge(_FrameRejected):
     pass
 
 
+class _RecoveryRejected(Exception):
+    """The worker mutated its evaluator but could not checkpoint the change."""
+
+
+def _stopped(error, code):
+    if code == _EXIT_MEMORY:
+        return WorkerStopped('El trabajador Python se quedó sin memoria.')
+    if code == _EXIT_FRAME:
+        return WorkerStopped(_FRAME_ERROR)
+    if code == _EXIT_SERIALIZATION:
+        return WorkerStopped('El trabajador no pudo serializar la respuesta.')
+    return error
+
 
 def _worker_memory_limit():
     value = os.environ.get('PID_WORKER_MEMORY_MB')
     if value is None:
-        if 'ASAN_OPTIONS' in os.environ or 'PID_TEST_SANITIZED' in os.environ:
+        if os.environ.get('PID_TEST_SANITIZED') == '1':
             return 0
         # Linux NumPy/BLAS may reserve substantial virtual memory for its
         # threads. Use the explicit address-space ceiling there.
@@ -62,18 +78,20 @@ def _worker_memory_limit():
 
 
 def _limit_worker():
+    if os.name == 'nt':
+        return
     limit = _worker_memory_limit()
-    if not limit:
-        return None
-    if os.name != 'nt':
+    if limit:
         import resource
 
         soft, hard = resource.getrlimit(resource.RLIMIT_AS)
         if soft == resource.RLIM_INFINITY or soft > limit:
             resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
-        return None
-    from ctypes import Structure, WinDLL, byref, sizeof, c_size_t, c_void_p
-    from ctypes.wintypes import BOOL, DWORD, HANDLE, LARGE_INTEGER, ULONG
+
+
+def _own_worker_windows(pid, limit):
+    from ctypes import Structure, WinDLL, WinError, byref, sizeof, c_size_t
+    from ctypes.wintypes import BOOL, DWORD, HANDLE, LARGE_INTEGER, LPCWSTR, LPVOID, ULONG
 
     class Basic(Structure):
         _fields_ = [('process_time', LARGE_INTEGER), ('job_time', LARGE_INTEGER),
@@ -87,34 +105,74 @@ def _limit_worker():
                     ('peak_process', c_size_t), ('peak_job', c_size_t)]
 
     kernel = WinDLL('kernel32', use_last_error=True)
-    kernel.CreateJobObjectW.argtypes = (c_void_p, c_void_p)
+    kernel.CreateJobObjectW.argtypes = (LPVOID, LPCWSTR)
     kernel.CreateJobObjectW.restype = HANDLE
-    kernel.GetCurrentProcess.restype = HANDLE
-    kernel.SetInformationJobObject.argtypes = (HANDLE, ULONG, c_void_p, DWORD)
+    kernel.SetInformationJobObject.argtypes = (HANDLE, ULONG, LPVOID, DWORD)
     kernel.SetInformationJobObject.restype = BOOL
     kernel.AssignProcessToJobObject.argtypes = (HANDLE, HANDLE)
     kernel.AssignProcessToJobObject.restype = BOOL
+    kernel.OpenProcess.argtypes = (DWORD, BOOL, DWORD)
+    kernel.OpenProcess.restype = HANDLE
+    kernel.CloseHandle.argtypes = (HANDLE,)
+    kernel.CloseHandle.restype = BOOL
+
+    # A non-inheritable handle owned by the supervisor guarantees that its
+    # abrupt exit kills the worker, even if the worker is busy evaluating.
     job = kernel.CreateJobObjectW(None, None)
-    limits = Extended()
-    limits.basic.flags = 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
-    limits.process_memory = limit
-    if (not job or not kernel.SetInformationJobObject(job, 9, byref(limits), sizeof(limits)) or
-            not kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())):
-        raise OSError('cannot set Python worker memory limit')
-    # The private worker keeps the job handle until it exits.
-    return job
+    if not job:
+        raise WinError()
+    try:
+        limits = Extended()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if limit:
+            limits.basic.flags |= 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            limits.process_memory = limit
+        if not kernel.SetInformationJobObject(job, 9, byref(limits), sizeof(limits)):
+            raise WinError()
+        child = kernel.OpenProcess(0x0101, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        if not child:
+            raise WinError()
+        try:
+            if not kernel.AssignProcessToJobObject(job, child):
+                raise WinError()
+        finally:
+            kernel.CloseHandle(child)
+    except BaseException:
+        kernel.CloseHandle(job)
+        raise
+    return lambda: kernel.CloseHandle(job)
 
 
-def _send(stream, frame, limit=None):
+def _marshal_payload(frame, limit):
     try:
         data = marshal.dumps(frame, 4)
     except (TypeError, ValueError) as error:
         raise _FrameRejected('El trabajador no pudo serializar el mensaje.') from error
-    if len(data) > (min(limit, _FRAME_BYTES) if limit is not None else _FRAME_BYTES):
+    if len(data) > min(limit, _FRAME_BYTES):
         raise _FrameTooLarge(_FRAME_ERROR)
+    return data
+
+
+def _write_payload(stream, data):
     stream.write(_SIZE.pack(len(data)))
     stream.write(data)
     stream.flush()
+
+
+def _send(stream, frame, limit=None):
+    _write_payload(stream, _marshal_payload(frame, _FRAME_BYTES if limit is None else limit))
+
+
+def _block_payload(action, rows):
+    while len(rows) > 1:
+        try:
+            return _marshal_payload(('block', (action, rows)), BLOCK_BYTES), len(rows)
+        except _FrameRejected:
+            # Try a smaller prefix before attributing a rejection to one row.
+            rows = rows[:len(rows)//2]
+    # A standalone row may cross the batching ceiling but still fit the
+    # transport. Keep the block envelope so the worker enforces row semantics.
+    return _marshal_payload(('block', (action, rows)), _FRAME_BYTES), 1
 
 
 def _compact_packet(words):
@@ -271,10 +329,23 @@ class CacheWrites(MemoryCache):
         self.pending = []
         self.changed = []
         self.bytes = 0
+        self.d0_write_schema = None
+
+    def close(self):
+        self.d0_write_schema = None
+        super().close()
 
     @property
     def in_transaction(self):
         return self._connection is not None and self._connection.in_transaction
+
+    def checkpoint(self, writer, pool, **options):
+        try:
+            return writer(pool, None, _memory=self, **options)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+            # SQLite can roll back its rows, but the evaluator's in-process
+            # caches have already changed. Only the supervisor can restore them.
+            raise _RecoveryRejected(str(error)) from error
 
     def _mark(self, sql, parameters):
         rows = parameters if isinstance(parameters, list) else (parameters,)
@@ -387,6 +458,7 @@ class PythonWorker:
         self._disk = service == 'console' and options[0] is not None
         self._recent = ()
         self.process = None
+        self._close_job = None
 
     @property
     def cache(self):
@@ -397,18 +469,32 @@ class PythonWorker:
         return self._recovery[1]
 
     def _start(self):
-        options = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt'
+        windows = os.name == 'nt'
+        options = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if windows
                    else {'start_new_session': True})
+        limit = _worker_memory_limit() if windows else 0
         self.process = subprocess.Popen(
             [sys.executable, '-B', str(Path(__file__).resolve()), self.service],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=_child_environment(), **options,
         )
         try:
+            if windows:
+                # The worker waits for startup data before loading its service.
+                self._close_job = _own_worker_windows(self.process.pid, limit)
             _send_start(self.process.stdin, self.options, self.cache, tuple(self.pending_disk), self._recent)
             if _receive(self.process.stdout) != 'ready':
                 raise WorkerStopped('El trabajador Python no pudo inicializarse.')
+        except WorkerStopped as error:
+            failure = _stopped(error, self.drop(graceful=error.__cause__ is not None))
+            if failure is error:
+                raise
+            raise failure from error
         except _FrameRejected as error:
+            self.drop()
             raise WorkerStopped(str(error)) from error
+        except BaseException:
+            self.drop()
+            raise
 
     def _accept_cache(self, statements, debt):
         if debt is not None and not isinstance(debt, tuple):
@@ -448,7 +534,7 @@ class PythonWorker:
                 if packet is not None:
                     _write_packet(self.process.stdin, packet)
                     return True
-        _send(self.process.stdin, (action, args), BLOCK_BYTES if action == 'block' else None)
+        _send(self.process.stdin, (action, args))
         return False
 
     def _reply(self, *, compact=False):
@@ -456,6 +542,9 @@ class PythonWorker:
         if (not isinstance(message, tuple) or len(message) != 5
                 or type(message[0]) is not bool
                 or (message[4] is not None and not isinstance(message[4], str))):
+            if (isinstance(message, tuple) and len(message) == 2
+                    and message[0] == _RECOVERY_REJECTED and isinstance(message[1], str)):
+                raise WorkerStopped(f'La copia de recuperación no se confirmó: {message[1]}')
             raise WorkerStopped('Respuesta inválida del trabajador Python.')
         final, value, statements, debt, error = message
         if statements or debt is not None:
@@ -471,14 +560,7 @@ class PythonWorker:
 
     def _failure(self, error):
         if isinstance(error, WorkerStopped):
-            code = self.drop(graceful=True)
-            if code == _EXIT_MEMORY:
-                return WorkerStopped('El trabajador Python se quedó sin memoria.')
-            if code == _EXIT_FRAME:
-                return WorkerStopped(_FRAME_ERROR)
-            if code == _EXIT_SERIALIZATION:
-                return WorkerStopped('El trabajador no pudo serializar la respuesta.')
-            return error
+            return _stopped(error, self.drop(graceful=True))
         self.drop()
         return WorkerStopped('La petición del trabajador Python quedó sin confirmar.')
 
@@ -528,13 +610,28 @@ class PythonWorker:
         """Yield one accepted value or exception per row, in input order."""
         if not 0 < len(rows) <= BLOCK_ROWS:
             raise ValueError('invalid Python worker block size')
-        cursor = total = 0
+        cursor = submitted = 0
         try:
             while cursor < len(rows):
-                total = len(rows)
                 try:
-                    self._submit('block', (action, rows[cursor:]))
-                    while cursor < total:
+                    data, count = _block_payload(action, rows[cursor:])
+                except _FrameRejected as error:
+                    # This row cannot be sent even by itself. Nothing was
+                    # submitted, so preserve the worker and move to the next.
+                    rejection = type(error)(str(error))
+                else:
+                    rejection = None
+                if rejection is not None:
+                    cursor += 1
+                    yield rejection
+                    continue
+                submitted = cursor+count
+                try:
+                    if self.process is None:
+                        self._start()
+                    _write_payload(self.process.stdin, data)
+                    del data
+                    while cursor < submitted:
                         final, value, error = self._reply()
                         if not final:
                             raise WorkerStopped('Se esperaba una respuesta final del trabajador Python.')
@@ -546,30 +643,22 @@ class PythonWorker:
                     # The row with the lost response is consumed once. Only
                     # the subsequent inputs may be sent to the replacement.
                     cursor += 1
+                    submitted = cursor
                     yield self._failure(exc)
         except (KeyboardInterrupt, GeneratorExit):
-            if cursor < total:
+            if cursor < submitted:
                 self.drop()
             raise
 
     def drop(self, *, graceful=False):
         process, self.process = self.process, None
-        if process is not None:
-            if not graceful and process.poll() is None:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-            try:
-                process.stdin.close()
-            except OSError:
-                pass
-            process.stdout.close()
-            try:
-                return process.wait(timeout=2 if graceful else None)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                return process.wait()
+        close_job, self._close_job = self._close_job, None
+        try:
+            if process is not None:
+                return reap_worker(process, force=not graceful)
+        finally:
+            if close_job is not None:
+                close_job()
 
     def close(self):
         self.drop(graceful=True)
@@ -593,7 +682,7 @@ def _run_request(service, handler, memory, output, action, args):
             _send(output, (final, value, memory.take(), debt, None))
             if service == 'console' and isinstance(debt, tuple):
                 handler.confirm_recovery_debt()
-    except (_FrameRejected, MemoryError):
+    except (_FrameRejected, _RecoveryRejected, MemoryError):
         raise
     except (ValueError, RuntimeError, sqlite3.Error, OSError) as error:
         _send(output, (True, None, memory.take(), None, str(error)))
@@ -623,6 +712,9 @@ def _serve(service, handler, memory, source, output):
                 _run_block(service, handler, memory, output, kind, rows)
             else:
                 _run_request(service, handler, memory, output, action, args)
+        except _RecoveryRejected as error:
+            _send(output, (_RECOVERY_REJECTED, str(error)))
+            return
         except _FrameTooLarge:
             # The worker may already have committed its local SQLite
             # image. Resume from the supervisor's last confirmed image.
@@ -637,7 +729,7 @@ def _serve(service, handler, memory, source, output):
 
 
 def _main(service):
-    _job = _limit_worker()
+    _limit_worker()
     try:
         options, disk, recent, kind, size = _receive(sys.stdin.buffer)
         memory = _read_cache(sys.stdin.buffer, kind, size)

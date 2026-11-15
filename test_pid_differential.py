@@ -6,7 +6,6 @@ D0_CPP_EXE selects the native --batch driver.
 import argparse
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 import random
 import subprocess
@@ -14,6 +13,7 @@ import tempfile
 import unittest
 
 from d0 import Pool
+from native_test_paths import native_executable
 from pid import Call, Limits, decode, encode
 from test_c import bounds, tree_events
 from test_d0_sqlite import Native
@@ -29,10 +29,8 @@ BUILD = Path(__file__).resolve().parent / "build"
 
 
 def codec_path():
-    configured = os.environ.get("PID_C_EXE")
-    candidates = (Path(configured),) if configured else (BUILD / "pid.exe", BUILD / "pid")
-    path = next((path.resolve() for path in candidates if path.is_file()), None)
-    if path is None:
+    path = native_executable("pid", variable="PID_C_EXE")
+    if not path.is_file():
         raise unittest.SkipTest("compile build/pid first, or set PID_C_EXE")
     return path
 

@@ -1,11 +1,13 @@
 """Exact decimal conversion without changing Python's process-wide limit."""
 
+import sys
+
+
 def _chunk_digits():
     # Python 3.10 patch versions that expose this limit have the same getter
     # as 3.11. Conversions below the minimum limit keep using the builtins.
-    from sys import get_int_max_str_digits
-
-    return min(4000, get_int_max_str_digits() or 4000)
+    getter = getattr(sys, 'get_int_max_str_digits', None)
+    return min(4000, getter() or 4000) if getter is not None else 4000
 
 
 def is_decimal(text):
@@ -67,3 +69,32 @@ def format_decimal(value):
 
     write(value, len(powers)-1, False)
     return "".join(output)
+
+
+def _supervised_decimal_io():
+    """Use GMP for large decimals only inside the supervised console worker."""
+    from functools import cache
+
+    @cache
+    def optional_mpz():
+        try:
+            from gmpy2 import mpz
+        except ImportError:
+            return None
+        return mpz
+
+    def parse(text):
+        if len(text) >= 2048 and is_decimal(text):
+            mpz = optional_mpz()
+            if mpz is not None:
+                return int(mpz(text, 10))
+        return parse_decimal(text)
+
+    def display(value):
+        if type(value) is int and value.bit_length() >= 6144 and value >= 0:
+            mpz = optional_mpz()
+            if mpz is not None:
+                return str(mpz(value))
+        return format_decimal(value)
+
+    return parse, display

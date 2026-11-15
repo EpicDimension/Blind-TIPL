@@ -47,10 +47,21 @@ inline void* reallocate(void* ptr, std::size_t, std::size_t size) {
 }
 inline void release(void* ptr, std::size_t) { std::free(ptr); }
 
+#if defined(__SANITIZE_ADDRESS__)
+inline constexpr bool address_sanitized = true;
+#elif defined(__has_feature)
+inline constexpr bool address_sanitized = __has_feature(address_sanitizer);
+#else
+inline constexpr bool address_sanitized = false;
+#endif
+
 inline std::size_t memory_limit() {
     constexpr std::size_t mib = std::size_t{1} << 20;
     const auto* value = std::getenv("PID_WORKER_MEMORY_MB");
-    if (!value) return std::getenv("ASAN_OPTIONS") || std::getenv("PID_TEST_SANITIZED") ? 0 : 1024 * mib;
+    if (!value) {
+        const auto* profile = std::getenv("PID_TEST_SANITIZED");
+        return address_sanitized || (profile && std::string_view(profile) == "1") ? 0 : 1024 * mib;
+    }
     const std::string_view text(value);
     std::size_t count = 0;
     const auto result = std::from_chars(text.data(),text.data()+text.size(),count);
@@ -111,10 +122,14 @@ public:
         code==interrupted_exit ? "GMP worker interrupted" : "GMP worker exited before confirming the request") {}
 };
 
-inline void inject_failure(std::string_view request,std::string_view boundary){
+inline bool failure_at(std::string_view request,std::string_view boundary){
     const auto* match=std::getenv("PID_TEST_WORKER_REQUEST");
     const auto* point=std::getenv("PID_TEST_WORKER_BOUNDARY");
-    if(!match||!point||request!=match||boundary!=point)return;
+    return match&&point&&request==match&&boundary==point;
+}
+
+inline void inject_failure(std::string_view request,std::string_view boundary){
+    if(!failure_at(request,boundary))return;
     test_fail_allocation=true;
     mpz_t value;
     mpz_init2(value,128);

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pid import Call, encode
+from pid import Call, InstructionLimitError, decode, encode, instruction_budget
 from compiler import (
     BASE64_ALPHABET,
     CompileError,
@@ -22,7 +22,8 @@ from compiler import (
     format_tree,
     run_script,
 )
-from compiler.backends import GmpEvaluator, PythonEvaluator
+from compiler.backends import EvaluationError, GmpEvaluator, PythonEvaluator, WorkerMemoryError
+from native_test_paths import native_executable
 
 
 EXPRESSIONS = """\
@@ -72,10 +73,8 @@ ROOT = Path(__file__).resolve().parent
 
 
 def native_engine():
-    build = ROOT / "build"
-    configured = os.environ.get("D0_CPP_EXE")
-    candidates = (Path(configured),) if configured else (build / "d0.exe", build / "d0")
-    return next((path.resolve() for path in candidates if path.is_file()), None)
+    path = native_executable("d0", variable="D0_CPP_EXE")
+    return path if path.is_file() else None
 
 
 class TreeCompilerTests(unittest.TestCase):
@@ -195,6 +194,36 @@ class ProgramCompilerTests(unittest.TestCase):
         self.assertEqual(programs["$identity"].evaluate(evaluator, (10,)), (10,))
         self.assertEqual(programs["$seed"].evaluate(evaluator), (123,))
         self.assertEqual(programs["$silent"].evaluate(evaluator), ())
+
+    def test_named_program_tree_equals_decoding_with_reordered_operands(self):
+        source = """\
+program $f(b,time) {
+    0=[out,b,out]
+    3=[guard]
+    (b,a||u,v)
+    [time|guard|counter [inner (v,u|guard|out)] (guard||v)]
+    (v,u||out,counter)
+}
+"""
+        artifact = compile_program(source)
+        self.assertEqual(artifact.tree, decode(artifact.pid))
+        self.assertEqual(artifact.parameters, (0, 4))
+        self.assertEqual(artifact.outputs, (8, 0, 8))
+        self.assertEqual(compile_program(format_program(artifact)), artifact)
+
+    def test_named_deep_tree_and_contextual_instruction_limit(self):
+        depth = 1300
+        tree = "".join(f"[x{i} " for i in range(depth)) + "(source)" + "]" * depth
+        source = f"program $deep() {{ {tree} }}"
+        with instruction_budget(depth):
+            with self.assertRaises(InstructionLimitError):
+                compile_program(source)
+        artifact = compile_program(source)
+        node = artifact.tree
+        for coordinate in range(depth):
+            self.assertEqual(node[0].header, ((coordinate,), (), ()))
+            node = node[0].body
+        self.assertEqual(node, (((depth,), (), ()),))
 
     def test_rejects_invalid_programs(self):
         rejected = (
@@ -506,6 +535,17 @@ $9($$)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ["1", "9", "1"])
 
+    def test_cli_accepts_utf8_bom_from_stdin(self):
+        for args, source, output in (
+            (("-",), "7\n", "7"),
+            (("tree", "compile", "-"), "(x)\n", "1"),
+            (("expr", "run", "-", "$dup(7).1"), EXPRESSIONS, '["7"]'),
+        ):
+            with self.subTest(args=args):
+                result = self.run_cli(*args, source="\ufeff" + source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), output)
+
     def test_cli_expressions_must_be_in_file(self):
         result = self.run_cli("-", "$dup(5)", source=EXPRESSIONS)
         self.assertNotEqual(result.returncode, 0)
@@ -777,6 +817,36 @@ $copy($value)
         with self.assertRaises(CompileError) as caught:
             next(run_script(source, NoEvaluation()))
         self.assertEqual(caught.exception.line, 3)
+
+    def test_backend_failure_preserves_exception_cause_and_import_location(self):
+        error = WorkerMemoryError("backend failure")
+        cause = OSError("worker failure")
+
+        class FailingEvaluator:
+            def apply(self, pid, values):
+                if values[0] == 13:
+                    raise error from cause
+                return values
+
+        library = self.write("library.xd", "# preserve the statement coordinates\n  13\n")
+        source = '7\nimport "library.xd"\n17\n'
+        main = self.write("main.xd", source)
+        results = run_script(source, FailingEvaluator(), path=main)
+        self.assertEqual(next(results), (7,))
+        with self.assertRaises(WorkerMemoryError) as caught:
+            next(results)
+        self.assertIs(caught.exception, error)
+        self.assertIs(error.__cause__, cause)
+        self.assertEqual((error.source_name, error.line, error.column), (str(library), 2, 3))
+        self.assertEqual(str(error), f"{library}:2:3: backend failure")
+        self.assertEqual(list(results), [])
+
+    def test_missing_gmp_is_an_evaluation_error(self):
+        missing = self.directory / "missing-engine.exe"
+        with self.assertRaises(EvaluationError) as caught:
+            next(run_script("1\n", GmpEvaluator(missing)))
+        self.assertIsInstance(caught.exception.__cause__, OSError)
+        self.assertIn("<stdin>:1:1:", str(caught.exception))
 
 
 if __name__ == "__main__":

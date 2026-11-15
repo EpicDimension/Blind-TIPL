@@ -518,13 +518,17 @@ class FlatPlan:
                     date = scalar_exit(a, d, gains[ident], not left, max(0, count-required-1))
                     if date is not None:
                         count = min(count, required+date)
+            stop_phase = None
             if local_stop is not None:
-                for ident in prepared.stop_readers[local_stop]:
+                for phase, ident in enumerate(prepared.stop_readers[local_stop]):
                     a, d = sequence(ident)
                     permanent = permanent and forever(a, d, gains[ident], True)
                     date = scalar_zero(a, d, gains[ident], max(0, count-required-1))
-                    if date is not None:
-                        count = min(count, required+date)
+                    if date is not None and required+date < count:
+                        # Earlier phases are checked first. A strict cutoff
+                        # also rules out a tied guard or comparison exit.
+                        count = required+date
+                        stop_phase = phase
             if permanent and local_stop is not None and not details:
                 # An unlimited positive-STOP proof needs no final numeric
                 # coordinates; those may grow even though control is settled.
@@ -560,6 +564,10 @@ class FlatPlan:
                 status = 'NEVER'
             at += advanced
             push(prepared.policies, count, ('cycle', cycle_id))
+            if stop_phase is not None and self._find(abstract, 0) == node:
+                for _ in range(stop_phase+1):
+                    if scalar():
+                        return 'FOUND', at, abstract, recipes, stats
         return status, at, abstract, recipes, stats
 
     def _execute(self, values, horizon, stop, details):

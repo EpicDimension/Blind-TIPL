@@ -149,6 +149,82 @@ with patch('components._split',side_effect=AssertionError('recooked saved reduct
         self.assertEqual(restored.stats()['resource_operators'], before['resource_operators'])
         self.assertEqual(restored.stats()['resource_powers'], before['resource_powers'])
 
+    def resource_key_fixture(self):
+        from d0_journal import Journal
+        from d0_sqlite import checkpoint
+        from pid import encode
+
+        rows = (((0,), (), (1,)), ((1, 2), (), (0,)))
+        pid = encode(rows, limits=L0)[0]
+        pool = Pool()
+        pool._journal = Journal(True)
+        plan = pool.analyze(pid, L0).parts[0].solver()
+        active = 1 << plan.resources[0]
+        mask = 1 | active
+        plan._edge(mask)
+        plan._block(active, (mask,))
+        for phase in (0, active):
+            plan._block(phase, ())
+        self.assertFalse(checkpoint(pool, self.path)['fallback'])
+        self.assertEqual(checkpoint(pool, self.path)['facts_visited'], 0)
+        return pool, plan, pid, active, mask
+
+    def resource_keys(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return {
+                slot: {binary.tree_unpack(key) for (key,) in
+                       db.execute('SELECT key FROM d0_entries WHERE slot=?', (slot,))}
+                for slot in (101, 103)
+            }
+
+    def test_resource_runtime_keys_keep_incremental_and_full_sqlite_wire(self):
+        pool, plan, pid, active, mask = self.resource_key_fixture()
+        self.assertEqual(set(plan.edges), {mask})
+        self.assertEqual(set(plan.blocks), {(mask,), 0, active})
+        keys = {101: {(active, mask)}, 103: {(active, (mask,)), (0, ()), (active, ())}}
+        self.assertEqual(self.resource_keys(), keys)
+        pool.save(self.path)
+        self.assertEqual(self.resource_keys(), keys)
+
+        restored = Pool(self.path)
+        analysis = restored.analyze(pid, L0)
+        saved = analysis.parts[0].solver()
+        self.assertEqual(set(saved.edges), {mask})
+        self.assertEqual(set(saved.blocks), {(mask,), 0, active})
+        self.assertEqual(analysis.apply((1, 0, 10), 7), (1, 0, 3))
+        self.assertEqual(analysis.first_zero((1, 0, 10), 2), 10)
+
+    def test_resource_phase_is_checked_on_both_wire_keys(self):
+        _, _, pid, active, mask = self.resource_key_fixture()
+        with Native() as native:
+            native.request(f'load {self.path}')
+            meta = native.request(f'analyze {pid} 0 - - -')
+            identifier = meta['id']
+            self.assertEqual(native.request(f'applyl0 {identifier} 7 3 1 0 10')['values'], [1, 0, 3])
+            self.assertEqual(native.request(f'firstzeroknown {identifier} 2 3 1 0 10')['step'], 10)
+            native.request(f'save {self.path}')
+        self.assertIn((active, ()), self.resource_keys()[103])
+        reopened = Pool(self.path).analyze(pid, L0)
+        self.assertEqual(reopened.apply((1, 0, 10), 7), (1, 0, 3))
+
+        for slot, original, invalid in ((101, (active, mask), (0, mask)),
+                                        (103, (active, (mask,)), (0, (mask,))),
+                                        (103, (active, ()), (mask, ()))):
+            with self.subTest(slot=slot, key=original):
+                bad = self.path.with_name(f'wrong-phase-{slot}-{bool(original[1])}.sqlite')
+                shutil.copyfile(self.path, bad)
+                with closing(sqlite3.connect(bad)) as db:
+                    changed = db.execute('UPDATE d0_entries SET key=? WHERE slot=? AND key=?',
+                                         (binary.tree_pack(invalid), slot, binary.tree_pack(original)))
+                    self.assertEqual(changed.rowcount, 1)
+                    db.commit()
+                with self.assertRaises(ValueError):
+                    Pool(bad)
+                with Native() as native:
+                    retained = native.matrix(((2,),))
+                    self.assertIn('error', native.request(f'load {bad}', allow_error=True))
+                    self.assertEqual(native.apply(retained, (3,), 3), (24,))
+
     def test_corrupt_resource_certificate_is_rejected_by_both_backends(self):
         pool = Pool()
         knowledge(pool, self.items)

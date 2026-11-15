@@ -8,7 +8,52 @@ Z::Z(const Z&x){mpz_init_set(v,x.v);}Z::Z(Z&&x)noexcept{mpz_init(v);mpz_swap(v,x
 Z&Z::operator=(const Z&x){mpz_set(v,x.v);return *this;}Z&Z::operator=(Z&&x)noexcept{mpz_swap(v,x.v);return *this;}
 std::string Z::str()const{std::string s(mpz_sizeinbase(v,10)+2,'\0');mpz_get_str(&s[0],10,v);s.resize(std::char_traits<char>::length(s.c_str()));return s;}
 }
+static void check_invalid_roles() {
+    using pid_finite_returns::recognize;
+    using pid_finite_returns::Rows;
+    const pid_row delta = {{2, 0, 1}, {{0, 1}, {0, 0}, {2, 0}}};
+    if (!recognize(3, Rows{delta})) throw std::runtime_error("valid return row not admitted");
+    for (unsigned role = 0; role < 3; ++role) {
+        auto invalid = delta;
+        invalid.size[role] = 3;
+        if (recognize(3, Rows{delta, invalid})) throw std::runtime_error("oversized return role admitted");
+        invalid.size[role] = 1;
+        invalid.variable[role][0] = 3;
+        if (recognize(3, Rows{delta, invalid})) throw std::runtime_error("return coordinate outside width admitted");
+    }
+    auto missing = delta;
+    missing.size[0] = 0;
+    if (recognize(3, Rows{delta, missing})) throw std::runtime_error("empty return source admitted");
+}
+static void check_guard_events(){
+    using pid_finite_returns::Plan;
+    using pid_finite_returns::Rows;
+    using pid_finite_returns::Spec;
+    const auto row=[](unsigned long from,unsigned long to){
+        pid_row out={};
+        out.size[0]=out.size[2]=1;
+        out.variable[0][0]=from;
+        out.variable[2][0]=to;
+        return out;
+    };
+    const auto check=[](const Rows& rows,unsigned long mask,std::optional<std::size_t> expected){
+        Spec spec;
+        spec.kind=4;
+        spec.width=5;
+        spec.guards={4};
+        Plan plan(rows,spec.width,spec);
+        if(plan.guard_event_for(d0::Z(mask))!=expected)
+            throw std::runtime_error("terminal guard activation mismatch");
+    };
+    check({row(0,1),row(1,0),row(3,4)},1ul,{});
+    check({row(0,1),row(1,0),row(2,0),row(3,4)},5ul,{});
+    check({row(0,4)},1ul,1);
+    check({row(3,4),row(2,3),row(1,2),row(0,1)},1ul,4);
+    check({row(0,2),row(1,0),row(2,1),row(3,4)},1ul,{});
+}
 int main(int argc,char**argv)try{
+    check_invalid_roles();
+    check_guard_events();
     if(argc<2)throw std::runtime_error("fixture path required");std::ifstream in(argv[1]);if(!in)throw std::runtime_error("fixture missing");
     std::size_t cases=0,queries=0,zeros=0,fir_profiles=0,n,m,kind,query_count;std::string text;
     auto begin=std::chrono::steady_clock::now();

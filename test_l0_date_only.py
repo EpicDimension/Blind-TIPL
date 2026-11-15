@@ -1,7 +1,6 @@
 """First-zero dates need no irrelevant numeric state at a proved boundary."""
 from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +10,7 @@ from unittest.mock import patch
 
 from d0 import Pool
 from l0_generic import GenericPlan
+from native_test_paths import native_executable
 from test_l0_generic import static_routes
 from l0_words import Ledger
 from pid import Limits, encode
@@ -272,12 +272,10 @@ def decimal_integers():
 
 
 def native_batch(commands):
-    configured = os.environ.get('D0_CPP_EXE')
-    candidates = (Path(configured),) if configured else (HERE/'build/d0.exe', HERE/'build/d0')
-    executable = next((path for path in candidates if path.is_file()), None)
-    if executable is None:
+    executable = native_executable('d0', variable='D0_CPP_EXE')
+    if not executable.is_file():
         raise unittest.SkipTest('compile the C++/SQLite engine first')
-    result = subprocess.run([str(executable.resolve()), '--batch'], input='\n'.join(commands)+'\n',
+    result = subprocess.run([str(executable), '--batch'], input='\n'.join(commands)+'\n',
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             encoding='ascii', cwd=HERE, timeout=30)
     if result.returncode:

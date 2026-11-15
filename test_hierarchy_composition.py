@@ -3,17 +3,15 @@
 import json
 from pathlib import Path
 from random import Random
-import subprocess
-import sys
 import tempfile
 import unittest
 
 from d0 import Pool
 from pid import Call, Limits, encode, translate
-from test_d0_sqlite import BUILD, HERE, Native
-from test_hierarchy import fixture, literal_hierarchy, native_query
+from test_d0_sqlite import BUILD, Native
+from test_hierarchy import fixture, literal_hierarchy, literal_hierarchy_queries, native_query
 from test_hierarchy_autonomous import copy
-from test_hierarchy_clocks import Query, large_native, move, python_query
+from test_hierarchy_clocks import Query, large_native, move, python_query, run_large_python_batch
 
 
 def chained(second):
@@ -159,17 +157,16 @@ class ComposedClockTests(unittest.TestCase):
             self.assertEqual((answer['status'], answer['steps']), ('UP_TO', query.horizon))
 
     def compare_large(self, native):
-        for index, (name, raw, entry, queries) in enumerate(cases((1 << 88)+17)):
+        fixtures = tuple(cases((1 << 88)+17))
+        python_result = (None if native else
+                         run_large_python_batch('test_hierarchy_composition', 'run_large_python', len(fixtures)))
+        for index, (name, raw, entry, queries) in enumerate(fixtures):
             pid, _, values, names = fixture(raw, entry)
             with self.subTest(case=name):
                 if native:
                     answers = large_native(pid, values, names, queries)
                 else:
-                    command = (sys.executable, '-B', '-c',
-                               'import json,sys; from test_hierarchy_composition import run_large_python; '
-                               'print(json.dumps(run_large_python(int(sys.argv[1]))))', str(index))
-                    result = subprocess.run(command, cwd=HERE, check=True, capture_output=True, text=True, timeout=15)
-                    answers = json.loads(result.stdout)
+                    answers = python_result(index)
                 for answer, query in zip(answers, queries, strict=True):
                     self.assert_query(answer, query, names)
 
@@ -181,6 +178,8 @@ class ComposedClockTests(unittest.TestCase):
 
     def compare_literal(self, native=None):
         rng, pool = Random(24619), Pool()
+        horizons = (0, 1, 3, 17, 33, 67)
+        never_through = 39
         programs = [(raw, tuple(min(5, v) for v in entry)) for _, raw, entry, _ in cases(31)]
         # The first child changes the second guard. This needs the exact fallback.
         feedback = (Call(move(0, 1), (move(4, 5), move(6, 4))),
@@ -192,14 +191,11 @@ class ComposedClockTests(unittest.TestCase):
             ident = None if native is None else native.request(f'analyze {pid}')['id']
             for initial in (entry, *(tuple(rng.randrange(4) for _ in entry) for _ in range(3))):
                 values = tuple(initial[v] for v in names)
-                state, eventual = values, set()
-                for _ in range(40):
-                    eventual.update(v for v, value in enumerate(state) if not value)
-                    state = literal_hierarchy(tree, state, 1)[0]
-                for horizon in (0, 1, 3, 17, 33, 67):
+                literal_result = literal_hierarchy_queries(tree, values, (*horizons, never_through))
+                for horizon in horizons:
                     for stop in (None, *range(len(names))):
                         with self.subTest(pid=pid, initial=initial, horizon=horizon, stop=stop):
-                            expected = literal_hierarchy(tree, values, horizon, stop)
+                            expected = literal_result(horizon, stop)
                             if native is None:
                                 answer = python_query(plan, values, horizon, stop, True)
                             else:
@@ -213,7 +209,7 @@ class ComposedClockTests(unittest.TestCase):
                                         native_query(native, 'firstzerountil', ident, values, horizon, stop))
                                 self.assert_query(date, Query(horizon, stop, date=expected[2]), names)
                                 if date['status'] == 'NEVER':
-                                    self.assertNotIn(stop, eventual)
+                                    self.assertIsNone(literal_result(never_through, stop)[2])
 
     def test_python_literal(self):
         self.compare_literal()

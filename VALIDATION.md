@@ -256,11 +256,31 @@ La suite final de Windows con SQLite 3.54.1 dio 1.247 pruebas correctas
 y dos omitidas por requerir un pseudoterminal POSIX. Pasaron también
 los bancos largos de estados, protocolo y compilador.
 
+### Lotes binarios del compilador GMP
+
+El cliente negocia `compilerbatch 1` al formar el primer lote. La capacidad
+se negocia dentro de `compilerwire 1` y los ejecutables anteriores usan el
+lote de texto. Una trama binaria comparte identificador y anchura entre sus
+filas. Admite hasta 32 filas y un cuerpo de hasta 1 MiB. Cada fila recibe su
+estado de palabras de 64 bits, su estado de magnitudes arbitrarias o su error.
+
+El supervisor confirma la caché por fila. Al perder una respuesta del
+trabajador, emite el error en su posición y retoma el sufijo identificado.
+El cliente conserva el prefijo recibido. Si el propio transporte al
+supervisor queda sin confirmar, devuelve un error por cada fila pendiente
+de esa trama. Los lotes posteriores pueden abrir otro supervisor.
+
+```sh
+python -B -m unittest -v test_compiler_batch_client test_compiler_batch_native test_hot_worker_batch
+```
+
 ## CI
 
-El [workflow](.github/workflows/validate.yml) define tres trabajos. Windows
-Server 2022 ejecuta el perfil MSVC normal con Python 3.11 y el perfil MSVC
-ASan con Python 3.14. Ubuntu 24.04 usa Clang, Python 3.10, ASan y UBSan.
+El [workflow](.github/workflows/validate.yml) ejecuta MSVC normal y con SQLite
+corregida en Windows Server 2022 con Python 3.11, y MSVC ASan con Python 3.14.
+El perfil corregido compila SQLite 3.54.1 a partir de una descarga con hash
+fijado y comprueba el mismo `sqlite_source_id()` en Python y GMP. Windows
+normal y Linux comprueban Ruff. Ubuntu 24.04 usa Clang, Python 3.10, ASan y UBSan.
 Linux aplica las opciones de instrumentación al compilar y enlazar el
 motor y los drivers. La etapa final recoge los informes de los subprocesos
 y falla si aparece uno. Las pruebas de errores, rollback y PTY se ejecutan

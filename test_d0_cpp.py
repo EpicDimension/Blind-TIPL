@@ -5,31 +5,22 @@ Set D0_CPP_EXE to validate a different compiler or sanitizer executable.
 """
 
 import json
-import os
-from pathlib import Path
 import random
 import subprocess
 import unittest
 
+from native_test_paths import native_executable
 from pid import encode
-from test_d0 import (L0_D0, boolean_step, first_zero_oracle, literal,
+from test_d0 import (boolean_step, first_zero_oracle, literal,
                      matrix_tuple, matvec, orbit, program_matrix, repeated,
                      sample_programs)
-
-
-HERE = Path(__file__).resolve().parent
 
 
 class NativeD0Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        configured = os.environ.get("D0_CPP_EXE")
-        candidates = ((Path(configured).resolve(),) if configured else
-                      (HERE / "build" / "d0.exe", HERE / "build" / "d0"))
-        cls.executable = next((p for p in candidates if p.is_file()), None)
-        if cls.executable is None:
-            if configured:
-                raise FileNotFoundError("D0_CPP_EXE does not exist: " + configured)
+        cls.executable = native_executable("d0", variable="D0_CPP_EXE", require_override=True)
+        if not cls.executable.is_file():
             raise unittest.SkipTest("compile build/d0 first, or set D0_CPP_EXE")
 
     def setUp(self):

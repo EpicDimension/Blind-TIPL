@@ -4,10 +4,11 @@ from itertools import product
 from types import SimpleNamespace
 import unittest
 
-from d0_small_power import _INTEGER_BITS
-from l0_affine_geometric import certify, early, first
+from d0_small_power import LIMIT_ERROR, _INTEGER_BITS, numeric_budget
+from l0_affine_geometric import certify, early, first, power_in_bits
 from l0_classify import ControlLimits, _Deferred, _Work
 from l0_clocks import dot, matvec
+from l0_linear import _OutputBudget, _affine_quotient
 
 
 class AffineGeometric(unittest.TestCase):
@@ -45,6 +46,41 @@ class AffineGeometric(unittest.TestCase):
                     self.assertIsNone(first(initial, drift, -1, 2, relation, crossing+offset))
         finally:
             _INTEGER_BITS.reset(token)
+
+    def test_state_quota_on_quotient_not_uncancelled_terms(self):
+        factor, count, divisor = 17, 16, 256
+        expected = (factor**count-1)//divisor
+        self.assertGreater((factor**count).bit_length(), 64)
+        with numeric_budget(64):
+            self.assertEqual(_affine_quotient(-1, 0, 1, factor, count, divisor, 64, {}), expected)
+        huge = factor**count
+        with numeric_budget(4):
+            self.assertEqual(_affine_quotient(7*divisor-huge, 0, 1, factor, count, divisor, 4, {}), 7)
+            self.assertEqual(_affine_quotient(huge, 7*divisor-huge, 0, factor, 1, divisor, 4, {}), 7)
+            for a, b, c, k in ((0, 0, 1, 1 << 96), (1 << 75, 5, 0, count)):
+                with self.assertRaisesRegex(RuntimeError, LIMIT_ERROR):
+                    _affine_quotient(a, b, c, factor, k, divisor, 4, {})
+        with self.assertRaises(_OutputBudget):
+            _affine_quotient(0, 0, 1, factor, 1 << 96, divisor, 64, {})
+
+    def test_power_width_exact_and_ambiguous(self):
+        for gain in (2, 3, 5, 16, 17):
+            for count in (0, 1, 16, 31, 63, 250):
+                exact = gain**count
+                bits = exact.bit_length()
+                self.assertEqual(power_in_bits(gain, count, bits), exact)
+                if bits > 1:
+                    self.assertIsNone(power_in_bits(gain, count, bits-1))
+
+    def test_dates_use_comparison_budget_not_output_quota(self):
+        for factor, crossing in ((2, 65), (3, 42), (17, 40)):
+            with self.subTest(factor=factor), numeric_budget(64):
+                at = factor**crossing
+                self.assertEqual(first(at-crossing, 1, -1, factor, 'GT'), crossing)
+                self.assertEqual(first(at-crossing, 1, -1, factor, 'STOP'), crossing)
+                self.assertEqual(first(at-crossing, 1, -1, factor, 'GE'), crossing+1)
+                self.assertIsNone(first(at-crossing, 1, -1, factor, 'STOP', crossing))
+                self.assertIsNone(first(at-crossing+1, 1, -1, factor, 'STOP'))
 
     def test_exact_matrix_recurrence_for_each_residue(self):
         matrix = ((1, 1, 0, 0, 0), (0, 1, 0, 0, 0), (0, 0, -2, 0, 0),

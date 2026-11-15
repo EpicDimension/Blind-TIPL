@@ -191,9 +191,12 @@ python -m compiler expr run definiciones.txt '$add($dup(7).1,9)' --gmp build/d0.
 python -m compiler expr run 0
 ```
 
-`-` lee el archivo de stdin. Los subcomandos técnicos `program` y `expr`
-leen un archivo de definiciones. `program compile` devuelve un objeto JSON
-para una definición o una lista para varias. `program run` y `expr run`
+`-` lee el archivo de stdin y admite un BOM UTF-8 inicial, igual que al leer
+un archivo. `tree`, `program` y `expr` son subcomandos reservados. Si un
+script comparte uno de esos nombres, indica su ruta explícita, como `./tree`.
+Los subcomandos técnicos `program` y `expr` leen un archivo de definiciones.
+`program compile` devuelve un objeto JSON para una definición o una lista
+para varias. `program run` y `expr run`
 devuelven una lista JSON de cadenas decimales. El modo directo lee las
 definiciones una vez y mantiene el motor y sus análisis en memoria.
 Cada ejecución hace una pasada raíz sin
@@ -227,7 +230,9 @@ La API Python expone `compile_tree`, `decompile`, `format_tree`,
 `compile_program`, `compile_programs`, `format_program` y
 `compile_expression`. `run_script` valida la fuente y devuelve un iterador
 de las salidas de las expresiones sin asignar. Usa `path=...` para indicar
-la ruta del archivo cuando haya importaciones. `Program.initial_values`
+la ruta del archivo cuando haya importaciones. `run_script` conserva
+el tipo y la causa de `EvaluationError` al ejecutar una expresión y añade
+su ubicación, también en archivos importados. `Program.initial_values`
 construye el vector del motor.
 `Program.evaluate` devuelve las salidas seleccionadas con un adaptador de
 `compiler.backends`.

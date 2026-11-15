@@ -17,7 +17,8 @@ STANDALONE_TESTS = census_l0 test_cubic_convolution_native test_jordan3_native \
 CONTROL_TESTS = test_l0_control_native benchmark_l0_clocks_native test_l0_lower_reader \
 	test_l0_orbit_lifetimes test_l0_orbit_restore
 NATIVE_TESTS = $(STANDALONE_TESTS) $(CONTROL_TESTS) test_api test_l0_generic \
-	test_l0_topology_native test_matrix_intern_native test_sqlite_profile test_recovery_checkpoint
+	test_l0_topology_native test_matrix_intern_native test_sqlite_profile test_recovery_checkpoint \
+	test_console_terminal_native
 
 ifeq ($(SQLITE),1)
 D0_TARGET = build/d0
@@ -72,6 +73,9 @@ build/d0-nosqlite build/console-nosqlite:
 $(addprefix build/,$(STANDALONE_TESTS)): build/%: build/%.o
 	$(CXX) $^ $(LDFLAGS) $(THREAD_FLAGS) $(LDLIBS) -o $@
 
+build/test_console_terminal_native: build/test_console_terminal_native.o
+	$(CXX) $^ $(LDFLAGS) $(THREAD_FLAGS) -o $@
+
 $(addprefix build/,$(CONTROL_TESTS)): build/%: build/%.o build/l0_control.o
 	$(CXX) $^ $(LDFLAGS) $(THREAD_FLAGS) $(LDLIBS) -o $@
 
@@ -97,7 +101,7 @@ check: build/pid build/test_api
 
 ifeq ($(SQLITE),1)
 check-d0: all $(addprefix build/,$(NATIVE_TESTS))
-	$(PYTHON) -B check_suite.py --sqlite-profile "$(SQLITE_PROFILE)"
+	$(PYTHON) -B check_suite.py --sqlite-profile "$(SQLITE_PROFILE)" --native-dir build
 else
 check-d0:
 	@echo 'check-d0 requires SQLite. Use make all SQLITE=0 to build without persistence.' >&2

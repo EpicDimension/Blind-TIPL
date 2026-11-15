@@ -14,7 +14,7 @@ void flat_numeric_pass(const std::vector<pid_row>&rows,Vector&values,d0::l0::Sta
         else{for(unsigned j=0;j<r.size[2];++j)mpz_add(values[r.variable[2][j]].v,values[r.variable[2][j]].v,q.v);mpz_set_ui(q.v,0);}
     }++stats.literal_passes;
 }
-struct DirectAdvance {Z words;std::optional<std::size_t> critical;bool permanent=false,finished=false;};
+struct DirectAdvance {Z words;std::optional<std::size_t> critical,stop_phase;bool permanent=false,finished=false;};
 DirectAdvance flat_direct_jump(const FlatCycle&cycle,Vector&values,unsigned long remaining,std::optional<std::size_t>stop,bool details){
     DirectAdvance out;const auto&word=cycle.word;const auto width=word.width;unsigned long count=remaining/static_cast<unsigned long>(word.phases);std::size_t required=word.warm;
     for(const auto&clock:word.outputs){if(!clock)return out;required=std::max(required,clock->warm);}if(count<=required)return out;
@@ -36,7 +36,15 @@ DirectAdvance flat_direct_jump(const FlatCycle&cycle,Vector&values,unsigned long
     auto test=[&](std::size_t reader,bool expected,bool zero){const auto&coefficients=sequence(reader);const auto&a=coefficients.first;const auto&d=coefficients.second;const auto&gain=word.clocks[reader]->factor;
         permanent=permanent&&forever(a,d,gain,expected);const auto tail=count>required?count-static_cast<unsigned long>(required)-1:0;Z horizon(tail);auto date=zero?scalar_zero(a,d,gain,horizon):scalar_exit(a,d,gain,expected,horizon);if(date)count=std::min(count,static_cast<unsigned long>(required)+mpz_get_ui(date->v));};
     for(const auto&action:word.actions){for(const auto&guard:action.guards)test(guard.reader,guard.expected,false);if(action.comparison)test(*action.comparison,!action.left,false);}
-    if(stop)for(const auto&reader:cycle.stops[*stop]){if(!reader)throw std::logic_error("missing direct full-boundary reader");test(*reader,true,true);}
+    if(stop)for(std::size_t phase=0;phase<word.phases;++phase){
+        const auto reader=cycle.stops[*stop][phase];
+        if(!reader)throw std::logic_error("missing direct full-boundary reader");
+        const auto previous=count;
+        test(*reader,true,true);
+        // A strict reduction excludes a tie with a policy exit and keeps
+        // the first phase when two STOP readers hit the same word.
+        if(count<previous)out.stop_phase=phase;
+    }
     // The bounded caller needs only the original-PC STOP certificate. Every
     // future phase is already positive under the permanent policy, so there
     // is no output coordinate to materialize, even for expanding observers.

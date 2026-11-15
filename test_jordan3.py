@@ -41,6 +41,26 @@ def example(root, offset=0):
 
 
 class Jordan3Tests(unittest.TestCase):
+    def test_zero_one_and_empty_ladder(self):
+        for root in (0, 1, 2, 3):
+            for length in (0, 1, 4):
+                ladder = old_ladder(root, length) if length else []
+                before = ladder[:]
+                for count in (0, 1):
+                    self.assertEqual(jordan3_coefficients(root, count, ladder),
+                                     expected_coefficients(root, count))
+                with self.assertRaises(ValueError):
+                    jordan3_coefficients(root, -1, ladder)
+                self.assertEqual(ladder, before)
+            empty = []
+            self.assertEqual(jordan3_coefficients(root, 17, empty),
+                             expected_coefficients(root, 17))
+            self.assertEqual(empty, [])
+            for count in (4096, 4233):
+                self.assertEqual(jordan3_coefficients(root, count, empty),
+                                 expected_coefficients(root, count))
+            self.assertEqual(empty, old_ladder(root, 13))
+
     def test_signed_coefficients_preserve_old_rows_and_new_squares(self):
         rng = Random(2026102233)
         queries = [(c, count) for c in (2, 3, 5, 17, 257, (1 << 64)+13)

@@ -7,26 +7,23 @@ corpus. D0_CPP_EXE selects the native GMP driver for --require-native.
 import argparse
 from contextlib import nullcontext
 from dataclasses import dataclass
-import os
-from pathlib import Path
 from random import Random
 import unittest
 
 from compiler import compile_expression, compile_programs
 from compiler.backends import GmpEvaluator, PythonEvaluator
-from pid import Call
+from native_test_paths import native_executable
+from pid import Call, decode
 
 
-BUILD = Path(__file__).resolve().parent / "build"
 SEEDS = (0x852CEE, 0xB63420, 0xF559DB, 0x1D135B, 0x790AC4)
 PROFILES = {"fast": (2, 2, 24), "long": (len(SEEDS), 8, 120)}
 GLOBALS = {"$state": (0, 1, 7, (1 << 96) + 25), "$backup": (2, 0, 2)}
 
 
 def native_path():
-    configured = os.environ.get("D0_CPP_EXE")
-    candidates = (Path(configured),) if configured else (BUILD / "d0.exe", BUILD / "d0")
-    return next((path.resolve() for path in candidates if path.is_file()), None)
+    path = native_executable("d0", variable="D0_CPP_EXE")
+    return path if path.is_file() else None
 
 
 def literal_pass(body, initial):
@@ -284,6 +281,7 @@ class CompilerDifferentialTests(unittest.TestCase):
                                              msg="optimizer increased the numeric PID")
                         reductions += compact.pid < base.pid
                         for artifact in (base, compact):
+                            self.assertEqual(artifact.tree, decode(artifact.pid))
                             initial = artifact.initial_values()
                             literal = literal_pass(artifact.tree, initial)
                             self.assertEqual(tuple(literal[v] for v in artifact.outputs), expected)

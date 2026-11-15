@@ -365,17 +365,27 @@ def scan(args):
             pending.append((target, group))
     worker, pool = (native_chunk, ThreadPoolExecutor) if args.runtime == 'native' else (python_chunk, ProcessPoolExecutor)
     done = batches - len(pending)
-    with pool(max_workers=args.workers) as executor:
-        jobs = {executor.submit(worker, (source, group, args.stage, args.depth, args.checks, args.repeats)): (target, group)
-                for target, group in pending}
-        for job in as_completed(jobs):
-            target, group = jobs[job]
-            result = job.result()
-            validate_batch(group, result, args.stage, args.checks)
-            save(target, result)
-            done += 1
-            if done % 8 == 0:
-                print(f'{args.label} {done}/{batches} batches', flush=True)
+
+    def publish(target, group, result):
+        nonlocal done
+        validate_batch(group, result, args.stage, args.checks)
+        save(target, result)
+        done += 1
+        if done % 8 == 0:
+            print(f'{args.label} {done}/{batches} batches', flush=True)
+
+    options = args.stage, args.depth, args.checks, args.repeats
+    # An external source must enter a fresh interpreter to keep its imports separate.
+    if args.runtime == 'python' and source == ROOT and len(pending) == 1:
+        target, group = pending[0]
+        publish(target, group, worker((source, group, *options)))
+    elif pending:
+        with pool(max_workers=args.workers) as executor:
+            jobs = {executor.submit(worker, (source, group, *options)): (target, group)
+                    for target, group in pending}
+            for job in as_completed(jobs):
+                target, group = jobs[job]
+                publish(target, group, job.result())
     if identity(args.runtime, source) != meta['identity']:
         raise ValueError('runtime changed during scan')
     print(f'{args.label} {done}/{batches} batches complete', flush=True)

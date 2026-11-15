@@ -9,7 +9,13 @@ namespace d0 { namespace l0_dominant { struct OrderFive; } }
 
 namespace d0 { namespace l0 {
 using ControlMatrix = std::vector<Vector>;
-struct ControlRowLess {bool operator()(const Vector&,const Vector&) const;};
+struct ControlRowLess {
+    using is_transparent = void;
+    struct Negated {const Vector& row;};
+    bool operator()(const Vector&,const Vector&) const;
+    bool operator()(const Vector&,Negated) const;
+    bool operator()(Negated,const Vector&) const;
+};
 struct ControlLimits {
     std::size_t leaves=128, queries=50000, pairs=256, rows=128;
     std::size_t coefficient_bits=128, cells=65536, work=4000000;
@@ -74,6 +80,7 @@ struct ControlScratch {
 ControlReport classify_control(std::size_t width,const std::vector<pid_row>&,
                                const ControlLimits& = ControlLimits());
 ControlReport classify_extended_control(std::size_t width,const std::vector<pid_row>&);
+void keep_unrefined_control(std::size_t width,const std::vector<pid_row>&,ControlScratch*,ControlReport&&);
 ControlReport take_extended_control(std::size_t width,const std::vector<pid_row>&,ControlScratch*);
 void keep_extended_control(ControlScratch*,ControlReport&&);
 constexpr unsigned next_stages=6;

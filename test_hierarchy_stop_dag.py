@@ -1,6 +1,9 @@
 """Root STOP dates across ordered activations, calls and child returns."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from d0 import Pool
 from pid import Call
@@ -14,6 +17,14 @@ def move(source, target):
 
 def growth(source, a, b):
     return (((source,), (), (a, b)), move(a, source), move(b, source))
+
+
+def saturated_case(extra):
+    first = Call(move(0, 1), growth(2, 3, 4))
+    payload = growth(6, 7, 8) + (move(8, 6),)*extra
+    raw = (first, Call(move(2, 5), payload), move(5, 9))
+    pid, _, values, names = fixture(raw, (3, 0, 1, 0, 0, 0, 1, 0, 0, 0))
+    return pid, values, names.index(2)
 
 
 def finite_cases():
@@ -41,12 +52,9 @@ def finite_cases():
 
 class HierarchyStopDAGTests(unittest.TestCase):
     def check_saturated_dates(self, query):
-        first = Call(move(0, 1), growth(2, 3, 4))
-        for extra in range(1, 68):
-            payload = growth(6, 7, 8) + (move(8, 6),)*extra
-            raw = (first, Call(move(2, 5), payload), move(5, 9))
-            pid, _, values, names = fixture(raw, (3, 0, 1, 0, 0, 0, 1, 0, 0, 0))
-            self.assertEqual(query(pid, values, 128, names.index(2)), ('FOUND', 1))
+        for extra in range(1, 129):
+            pid, values, stop = saturated_case(extra)
+            self.assertEqual(query(pid, values, 128, stop), ('FOUND', 1))
 
         pid = 1633003711143709914739201
         values = (64, 0, 1, 0, 0, 0, 1, 0, 0, 0)
@@ -104,6 +112,78 @@ class HierarchyStopDAGTests(unittest.TestCase):
 
         self.check_saturated_dates(query)
         self.assertEqual(len(pool._hierarchy_date_slices[0]), 64)
+
+    def test_python_projection_overflow_evicts_only_private_pools(self):
+        pool = Pool()
+
+        def query(extra):
+            pid, values, stop = saturated_case(extra)
+            date = pool.analyze(pid).first_zero_until(values, 128, stop)
+            self.assertEqual((date.status, date.steps), ('FOUND', 1))
+
+        for extra in range(1, 67):
+            query(extra)
+        durable = pool._hierarchy_date_slices[0].copy()
+        spill = pool._hierarchy_date_spill
+        cold, hot = tuple(spill.entries)
+        hot_plan, hot_bytes, _ = spill.entries[hot]
+        cold_pool = spill.entries[cold][0][0].pool
+        self.assertIsNot(hot_plan[0].pool, pool)
+
+        with patch('d0_journal.restored_bytes', side_effect=AssertionError('warm hit recounted its pool')):
+            query(65)
+            self.assertEqual(tuple(spill.entries), (hot, cold))
+            query(66)
+        self.assertIs(spill.entries[hot][0], hot_plan)
+        self.assertEqual(tuple(spill.entries), (cold, hot))
+        with patch('hierarchy._DATE_SPILL_BYTES', 2*hot_bytes-1):
+            query(67)
+            self.assertNotIn(cold, spill.entries)
+            self.assertEqual(vars(cold_pool), {})
+            self.assertLessEqual(spill.bytes, 2*hot_bytes-1)
+            query(65)
+        self.assertEqual(pool._hierarchy_date_slices[0], durable)
+
+        pid, values, stop = saturated_case(1)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/'dates.sqlite'
+            pool.save(path)
+            restored = Pool().load(path, programs=[pid]).analyze(pid)
+            answer = restored.first_zero_until(values, 128, stop)
+            self.assertEqual((answer.status, answer.steps), ('FOUND', 1))
+
+    def test_python_projection_hits_charge_no_bytes_and_cache_rejections(self):
+        from d0_journal import Journal
+        from hierarchy import _date_slice, _projected_date
+
+        pool = Pool()
+        pid, values, stop = saturated_case(1)
+        part = pool.analyze(pid).parts[0]
+        local = tuple(values[i] for i in part.local_to_global)
+        variable = part.local_to_global.index(stop)
+        word = part.word
+        journal = pool._journal = Journal(False)
+        with patch('hierarchy._date_slice', wraps=_date_slice) as projection:
+            date = _projected_date(word, local, 128, variable)
+            self.assertEqual((date.status, date.steps), ('FOUND', 1))
+            amount = journal.retained
+            for _ in range(2):
+                date = _projected_date(word, local, 128, variable)
+                self.assertEqual((date.status, date.steps), ('FOUND', 1))
+            self.assertEqual(journal.retained, amount)
+            root_calls = [call for call in projection.call_args_list
+                          if call.args[0] is word.program and call.args[2] == variable]
+            self.assertEqual(len(root_calls), 1)
+            self.assertNotIn((word, variable), pool._hierarchy_date_slices[1])
+
+        rejected = (variable+1) % word.width
+        with patch('hierarchy._date_slice', return_value=()) as projection:
+            self.assertIsNone(_projected_date(word, local, 128, rejected))
+            amount = journal.retained
+            self.assertIsNone(_projected_date(word, local, 128, rejected))
+            self.assertEqual(journal.retained, amount)
+            self.assertEqual(projection.call_count, 1)
+            self.assertIn((word, rejected), pool._hierarchy_date_slices[1])
 
     def test_gmp_large_date_after_projection_capacity(self):
         with Native() as native:

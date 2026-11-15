@@ -13,9 +13,10 @@ from threading import local as thread_local
 from time import perf_counter_ns
 
 from d0 import _natural, _vector, Evaluation
-from d0_small_power import _INTEGER_BITS, check_state_bits, numeric_budget
+from d0_small_power import _AGGREGATE_BITS, _INTEGER_BITS, check_state_bits, numeric_budget
 from l0_projection import bounded_date, closed_mask, mask_code
 from pid import Limits, _decode_flat, _flat, _integer, _materialized_events
+from reductions import learn_return_quotient, recognize_mode, return_quotient
 
 
 class Pending(ValueError):
@@ -100,7 +101,7 @@ def _metadata(program, kind, width):
         if stack or not root_nonempty or not calls:
             raise ValueError('unbalanced or call-free tree word')
         program = tuple(output)
-    if not program or mentioned != set(range(width)):
+    if not program or len(mentioned) != width or max(mentioned, default=-1) >= width:
         raise ValueError('word variables must fill its width')
     owned = tuple(sorted(written))
     return program, owned, tuple(sorted(mentioned-written)), deltas, calls, tuple(spans), depth
@@ -789,6 +790,9 @@ class Recipe:
                 self.known_indices = mapping if self._known_identity else self.parameters
                 self.has_calls, self._execution, self._repeated = bool(word.calls), None, 0
                 return
+        # Each component map must account for at most its validated word width.
+        if self.width > sum(part.word.width for part in self.parts):
+            raise ValueError('missing coordinates or a shared parameter is written')
         routes, parameters, mentioned, previous = [None]*width, set(), set(), -1
         for index, part in enumerate(self.parts):
             mapping = part.local_to_global
@@ -809,7 +813,7 @@ class Recipe:
                 if routes[global_v] is not None:
                     raise ValueError('two components write the same variable')
                 routes[global_v] = index, local
-        if (not self.parts or mentioned != set(range(width)) or
+        if (not self.parts or len(mentioned) != width or
                 any(routes[v] is not None for v in parameters)):
             raise ValueError('missing coordinates or a shared parameter is written')
         self._routes, self.parameters = tuple(routes), tuple(sorted(parameters))
@@ -898,7 +902,7 @@ class Recipe:
         if not steps:
             return values
         if self.complete and evaluated is None:
-            return self._apply_known(values, steps)
+            return check_state_bits(self._apply_known(values, steps))
         work = (_hierarchy_work(self.parts, values, steps, evaluated, executor)
                 if executor is not None and self.has_calls else None)
         output = list(values)
@@ -926,7 +930,7 @@ class Recipe:
                 result, elapsed = job.result()
                 _record_work(costs, inputs[index][0], elapsed)
                 _scatter(self.parts[index], result, output)
-        return tuple(output)
+        return check_state_bits(tuple(output))
 
 
 def _scatter(part, result, output):
@@ -944,6 +948,35 @@ def _apply_one_pass(word, values):
     return tuple(state) if one_pass(word.program, state) else values
 
 
+def _run_pending(word, values, steps, stop=None):
+    if steps < 256:
+        return word.generic().run(values, steps, stop)
+    if (plan := return_quotient(word)) is not None:
+        from l0_generic import Result, one_pass
+
+        if stop is not None and not values[stop]:
+            return Result(values, 0, 0, 'FOUND', {})
+        probe = list(values)
+        for index in range(1, 5):
+            entry = probe.copy()
+            one_pass(word.program, probe)
+            if stop is not None and not probe[stop]:
+                return Result(tuple(probe), index, index, 'FOUND', {})
+            if probe == entry:
+                return Result(tuple(probe), steps, None, 'NEVER' if stop is not None else 'UP_TO', {})
+        if recognize_mode(plan, values) is not None:
+            date = plan._first_zero(values, stop) if stop is not None else None
+            found = date is not None and date <= steps
+            actual = date if found else steps
+            return Result(plan._apply(values, actual), actual, date if found else None,
+                          'FOUND' if found else 'UP_TO', {})
+    result = word.generic().run(values, steps, stop)
+    stats = result.stats
+    if stats.get('literal_passes', 0)+stats.get('probe_literal_passes', 0) >= 8:
+        learn_return_quotient(word)
+    return result
+
+
 def _execute_part(part, values, steps):
     word = part.word
     if word.calls:
@@ -957,7 +990,7 @@ def _execute_part(part, values, steps):
             from l0_generic import _apply_short
 
             return _apply_short(word.program, values, steps)
-        return word.generic().run(values, steps).values
+        return _run_pending(word, values, steps).values
     if steps == 1 and word._strategy in ('prefix', 'pair', 'return'):
         return _apply_one_pass(word, values)
     if steps >= 64 and not word._phase_tried and word.width <= 64 and len(word.program) <= 256:
@@ -1000,10 +1033,11 @@ def _hierarchy_work(parts, values, steps, evaluated, executor):
     jobs = {}
     if len(expensive) > 1:
         expensive.sort(reverse=True)
+        limits = _INTEGER_BITS.get(), _AGGREGATE_BITS.get()
         for _, i, part in expensive[1:]:
             word = part.word
             jobs[i] = executor.submit(_execute_isolated, word.kind, word.width, tuple(word.program),
-                                      inputs[i][1], _INTEGER_BITS.get(), steps)
+                                      inputs[i][1], limits, steps)
     return inputs, jobs, costs
 
 
@@ -1016,7 +1050,7 @@ def _record_work(costs, key, elapsed):
 _worker = thread_local()
 
 
-def _execute_isolated(kind, width, program, values, numeric_limit, steps):
+def _execute_isolated(kind, width, program, values, limits, steps):
     from d0 import Pool
 
     pool = getattr(_worker, 'pool', None)
@@ -1029,9 +1063,10 @@ def _execute_isolated(kind, width, program, values, numeric_limit, steps):
     word = intern_word(pool, kind, width, program)
     start = perf_counter_ns()
     part = Part(word, tuple(range(width)))
+    numeric_limit, aggregate_limit = limits
     if numeric_limit:
-        with numeric_budget(numeric_limit):
-            result = check_state_bits(_execute_part(part, values, steps))
+        with numeric_budget(numeric_limit, aggregate_bits=aggregate_limit):
+            result = _execute_part(part, values, steps)
     else:
         result = _execute_part(part, values, steps)
     return result, perf_counter_ns()-start
@@ -1147,16 +1182,18 @@ class Analysis:
         values, steps = _vector(values, self.width), _natural(steps, 'steps')
         if not steps:
             return Projection(tuple(range(self.width)), values, self.width, 0)
-        return Projection(self.recipe.indices, self.recipe._apply(values, steps), self.width, steps)
+        output = check_state_bits(self.recipe._apply(values, steps))
+        return Projection(self.recipe.indices, output, self.width, steps)
 
     def apply(self, values, steps=1, *, executor=None):
         values, steps = _vector(values, self.width), _natural(steps, 'steps')
         if self.recipe._identity and steps:
-            return self.recipe._apply(values, steps)
+            return check_state_bits(self.recipe._apply(values, steps))
         if not steps:
             return values
-        return (self.recipe._apply_known(values, steps) if self.complete else
-                self.recipe._apply_total(values, steps, executor=executor))
+        if self.complete:
+            return check_state_bits(self.recipe._apply_known(values, steps))
+        return self.recipe._apply_total(values, steps, executor=executor)
 
     def first_zero(self, values, variable):
         values, variable = _vector(values, self.width), _natural(variable, 'variable')
@@ -1210,6 +1247,11 @@ class Analysis:
         if part.word.calls:
             return None
         projected = tuple(map(values.__getitem__, part.local_to_global))
+        if (quotient := return_quotient(part.word)) is not None and recognize_mode(quotient, projected) is not None:
+            date = quotient._first_zero(projected, local)
+            if date is None:
+                return Zero('NEVER', 0, 'return-quotient', {})
+            return Zero('FOUND', date, 'return-quotient', {})
         return part.word.generic().first_zero_global(projected, local)
 
     def first_zero_until(self, values, steps, variable):
@@ -1263,6 +1305,14 @@ class Analysis:
             proof = 'hierarchical' if result.status == 'NEVER' else None
             return Zero(result.status, result.steps, proof, result.stats)
         word = part.word
+        if (not part.supported and steps >= 256 and (quotient := return_quotient(word)) is not None
+                and recognize_mode(quotient, projected) is not None):
+            date = quotient._first_zero(projected, local)
+            if date is None:
+                return Zero('NEVER', 0, 'return-quotient', {})
+            if date <= steps:
+                return Zero('FOUND', date, 'return-quotient', {})
+            return Zero('UP_TO', steps, 'return-quotient', {})
         if 8 <= word.width <= 64 and len(word.program) <= 256 and 64 <= steps <= 2048:
             return bounded_date(word, projected, steps, local)
         return word.generic().run_bounded(projected, steps, local)
@@ -1344,7 +1394,7 @@ class Analysis:
                     index, local = route
                     part = self.parts[index]
                     projected = tuple(values[v] for v in part.local_to_global)
-                    result = part.word.generic().run(projected, steps, local)
+                    result = _run_pending(part.word, projected, steps, local)
                     actual = result.steps
                     first = actual if result.status == 'FOUND' else None
                     evaluated = index, result.values
@@ -1358,7 +1408,8 @@ class Analysis:
         if stop_variable is not None:
             first = self._first_zero(values, stop_variable)
         actual = steps if first is None else min(steps, first)
-        return Evaluation(self.recipe._apply_known(values, actual) if actual else values, actual, first,
+        output = check_state_bits(self.recipe._apply_known(values, actual)) if actual else values
+        return Evaluation(output, actual, first,
                           stop_variable is not None and first is not None and first <= steps)
 
     def evaluate_known(self, values, steps=1, *, stop_variable=None):
@@ -1373,7 +1424,7 @@ class Analysis:
             return ProjectionEvaluation(tuple(range(self.width)), values, self.width, 0,
                                         first, stop_variable is not None and first == 0)
         return ProjectionEvaluation(self.recipe.known_indices,
-                                    self.recipe._apply_known(values, actual), self.width,
+                                    check_state_bits(self.recipe._apply_known(values, actual)), self.width,
                                     actual, first, stop_variable is not None and
                                     first is not None and first <= steps)
 

@@ -139,6 +139,27 @@ static void dynamic_state_horizon_selftest() {
     require(result.complete&&result.polynomial&&mpz_cmp_ui(result.steps.v,elapsed)==0&&same(result.values,expected),
             "bounded state phase searched past its horizon");
 }
+static void dynamic_companion_budget_selftest(){
+    using namespace d0::l0_dynamic;
+    using namespace d0::l0_dynamic::detail;
+    Vector relation(16);
+    mpz_set_ui(relation.back().v,2);
+    for(const auto bits:{std::size_t{16777212},std::size_t{16777213},std::size_t{16777214},
+                         std::numeric_limits<std::size_t>::max()}){
+        Limits limits;limits.power_bits=bits;
+        Z threshold;
+        mpz_import(threshold.v,1,1,sizeof bits,0,0,&bits);
+        mpz_add_ui(threshold.v,threshold.v,2);
+        mpz_mul_2exp(threshold.v,threshold.v,8);
+        for(unsigned long offset:{0ul,1ul}){
+            Z count;
+            mpz_add_ui(count.v,threshold.v,offset);
+            Budget budget{limits,1};
+            try{coordinates(relation,1,std::move(count),budget);}catch(const Decline&){}
+            require(budget.left==(offset?1u:0u),"wide companion budget cutoff changed");
+        }
+    }
+}
 static void dynamic_trace_selftest() {
     using namespace d0::l0_dynamic;
     Z date(13),before,after,choose;
@@ -302,6 +323,34 @@ static void failed_date_state_probe_selftest(){
 }
 static void stable_core_selftest(){
     auto row=[](std::initializer_list<unsigned long>s,std::initializer_list<unsigned long>g,std::initializer_list<unsigned long>t){pid_row r{};unsigned j=0;for(auto v:s)r.variable[0][j++]=v;r.size[0]=j;j=0;for(auto v:g)r.variable[1][j++]=v;r.size[1]=j;j=0;for(auto v:t)r.variable[2][j++]=v;r.size[2]=j;return r;};
+    {
+        const std::vector<pid_row> drain{row({0,4},{},{2}),row({2},{},{0}),
+                                        row({0,1},{},{2,3}),row({2},{},{0,1})};
+        const Z warm(45);
+        const std::array<std::array<unsigned long,3>,3> cases{{{881,300,0},{3001,300,0},{12500,5000,60000}}};
+        for(auto [fuel,count,observer]:cases)for(auto stop:{4u,5u}){
+            d0::l0::Program plan(5,drain);
+            const Z horizon(count);
+            const Vector input{Z(3),Z(7),Z(),Z(observer),Z(fuel)};
+            plan.evaluate(input,warm.v);
+            const auto before=plan.statistics();
+            const auto result=plan.evaluate(input,horizon.v,stop<input.size()?std::optional<std::size_t>(stop):std::nullopt);
+            unsigned long steps=0;
+            const auto expected=oracle(drain,input,count,stop,steps);
+            require(same(result.values,expected)&&mpz_cmp_ui(result.steps.v,steps)==0,
+                    "CORE-to-Flat handoff state/date");
+            require(result.terminated==(stop==4&&fuel<=3*count),"CORE-to-Flat handoff STOP");
+            if(result.terminated)require(mpz_cmp_ui(result.first_zero.v,steps)==0,
+                                         "CORE-to-Flat first zero excludes the prefix");
+            require(plan.certificate().kind==d0::l0::ProofKind::core_bounded,"natural CORE-to-Flat fixture");
+            const auto stats=plan.statistics();
+            Z jumped;mpz_sub(jumped.v,stats.jumped_passes.v,before.jumped_passes.v);
+            require(stats.literal_passes-before.literal_passes>=32&&mpz_sgn(jumped.v)>0&&
+                    stats.literal_passes-before.literal_passes+
+                    stats.bounded_passes-before.bounded_passes+mpz_get_ui(jumped.v)==steps,
+                    "CORE-to-Flat restarted the completed prefix");
+        }
+    }
 
     // With no optional cache, repeated consumed coordinates and exterior
     // positivity are enough: exterior counters cannot feed arithmetic back.
@@ -371,6 +420,7 @@ static void bounded_ray_selftest(){
 }
 static void selftest(){
     dynamic_state_horizon_selftest();
+    dynamic_companion_budget_selftest();
     dynamic_trace_selftest();
     dynamic_retry_selftest();
     stop_prefix_selftest();
@@ -435,6 +485,26 @@ static void selftest(){
     d0::l0::Program direct_stop(7,direct_permanent);require(direct_stop.prepare_flat(),"direct permanent case was not Flat");Vector direct_input{Z(1),Z(1),Z(),Z(),Z(1),Z(),Z()};Z direct_t(4096);
     const auto direct_zero=direct_stop.first_zero(direct_input,direct_t.v,0);require(direct_zero.status==d0::l0::Status::never&&mpz_cmp(direct_zero.steps.v,direct_t.v)==0,"direct permanent bounded STOP failed");
     auto direct_full=direct_stop.evaluate(direct_input,direct_t.v,0);Z direct_expected;mpz_setbit(direct_expected.v,4096);require(direct_full.status==d0::l0::Status::never&&mpz_cmp(direct_full.values[4].v,direct_expected.v)==0,"direct permanent full output was skipped");
+    {
+        const std::vector<pid_row> clock{row({3},{},{}),row({0,2},{1},{3}),
+                                        row({1,2},{3},{0}),row({3},{},{1})};
+        for(unsigned long fuel:{500ul,505ul,506ul}){
+            const Vector input{Z(2),Z(3),Z(fuel),Z()};
+            unsigned long steps=0;
+            const auto expected=oracle(clock,input,4096,2,steps);
+            d0::l0::Program full(4,clock),date(4,clock);
+            require(full.prepare_flat()&&date.prepare_flat(),"two-phase direct STOP fixture");
+            const auto actual=full.evaluate(input,direct_t.v,2);
+            const auto checked_date=date.first_zero(input,direct_t.v,2);
+            require(actual.terminated&&mpz_cmp_ui(actual.steps.v,steps)==0&&
+                    mpz_cmp_ui(actual.first_zero.v,steps)==0&&same(actual.values,expected)&&
+                    checked_date.status==d0::l0::Status::found&&mpz_cmp_ui(checked_date.steps.v,steps)==0,
+                    "direct STOP changed at the reused phase");
+            for(const auto& stats:{full.statistics(),date.statistics()})
+                require(stats.literal_passes+stats.bounded_passes+mpz_get_ui(stats.jumped_passes.v)==steps,
+                        "direct STOP counted the reused phase twice");
+        }
+    }
     std::vector<pid_row> dead{row({0,1},{},{2}),row({3},{},{4,5}),row({4},{},{3}),row({5},{},{3}),row({3},{1},{}),row({2},{},{1})};
     d0::l0::Program dead_program(6,dead);Vector dead_input(6);dead_input[0]=huge;mpz_set_ui(dead_input[1].v,1);mpz_set_ui(dead_input[3].v,1);Z dead_t=huge;mpz_add_ui(dead_t.v,dead_t.v,1);
     auto dead_zero=dead_program.first_zero(dead_input,dead_t.v,3);require(dead_zero.status==d0::l0::Status::found&&mpz_cmp(dead_zero.steps.v,dead_t.v)==0,"dead observer first zero mismatch");

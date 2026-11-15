@@ -4,9 +4,10 @@ from dataclasses import dataclass, replace
 from math import isqrt
 from sys import getsizeof
 
-from d0_small_power import checked_power
+from d0_small_power import LIMIT_ERROR, _INTEGER_BITS, bounded_product, check_state_bits, numeric_budget
 from l0_affine_geometric import AffineGeometricClock, certify as affine_geometric, early as early_affine_geometric
 from l0_affine_geometric import first as affine_geometric_first
+from l0_affine_geometric import power_in_bits
 from l0_classify import (ControlLimits, _Deferred, _Work, _cycle,
                          classify_control, graph_class, project_control)
 from l0_clocks import Clock, dot, identity, matmul, matvec, power_apply, rowmul, scalar_sum
@@ -23,7 +24,50 @@ class LinearUnavailable(ValueError):
 
 
 class _OutputBudget(Exception):
-    pass
+    """The optional recipe declines its own materialization allowance."""
+
+
+def _output_budget(strict):
+    if strict and _INTEGER_BITS.get():
+        raise RuntimeError(LIMIT_ERROR)
+    raise _OutputBudget
+
+
+def _quotient_limit(a, divisor, cap):
+    # |numerator| < divisor * 2**cap when the exact output fits cap.
+    return max(a.bit_length(), divisor.bit_length()+cap)+1
+
+
+def _bounded_term(a, b, cap, strict):
+    try:
+        return bounded_product(a, b, cap)
+    except RuntimeError as error:
+        if str(error) != LIMIT_ERROR:
+            raise
+        _output_budget(strict)
+
+
+def _affine_quotient(a, b, c, factor, count, divisor, cap, powers, strict=True):
+    if cap and not c:
+        numerator = a+_bounded_term(b, count, _quotient_limit(a, divisor, cap), strict)
+    else:
+        numerator = a+b*count
+    if c:
+        limit = _quotient_limit(numerator, divisor, cap) if cap else 0
+        bits = limit-c.bit_length()+1 if limit else 0
+        if limit and bits < 1:
+            _output_budget(strict)
+        power = powers.get(factor)
+        if power is None:
+            power = power_in_bits(factor, count, bits)
+            if power is None:
+                _output_budget(strict)
+            powers[factor] = power
+        numerator += _bounded_term(c, power, limit, strict) if limit else c*power
+    value = numerator//divisor
+    if cap and value.bit_length() > cap:
+        _output_budget(strict)
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,7 +299,8 @@ class _Cycle:
                     stop_at = candidate
         return valid, stop_at
 
-    def advance_core(self, state, count, cap=None):
+    def advance_core(self, state, count, cap=None, *, strict=True):
+        cap = (_INTEGER_BITS.get() if strict else 0) or cap
         if count <= self.warm:
             for _ in range(count):
                 state = matvec(self.matrix, state)
@@ -263,7 +308,7 @@ class _Cycle:
         count, phase = divmod(count-1-self.warm, self.period)
         clock = self.stops[0][-1][1]
         if isinstance(clock, AffineGeometricClock):
-            return self._advance_affine_geometric(state, count, phase, cap, clock.factor)
+            return self._advance_affine_geometric(state, count, phase, cap, clock.factor, strict=strict)
         if not count:
             return tuple(dot(readers[-1][1].bases[phase], state) for readers in self.stops)
         if self.degree == 2:
@@ -275,31 +320,27 @@ class _Cycle:
             return tuple(dot(clock.bases[phase], state) +
                          (count if clock.factor else bool(count))*dot(clock.drifts[phase], state)
                          for _, clock in (readers[-1] for readers in self.stops))
-        output = []
+        output, powers = [], {}
         for readers in self.stops:
             clock = readers[-1][1]
             base = dot(clock.bases[phase], state)
             drift = dot(clock.drifts[phase], state)
-            if drift and clock.factor > 1 and cap is not None and count*clock.factor.bit_length() > cap:
-                raise _OutputBudget
-            output.append(base+drift*scalar_sum(clock.factor, count) if drift else base)
+            if drift and clock.factor > 1 and cap:
+                divisor = clock.factor-1
+                output.append(_affine_quotient(base*divisor-drift, 0, drift, clock.factor,
+                                               count, divisor, cap, powers, strict))
+            else:
+                output.append(base+drift*scalar_sum(clock.factor, count) if drift else base)
         return tuple(output)
 
-    def _advance_affine_geometric(self, state, count, phase, cap, factor):
-        power = None
+    def _advance_affine_geometric(self, state, count, phase, cap, factor, *, strict=True):
+        cap = (_INTEGER_BITS.get() if strict else 0) or cap
         divisor = (factor-1)**2
-        output = []
+        output, powers = [], {}
         for readers in self.stops:
             clock = readers[-1][1]
             a, b, c = (dot(forms[phase], state) for forms in (clock.bases, clock.drifts, clock.seconds))
-            if c and power is None:
-                if cap is not None and count*factor.bit_length() > cap:
-                    raise _OutputBudget
-                power = checked_power(factor, count)
-            value = (a+b*count+(c*power if c else 0))//divisor
-            if cap is not None and value.bit_length() > cap:
-                raise _OutputBudget
-            output.append(value)
+            output.append(_affine_quotient(a, b, c, factor, count, divisor, cap, powers, strict))
         return tuple(output)
 
     def polynomial_state(self, state):
@@ -417,10 +458,11 @@ class _Algebraic:
                     stop_at = at
         return None if absent else valid, stop_at
 
-    def advance_core(self, state, count, cap=None):
+    def advance_core(self, state, count, cap=None, *, strict=True):
         warm = len(self.matrix)
         if count < warm+2:
-            return self._samples(state, count)[-1]
+            result = self._samples(state, count)[-1]
+            return check_state_bits(result) if strict else result
         start = warm+(count-warm)%2
         index = (count-start)//2
         values = self._samples(state, start+4)
@@ -433,7 +475,7 @@ class _Algebraic:
             if (u or v) and cap is not None and index*trace.bit_length() > cap:
                 raise _OutputBudget
             output.append((algebra_power(index, u, v, trace, product, powers)+constant)//divisor)
-        return tuple(output)
+        return check_state_bits(tuple(output)) if strict else tuple(output)
 
     def polynomial_state(self, state):
         values = self._samples(state, self.warm+5)
@@ -567,19 +609,23 @@ class _Dominant:
         valid, date = self.window(state, stop, repetitions, prove_absence=covers_warm)
         return date, valid is None
 
-    def advance_core(self, state, count, cap=None):
+    def advance_core(self, state, count, cap=None, *, strict=True):
         warm = min(self.warm, count)
         state = self._advance(state, warm)
         count -= warm
         if count < self.proof.order:
-            return self._advance(state, count)
+            output = self._advance(state, count)
+            return check_state_bits(output) if strict else output
         samples = self._samples(state)
         if samples[0] == samples[self.period]:
-            return samples[count % self.period]
+            output = samples[count % self.period]
+            return check_state_bits(output) if strict else output
         if cap is not None and count*self.proof.radius.bit_length() > cap:
             raise _OutputBudget
         coefficients = _dominant_coefficients(self.proof, count)
         output = tuple(dot(coefficients, column) for column in zip(*samples))
+        if strict:
+            check_state_bits(output)
         if cap is not None and any(value.bit_length() > cap for value in output):
             raise _OutputBudget
         return output
@@ -1033,11 +1079,18 @@ class LinearFlatPlan:
         return tuple(short)
 
     def _advance_growing(self, cycle, state, count):
+        from l0_generic import _bounded_affine_power
+
         matrix = identity(self.width)
         for policy in cycle.policies:
             leaf = compile_leaf(self.program, self.width, decisions=policy)
             matrix = matmul(leaf.matrix, matrix)
-        return power_apply(matrix, count, state)
+        if not _INTEGER_BITS.get():
+            return power_apply(matrix, count, state)
+        output = _bounded_affine_power(matrix, count, state)
+        if output is None:
+            raise _OutputBudget
+        return check_state_bits(output)
 
     def _execute(self, state, horizon, stop, full, cap=None, previous=None, prove_never=False):
         from l0_generic import one_pass
@@ -1129,7 +1182,7 @@ class LinearFlatPlan:
                         elif project:
                             state = self._advance_full(cycle, state, count, stats)
                         else:
-                            state = cycle.advance_core(state, count, cap)
+                            state = cycle.advance_core(state, count, cap, strict=full)
                             stats['jumped_passes'] += count*phases
                         at += count*phases
                         if at == horizon:
@@ -1220,6 +1273,11 @@ class LinearFlatPlan:
         return None, following, (earlier, previous)
 
     def _full(self, values, horizon, stop, cap):
+        result = self._full_unchecked(values, horizon, stop, cap)
+        check_state_bits(result.values)
+        return result
+
+    def _full_unchecked(self, values, horizon, stop, cap):
         from l0_generic import Result
 
         if horizon is None:
@@ -1259,6 +1317,13 @@ class LinearFlatPlan:
             return None
 
     def _zero(self, values, horizon, stop, prove_never=False):
+        # The literal prefix and policy changes only supply STOP comparisons.
+        if _INTEGER_BITS.get():
+            with numeric_budget(0):
+                return self._zero_unchecked(values, horizon, stop, prove_never)
+        return self._zero_unchecked(values, horizon, stop, prove_never)
+
+    def _zero_unchecked(self, values, horizon, stop, prove_never):
         from l0_generic import Zero
 
         values, horizon, stop = self._input(values, horizon, stop)

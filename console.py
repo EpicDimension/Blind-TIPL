@@ -15,18 +15,35 @@ from stat import S_ISREG
 import sys
 from time import perf_counter_ns
 
+from compiler.decimal_io import _supervised_decimal_io, format_decimal, parse_decimal
+from d0_small_power import CONSOLE_BITS
+
 _SPACE = ' \t\n\r\v\f'
 _NUMBER = re.compile(r'[0-9]+')
+_TOKEN = re.compile(r'[^ \t\n\r\v\f]+')
 _FIELD = re.compile(r'([0-9]+)(?:-([0-9]+))?')
 _ZERO = '0.0000 KB, 0.0000 ms'
 _RESTART = object()
+_LINE_LIMIT = 4 << 20
 
 
-def _input(line, width):
+def _quantity(digits, convert=parse_decimal):
+    significant = digits.lstrip('0')
+    if not significant:
+        return 0
+    # A d-digit decimal integer needs at least 3(d-1)+1 bits.
+    if len(significant)-1 > (CONSOLE_BITS-1)//3:
+        return None
+    value = convert(significant)
+    return value if value.bit_length() <= CONSOLE_BITS else None
+
+
+def _input(line, width, convert=parse_decimal):
     values, marked, sweep = [], [], None
-    for token in re.split(r'[ \t\n\r\v\f]+', line):
+    for field in _TOKEN.finditer(line):
         if len(values) == width:
             return None
+        token = field.group()
         if token.startswith('(') and token.endswith(')'):
             token = token[1:-1]
             marked.append(len(values))
@@ -34,10 +51,14 @@ def _input(line, width):
         if match is None:
             return None
         start, last = match.groups()
-        value = int(start)
+        value = _quantity(start, convert)
+        if value is None:
+            return None
         if last is not None:
-            end = int(last)
-            if sweep is not None or end < value:
+            if sweep is not None:
+                return None
+            end = _quantity(last, convert)
+            if end is None or end < value:
                 return None
             sweep = len(values), value, end
         values.append(value if last is None else 0)
@@ -50,6 +71,27 @@ def _input(line, width):
     return (values, marked, (coordinate, first, last)) if first <= last else None
 
 
+def _format_state(values, marked, convert=format_decimal):
+    shown = [convert(value) for value in values]
+    for coordinate in marked:
+        shown[coordinate] = '(' + shown[coordinate] + ')'
+    return ' '.join(shown)
+
+
+def _read_stream_line(stream):
+    # Allow a full line plus CRLF. Skip an oversized line in fixed chunks.
+    while raw := stream.readline(_LINE_LIMIT+2):
+        line = raw.removesuffix('\n').removesuffix('\r')
+        if len(line) <= _LINE_LIMIT and (line.isascii()
+                                        or len(line.encode('utf-8', 'surrogatepass')) <= _LINE_LIMIT):
+            return line
+        if not raw.endswith('\n'):
+            while tail := stream.readline(8192):
+                if tail.endswith('\n'):
+                    break
+    return None
+
+
 class _Terminal:
     def __init__(self):
         self.tty = sys.stdin.isatty() and sys.stdout.isatty()
@@ -57,8 +99,7 @@ class _Terminal:
     def read(self, prompt, history):
         if not self.tty:
             print(prompt, end='', flush=True)
-            line = sys.stdin.readline()
-            return line if line else None
+            return _read_stream_line(sys.stdin)
         if os.name == 'nt':
             import msvcrt
 
@@ -71,45 +112,69 @@ class _Terminal:
 
             return self._edit(prompt, history, key)
         import select
-        import termios
-        import tty
+        from errno import EIO
+        from time import monotonic
 
         fd = sys.stdin.fileno()
-        original = termios.tcgetattr(fd)
+
+        def byte(wait=False):
+            deadline = monotonic()+0.035 if wait else None
+            while True:
+                timeout = None if deadline is None else max(0, deadline-monotonic())
+                if not select.select([fd], [], [], timeout)[0]:
+                    return None
+                try:
+                    return os.read(fd, 1)
+                except BlockingIOError:
+                    if timeout == 0:
+                        return None
+                except OSError as error:
+                    if error.errno == EIO and not os.isatty(fd):
+                        return b''
+                    raise
 
         def key():
-            c = os.read(fd, 1).decode('latin1')
-            if c != '\x1b':
-                return c or '\x04'
+            c = byte()
+            if c != b'\x1b':
+                return c.decode('latin1') if c else None
             sequence = ''
             for _ in range(3):
-                if not select.select([fd], [], [], 0.035)[0]:
+                part = byte(wait=True)
+                if part is None:
                     break
-                byte = os.read(fd, 1)
-                if not byte:
-                    break
-                sequence += byte.decode('latin1')
+                if not part:
+                    return None
+                sequence += part.decode('latin1')
                 if sequence[-1].isalpha() or sequence[-1] == '~':
                     break
             return {'[A': 'up', '[B': 'down', '[C': 'right', '[D': 'left', '[H': 'home',
                     '[F': 'end', '[3~': 'delete', 'OA': 'up', 'OB': 'down', 'OC': 'right',
                     'OD': 'left', 'OH': 'home', 'OF': 'end'}.get(sequence, '')
 
-        try:
-            tty.setcbreak(fd, termios.TCSANOW)
+        with _posix_terminal_mode(fd):
             return self._edit(prompt, history, key)
-        finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, original)
 
     @staticmethod
     def _edit(prompt, history, key):
         line, draft, cursor, index, shown = '', '', 0, len(history), 0
+        oversized = False
         print(prompt, end='', flush=True)
         while True:
             c = key()
+            if c is None:
+                return None
             if c in ('\n', '\r', '\x04', '\x1a'):
                 print(flush=True)
-                return line if c in ('\n', '\r') else None
+                if c not in ('\n', '\r'):
+                    return None
+                if not oversized:
+                    return line
+                line, draft, cursor, index, shown = '', '', 0, len(history), 0
+                oversized = False
+                print(prompt, end='', flush=True)
+                continue
+            if oversized and c != '\x15':
+                continue
             if c == 'up' and index:
                 if index == len(history):
                     draft = line
@@ -133,7 +198,17 @@ class _Terminal:
                 line = line[:cursor]+line[cursor+1:]
             elif c == '\x15':
                 line, cursor = '', 0
+                oversized = False
             elif len(c) == 1 and (c.isprintable() or c == '\t'):
+                if len(line) == _LINE_LIMIT:
+                    oversized = True
+                    continue
+                if cursor == len(line):
+                    line += c
+                    cursor += 1
+                    shown += 1
+                    print(c, end='', flush=True)
+                    continue
                 line = line[:cursor]+c+line[cursor:]
                 cursor += 1
             else:
@@ -141,6 +216,46 @@ class _Terminal:
             print('\r'+prompt+line+' '*max(0, shown-len(line))+'\r'+prompt+line[:cursor],
                   end='', flush=True)
             shown = len(line)
+
+
+@contextmanager
+def _posix_terminal_mode(fd):
+    from errno import EIO, ENOTTY
+    import termios
+    from threading import current_thread, main_thread
+    import tty
+
+    original = termios.tcgetattr(fd)
+    installed = []
+
+    def restore():
+        try:
+            termios.tcsetattr(fd, termios.TCSANOW, original)
+        except termios.error as error:
+            if error.args[0] not in (EIO, ENOTTY) or os.isatty(fd):
+                raise
+
+    def terminate(signum, _frame):
+        try:
+            restore()
+        finally:
+            signal.signal(signum, signal.SIG_DFL)
+            signal.raise_signal(signum)
+
+    try:
+        if current_thread() is main_thread():
+            for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+                if signal.getsignal(signum) == signal.SIG_DFL:
+                    signal.signal(signum, terminate)
+                    installed.append(signum)
+        tty.setcbreak(fd, termios.TCSANOW)
+        yield
+    finally:
+        try:
+            restore()
+        finally:
+            for signum in installed:
+                signal.signal(signum, signal.SIG_DFL)
 
 
 class _BatchOutput:
@@ -331,14 +446,16 @@ class _ConsoleWorker(_Session):
     """Run the GMP-assisted portions of the console in a disposable process."""
 
     def __init__(self, options, memory, pending_disk, recent=()):
-        import hierarchy
+        import hierarchy  # noqa: F401  # Warm the evaluator before measuring the first request.
         from d0_journal import Journal
         from d0_small_power import CONSOLE_BITS, check_output_bits, numeric_budget
         path, self.batch = options
         super().__init__(path, batch=self.batch)
         self._numeric_budget, self._check_output_bits = numeric_budget, check_output_bits
         self._console_bits = CONSOLE_BITS
+        self._parse_decimal, self._format_decimal = _supervised_decimal_io()
         self.memory = memory
+        self.has_recovery_snapshot = memory.present
         self.pending_disk = pending_disk
         self.recent = recent if path is None else ()
         self.pool._journal = Journal(True)
@@ -355,7 +472,10 @@ class _ConsoleWorker(_Session):
     def _select(self, pid):
         if pid in self.resident:
             return self.select(pid)
-        if self.memory.present and (self.path is None or pid in self.pending_disk):
+        # A fresh RAM-only worker already owns every root it has checkpointed.
+        # Only a replacement can have roots that live solely in its RAM image.
+        recover = self.has_recovery_snapshot if self.path is None else pid in self.pending_disk
+        if recover and self.memory.present:
             if self.recent:
                 from d0_sqlite import recover_recent
 
@@ -399,10 +519,12 @@ class _ConsoleWorker(_Session):
 
         pool, journal = self.current_pool, self.current_pool._journal
         if self.path is None:
-            checkpoint(pool, None, _memory=self.memory)
+            self.memory.checkpoint(checkpoint, pool)
             return None
         start = perf_counter_ns()
         try:
+            if not fallback and self.connection is not None:
+                self.connection.retry_write()
             saved = self.save(known_file=self.file_at_request)
         except (OSError, ValueError, RuntimeError, sqlite3.Error):
             if not fallback:
@@ -413,7 +535,7 @@ class _ConsoleWorker(_Session):
             journal.runtime_saved, journal.proofs_saved = False, 0
             first_pending = pool not in self.pending_pools
             try:
-                save(pool, None, _journal=journal, _memory=self.memory, _force=first_pending)
+                self.memory.checkpoint(save, pool, _journal=journal, _force=first_pending)
             finally:
                 journal.database, journal.runtime_saved, journal.proofs_saved = saved_file, runtime, proofs
             self.pending_disk.add(pid)
@@ -481,7 +603,7 @@ class _ConsoleWorker(_Session):
             result, debt = self._leave(pid, *arguments)
             yield True, result, debt
         elif action == 'evaluate':
-            values = _input(arguments[0], analysis.width)
+            values = _input(arguments[0], analysis.width, self._parse_decimal)
             if values is not None:
                 yield from self._evaluate(pid, analysis, values)
             else:
@@ -504,7 +626,7 @@ class _ConsoleWorker(_Session):
                 result = analysis.apply(values)
                 elapsed += perf_counter_ns()-start
                 self._check_output_bits(result, self._console_bits)
-                line = ' '.join(f'({v})' if i in marked else str(v) for i, v in enumerate(result))
+                line = _format_state(result, marked, self._format_decimal)
                 debt = self._save_evaluated(pid, pool, sweep=sweep is not None)
                 if sweep is None:
                     yield True, (line, journal.end_measurement(before), elapsed), debt
@@ -530,9 +652,13 @@ class _ManagedSession:
 
     @contextmanager
     def interrupts(self):
+        if os.name != 'nt' and signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+            yield
+            return
+
         def interrupt(signum, frame):
             if self.evaluating:
-                self.interrupted = True
+                self._stop_evaluation(signum, frame)
             elif callable(previous):
                 previous(signum, frame)
 
@@ -541,6 +667,9 @@ class _ManagedSession:
             yield
         finally:
             signal.signal(signal.SIGINT, previous)
+
+    def _stop_evaluation(self, _signum, _frame):
+        self.interrupted = True
 
     def select(self, pid):
         result = self.worker.call('select', pid)
@@ -579,12 +708,8 @@ class _ManagedSession:
             else:
                 seen = False
                 elapsed = 0
-
-                def stop(_signum, _frame):
-                    self.interrupted = True
-
                 request = self.worker.request('evaluate', self.pid, line)
-                with closing(request), _console_interrupt(stop, True):
+                with closing(request), _console_interrupt(self._stop_evaluation, True):
                     for item in request:
                         if isinstance(item, str):
                             if output is None:
@@ -612,30 +737,30 @@ class _ManagedSession:
     def evaluate_many(self, rows, prompt, output):
         from contextlib import closing
 
-        cursor = 0
-        while cursor < len(rows):
-            self.evaluating, self.interrupted = True, False
-            requests = tuple((self.pid, line) for _, line in rows[cursor:])
-            try:
-                with closing(self.worker.request_many('evaluate', requests)) as replies:
-                    for item in replies:
-                        raw, _ = rows[cursor]
-                        cursor += 1
-                        output.write(prompt+raw)
-                        if isinstance(item, Exception):
+        self.evaluating, self.interrupted = True, False
+        try:
+            requests = tuple((self.pid, line) for _, line in rows)
+            with (_console_interrupt(self._stop_evaluation, True),
+                  closing(self.worker.request_many('evaluate', requests)) as replies):
+                if self.interrupted:
+                    return
+                for index, item in enumerate(replies):
+                    raw, _ = rows[index]
+                    output.write(prompt+raw)
+                    if isinstance(item, Exception):
+                        output.flush()
+                        print(str(item), file=sys.stderr, flush=True)
+                    else:
+                        self._write_evaluation(item, output)
+                        if index == 0:
                             output.flush()
-                            print(str(item), file=sys.stderr, flush=True)
-                        else:
-                            self._write_evaluation(item, output)
-                            if cursor == 1:
-                                output.flush()
-                        if self.interrupted:
-                            # As with an interrupted range, preserve the
-                            # rows already published and restart the worker.
-                            break
-            finally:
-                self.evaluating = False
-                output.flush()
+                    if self.interrupted:
+                        # Closing the reply generator drops the worker before
+                        # another batch can use its unconfirmed suffix.
+                        break
+        finally:
+            self.evaluating = False
+            output.flush()
 
     def leave(self, *, final=False):
         _report(*self.worker.call('leave', self.pid, final))
@@ -656,7 +781,9 @@ def _evaluate(analysis, parsed, output=None):
         nonlocal interrupted
         interrupted = True
 
-    previous = signal.signal(signal.SIGINT, stop)
+    intercept = os.name == 'nt' or signal.getsignal(signal.SIGINT) != signal.SIG_IGN
+    if intercept:
+        previous = signal.signal(signal.SIGINT, stop)
     inputs = (None,) if sweep is None else range(sweep[1], sweep[2]+1)
     limit = _INTEGER_BITS.set(CONSOLE_BITS)
     journal = analysis.pool._journal
@@ -673,7 +800,7 @@ def _evaluate(analysis, parsed, output=None):
                 elapsed += perf_counter_ns()-start
                 if sum(v.bit_length() or 1 for v in result) > CONSOLE_BITS:
                     raise RuntimeError(LIMIT_ERROR)
-                line = ' '.join(f'({v})' if i in marked else str(v) for i, v in enumerate(result))
+                line = _format_state(result, marked)
                 if output is None:
                     print(line, flush=True)
                 else:
@@ -685,7 +812,8 @@ def _evaluate(analysis, parsed, output=None):
     finally:
         growth = journal.end_measurement(before)
         _INTEGER_BITS.reset(limit)
-        signal.signal(signal.SIGINT, previous)
+        if intercept:
+            signal.signal(signal.SIGINT, previous)
     if ran:
         _report(growth, elapsed, output)
     if output is not None:
@@ -740,8 +868,7 @@ def _session_loop(session, terminal, batch, can_restart):
 
 
 def _read_batch_line(batch):
-    raw = batch.readline() or None
-    return None if raw is None else raw.removesuffix('\n').removesuffix('\r')
+    return _read_stream_line(batch)
 
 
 def _can_read_ahead(batch):
@@ -751,6 +878,17 @@ def _can_read_ahead(batch):
         return S_ISREG(os.fstat(batch.fileno()).st_mode)
     except (AttributeError, OSError, ValueError):
         return False
+
+
+def _batch_row_size(line):
+    length = len(line)
+    # Marshal v4 uses two bytes for the row tuple and five for the PID
+    # reference. A repeated short string can also use a five-byte reference.
+    if not line.isascii():
+        return 12+4*length  # UTF-8 upper bound without encoding another copy.
+    if length < 3:
+        return 12
+    return length+(9 if length < 256 else 12)
 
 
 def _run_session_loop(session, terminal, batch, can_restart, output):
@@ -785,10 +923,10 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
         line = '' if raw is None else raw.strip(_SPACE)
         if batch is not None:
             if group_input and active is not None and line and line != '0' and '-' not in line:
-                # Bound serialized requests, even for very large PIDs or quoted Unicode.
-                pid_bytes = 64+2*((active.pid.bit_length()+14)//15)
-                size = pid_bytes+4*len(line)
-                if size < BLOCK_BYTES:
+                # The envelope is 23 bytes. Marshal writes the shared PID's
+                # digits once, reusing its reference for the rest of the rows.
+                size = 23+2*((active.pid.bit_length()+14)//15)+_batch_row_size(line)
+                if size <= BLOCK_BYTES:
                     rows = [(raw, line)]
                     while len(rows) < BLOCK_ROWS:
                         try:
@@ -797,9 +935,10 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
                             read_error = error
                             break
                         candidate = buffered.strip(_SPACE) if buffered is not None else ''
-                        charge = pid_bytes+4*len(candidate)
-                        if (not candidate or candidate == '0' or '-' in candidate
-                                or size+charge >= BLOCK_BYTES):
+                        if not candidate or candidate == '0' or '-' in candidate:
+                            break
+                        charge = _batch_row_size(candidate)
+                        if size+charge > BLOCK_BYTES:
                             break
                         rows.append((buffered, candidate))
                         size += charge
@@ -834,8 +973,9 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
                 return 0
             continue
         if active is None:
-            if _NUMBER.fullmatch(line) is None or not (selected := int(line)):
+            if _NUMBER.fullmatch(line) is None or not (pid_digits := line.lstrip('0')):
                 continue
+            selected = parse_decimal(pid_digits)
             if output is not None:
                 output.flush()
             start = perf_counter_ns()
@@ -849,7 +989,7 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
             elapsed = session.select_time(perf_counter_ns()-start) if managed else perf_counter_ns()-start
             _report(session.selected_bytes(), elapsed)
             if record_history:
-                _remember(pids, str(selected))
+                _remember(pids, pid_digits)
             can_restart = True
             continue
         parsed = line if managed else _input(line, active.width)
@@ -892,12 +1032,10 @@ def main(argv=None):
             parser.error(f'{option} requires one non-empty filename')
     db_argument = args.db[0] if args.db else None
     path = Path(db_argument) if db_argument is not None else None
-    if hasattr(sys, 'set_int_max_str_digits'):
-        sys.set_int_max_str_digits(0)
     managed = find_spec('gmpy2') is not None
     if not managed:
         # Load the evaluator before measuring preparation or cache growth.
-        import hierarchy
+        import hierarchy  # noqa: F401
     if not args.batch:
         return _run(path, managed=managed)
     try:

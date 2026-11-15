@@ -44,22 +44,49 @@ static std::size_t index(std::string_view s) {
         throw std::invalid_argument("expected nonnegative index");
     return value;
 }
-static std::string token(std::istringstream& in) {std::string s;if(!(in>>s))throw std::invalid_argument("missing argument");return s;}
-static Z input_integer(const std::string& text,bool bounded) {
-    if (bounded) {
+class TextRequest {
+    static constexpr auto whitespace=" \t\n\r\v\f";
+    std::string_view remaining;
+public:
+    explicit TextRequest(std::string_view source):remaining(source){}
+
+    std::string_view tail(){
+        const auto first=remaining.find_first_not_of(whitespace);
+        if(first==remaining.npos)remaining={};
+        else remaining.remove_prefix(first);
+        return remaining;
+    }
+
+    bool next(std::string_view& word){
+        if(tail().empty())return false;
+        const auto count=std::min(remaining.find_first_of(whitespace),remaining.size());
+        word=remaining.substr(0,count);
+        remaining.remove_prefix(count);
+        return true;
+    }
+};
+
+static std::string_view token(TextRequest& in){
+    std::string_view word;
+    if(!in.next(word))throw std::invalid_argument("missing argument");
+    return word;
+}
+static Z input_integer(std::string_view text,unsigned long bits) {
+    if (bits) {
         const auto start=text.find_first_not_of('0',text.front()=='-'?1:0);
         // A decimal integer with d significant digits has at least 3(d-1)+1 bits.
-        if (start!=std::string::npos && text.size()-start-1>d0::numeric_limit::console_bits/3)
+        if (start!=std::string::npos && text.size()-start-1>(bits-1)/3)
             throw std::length_error("input integer bit limit exceeded");
     }
-    Z value(text);
-    if (bounded && mpz_sizeinbase(value.v,2) > d0::numeric_limit::console_bits)
+    Z value{std::string(text)};
+    if (bits && mpz_sizeinbase(value.v,2) > bits)
         throw std::length_error("input integer bit limit exceeded");
     return value;
 }
-static Z number(std::istringstream& in,bool bounded){return input_integer(token(in),bounded);}
-static std::size_t size(std::istringstream& in){return index(token(in));}
-static void end(std::istringstream& in){std::string extra;if(in>>extra)throw std::invalid_argument("extra argument");}
+static unsigned long metadata_bits(bool bounded){return bounded?d0::numeric_limit::console_bits:0;}
+static Z number(TextRequest& in,bool bounded){return input_integer(token(in),metadata_bits(bounded));}
+static std::size_t size(TextRequest& in){return index(token(in));}
+static void end(TextRequest& in){if(!in.tail().empty())throw std::invalid_argument("extra argument");}
 static std::string json_integer(const Z& value) {
     d0::numeric_limit::check_integer(value.v);
     return value.str();
@@ -118,12 +145,13 @@ public:
     }
     void import(const std::vector<Id>& ids){
         for(const auto& id:ids){
+            if(id.kind==Kind::guarded_word_prepared)continue;
             const auto count=domains[static_cast<std::size_t>(id.kind)].local.size();
             if(publish(id.kind,id.id)!=count)throw std::runtime_error("aliased recovery identifiers");
         }
         accept();
     }
-    void expire(const std::array<std::size_t,5>& counts){
+    void expire(const std::size_t* counts){
         for(std::size_t i=0;i<domains.size();++i)domains[i].expired=counts[i];
     }
     void publish_loaded(const d0::Stats& stats){
@@ -157,15 +185,16 @@ static void analysis_json(std::ostream& response,const d0::Analysis& a,Published
     response<<']';if(child){response<<",\"map\":";indices_json(response,child->map);response<<",\"header\":";row_json(response,child->header);}response<<'}';
 }
 static void projection_json(std::ostream& response,const d0::Projection& out,bool evaluated=false,const Z* first=nullptr,bool terminated=false){response<<"{\"width\":"<<out.width<<",\"steps\":"<<out.steps.str()<<",\"complete\":"<<(out.complete?"true":"false")<<",\"indices\":";indices_json(response,out.indices);response<<",\"values\":";vector_json(response,out.values);if(evaluated){response<<",\"terminated\":"<<(terminated?"true":"false")<<",\"first_zero\":";if(first)response<<first->str();else response<<"null";}response<<'}';}
-static d0::Vector read_values(std::istringstream& in,std::size_t count,bool bounded) {
+static d0::Vector read_values(TextRequest& in,std::size_t count,bool bounded) {
     if (bounded && count > RequestBudget::max_cells)
         throw std::length_error("input element limit exceeded");
+    const auto bits=d0::numeric_limit::bits;
     d0::Vector values;
     values.reserve(std::min<std::size_t>(count,256));
-    for (std::size_t i=0;i<count;++i) values.push_back(number(in,bounded));
+    for (std::size_t i=0;i<count;++i) values.push_back(input_integer(token(in),bits));
     return values;
 }
-static d0::Vector values(std::istringstream& in,bool bounded){
+static d0::Vector values(TextRequest& in,bool bounded){
     return read_values(in,size(in),bounded);
 }
 static void check_repetitions(std::size_t repetitions,bool bounded) {
@@ -174,7 +203,7 @@ static void check_repetitions(std::size_t repetitions,bool bounded) {
         throw std::length_error("repetition limit exceeded");
 }
 static void error_json(std::ostream& response,const std::string& message){response<<"{\"error\":\"";for(char c:message){if(c=='"'||c=='\\')response<<'\\';if(static_cast<unsigned char>(c)<32)response<<' ';else response<<c;}response<<"\"}";}
-static pid_limits limits_from(std::istringstream& in,std::string bound){
+static pid_limits limits_from(TextRequest& in,std::string_view bound){
     pid_limits limits{};
     for(unsigned i=0;i<4;++i){
         if(i)bound=token(in);
@@ -186,9 +215,9 @@ static pid_limits limits_from(std::istringstream& in,std::string bound){
     }
     return limits;
 }
-static void run(d0::Engine& engine,const std::string& line,std::ostream& response,bool bounded,
+static void run(d0::Engine& engine,std::string_view line,std::ostream& response,bool bounded,
                 PublishedIds* ids,std::optional<d0::Engine>* staged_load){
-    std::istringstream in(line);auto op=token(in);
+    TextRequest in(line);auto op=token(in);
     const auto identifier=[&](RecoveryKind kind){
         const auto number=size(in);
         return ids?ids->lookup(kind,number):number;
@@ -197,8 +226,8 @@ static void run(d0::Engine& engine,const std::string& line,std::ostream& respons
     const auto word_id=[&]{return identifier(RecoveryKind::word);};
     const auto handle=[&]{return identifier(RecoveryKind::prepared);};
     if(op=="cook"||op=="analyze"){
-        auto pid=number(in,bounded);pid_limits limits{};std::string bound;
-        if(in>>bound)limits=limits_from(in,std::move(bound));
+        auto pid=number(in,bounded);pid_limits limits{};std::string_view bound;
+        if(in.next(bound))limits=limits_from(in,bound);
         end(in);if(op=="cook")prepared_json(response,engine.cook(pid.v,&limits),ids);else analysis_json(response,engine.analyze(pid.v,&limits),ids);
     }else if(op=="analysis"){
         auto id=analysis();end(in);analysis_json(response,engine.describe_analysis(id),ids);
@@ -235,7 +264,7 @@ static void run(d0::Engine& engine,const std::string& line,std::ostream& respons
     }else if(op=="lastsupply"){
         auto word=word_id();auto mask=number(in,bounded);auto variable=size(in);end(in);Z pass;std::size_t pc=0;auto found=engine.last_supply(word,mask.v,variable,pass,pc);response<<"{\"supply\":["<<pass.str()<<',';if(found)response<<pc;else response<<-1;response<<"]}";
     }else if(op=="firstevent"||op=="finiteevent"){
-        auto word=word_id();auto mask=number(in,bounded);Z horizon,delay;std::string limit;bool has_horizon=static_cast<bool>(in>>limit);if(has_horizon)horizon=input_integer(limit,bounded);end(in);std::size_t pc=0;auto found=op=="firstevent"?engine.first_event(word,mask.v,delay,pc,has_horizon?horizon.v:nullptr):engine.finite_event(word,mask.v,delay,pc,has_horizon?horizon.v:nullptr);response<<"{\"event\":";if(found)response<<'['<<delay.str()<<','<<pc<<']';else response<<"null";response<<'}';
+        auto word=word_id();auto mask=number(in,bounded);Z horizon,delay;std::string_view limit;bool has_horizon=in.next(limit);if(has_horizon)horizon=input_integer(limit,metadata_bits(bounded));end(in);std::size_t pc=0;auto found=op=="firstevent"?engine.first_event(word,mask.v,delay,pc,has_horizon?horizon.v:nullptr):engine.finite_event(word,mask.v,delay,pc,has_horizon?horizon.v:nullptr);response<<"{\"event\":";if(found)response<<'['<<delay.str()<<','<<pc<<']';else response<<"null";response<<'}';
     }else if(op=="firstzerountil"){
         auto id=analysis();auto horizon=number(in,bounded);auto variable=size(in);auto v=values(in,bounded);end(in);
         auto result=engine.first_zero_known_until(id,v,horizon.v,variable);
@@ -304,7 +333,7 @@ static void run(d0::Engine& engine,const std::string& line,std::ostream& respons
             if(bounded&&count>RequestBudget::max_cells)throw std::length_error("request count limit exceeded");
             for(std::size_t i=0;i<count;++i){auto pid=number(in,bounded);auto limits=limits_from(in,token(in));requests.push_back({std::move(pid),limits});}
         }
-        std::string path;std::getline(in>>std::ws,path);const auto last=path.find_last_not_of(" \t\r\n");if(last==std::string::npos)throw std::invalid_argument("missing database path");path.resize(last+1);if(path.front()=='"'){if(path.size()<2||path.back()!='"')throw std::invalid_argument("invalid quoted database path");path=path.substr(1,path.size()-2);}if(path.empty())throw std::invalid_argument("missing database path");
+        const auto tail=in.tail();std::string path(tail.substr(0,tail.find('\n')));const auto last=path.find_last_not_of(" \t\r\n");if(last==std::string::npos)throw std::invalid_argument("missing database path");path.resize(last+1);if(path.front()=='"'){if(path.size()<2||path.back()!='"')throw std::invalid_argument("invalid quoted database path");path=path.substr(1,path.size()-2);}if(path.empty())throw std::invalid_argument("missing database path");
         if(op=="save"){
             response<<"{\"saved\":true}";
             engine.save(path);
@@ -356,14 +385,25 @@ class ResponseBuffer final : public std::streambuf {
 public:
     void reset(std::size_t maximum=0) { data.clear(); limit=maximum; }
     const std::string& body()const{return data;}
+    char* append_space(std::size_t length) {
+        reserve_room(length);
+        const auto start=data.size();
+        data.resize(start+length);
+        return data.data()+start;
+    }
+    void release_large() {
+        if (data.capacity() > 64 * 1024) std::string{}.swap(data);
+    }
 
     void publish(std::ostream& output) {
         output << data << '\n';
-        if (data.capacity() > 64 * 1024) std::string{}.swap(data);
+        release_large();
     }
 };
 
 static constexpr std::size_t compiler_width=8;
+static constexpr std::size_t compiler_batch_width=1u<<18;
+static constexpr std::size_t compiler_state_bits=1u<<20;
 static constexpr std::size_t compiler_frame_limit=d0::worker::frame_limit-64;
 
 template<class Word>
@@ -382,80 +422,178 @@ static void compiler_word(char* bytes,Word value){
         bytes[i]=static_cast<char>(value>>(8*i));
 }
 
-static void compiler_state(std::ostream& response,const d0::Vector& state,const RequestBudget& budget){
-    if(state.size()>compiler_width)throw std::runtime_error("invalid compiler state width");
+struct CompilerBatchHeader {
+    std::uint64_t handle;
+    std::uint32_t width;
+    std::uint8_t count;
+};
+
+static constexpr auto compiler_batch_header_bytes=sizeof(std::uint64_t)+sizeof(std::uint32_t)+1;
+
+static CompilerBatchHeader compiler_batch_header(std::string_view& bytes){
+    const CompilerBatchHeader header{compiler_word<std::uint64_t>(bytes),
+        compiler_word<std::uint32_t>(bytes),compiler_word<std::uint8_t>(bytes)};
+    if(!header.count||header.count>d0::worker::block_lines)
+        throw std::invalid_argument("invalid compiler batch count");
+    if(header.width>compiler_batch_width)throw std::invalid_argument("invalid compiler width");
+    return header;
+}
+
+static std::size_t compiler_magnitude_bytes(mpz_srcptr value){
+    return mpz_sgn(value)?(mpz_sizeinbase(value,2)-1)/8+1:0;
+}
+
+static std::size_t compiler_response_limit(const RequestBudget& budget){
+    return budget.enabled?std::min(compiler_frame_limit,budget.response_bytes):compiler_frame_limit;
+}
+
+template<class ValueAt>
+static void compiler_state(ResponseBuffer& response,std::size_t width,const RequestBudget& budget,
+                           bool wide_frame,ValueAt value_at){
+    if(width>(wide_frame?compiler_batch_width:compiler_width))
+        throw std::runtime_error("invalid compiler state width");
     std::array<std::size_t,compiler_width> lengths{};
+    const bool small_width=width<=lengths.size();
     bool compact=true;
-    for(std::size_t i=0;i<state.size();++i){
-        const auto value=state[i].v;
+    for(std::size_t i=0;i<width;++i){
+        const auto value=value_at(i);
         d0::numeric_limit::check_integer(value);
         if(mpz_sgn(value)<0)throw std::runtime_error("negative compiler state");
-        if(mpz_sgn(value))lengths[i]=(mpz_sizeinbase(value,2)-1)/8+1;
-        compact=compact&&lengths[i]<=8;
+        const auto length=compiler_magnitude_bytes(value);
+        if(small_width)lengths[i]=length;
+        compact=compact&&length<=8;
     }
-    const auto limit=budget.enabled?std::min(compiler_frame_limit,budget.response_bytes):compiler_frame_limit;
+    const auto limit=compiler_response_limit(budget);
     if(compact){
-        std::array<char,1+compiler_width*8> bytes;
-        const auto total=1+state.size()*8;
+        const auto total=1+width*8;
         if(total>limit)throw std::length_error("response byte limit exceeded");
+        auto* bytes=response.append_space(total);
         bytes[0]='U';
-        for(std::size_t i=0;i<state.size();++i){
-            const auto value=state[i].v;
+        for(std::size_t i=0;i<width;++i){
+            const auto value=value_at(i);
             std::uint64_t word=0;
             if(mpz_fits_ulong_p(value))word=mpz_get_ui(value);
             else mpz_export(&word,nullptr,1,sizeof(word),0,0,value);
-            compiler_word(bytes.data()+1+8*i,word);
+            compiler_word(bytes+1+8*i,word);
         }
-        response.write(bytes.data(),static_cast<std::streamsize>(total));
         return;
     }
-    std::size_t total=2+state.size()*4;
-    for(std::size_t i=0;i<state.size();++i){
-        if(total>limit||lengths[i]>limit-total)throw std::length_error("response byte limit exceeded");
-        total+=lengths[i];
+    const auto header_bytes=wide_frame?1u:2u;
+    const auto length_at=[&](std::size_t i){
+        return small_width?lengths[i]:compiler_magnitude_bytes(value_at(i));
+    };
+    std::size_t total=header_bytes+width*4;
+    for(std::size_t i=0;i<width;++i){
+        const auto length=length_at(i);
+        if(total>limit||length>limit-total)throw std::length_error("response byte limit exceeded");
+        total+=length;
     }
-    std::string bytes(total,'\0');
-    bytes[0]='L';
-    bytes[1]=static_cast<char>(state.size());
-    auto* position=bytes.data()+2;
-    for(std::size_t i=0;i<state.size();++i){
-        compiler_word(position,static_cast<std::uint32_t>(lengths[i]));
+    auto* bytes=response.append_space(total);
+    bytes[0]=wide_frame?'W':'L';
+    if(!wide_frame)bytes[1]=static_cast<char>(width);
+    auto* position=bytes+header_bytes;
+    for(std::size_t i=0;i<width;++i){
+        const auto length=length_at(i);
+        compiler_word(position,static_cast<std::uint32_t>(length));
         position+=sizeof(std::uint32_t);
-        if(lengths[i])mpz_export(position,nullptr,-1,1,0,0,state[i].v);
-        position+=lengths[i];
+        if(length)mpz_export(position,nullptr,-1,1,0,0,value_at(i));
+        position+=length;
     }
-    response.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
 }
 
-static void run_compiler_apply(d0::Engine& engine,std::string_view bytes,std::ostream& response,
-                               const RequestBudget& budget,PublishedIds& ids,std::string* fault_line){
+static std::string_view compiler_selection(std::string_view& bytes,std::size_t width){
+    const auto count=compiler_word<std::uint32_t>(bytes);
+    if(count>compiler_batch_width||count>bytes.size()/sizeof(std::uint32_t))
+        throw std::invalid_argument("invalid compiler output count");
+    const auto selected=bytes.substr(0,count*sizeof(std::uint32_t));
+    bytes.remove_prefix(selected.size());
+    auto indices=selected;
+    while(!indices.empty()){
+        if(compiler_word<std::uint32_t>(indices)>=width)
+            throw std::out_of_range("invalid compiler output index");
+    }
+    return selected;
+}
+
+static void compiler_projected_state(ResponseBuffer& response,const d0::Vector& state,
+                                     const RequestBudget& budget,std::string_view indices){
+    // Preserve the binary response budget of the complete state. This
+    // computes its size without exporting any of the omitted magnitudes.
+    const auto limit=compiler_response_limit(budget);
+    // The compiler adapter has a whole-state quota of its own, tighter than
+    // the engine's aggregate budget. Match that limit before omitting values.
+    auto remaining=std::max(compiler_state_bits,static_cast<std::size_t>(budget.bits));
+    std::size_t total=(state.size()<=compiler_width?2:1)+state.size()*4;
+    bool compact=true;
+    for(const auto& cell:state){
+        d0::numeric_limit::check_integer(cell.v);
+        const auto sign=mpz_sgn(cell.v);
+        if(sign<0)throw std::runtime_error("negative compiler state");
+        const auto bits=mpz_sizeinbase(cell.v,2);
+        if(budget.enabled){
+            if(bits>remaining)throw std::length_error("compiler result bit budget exceeded");
+            remaining-=bits;
+        }
+        const auto length=sign?(bits-1)/8+1:0;
+        compact=compact&&length<=8;
+        total=total>limit||length>limit-total?limit+1:total+length;
+    }
+    if((compact?1+state.size()*8:total)>limit)
+        throw std::length_error("response byte limit exceeded");
+    compiler_state(response,indices.size()/sizeof(std::uint32_t),budget,true,
+        [&](std::size_t i)->mpz_srcptr{
+            auto field=indices.substr(i*sizeof(std::uint32_t));
+            return state[compiler_word<std::uint32_t>(field)].v;
+        });
+}
+
+static void run_compiler_apply(d0::Engine& engine,std::string_view bytes,ResponseBuffer& response,
+                               const RequestBudget& budget,PublishedIds& ids,std::string* fault_line,
+                               const CompilerBatchHeader* batch){
+    const bool projected=!batch&&!bytes.empty()&&bytes.front()=='P';
+    std::uint64_t handle=0;
+    std::size_t width=0;
+    std::string_view selected;
+    if(projected){
+        bytes.remove_prefix(1);
+        handle=compiler_word<std::uint64_t>(bytes);
+        width=compiler_word<std::uint32_t>(bytes);
+        if(width>compiler_batch_width)throw std::invalid_argument("invalid compiler width");
+        selected=compiler_selection(bytes,width);
+    }
     if(bytes.empty()||(bytes.front()!='U'&&bytes.front()!='L'))
         throw std::invalid_argument("invalid compiler apply request");
     const bool compact=bytes.front()=='U';
     bytes.remove_prefix(1);
-    const auto handle=compiler_word<std::uint64_t>(bytes);
+    if(!projected)handle=batch?batch->handle:compiler_word<std::uint64_t>(bytes);
     if(handle>std::numeric_limits<std::size_t>::max())throw std::out_of_range("index too large");
     if(compact&&bytes.size()%8)throw std::invalid_argument("invalid compiler width");
-    const auto width=compact?bytes.size()/8:compiler_word<std::uint8_t>(bytes);
-    if(width>compiler_width)throw std::invalid_argument("invalid compiler width");
+    if(!projected)width=batch?batch->width:compact?bytes.size()/8:compiler_word<std::uint8_t>(bytes);
+    if(width>((batch||projected)?compiler_batch_width:compiler_width)||(compact&&width!=bytes.size()/8))
+        throw std::invalid_argument("invalid compiler width");
+    if(!compact&&width>bytes.size()/sizeof(std::uint32_t))
+        throw std::invalid_argument("truncated compiler integer");
+    const auto limit=budget.enabled?budget.bits:0;
+    const auto limit_bytes=limit?(limit-1)/8+1:0;
+    const auto high_bits=limit%8;
     d0::Vector values(width);
     for(auto& value:values){
         if(compact){
             const auto word=compiler_word<std::uint64_t>(bytes);
+            if(limit&&limit<64&&(word>>limit))
+                throw std::length_error("input integer bit limit exceeded");
             if(word<=std::numeric_limits<unsigned long>::max())mpz_set_ui(value.v,static_cast<unsigned long>(word));
             else mpz_import(value.v,1,1,sizeof(word),0,0,&word);
         }else{
             const auto size=compiler_word<std::uint32_t>(bytes);
             if(size>bytes.size()||(size&&bytes[size-1]=='\0'))
                 throw std::invalid_argument("invalid compiler magnitude");
-            if(budget.enabled&&size>(d0::numeric_limit::console_bits+7)/8)
+            if(limit&&(size>limit_bytes||(size==limit_bytes&&high_bits&&
+               (static_cast<unsigned char>(bytes[size-1])>>high_bits))))
                 throw std::length_error("input integer bit limit exceeded");
             if(size)mpz_import(value.v,size,-1,1,0,0,bytes.data());
             bytes.remove_prefix(size);
         }
-        if(budget.enabled&&mpz_sizeinbase(value.v,2)>d0::numeric_limit::console_bits)
-            throw std::length_error("input integer bit limit exceeded");
-        d0::numeric_limit::check_integer(value.v);
     }
     if(!bytes.empty())throw std::invalid_argument("extra compiler argument");
     if(fault_line){
@@ -465,24 +603,27 @@ static void run_compiler_apply(d0::Engine& engine,std::string_view bytes,std::os
     }
     static const Z once(1);
     const auto id=ids.lookup(RecoveryKind::analysis,static_cast<std::size_t>(handle));
-    compiler_state(response,engine.apply_analyzed(id,values,once.v),budget);
+    const auto state=engine.apply_analyzed(id,values,once.v);
+    if(projected)compiler_projected_state(response,state,budget,selected);
+    else compiler_state(response,state.size(),budget,batch!=nullptr,
+        [&](std::size_t i)->mpz_srcptr{return state[i].v;});
 }
 
 static bool respond(d0::Engine& engine, std::string_view line,
                     ResponseBuffer& buffer, std::ostream& response,
                     const RequestBudget& budget, bool long_line=false, PublishedIds* ids=nullptr,
                     std::optional<d0::Engine>* staged_load=nullptr,bool typed=false,
-                    std::string* fault_line=nullptr) {
+                    std::string* fault_line=nullptr,const CompilerBatchHeader* batch=nullptr) {
     buffer.reset(budget.enabled?budget.response_bytes:0);
     try {
         if (long_line || (budget.enabled && line.size()>RequestBudget::max_line))
             throw std::length_error("request byte limit exceeded");
         const d0::instruction_limit::Scope instructions(budget.enabled?budget.instructions:0);
         const d0::numeric_limit::Scope numeric(budget.enabled?budget.bits:0);
-        if(typed)run_compiler_apply(engine,line,response,budget,*ids,fault_line);
+        if(typed)run_compiler_apply(engine,line,buffer,budget,*ids,fault_line,batch);
         else{
             if(line.find('\0')!=line.npos)throw std::invalid_argument("invalid request");
-            run(engine,std::string(line),response,budget.enabled,ids,staged_load);
+            run(engine,line,response,budget.enabled,ids,staged_load);
         }
     } catch (const std::bad_alloc&) {
         if(ids)d0::worker::allocation_failed();
@@ -552,7 +693,7 @@ static int read_budget(int argc,char** argv,RequestBudget& budget) {
     return argument;
 }
 
-static constexpr std::size_t recovery_domains=static_cast<std::size_t>(RecoveryKind::support)+1;
+static constexpr std::size_t recovery_domains=static_cast<std::size_t>(RecoveryKind::guarded_word_prepared)+1;
 // Preserve the old bound on the number of expanded IDs sent to Engine on restore.
 static constexpr std::size_t recovery_id_limit=d0::worker::journal_limit/sizeof(d0::RecoveryId);
 using IdRanges=std::array<std::string_view,recovery_domains>;
@@ -583,6 +724,35 @@ static std::size_t read_id(std::string_view& bytes){
     throw std::runtime_error("truncated recovery identifier");
 }
 
+struct CompilerBatch {
+    CompilerBatchHeader header;
+    std::array<std::string_view,d0::worker::block_lines> suffixes;
+
+    explicit CompilerBatch(std::string_view bytes):header(compiler_batch_header(bytes)){
+        // Validate the envelope before forwarding any row. Individual rows
+        // can still fail validation and publish an error in their position.
+        for(std::size_t i=0;i<header.count;++i){
+            suffixes[i]=bytes;
+            d0::worker::field(bytes);
+        }
+        d0::worker::complete(bytes);
+    }
+
+    std::string request(std::size_t remaining,std::size_t first)const{
+        std::string message(1,'K');
+        message.reserve(message.size()+sizeof(remaining)+compiler_batch_header_bytes+suffixes[first].size());
+        append_id(message,remaining);
+        const auto offset=message.size();
+        message.resize(offset+compiler_batch_header_bytes);
+        auto* bytes=message.data()+offset;
+        compiler_word(bytes,header.handle);
+        compiler_word(bytes+sizeof header.handle,header.width);
+        bytes[compiler_batch_header_bytes-1]=static_cast<char>(header.count-first);
+        message.append(suffixes[first]);
+        return message;
+    }
+};
+
 static IdRanges group_ids(std::string_view encoded){
     using namespace d0::worker;
     IdRanges result{};
@@ -602,7 +772,7 @@ static void visit_ids(const IdRanges& groups,Use use){
 }
 
 static std::string pack_ids(const std::array<std::string,recovery_domains>& groups){
-    return d0::worker::pack('I',{groups[0],groups[1],groups[2],groups[3],groups[4]}).substr(1);
+    return d0::worker::pack('I',{groups[0],groups[1],groups[2],groups[3],groups[4],groups[5]}).substr(1);
 }
 
 static std::string encode_ids(const std::vector<d0::RecoveryId>& ids){
@@ -691,7 +861,7 @@ static int technical_worker(){
     std::optional<d0::RecoveryCache> cache;
     if(d0::RecoveryCache::available()){
         cache.emplace();
-        engine.track_recovery_cache();
+        engine.track_recovery_cache(true);
     }
     PublishedIds ids;
     ResponseBuffer buffer;
@@ -703,18 +873,22 @@ static int technical_worker(){
     RequestBudget budget;
     budget.enabled=field(settings)=="1";
     budget.instructions=index(field(settings));
-    budget.bits=static_cast<unsigned long>(index(field(settings)));
+    const auto worker_bits=index(field(settings));
+    if(worker_bits>std::numeric_limits<unsigned long>::max())
+        throw std::out_of_range("integer bit limit too large");
+    budget.bits=static_cast<unsigned long>(worker_bits);
     budget.response_bytes=index(field(settings));
     complete(settings);
     write_frame(std::cout,"pid-tree-v1:worker1");
     const auto* cut=std::getenv("PID_TEST_WORKER_REQUEST");
     const auto* boundary=std::getenv("PID_TEST_WORKER_BOUNDARY");
-    const auto answer=[&](std::string_view line,bool too_long,std::size_t& remaining,bool typed=false){
+    const auto answer=[&](std::string_view line,bool too_long,std::size_t& remaining,bool typed=false,
+                          const CompilerBatchHeader* batch=nullptr){
         std::string fault_line;
         if(!typed)inject_failure(line,"before_request");
         std::optional<d0::Engine> staged_load;
         const auto good=respond(engine,line,buffer,response,budget,too_long,
-                                &ids,cache?&staged_load:nullptr,typed,typed&&cut&&boundary?&fault_line:nullptr);
+                                &ids,cache?&staged_load:nullptr,typed,typed&&cut&&boundary?&fault_line:nullptr,batch);
         const auto fault_request=typed?std::string_view(fault_line):line;
         d0::RecoveryCheckpoint checkpoint;
         if(!good)ids.reject();
@@ -724,17 +898,20 @@ static int technical_worker(){
         if(cache){
             try{
                 auto& current=staged_load?*staged_load:engine;
-                checkpoint=current.checkpoint_recovery(*cache,ids.pending(),remaining);
+                if(staged_load)current.track_recovery_cache(true);
+                const bool force_full=cut&&boundary&&fault_request==cut&&
+                    std::string_view(boundary)=="journal_full";
+                checkpoint=current.checkpoint_recovery(*cache,ids.pending(),force_full?0:remaining);
             }catch(const std::bad_alloc&){allocation_failed();}
             catch(const std::exception& e){
                 ids.reject();
-                write_frame(std::cout,pack('E',{response_error(e.what()),{}, {}, {}}));
-                return;
+                write_frame(std::cout,pack('F',{e.what()}));
+                return false;
             }
             if(checkpoint.journal_full){
                 ids.reject();
-                write_frame(std::cout,pack('E',{response_error("GMP recovery journal is full"),{}, {}, {}}));
-                return;
+                write_frame(std::cout,pack('F',{"GMP recovery journal is full"}));
+                return false;
             }
             if(staged_load)engine.swap(*staged_load);
         }else checkpoint.ids=ids.pending();
@@ -742,7 +919,7 @@ static int technical_worker(){
         if(cut&&boundary)inject_failure(fault_request,"after_checkpoint");
         std::string workers;
         if(good&&!typed&&is_worker_operation(line,"hierarchyworkers")){
-            std::istringstream input{std::string(line)};
+            TextRequest input(line);
             token(input);
             workers=token(input);
         }
@@ -756,6 +933,7 @@ static int technical_worker(){
             allocation_failed();
         }
         write_frame(std::cout,answer);
+        return true;
     };
     while(read_frame(std::cin,message)){
         if(message.empty())throw std::runtime_error("empty worker message");
@@ -773,8 +951,8 @@ static int technical_worker(){
                 std::array<std::size_t,recovery_domains> counts{};
                 for(auto& count:counts)count=read_id(saved);
                 complete(saved);
-                ids.expire(counts);
-            }else if(has_state)ids.import(engine.restore_recovery(*cache,decode_ids(saved)));
+                ids.expire(counts.data());
+            }else if(has_state)ids.import(engine.restore_recovery(*cache,decode_ids(saved),true));
             engine.set_hierarchy_workers(workers);
             write_frame(std::cout,"R");
         }else if(command=='G'){
@@ -783,17 +961,27 @@ static int technical_worker(){
                 const auto line=field(payload);
                 if(!evaluation_row(line))
                     write_frame(std::cout,pack('E',{response_error("expected applyl0 or evaluatel0 in block"),{}, {}, {}}));
-                else answer(line,false,remaining);
+                else if(!answer(line,false,remaining))return 0;
             }
         }else if(command=='Q'){
             const auto line=field(payload);
             const bool too_long=field(payload)=="1";
             auto remaining=index(field(payload));
             complete(payload);
-            answer(line,too_long,remaining);
+            if(!answer(line,too_long,remaining))return 0;
         }else if(command=='V'){
             auto remaining=read_id(payload);
-            answer(payload,false,remaining,true);
+            if(!answer(payload,false,remaining,true))return 0;
+        }else if(command=='K'){
+            auto remaining=read_id(payload);
+            const auto header=compiler_batch_header(payload);
+            for(unsigned i=0;i<header.count;++i){
+                const auto line=field(payload);
+                if(!answer(line,false,remaining,true,&header))return 0;
+            }
+            complete(payload);
+            buffer.release_large();
+            if(message.capacity()>64*1024)std::string{}.swap(message);
         }else throw std::runtime_error("unknown worker message");
     }
     return 0;
@@ -832,6 +1020,12 @@ class TechnicalSession {
     bool receive(bool typed=false){
         using namespace d0::worker;
         const auto message=process.receive();
+        if(!message.empty()&&message[0]=='F'){
+            auto payload=std::string_view(message).substr(1);
+            const auto error=field(payload);
+            complete(payload);
+            throw std::runtime_error(std::string(error));
+        }
         if(message.empty()||(message[0]!='A'&&message[0]!='E'))throw std::runtime_error("invalid GMP response");
         auto payload=std::string_view(message).substr(1);
         const auto body=field(payload),change=field(payload);
@@ -842,9 +1036,55 @@ class TechnicalSession {
         if(encoded.empty())journal.append(change);
         else identities.accept(encoded,[&]{journal.append(change);});
         workers=next_workers;
-        if(typed&&message[0]=='A')write_frame(std::cout,body);
+        if(typed&&message[0]=='A')publish_frame(body);
         else publish_text(body);
         return message[0]=='A';
+    }
+
+    static void publish_frame(std::string_view body){
+        const auto size=d0::worker::size_bytes(body.size());
+        std::cout.write(size.data(),size.size());
+        std::cout.write(body.data(),static_cast<std::streamsize>(body.size()));
+    }
+
+    template<class Pack>
+    void answer_rows(std::size_t count,bool first_output,bool typed,Pack pack){
+        std::size_t row=0;
+        const auto fail_suffix=[&](const std::string& error){
+            process.stop();
+            const auto reply=response_error(error);
+            for(;row<count;++row)publish_text(reply);
+        };
+        while(row<count){
+            std::string request;
+            try{
+                if(!process.running())start();
+                request=pack(request_budget(),row);
+            }catch(const std::exception& error){
+                fail_suffix(std::string("cannot prepare GMP batch: ")+error.what());
+                return;
+            }
+            try{process.send(request);}
+            catch(const std::exception& error){
+                fail_suffix(std::string("GMP batch submission not confirmed: ")+error.what());
+                return;
+            }
+            try{
+                for(;row<count;++row){
+                    receive(typed);
+                    if(first_output)std::cout.flush();
+                    first_output=false;
+                }
+            }catch(const std::exception& error){
+                // Earlier rows reached publication. Only skip the row whose
+                // reply was lost, then restart on the known remaining suffix.
+                process.stop();
+                publish_text(response_error(error.what()));
+                std::cout.flush();
+                first_output=false;
+                ++row;
+            }
+        }
     }
 public:
     TechnicalSession(const char* path,const RequestBudget& limits):executable(path),budget(limits){}
@@ -884,29 +1124,20 @@ public:
     }
 
     void answer_block(const std::vector<std::string_view>& rows,bool first_output){
-        std::size_t row=0;
-        while(row<rows.size()){
-            try{
-                if(!process.running())start();
-                process.send(d0::worker::pack_block(request_budget(),rows,row));
-                for(;row<rows.size();++row){
-                    receive();
-                    if(first_output)std::cout.flush();
-                    first_output=false;
-                }
-            }catch(const std::exception& error){
-                publish_text(response_error(error.what()));
-                std::cout.flush();
-                first_output=false;
-                process.stop();
-                ++row;
-            }
-        }
+        answer_rows(rows.size(),first_output,false,[&](std::size_t remaining,std::size_t row){
+            return d0::worker::pack_block(remaining,rows,row);
+        });
+    }
+
+    void answer_compiler_batch(const CompilerBatch& batch){
+        answer_rows(batch.header.count,true,true,[&](std::size_t remaining,std::size_t row){
+            return batch.request(remaining,row);
+        });
     }
 };
 
 static std::size_t evaluation_block_size(std::string_view header){
-    std::istringstream command{std::string(header)};
+    TextRequest command(header);
     if(token(command)!="applymany")throw std::invalid_argument("invalid evaluation block header");
     const auto count=size(command);
     end(command);
@@ -958,6 +1189,8 @@ static bool read_compiler_frame(std::string& frame,const RequestBudget& budget){
     if(!length)throw std::invalid_argument("empty compiler frame");
     if(length>(budget.enabled?RequestBudget::max_line+1:compiler_frame_limit))
         throw std::length_error("compiler request frame limit exceeded");
+    if(length>d0::worker::block_bytes&&std::cin.peek()=='B')
+        throw std::length_error("compiler binary block byte limit exceeded");
     frame.resize(length);
     if(!std::cin.read(frame.data(),static_cast<std::streamsize>(length)))
         throw std::runtime_error("incomplete compiler frame body");
@@ -972,12 +1205,14 @@ static int run_compiler_wire(TechnicalSession& session,const RequestBudget& budg
     session.enable_compiler_wire();
     const auto publish=[&](std::string_view reply){session.publish_text(reply);};
     const auto run_block=[&](const std::vector<std::string_view>& rows,bool first){session.answer_block(rows,first);};
+    bool batch_enabled=false,projection_enabled=false;
     std::string frame;
     while(read_compiler_frame(frame,budget)){
         const char tag=frame.front();
         std::string_view payload(frame);
         payload.remove_prefix(1);
-        if(tag=='U'||tag=='L')session.answer(frame,false,true);
+        if(tag=='U'||tag=='L'||(tag=='P'&&projection_enabled))session.answer(frame,false,true);
+        else if(tag=='B'&&batch_enabled)session.answer_compiler_batch(CompilerBatch(payload));
         else if(tag=='M'){
             constexpr auto maximum=d0::worker::block_bytes+d0::worker::block_lines+128;
             if(payload.size()>maximum)throw std::length_error("worker block byte limit exceeded");
@@ -1002,7 +1237,13 @@ static int run_compiler_wire(TechnicalSession& session,const RequestBudget& budg
         }else if(tag=='T'){
             try{
                 if(payload.find('\n')!=payload.npos)throw std::invalid_argument("expected a single compiler command");
-                if(is_worker_operation(payload,"applymany")){
+                if(payload=="compilerbatch 1"){
+                    batch_enabled=true;
+                    publish("{\"compilerbatch\":1}");
+                }else if(payload=="compilerproject 1"){
+                    projection_enabled=true;
+                    publish("{\"compilerproject\":1}");
+                }else if(is_worker_operation(payload,"applymany")){
                     if(evaluation_block_size(payload))throw std::invalid_argument("expected a compiler block frame");
                     publish("{\"applymany\":true}");
                 }else session.answer(payload);
