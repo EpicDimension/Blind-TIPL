@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from importlib.util import find_spec
 import os
 from pathlib import Path
 import sqlite3
@@ -47,10 +48,36 @@ WAL_TESTS = (
     'test_batch_keeps_existing_wal_for_64_exits_and_preserves_it_at_eof',
     'test_batch_wal_byte_threshold_drains_and_tolerates_a_pinned_reader',
 )
+MCP_TESTS = {
+    f'test_pid_service_mcp.StdioAcceptance.{name}' for name in (
+        'test_two_clients_share_durable_jobs_and_match_cli',
+        'test_cancellation_and_unicode_result_pages',
+        'test_gmp_oom_recovers_and_keeps_checkpoint',
+        'test_submit_keeps_retry_hint_when_gateway_response_is_missing',
+    )
+}
 
 
-def allowed_skips(wal_available):
+class SuiteResult(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.passed_mcp = set()
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        if (name := test.id()) in MCP_TESTS:
+            self.passed_mcp.add(name)
+
+
+def allowed_skips(wal_available, *, require_mcp=False):
     skips = {}
+    if not require_mcp and find_spec('mcp') is None:
+        skips.update(dict.fromkeys(MCP_TESTS, 'requires the optional MCP SDK'))
+    if not os.environ.get('PID_TEST_MARIADB_JSON'):
+        from test_pid_service_mariadb import MariaDBIntegrationTests
+
+        for test in unittest.defaultTestLoader.getTestCaseNames(MariaDBIntegrationTests):
+            skips[f'test_pid_service_mariadb.MariaDBIntegrationTests.{test}'] = 'MariaDB test database not configured'
     if os.name != 'nt' or os.getenv('PID_TEST_SANITIZED'):
         for test in (
             'test_native_recovery.NativeRecoveryTests.test_real_gmp_allocation_failure_under_worker_limit',
@@ -59,16 +86,29 @@ def allowed_skips(wal_available):
         ):
             skips[test] = 'requires a Windows Job memory limit without ASan'
     if os.name != 'nt':
-        for name in ('test_real_memory_limit_preserves_confirmed_state',
+        for name in ('test_managed_python_pid_preserves_interpreter_and_environment',
+                     'test_real_memory_limit_preserves_confirmed_state',
                      'test_parent_exit_stops_busy_child'):
             skips[f'test_worker_lifecycle.WindowsWorkerOwnership.{name}'] = (
                 'Windows Job Objects required')
+        skips['test_pid_service_runtime.ServiceRuntimeTests.test_configured_memory_limit_is_per_process'] = (
+            'Windows Job Objects required')
+        skips['test_sqlite_connections.CacheConnectionTests.test_batch_reopens_readonly_writer_after_permission_repair'] = (
+            'requires Windows file attributes')
+    if sys.platform != 'linux':
+        for name in ('test_python_parent_exit_stops_idle_and_busy_workers',
+                     'test_python_start_rejects_already_dead_parent',
+                     'test_python_ownership_outlives_the_calling_thread',
+                     'test_native_parent_exit_and_unrelated_pipe'):
+            skips[f'test_worker_lifecycle.LinuxWorkerOwnership.{name}'] = (
+                'Linux worker ownership required')
     if not hasattr(os, 'openpty'):
         for name in ('NativeReplTests', 'PythonReplTests'):
             skips[f'test_repl.{name}.test_terminal_history_is_global_and_preserves_editing'] = (
                 'requires an accessible POSIX pseudo-terminal')
         for name in ('test_interrupted_read_and_escape', 'test_hangup_ends_input',
-                     'test_termination_restores_terminal', 'test_ignored_signal_stays_ignored'):
+                     'test_termination_restores_terminal', 'test_ignored_signal_stays_ignored',
+                     'test_open_oversized_frame_is_rejected_before_delimiter'):
             skips[f'test_repl.PosixTerminalTests.{name}'] = (
                 'requires an accessible POSIX pseudo-terminal')
     if not wal_available:
@@ -87,6 +127,8 @@ def main():
     parser.add_argument('--sqlite-profile', choices=('normal', 'corrected'), default='normal')
     parser.add_argument('--native-dir', type=Path,
                         default=os.environ.get('PID_TEST_NATIVE_DIR') or BUILD)
+    parser.add_argument('--require-mcp', action='store_true',
+                        default=os.environ.get('PID_TEST_REQUIRE_MCP') == '1')
     args = parser.parse_args()
 
     from d0_sqlite import SqliteWindow
@@ -99,6 +141,13 @@ def main():
     if args.sqlite_profile == 'corrected' and not python_wal:
         parser.exit(1, f'Corrected profile requires corrected Python SQLite (loaded {sqlite3.sqlite_version}).\n')
     print(f'Python SQLite {sqlite3.sqlite_version} ({args.sqlite_profile} profile)', flush=True)
+    if args.require_mcp:
+        if sys.version_info < (3, 11):
+            parser.exit(1, 'MCP acceptance requires Python 3.11 or newer.\n')
+        from test_pid_service_mcp import MCPServer
+
+        if MCPServer is None:
+            parser.exit(1, 'MCP acceptance requires an importable optional MCP SDK.\n')
 
     for variable, name in DRIVERS.items():
         path = native_executable(name)
@@ -135,16 +184,22 @@ def main():
         print(f'Native self-test {path.name} {" ".join(arguments)}'.rstrip(), flush=True)
         subprocess.run((path, *arguments), cwd=ROOT, check=True)
 
-    result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(
-        unittest.defaultTestLoader.discover(str(ROOT), top_level_dir=str(ROOT)))
-    allowed = allowed_skips(python_wal)
+    # The suite lives at the repository root. Local worktrees can contain
+    # packages and test copies of their own and must not enter this run.
+    tests = unittest.defaultTestLoader.loadTestsFromNames(
+        path.stem for path in sorted(ROOT.glob('test_*.py')) if path.is_file())
+    result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2, resultclass=SuiteResult).run(tests)
+    allowed = allowed_skips(python_wal, require_mcp=args.require_mcp)
     unexpected = [(test.id(), reason) for test, reason in result.skipped
                   if allowed.get(test.id()) != reason]
     for test, reason in unexpected:
         print(f'Unexpected skip: {test}: {reason}', file=sys.stderr)
     if not result.testsRun:
         print('No Python tests discovered', file=sys.stderr)
-    return 0 if result.testsRun and result.wasSuccessful() and not unexpected else 1
+    missing_mcp = MCP_TESTS - result.passed_mcp if args.require_mcp else set()
+    for test in sorted(missing_mcp):
+        print(f'Required MCP test did not pass: {test}', file=sys.stderr)
+    return 0 if result.testsRun and result.wasSuccessful() and not unexpected and not missing_mcp else 1
 
 
 if __name__ == '__main__':

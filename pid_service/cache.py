@@ -1,0 +1,293 @@
+"""Exchange whole, immutable snapshots of the existing engine SQLite cache."""
+
+from contextlib import closing, contextmanager
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+from tempfile import mkdtemp, mkstemp
+from time import monotonic
+
+from d0_sqlite import _metadata
+
+
+_DIGEST = re.compile(r'[0-9a-f]{64}')
+_CHUNK = 1 << 20
+_HEADER = b'SQLite format 3\x00'
+_SIDECARS = ('-journal', '-wal', '-shm')
+
+
+class CacheArtifactError(ValueError):
+    """The bytes are not the requested, supported SQLite snapshot."""
+
+
+def _sidecars(path):
+    return (path.with_name(path.name+suffix) for suffix in _SIDECARS)
+
+
+@contextmanager
+def _stage(directory):
+    fd, filename = mkstemp(prefix='.pid-cache-', dir=directory)
+    os.close(fd)
+    path = Path(filename)
+    try:
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
+        for sidecar in _sidecars(path):
+            sidecar.unlink(missing_ok=True)
+
+
+def _connect_readonly(path, *, immutable=False):
+    uri = path.absolute().as_uri()+'?mode=ro'
+    if immutable:
+        uri += '&immutable=1'
+    return closing(sqlite3.connect(uri, uri=True))
+
+
+def _connect_live(path):
+    # SQLite must be able to roll back a hot journal before inspecting the
+    # source. A clean database on read-only storage is also supported.
+    uri = path.absolute().as_uri()
+    try:
+        db = sqlite3.connect(uri+'?mode=rw', uri=True)
+    except sqlite3.OperationalError as error:
+        code = getattr(error, 'sqlite_errorcode', None)
+        if code is None:
+            read_only = str(error) in ('unable to open database file', 'attempt to write a readonly database')
+        else:
+            read_only = (code & 0xff) in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY)
+        if not read_only:
+            raise
+        db = sqlite3.connect(uri+'?mode=ro', uri=True)
+    return closing(db)
+
+
+def _backup_live(source, destination, timeout, check_pages=None):
+    source.execute('PRAGMA busy_timeout=50')
+    deadline = monotonic() + timeout
+    best = None
+
+    def progress(status, remaining, pages):
+        nonlocal best, deadline
+        if check_pages is not None:
+            check_pages(pages)
+        if status == sqlite3.SQLITE_DONE:
+            return
+        now = monotonic()
+        if status == sqlite3.SQLITE_OK and (best is None or remaining < best):
+            best = remaining
+            deadline = now + timeout
+        elif now >= deadline:
+            # A writer can restart a backup without returning BUSY or LOCKED.
+            raise TimeoutError('SQLite backup made no progress')
+
+    source.backup(destination, pages=256, progress=progress, sleep=0.05)
+
+
+def _regular_file(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise CacheArtifactError('cache path must name a regular file')
+    return info.st_size
+
+
+def _checkpoint_corrupt(path):
+    try:
+        size = _regular_file(path)
+        with _connect_readonly(path) as db:
+            db.execute('PRAGMA trusted_schema=OFF')
+            db.execute('PRAGMA busy_timeout=50')
+            # Inspect with any committed WAL pages. A pending rollback or
+            # other error needs its own confirmation before any file moves.
+            page_count, = db.execute('PRAGMA page_count').fetchone()
+            integrity = db.execute('PRAGMA quick_check(1)').fetchall()
+            return (size == 0 and page_count == 0) or bool(integrity and integrity != [('ok',)])
+    except sqlite3.DatabaseError as error:
+        code = getattr(error, 'sqlite_errorcode', None)
+        if code is None:
+            return str(error) in ('database disk image is malformed', 'file is not a database')
+        return (code & 0xff) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    except (OSError, CacheArtifactError):
+        return False
+
+
+def quarantine_corrupt_checkpoint(path):
+    """Keep a corrupt checkpoint and its sidecars under the slot ownership lock."""
+    if not _checkpoint_corrupt(path):
+        return None
+    directory = Path(mkdtemp(prefix=path.name+'.corrupt-', dir=path.parent))
+    moved = []
+    try:
+        # Move the main file last so usual slot startup sees it until the
+        # sidecars have all been taken out of circulation.
+        for original in (*_sidecars(path), path):
+            if original == path or os.path.lexists(original):
+                target = directory/original.name
+                original.rename(target)
+                moved.append((original, target))
+    except OSError:
+        for original, target in reversed(moved):
+            target.rename(original)
+        directory.rmdir()
+        raise
+    return directory
+
+
+def _cache_metadata(db):
+    try:
+        tables = _metadata(db)
+    except (sqlite3.DatabaseError, ValueError) as error:
+        raise CacheArtifactError('invalid or incompatible engine SQLite cache') from error
+    if any(table.lower().startswith('pid_service_') for table in tables):
+        raise CacheArtifactError('request store tables cannot be exported as cache knowledge')
+
+
+def _install(staged, destination):
+    # Both operations publish an already synchronized file and refuse to
+    # replace an existing entry. Staging is on the destination filesystem.
+    if os.name == 'nt':
+        staged.rename(destination)
+    else:
+        os.link(staged, destination)
+        if hasattr(os, 'O_DIRECTORY'):
+            fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+
+class CacheCatalog:
+    """Directory of SHA-256 artifacts. Give the engine a private materialization.
+
+    The catalog directory is managed by the service. A digest identifies the
+    complete byte stream, including opaque engine records. SQLite metadata
+    and integrity are checked here. The engine validates the recorded facts.
+    Local publication uses exclusive rename on Windows and hard links on
+    POSIX. Each staging file lives on its destination filesystem.
+    """
+
+    def __init__(self, root, *, max_bytes=None):
+        if max_bytes is not None and (type(max_bytes) is not int or max_bytes <= 0):
+            raise ValueError('max_bytes must be a positive integer')
+        self.root = Path(root).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.max_bytes = max_bytes
+
+    def _path(self, digest):
+        if not isinstance(digest, str) or _DIGEST.fullmatch(digest) is None:
+            raise ValueError('expected a lowercase SHA-256 digest')
+        return self.root/(digest+'.sqlite')
+
+    def _check_size(self, size):
+        if self.max_bytes is not None and size > self.max_bytes:
+            raise CacheArtifactError('cache artifact exceeds the byte limit')
+
+    def _digest(self, path, destination=None):
+        self._check_size(_regular_file(path))
+        hasher, size = sha256(), 0
+        with path.open('rb') as source:
+            for block in iter(lambda: source.read(_CHUNK), b''):
+                size += len(block)
+                self._check_size(size)
+                hasher.update(block)
+                if destination is not None:
+                    destination.write(block)
+        return hasher.hexdigest()
+
+    def _validate(self, path):
+        size = _regular_file(path)
+        self._check_size(size)
+        with path.open('rb') as source:
+            header = source.read(20)
+        # Versions at bytes 18 and 19 must both be rollback mode. A WAL main
+        # file could pass a read-only check while omitting committed pages.
+        if not header.startswith(_HEADER) or header[18:20] != b'\x01\x01':
+            raise CacheArtifactError('expected a standalone SQLite snapshot')
+        try:
+            with _connect_readonly(path, immutable=True) as db:
+                db.execute('PRAGMA trusted_schema=OFF')
+                _cache_metadata(db)
+                for query in ('SELECT id,kind,hash,data FROM d0_objects LIMIT 0',
+                              'SELECT owner,slot,key,value FROM d0_entries LIMIT 0',
+                              'SELECT key,value FROM d0_programs LIMIT 0'):
+                    db.execute(query)
+                page_size, = db.execute('PRAGMA page_size').fetchone()
+                page_count, = db.execute('PRAGMA page_count').fetchone()
+                if size != page_size*page_count or db.execute('PRAGMA quick_check(1)').fetchall() != [('ok',)]:
+                    raise CacheArtifactError('corrupt SQLite cache snapshot')
+        except sqlite3.DatabaseError as error:
+            raise CacheArtifactError('invalid or incompatible engine SQLite cache') from error
+
+    def _copy(self, digest, source, staged):
+        with staged.open('wb') as destination:
+            if self._digest(source, destination) != digest:
+                raise CacheArtifactError('cache artifact digest mismatch')
+            destination.flush()
+            os.fsync(destination.fileno())
+        self._validate(staged)
+
+    def _publish(self, digest, staged):
+        destination = self._path(digest)
+        try:
+            _install(staged, destination)
+        except FileExistsError:
+            if self._digest(destination) != digest:
+                raise CacheArtifactError('existing cache artifact digest mismatch') from None
+        return digest
+
+    def publish(self, source):
+        """Snapshot a legacy cache, including its committed WAL data."""
+        source = Path(source).resolve(strict=True)
+        _regular_file(source)
+        with _stage(self.root) as staged:
+            with _connect_live(source) as db, closing(sqlite3.connect(staged)) as output:
+                db.execute('PRAGMA trusted_schema=OFF')
+                db.execute('BEGIN')
+                page_size, = db.execute('PRAGMA page_size').fetchone()
+                page_count, = db.execute('PRAGMA page_count').fetchone()
+                self._check_size(page_size*page_count)
+                _cache_metadata(db)
+                db.rollback()
+                _backup_live(db, output, 5, lambda pages: self._check_size(page_size*pages))
+                mode, = output.execute('PRAGMA journal_mode=DELETE').fetchone()
+                if mode != 'delete':
+                    raise CacheArtifactError('cannot close the snapshot journal')
+            self._validate(staged)
+            digest = self._digest(staged)
+            with staged.open('rb+') as image:
+                os.fsync(image.fileno())
+            return self._publish(digest, staged)
+
+    def artifact_path(self, digest):
+        """Return a read-only-by-contract path for transferring the artifact."""
+        path = self._path(digest)
+        if self._digest(path) != digest:
+            raise CacheArtifactError('cache artifact digest mismatch')
+        self._validate(path)
+        return path
+
+    def ingest(self, digest, source):
+        """Publish an artifact transferred from another catalog."""
+        self._path(digest)
+        source = Path(source)
+        if any(map(os.path.lexists, _sidecars(source))):
+            raise CacheArtifactError('expected a standalone SQLite snapshot')
+        with _stage(self.root) as staged:
+            self._copy(digest, source, staged)
+            return self._publish(digest, staged)
+
+    def materialize(self, digest, destination):
+        """Copy a verified artifact to a fresh, private engine cache path."""
+        source = self._path(digest)
+        destination = Path(destination).absolute()
+        for existing in (destination, *_sidecars(destination)):
+            if os.path.lexists(existing):
+                raise FileExistsError(existing)
+        with _stage(destination.parent) as staged:
+            self._copy(digest, source, staged)
+            _install(staged, destination)
+        return destination

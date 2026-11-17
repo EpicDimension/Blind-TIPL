@@ -13,7 +13,7 @@ from threading import local as thread_local
 from time import perf_counter_ns
 
 from d0 import _natural, _vector, Evaluation
-from d0_small_power import _AGGREGATE_BITS, _INTEGER_BITS, check_state_bits, numeric_budget
+from d0_small_power import _AGGREGATE_BITS, _INTEGER_BITS, LIMIT_ERROR, check_state_bits, numeric_budget
 from l0_projection import bounded_date, closed_mask, mask_code
 from pid import Limits, _decode_flat, _flat, _integer, _materialized_events
 from reductions import learn_return_quotient, recognize_mode, return_quotient
@@ -765,10 +765,13 @@ class _IdentityRoutes:
 class Recipe:
     __slots__ = ('width', 'parts', '_routes', 'parameters', 'complete', 'indices',
                  'known_indices', 'd0_complete', 'has_calls', '_identity', '_known_identity',
-                 '_execution', '_repeated')
+                 '_execution', '_repeated', '_flat_execution', '_additive', '_fused_d0')
 
-    def __init__(self, width, parts):
+    def __init__(self, width, parts, *, additive=()):
         self.width, self.parts = _natural(width, 'width'), tuple(parts)
+        self._additive = additive
+        self._flat_execution = False if additive else None
+        self._fused_d0 = None
         if len(self.parts) == 1:
             part = self.parts[0]
             word, mapping = part.word, part.local_to_global
@@ -794,6 +797,7 @@ class Recipe:
         if self.width > sum(part.word.width for part in self.parts):
             raise ValueError('missing coordinates or a shared parameter is written')
         routes, parameters, mentioned, previous = [None]*width, set(), set(), -1
+        pending_d0, pending_known = (set(), set()) if additive else ((), ())
         for index, part in enumerate(self.parts):
             mapping = part.local_to_global
             if (not isinstance(mapping, tuple) or len(mapping) != part.word.width or
@@ -804,12 +808,18 @@ class Recipe:
                     raise ValueError('component coordinate outside recipe')
             mentioned.update(mapping)
             parameters.update(part.parameters)
-            first = min(part.owned)
+            first = min(v for v in part.owned if v not in additive) if additive else min(part.owned)
             if first <= previous:
                 raise ValueError('components must be ordered by their least owned coordinate')
             previous = first
             for local in part.word.owned:
                 global_v = mapping[local]
+                if global_v in additive:
+                    if part.family != 'D0':
+                        pending_d0.add(global_v)
+                    if not part.supported:
+                        pending_known.add(global_v)
+                    continue
                 if routes[global_v] is not None:
                     raise ValueError('two components write the same variable')
                 routes[global_v] = index, local
@@ -821,14 +831,42 @@ class Recipe:
         self.d0_complete = all(part.family == 'D0' for part in self.parts)
         self.has_calls = any(part.word.calls for part in self.parts)
         self.indices = tuple(v for v, route in enumerate(routes)
-                             if route is None or self.parts[route[0]].family == 'D0')
+                             if v not in pending_d0 and (route is None or self.parts[route[0]].family == 'D0'))
         self.known_indices = tuple(v for v, route in enumerate(routes)
-                                   if route is None or self.parts[route[0]].supported)
+                                   if v not in pending_known and (route is None or self.parts[route[0]].supported))
         self._identity = (self.d0_complete and len(self.parts) == 1 and
                           self.parts[0].local_to_global == tuple(range(width)))
         self._known_identity = (self.complete and len(self.parts) == 1 and
                                self.parts[0].local_to_global == tuple(range(width)))
         self._execution, self._repeated = None, 0
+
+    def _runtime(self):
+        """Keep the durable recipe and its original ordering for old readers."""
+        plan = self._flat_execution
+        if plan is None and not self.has_calls:
+            self._flat_execution = plan = _additive_recipe(self) or False
+            if plan and (journal := self.parts[0].word.pool._journal) is not None:
+                from d0_journal import runtime_bytes
+
+                journal.retained += runtime_bytes(plan, tuple(part.word for part in plan.parts))
+        return plan or self
+
+    def _gather(self, values, mapping):
+        if self._additive:
+            return tuple(0 if v in self._additive else values[v] for v in mapping)
+        return tuple(map(values.__getitem__, mapping))
+
+    def _scatter(self, part, result, output):
+        additive = self._additive
+        if additive:
+            for local in part.word.owned:
+                v = part.local_to_global[local]
+                if v in additive:
+                    output[v] += result[local]
+                else:
+                    output[v] = result[local]
+        else:
+            _scatter(part, result, output)
 
     @property
     def routes(self):
@@ -858,9 +896,84 @@ class Recipe:
     def _apply(self, values, steps):
         if self._identity:
             return self.parts[0].prepare()._apply(values, steps)
+        if self._additive and self.d0_complete and self._execution is not None:
+            fused = self._apply_fused_d0(values, steps)
+            if fused is not None:
+                return fused
         output = list(values)
         self._write_d0(values, steps, output)
         return tuple(output) if self.d0_complete else tuple(map(output.__getitem__, self.indices))
+
+    def _apply_fused_d0(self, values, steps):
+        if self.width > 128 or not 1 < steps <= 65536 or _INTEGER_BITS.get():
+            return None
+        mask = sum(1 << v for v, value in enumerate(values) if value and v not in self._additive)
+        memo = self._fused_d0
+        if memo is None or memo[0] != steps or memo[1] != mask:
+            self._remember_fused((steps, mask, 1))
+            return None
+        rows = memo[2]
+        if type(rows) is int:
+            if rows < 4:
+                self._remember_fused((steps, mask, rows+1))
+                return None
+            rows = self._fuse_d0(mask, steps) if mask.bit_count() <= 32 else None
+            self._remember_fused((steps, mask, rows))
+        if rows is None:
+            return None
+        from d0_hot import row_dot
+
+        return tuple(row_dot(row, values) for row in rows)
+
+    def _remember_fused(self, memo):
+        if (journal := self.parts[0].word.pool._journal) is not None:
+            from d0_journal import runtime_bytes
+
+            journal.retained += runtime_bytes(memo)-runtime_bytes(self._fused_d0)
+        self._fused_d0 = memo
+
+    def _fuse_d0(self, mask, steps):
+        # With fixed entry support, every lane is one linear operator. A
+        # positive unit seed fixes the guards; increasing one coordinate by
+        # one gives the corresponding column without making a dense matrix.
+        seed = tuple(int(bool(mask & (1 << v))) for v in range(self.width))
+        rows = [[] for _ in seed]
+        for v in self.parameters:
+            rows[v].append((v, 1))
+        for v in self._additive:
+            rows[v].append((v, 1))
+        try:
+            with numeric_budget(1024, aggregate_bits=1 << 18):
+                for part in self.parts:
+                    mapping, owned = part.local_to_global, part.word.owned
+                    local = self._gather(seed, mapping)
+                    positive = tuple(v for v in owned if local[v])
+                    if not positive:
+                        continue
+                    prepared = part.prepare()
+                    support = sum(1 << v for v, value in enumerate(local) if value)
+                    base = prepared._apply(local, steps, support)
+                    if len(positive) == 1:
+                        source = mapping[positive[0]]
+                        for v in owned:
+                            if base[v]:
+                                rows[mapping[v]].append((source, base[v]))
+                    else:
+                        varied = list(local)
+                        for source in positive:
+                            varied[source] = 2
+                            changed = prepared._apply(tuple(varied), steps, support)
+                            varied[source] = 1
+                            for v in owned:
+                                if coefficient := changed[v]-base[v]:
+                                    rows[mapping[v]].append((mapping[source], coefficient))
+        except RuntimeError as exc:
+            if str(exc) != LIMIT_ERROR:
+                raise
+            return None
+        if sum(map(len, rows)) > 256 or sum(c.bit_length() for row in rows for _, c in row) > 1 << 14:
+            return None
+        return tuple(map(tuple, rows))
 
     def _write_d0(self, values, steps, output):
         if self._execution is None:
@@ -870,15 +983,18 @@ class Recipe:
         reused = [{} for _ in range(self._repeated)]
         get_value = values.__getitem__
         for index, mapping, prepared, group in self._execution:
-            local = tuple(map(get_value, mapping))
+            local = self._gather(values, mapping) if self._additive else tuple(map(get_value, mapping))
             if group < 0:
                 result = prepared._apply(local, steps)
             else:
                 result = reused[group].get(local)
                 if result is None:
                     result = reused[group][local] = prepared._apply(local, steps)
-            for v in self.parts[index].word.owned:
-                output[mapping[v]] = result[v]
+            if self._additive:
+                self._scatter(self.parts[index], result, output)
+            else:
+                for v in self.parts[index].word.owned:
+                    output[mapping[v]] = result[v]
 
     def _apply_known(self, values, steps):
         if self.d0_complete:
@@ -891,12 +1007,11 @@ class Recipe:
 
     def _write_known(self, values, steps, output):
         self._write_d0(values, steps, output)
-        get_value = values.__getitem__
         for part in self.parts:
             if part.family == 'D0' or not part.supported:
                 continue
-            local = tuple(map(get_value, part.local_to_global))
-            _scatter(part, _execute_part(part, local, steps), output)
+            local = self._gather(values, part.local_to_global)
+            self._scatter(part, _execute_part(part, local, steps), output)
 
     def _apply_total(self, values, steps, evaluated=None, executor=None):
         if not steps:
@@ -921,9 +1036,9 @@ class Recipe:
                 result = _execute_part(part, entry, steps)
                 _record_work(costs, key, perf_counter_ns()-start)
             else:
-                local = tuple(values[v] for v in part.local_to_global)
+                local = self._gather(values, part.local_to_global)
                 result = _execute_part(part, local, steps)
-            _scatter(part, result, output)
+            self._scatter(part, result, output)
         if work is not None:
             inputs, jobs, costs = work
             for index, job in jobs.items():
@@ -948,6 +1063,25 @@ def _apply_one_pass(word, values):
     return tuple(state) if one_pass(word.program, state) else values
 
 
+def _bounded_specialized_zero(word, values, steps, variable):
+    pool = word.pool
+    if word._strategy == 'resource':
+        plan = pool._resources.get(word)
+    else:
+        plans = getattr(pool, '_extension_plans', None)
+        prepared = plans.get(word) if plans else None
+        plan = prepared._mono if prepared is not None else None
+    if plan is None:
+        return None
+    generic_plans = getattr(pool, '_l0_generic', None)
+    generic = generic_plans.get(word) if generic_plans else None
+    if generic is not None and (generic._linear or generic._flat or generic._quadratic or
+                                generic._geometric or generic._next or generic._face or
+                                generic._four or generic._late or generic._ray_hint):
+        return None
+    return plan.bounded_zero_probe(values, steps, variable)
+
+
 def _run_pending(word, values, steps, stop=None):
     if steps < 256:
         return word.generic().run(values, steps, stop)
@@ -968,8 +1102,9 @@ def _run_pending(word, values, steps, stop=None):
             date = plan._first_zero(values, stop) if stop is not None else None
             found = date is not None and date <= steps
             actual = date if found else steps
+            status = 'FOUND' if found else 'NEVER' if stop is not None and date is None else 'UP_TO'
             return Result(plan._apply(values, actual), actual, date if found else None,
-                          'FOUND' if found else 'UP_TO', {})
+                          status, {})
     result = word.generic().run(values, steps, stop)
     stats = result.stats
     if stats.get('literal_passes', 0)+stats.get('probe_literal_passes', 0) >= 8:
@@ -1162,7 +1297,7 @@ class Analysis:
 
     @property
     def complete(self):
-        return self.recipe.complete
+        return self.recipe._runtime().complete
 
     @property
     def available(self):
@@ -1182,18 +1317,20 @@ class Analysis:
         values, steps = _vector(values, self.width), _natural(steps, 'steps')
         if not steps:
             return Projection(tuple(range(self.width)), values, self.width, 0)
-        output = check_state_bits(self.recipe._apply(values, steps))
-        return Projection(self.recipe.indices, output, self.width, steps)
+        recipe = self.recipe._runtime()
+        output = check_state_bits(recipe._apply(values, steps))
+        return Projection(recipe.indices, output, self.width, steps)
 
     def apply(self, values, steps=1, *, executor=None):
         values, steps = _vector(values, self.width), _natural(steps, 'steps')
-        if self.recipe._identity and steps:
-            return check_state_bits(self.recipe._apply(values, steps))
         if not steps:
             return values
-        if self.complete:
-            return check_state_bits(self.recipe._apply_known(values, steps))
-        return self.recipe._apply_total(values, steps, executor=executor)
+        recipe = self.recipe if steps == 1 else self.recipe._runtime()
+        if recipe._identity:
+            return check_state_bits(recipe._apply(values, steps))
+        if recipe.complete:
+            return check_state_bits(recipe._apply_known(values, steps))
+        return recipe._apply_total(values, steps, executor=executor)
 
     def first_zero(self, values, variable):
         values, variable = _vector(values, self.width), _natural(variable, 'variable')
@@ -1201,18 +1338,19 @@ class Analysis:
             raise ValueError('variable outside recipe')
         return self._first_zero(values, variable)
 
-    def _first_zero(self, values, variable):
+    def _first_zero(self, values, variable, recipe=None):
         if not values[variable]:
             return 0
-        route = self.recipe._routes[variable]
+        recipe = self.recipe._runtime() if recipe is None else recipe
+        route = recipe._routes[variable]
         if route is None:
             return None
         component, local = route
-        part = self.parts[component]
+        part = recipe.parts[component]
         if not part.supported:
             raise Pending('first zero requires the pending component evaluator')
         if part.family != 'D0':
-            return part.solver()._first_zero(tuple(values[v] for v in part.local_to_global), local)
+            return part.solver()._first_zero(recipe._gather(values, part.local_to_global), local)
         word = part.word
         prepared = word.prepared
         if prepared is None:
@@ -1225,7 +1363,7 @@ class Analysis:
                         support._never_zero(local))
             if inherent:
                 return None
-        mask = sum(1 << i for i, v in enumerate(part.local_to_global) if values[v])
+        mask = sum(1 << i for i, v in enumerate(part.local_to_global) if values[v] and v not in recipe._additive)
         return prepared.first_zero(mask, local)
 
     def first_zero_global(self, values, variable):
@@ -1236,17 +1374,36 @@ class Analysis:
         from l0_generic import Zero
         if not values[variable]:
             return Zero('FOUND', 0, 'initial-zero', {})
-        route = self.recipe._routes[variable]
+        recipe = self.recipe._runtime()
+        route = recipe._routes[variable]
         if route is None:
-            return Zero('NEVER', 0, 'immutable-positive', {})
+            proof = 'additive-positive' if variable in recipe._additive else 'immutable-positive'
+            return Zero('NEVER', 0, proof, {})
         index, local = route
-        part = self.parts[index]
+        part = recipe.parts[index]
         if part.supported:
-            date = self._first_zero(values, variable)
+            date = self._first_zero(values, variable, recipe)
             return Zero('NEVER', 0, 'known-component', {}) if date is None else Zero('FOUND', date, 'known-component', {})
         if part.word.calls:
+            if part.word.deltas:
+                return None
+            from hierarchy import bounded_mass_root_zero, stabilized_root_zero
+            from hierarchy_support import first_zero as first_support_zero
+
+            projected = tuple(map(values.__getitem__, part.local_to_global))
+            found = stabilized_root_zero(part.word, projected, local)
+            if found is not None:
+                return Zero('FOUND', 1, 'hierarchical', {}) if found else Zero('NEVER', 0, 'hierarchical', {})
+            date = first_support_zero(part.word, projected, local)
+            if date is not None:
+                return (Zero('FOUND', date, 'hierarchical-support', {}) if date >= 0 else
+                        Zero('NEVER', 0, 'hierarchical-support', {}))
+            date = bounded_mass_root_zero(part.word, projected, local)
+            if date is not None:
+                return (Zero('FOUND', date, 'hierarchical-mass', {}) if date >= 0 else
+                        Zero('NEVER', 0, 'hierarchical-mass', {}))
             return None
-        projected = tuple(map(values.__getitem__, part.local_to_global))
+        projected = recipe._gather(values, part.local_to_global)
         if (quotient := return_quotient(part.word)) is not None and recognize_mode(quotient, projected) is not None:
             date = quotient._first_zero(projected, local)
             if date is None:
@@ -1260,16 +1417,23 @@ class Analysis:
         variable = _natural(variable, 'variable')
         if variable >= self.width:
             raise ValueError('variable outside recipe')
-        from l0_generic import Zero
         if not values[variable]:
+            from l0_generic import Zero
             return Zero('FOUND', 0, 'initial-zero', {})
-        route = self.recipe._routes[variable]
+        base = self.recipe
+        recipe = base if steps == 1 and base.d0_complete else base._runtime()
+        route = recipe._routes[variable]
+        if route is not None and steps:
+            index, local = route
+            return self._part_first_zero_until(values, steps, recipe, recipe.parts[index], local)
+        from l0_generic import Zero
         if route is None:
-            return Zero('NEVER', 0, 'immutable-positive', {})
-        if not steps:
-            return Zero('UP_TO', 0, None, {})
-        index, local = route
-        part = self.parts[index]
+            proof = 'additive-positive' if variable in recipe._additive else 'immutable-positive'
+            return Zero('NEVER', 0, proof, {})
+        return Zero('UP_TO', 0, None, {})
+
+    def _part_first_zero_until(self, values, steps, recipe, part, local):
+        from l0_generic import Zero
         if part.family == 'D0':
             prepared = part.word.prepared
             support = None if prepared is None else prepared.support
@@ -1280,16 +1444,18 @@ class Analysis:
                     return Zero('NEVER', 0, 'D0-support', {})
             mask = 0
             for i, v in enumerate(part.local_to_global):
-                if values[v]:
+                if values[v] and v not in recipe._additive:
                     mask |= 1 << i
             if support is not None:
-                if mask in support.nodes or (mask, local) in support.zeros:
-                    date = support.first_zero(mask, local)
+                node = support.nodes.get(mask)
+                if node is not None or support.zeros:
+                    date = support._resident_first_zero(mask, local, node)
                     if date is None:
                         return Zero('NEVER', 0, 'D0-support', {})
-                    if date <= steps:
-                        return Zero('FOUND', date, 'D0-support', {})
-                    return Zero('UP_TO', steps, 'D0-support', {})
+                    if date is not support:
+                        if date <= steps:
+                            return Zero('FOUND', date, 'D0-support', {})
+                        return Zero('UP_TO', steps, 'D0-support', {})
                 if not support.columns and (steps > 1 or support._ancestors):
                     date = support._stop_bound(mask, local, future=steps > 1)
                     if date is None:
@@ -1297,7 +1463,7 @@ class Analysis:
                     if date is not support:
                         return Zero('FOUND', date, 'D0-bounds', {})
             return part.word._d0_date(mask, steps, local)
-        projected = tuple(values[v] for v in part.local_to_global)
+        projected = recipe._gather(values, part.local_to_global)
         if part.word.calls:
             from hierarchy import run_word
 
@@ -1305,6 +1471,12 @@ class Analysis:
             proof = 'hierarchical' if result.status == 'NEVER' else None
             return Zero(result.status, result.steps, proof, result.stats)
         word = part.word
+        if steps >= 64 and word._strategy in ('resource', 'return'):
+            proof = _bounded_specialized_zero(word, projected, steps, local)
+            if proof is not None:
+                if proof < 0:
+                    return Zero('NEVER', steps, 'specialized-prefix', {})
+                return Zero('FOUND', proof, 'specialized-prefix', {})
         if (not part.supported and steps >= 256 and (quotient := return_quotient(word)) is not None
                 and recognize_mode(quotient, projected) is not None):
             date = quotient._first_zero(projected, local)
@@ -1339,6 +1511,11 @@ class Analysis:
 
     def evaluate(self, values, steps=1, *, stop_variable=None, executor=None):
         values, steps = _vector(values, self.width), _natural(steps, 'steps')
+        if not steps and stop_variable is None:
+            return Evaluation(values, 0, None, False)
+        if steps == 1 and stop_variable is None:
+            output = self.recipe._apply_total(values, 1, executor=executor)
+            return Evaluation(output, 1, None, False)
         first = None
         if stop_variable is not None:
             stop_variable = _natural(stop_variable, 'variable')
@@ -1346,28 +1523,29 @@ class Analysis:
                 raise ValueError('variable outside recipe')
             if not values[stop_variable]:
                 return Evaluation(values, 0, 0, True)
-            if steps == 1:
-                route = self.recipe._routes[stop_variable]
-                if route is not None:
-                    index, local = route
-                    part = self.parts[index]
-                    word = part.word
-                    if self.recipe._identity:
-                        return word.prepare()._evaluate_one_pass(values, local)
-                    if not part.supported and not part.word.calls:
-                        projected = tuple(map(values.__getitem__, part.local_to_global))
-                        result = _apply_one_pass(part.word, projected)
-                        terminated = not result[local]
-                        output = self.recipe._apply_total(values, steps, (index, result), executor)
-                        return Evaluation(output, steps, 1 if terminated else None, terminated)
-        if self.recipe.has_calls:
+        recipe = self.recipe._runtime()
+        if stop_variable is not None and steps == 1:
+            route = recipe._routes[stop_variable]
+            if route is not None:
+                index, local = route
+                part = recipe.parts[index]
+                word = part.word
+                if recipe._identity:
+                    return word.prepare()._evaluate_one_pass(values, local)
+                if not part.supported and not part.word.calls:
+                    projected = recipe._gather(values, part.local_to_global)
+                    result = _apply_one_pass(word, projected)
+                    terminated = not result[local]
+                    output = recipe._apply_total(values, steps, (index, result), executor)
+                    return Evaluation(output, steps, 1 if terminated else None, terminated)
+        if recipe.has_calls:
             if not steps:
                 return Evaluation(values, 0, None, False)
             actual, evaluated = steps, None
-            route = None if stop_variable is None else self.recipe._routes[stop_variable]
+            route = None if stop_variable is None else recipe._routes[stop_variable]
             if route is not None:
                 index, local = route
-                part = self.parts[index]
+                part = recipe.parts[index]
                 if part.word.calls:
                     from hierarchy import run_word
 
@@ -1376,39 +1554,39 @@ class Analysis:
                     first, actual = result.first_zero, result.steps
                     evaluated = index, result.values
                 else:
-                    date = self.first_zero_until(values, steps, stop_variable)
+                    date = self._part_first_zero_until(values, steps, recipe, part, local)
                     if date.status == 'FOUND':
                         first = actual = date.steps
-            result = self.recipe._apply_total(values, actual, evaluated, executor)
+            result = recipe._apply_total(values, actual, evaluated, executor)
             return Evaluation(result, actual, first, first is not None)
-        if not self.complete:
+        if not recipe.complete:
             if not steps:
-                route = None if stop_variable is None else self.recipe._routes[stop_variable]
-                if stop_variable is not None and (route is None or self.parts[route[0]].supported):
-                    first = self._first_zero(values, stop_variable)
+                route = None if stop_variable is None else recipe._routes[stop_variable]
+                if stop_variable is not None and (route is None or recipe.parts[route[0]].supported):
+                    first = self._first_zero(values, stop_variable, recipe)
                 return Evaluation(values, 0, first, False)
             evaluated = None
             if stop_variable is not None:
-                route = self.recipe._routes[stop_variable]
-                if route is not None and not self.parts[route[0]].supported:
+                route = recipe._routes[stop_variable]
+                if route is not None and not recipe.parts[route[0]].supported:
                     index, local = route
-                    part = self.parts[index]
-                    projected = tuple(values[v] for v in part.local_to_global)
+                    part = recipe.parts[index]
+                    projected = recipe._gather(values, part.local_to_global)
                     result = _run_pending(part.word, projected, steps, local)
                     actual = result.steps
                     first = actual if result.status == 'FOUND' else None
                     evaluated = index, result.values
                 else:
-                    first = self._first_zero(values, stop_variable)
+                    first = self._first_zero(values, stop_variable, recipe)
                     actual = steps if first is None else min(steps, first)
             else:
                 actual = steps
-            return Evaluation(self.recipe._apply_total(values, actual, evaluated), actual, first,
+            return Evaluation(recipe._apply_total(values, actual, evaluated), actual, first,
                               stop_variable is not None and first is not None and first <= steps)
         if stop_variable is not None:
-            first = self._first_zero(values, stop_variable)
+            first = self._first_zero(values, stop_variable, recipe)
         actual = steps if first is None else min(steps, first)
-        output = check_state_bits(self.recipe._apply_known(values, actual)) if actual else values
+        output = check_state_bits(recipe._apply_known(values, actual)) if actual else values
         return Evaluation(output, actual, first,
                           stop_variable is not None and first is not None and first <= steps)
 
@@ -1418,13 +1596,14 @@ class Analysis:
             stop_variable = _natural(stop_variable, 'variable')
             if stop_variable >= self.width:
                 raise ValueError('variable outside recipe')
-        first = None if stop_variable is None else self._first_zero(values, stop_variable)
+        recipe = self.recipe._runtime()
+        first = None if stop_variable is None else self._first_zero(values, stop_variable, recipe)
         actual = steps if first is None else min(steps, first)
         if not actual:
             return ProjectionEvaluation(tuple(range(self.width)), values, self.width, 0,
                                         first, stop_variable is not None and first == 0)
-        return ProjectionEvaluation(self.recipe.known_indices,
-                                    check_state_bits(self.recipe._apply_known(values, actual)), self.width,
+        return ProjectionEvaluation(recipe.known_indices,
+                                    check_state_bits(recipe._apply_known(values, actual)), self.width,
                                     actual, first, stop_variable is not None and
                                     first is not None and first <= steps)
 
@@ -1434,11 +1613,14 @@ class Analysis:
             raise ValueError('mask outside recipe')
         if not steps:
             return mask
-        if not self.recipe.d0_complete:
+        recipe = self.recipe._runtime()
+        if not recipe.d0_complete:
             raise Pending('global mask requires pending delta/call components')
-        result = sum(1 << v for v in self.parameters if mask & (1 << v))
-        for part in self.parts:
-            local = sum(1 << i for i, v in enumerate(part.local_to_global) if mask & (1 << v))
+        result = sum(1 << v for v in recipe.parameters if mask & (1 << v))
+        result |= sum(1 << v for v in recipe._additive if mask & (1 << v))
+        for part in recipe.parts:
+            local = sum(1 << i for i, v in enumerate(part.local_to_global) if mask & (1 << v)
+                        and v not in recipe._additive)
             following = part.prepare().mask_after(local, steps)
             result |= sum(1 << part.local_to_global[i] for i in part.word.owned if following & (1 << i))
         return result
@@ -1778,6 +1960,63 @@ def _flat_part(pool, program, mapping, *, decoded=False):
     deltas = any(len(row[0]) == 2 for row in program)
     kind = 5 if not deltas and any(row[1] for row in program) else 6
     return Part(_intern_word(pool, kind, len(mapping), program, decoded=decoded), mapping)
+
+
+def _additive_lanes(rows, width):
+    """Partition a legacy flat word without treating write-only sinks as edges."""
+    if len(rows) < 2:
+        return None
+    written, candidates = set(), set()
+    for _, _, targets in rows:
+        for target in targets:
+            if target in written:
+                candidates.add(target)
+            written.add(target)
+    if not candidates:
+        return None
+    sources_and_guards = {v for sources, guards, _ in rows for v in sources+guards}
+    candidates.difference_update(sources_and_guards)
+    if not candidates:
+        return None
+    # Sources always couple their row. A guard couples only if some row
+    # writes it. A target couples only if some row reads or consumes it.
+    written.update(source for sources, _, _ in rows for source in sources)
+    find = _partition(width, written & sources_and_guards, ((s[0], s[1:]+g+t) for s, g, t in rows))
+    buckets = {}
+    for row in rows:
+        buckets.setdefault(find(row[0][0]), []).append(row)
+    if len(buckets) == 1:
+        return None
+    lanes, seen, shared = [], set(), set()
+    for body in buckets.values():
+        events, mapping = _normalize((0, row) for row in body)
+        positions = candidates.intersection(mapping)
+        shared.update(seen & positions)
+        seen.update(positions)
+        program = tuple(row for _, row in events)
+        kind = 5 if all(len(s) == 1 for s, _, _ in program) and any(row[1] for row in program) else 6
+        lanes.append((kind, program, mapping))
+    return (tuple(lanes), frozenset(shared)) if shared else None
+
+
+def _additive_recipe(recipe):
+    parts, shared = [], set()
+    for part in recipe.parts:
+        word, mapping = part.word, part.local_to_global
+        split = _additive_lanes(word.program, word.width)
+        if split is not None:
+            lanes, additive = split
+            branches = tuple(Part(_intern_word(word.pool, kind, len(lane), body, decoded=True),
+                                  tuple(mapping[v] for v in lane)) for kind, body, lane in lanes)
+            if not part.supported or all(branch.supported for branch in branches):
+                shared.update(mapping[v] for v in additive)
+                parts.extend(branches)
+                continue
+        parts.append(part)
+    if not shared:
+        return None
+    parts.sort(key=lambda part: min(v for v in part.owned if v not in shared))
+    return Recipe(recipe.width, parts, additive=frozenset(shared))
 
 
 def _split_flat(pool, rows, width, *, decoded=False):

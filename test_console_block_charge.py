@@ -13,6 +13,8 @@ from pid_worker import BLOCK_BYTES, BLOCK_ROWS, _block_payload
 class _Capture(_ManagedSession):
     def __init__(self, pid):
         self.pid = pid
+        self.batch = True
+        self.interrupted = False
         self.batches = []
         self.frames = []
 
@@ -25,7 +27,8 @@ class _Capture(_ManagedSession):
     def select_time(self, _elapsed):
         return 0
 
-    def evaluate(self, _analysis, line, _output):
+    def evaluate(self, _analysis, line, _output, echo):
+        echo()
         self.batches.append((line,))
 
     def evaluate_many(self, rows, _prompt, _output):

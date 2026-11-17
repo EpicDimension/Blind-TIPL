@@ -382,6 +382,7 @@ public:
     }
     V apply(const V&initial,const B&steps)const{
         using namespace mono_detail;
+        d0::numeric_limit::check_state(initial);
         const auto period=p_*q_/std::gcd(p_,q_);
         const auto direct=period>=4?std::min(std::min(period,std::size_t(11))*96,65536/rows_.size()):0;
         if(steps<size(start_)||(mpz_cmp_ui(steps.v,static_cast<unsigned long>(direct))<=0&&modest(initial))){
@@ -401,7 +402,34 @@ public:
         d0::numeric_limit::check_state(out);
         return out;
     }
+    std::optional<d0::BoundedZero> bounded_zero(const V& initial,mpz_srcptr horizon,
+                                               std::size_t variable)const{
+        using namespace mono_detail;
+        if(!mpz_tstbit(positive_mask_.v,static_cast<mp_bitcnt_t>(variable)))return std::nullopt;
+        const auto budget=std::min<std::size_t>(128,4096/rows_.size());
+        const auto warm=std::max(start_,positive_window_);
+        if(warm>budget||mpz_cmp_ui(horizon,static_cast<unsigned long>(warm))<0||!modest(initial))
+            return std::nullopt;
+        // An uninterrupted positive prefix certifies the observer's support
+        // through all later passes. Leave interrupted flows to the next solver.
+        V state=initial;
+        B flow;
+        for(unsigned long elapsed=1;elapsed<=warm;++elapsed){
+            state=literal(rows_,std::move(state),&flow);
+            if(zero(state[variable]))return d0::BoundedZero{d0::BoundedStatus::found,B(elapsed)};
+            if(zero(flow))return std::nullopt;
+            // Real input limits have already been checked. Cap only the work
+            // of this date probe, including growth in unrelated coordinates.
+            if(elapsed%16==0&&!modest(state))return std::nullopt;
+        }
+        B steps;
+        mpz_set(steps.v,horizon);
+        return d0::BoundedZero{d0::BoundedStatus::never,std::move(steps)};
+    }
     bool first_zero(const V&initial,std::size_t variable,B&answer)const{
+        d0::numeric_limit::check_state(initial);
+        // A date does not publish any of the prefix states or signed curves.
+        d0::numeric_limit::Scope comparisons(0);
         using namespace mono_detail;V x=initial;const bool positive_reader=mpz_tstbit(positive_mask_.v,static_cast<mp_bitcnt_t>(variable))!=0;std::size_t streak=0;
         for(std::size_t t=0;t<start_;++t){if(zero(x[variable])){answer=size(t);return true;}if(positive_reader){B flow;x=literal(rows_,std::move(x),&flow);streak=zero(flow)?0:streak+1;}else x=literal(rows_,std::move(x));}
         if(zero(x[variable])){answer=size(start_);return true;}if(positive_reader&&streak>=positive_window_)return false;

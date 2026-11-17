@@ -3,12 +3,13 @@ Build the native drivers and run full test discovery from this checkout.
 
   .\check.ps1
   .\check.ps1 -Sanitize
+  .\check.ps1 -SqliteProfile normal
   .\check.ps1 -SqliteProfile corrected -SqliteInclude C:\sqlite\include `
       -SqliteLibrary C:\sqlite\lib\sqlite3.lib -SqliteRuntime C:\sqlite\bin\sqlite3.dll
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('normal','corrected')][string]$SqliteProfile = 'normal',
+    [ValidateSet('normal','corrected')][string]$SqliteProfile = 'corrected',
     [ValidateSet('cl','clang')][string]$Compiler = 'cl',
     [switch]$Sanitize,
     [switch]$Rebuild,
@@ -24,14 +25,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'build_tools.ps1')
-$options = @{ Compiler = $Compiler; Python = $Python; Sanitize = $Sanitize; Rebuild = $Rebuild }
+$options = @{ Compiler = $Compiler; Python = $Python; Sanitize = $Sanitize; Rebuild = $Rebuild
+              SqliteProfile = $SqliteProfile }
 foreach ($name in @('Include','Library','Runtime','VcVars','SqliteInclude','SqliteLibrary','SqliteRuntime')) {
     if ($value = Get-Variable -Name $name -ValueOnly) {
         $options[$name] = (Resolve-Path -LiteralPath $value).Path
     }
-}
-if ($SqliteProfile -eq 'corrected' -and (!$SqliteInclude -or !$SqliteLibrary -or !$SqliteRuntime)) {
-    throw 'The corrected profile requires -SqliteInclude, -SqliteLibrary and -SqliteRuntime.'
 }
 $savedPythonPath = $env:PYTHONPATH
 $savedSqliteRuntime = $env:PID_PRIVATE_PYTHON_SQLITE
@@ -44,7 +43,7 @@ try {
     $nativeDir = $build.Directory
     if ($SqliteProfile -eq 'corrected') {
         $private = Join-Path $nativeDir 'python-sqlite'
-        $version = Enable-PrivatePythonSqlite -Python $Python -SqliteRuntime $options.SqliteRuntime -Directory $private
+        $version = Enable-PrivatePythonSqlite -Python $Python -SqliteRuntime $build.SqliteRuntime -Directory $private
         Write-Host "Private Python SQLite $version"
     }
     if ($Sanitize) {

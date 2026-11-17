@@ -189,7 +189,7 @@ class Clock:
     bases: tuple
     drifts: tuple
 
-    def value(self, values, count, modulus=None):
+    def value(self, values, count, modulus=None, *, cap=None):
         if count < self.warm:
             raise ValueError('clock warm-up has not elapsed')
         k, r = divmod(count-self.warm, self.period)
@@ -198,6 +198,11 @@ class Clock:
             return a if modulus is None else a % modulus
         if modulus is not None:
             return (a+d*scalar_sum(self.factor, k, modulus)) % modulus
+        # S(k) includes factor**(k-1). A term larger than both the
+        # allowance and the base by more than a bit cannot cancel into it.
+        if (cap is not None and k and self.factor > 1 and
+                (k-1)*(self.factor.bit_length()-1)+d.bit_length() > max(cap, a.bit_length())+1):
+            return None
         return a+d*scalar_sum(self.factor, k)
 
     def first_exit(self, values, positive, horizon):

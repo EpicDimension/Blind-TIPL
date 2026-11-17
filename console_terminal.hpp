@@ -2,6 +2,7 @@
 #define PID_CONSOLE_TERMINAL_HPP
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <iostream>
@@ -18,7 +19,6 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <atomic>
 #include <conio.h>
 #include <io.h>
 #else
@@ -35,26 +35,41 @@ namespace d0::console {
 
 inline constexpr std::size_t line_limit=4u<<20;
 
+inline void discard_framed_tail(std::istream& stream,bool& discard){
+    if(discard){
+        discard=false;
+        stream.ignore(std::numeric_limits<std::streamsize>::max(),'\n');
+    }
+}
+
 inline bool read_framed_line(std::istream& stream,std::string& line,bool& oversized,
-                             std::size_t limit){
+                             bool& discard,std::size_t limit){
     std::array<char,4096> chunk;
     line.clear();
     oversized=false;
+    discard_framed_tail(stream,discard);
+    if(!stream.good())return false;
     for(;;){
+        // getline may look one byte past a full buffer. Near the limit use
+        // get so the first excess byte suffices to reject an open pipe.
+        if(limit-line.size()<chunk.size()-1){
+            auto ch=stream.get();
+            while(ch!=std::char_traits<char>::eof()&&ch!='\n'){
+                if(line.size()==limit){
+                    discard=oversized=true;
+                    std::string{}.swap(line);
+                    return true;
+                }
+                line.push_back(static_cast<char>(ch));
+                ch=stream.get();
+            }
+            return ch=='\n'||(!stream.bad()&&!line.empty());
+        }
         stream.getline(chunk.data(),static_cast<std::streamsize>(chunk.size()));
         if(stream.bad())return false;
         const auto count=stream.gcount();
         const bool more=stream.fail()&&!stream.eof();
         const auto size=static_cast<std::size_t>(count-(count&&!more&&!stream.eof()));
-        if(size>limit-line.size()){
-            if(more){
-                stream.clear();
-                stream.ignore(std::numeric_limits<std::streamsize>::max(),'\n');
-            }
-            std::string{}.swap(line);
-            oversized=true;
-            return true;
-        }
         line.append(chunk.data(),size);
         if(!more)return count||!line.empty();
         stream.clear();
@@ -98,15 +113,16 @@ public:
     bool stopped()const{return sweep_interrupted.load(std::memory_order_relaxed);}
 };
 #else
-inline volatile std::sig_atomic_t sweep_interrupted=0;
-inline void interrupt_sweep(int){sweep_interrupted=1;}
+inline std::atomic<bool> sweep_interrupted{false};
+static_assert(decltype(sweep_interrupted)::is_always_lock_free);
+inline void interrupt_sweep(int){sweep_interrupted.store(true,std::memory_order_relaxed);}
 
 class SweepSignal {
     struct sigaction previous{};
     bool installed=false;
 public:
     SweepSignal(){
-        sweep_interrupted=0;
+        sweep_interrupted.store(false,std::memory_order_relaxed);
         if(sigaction(SIGINT,nullptr,&previous)!=0||previous.sa_handler!=SIG_DFL)return;
         struct sigaction action{};
         action.sa_handler=interrupt_sweep;
@@ -115,7 +131,7 @@ public:
         installed=sigaction(SIGINT,&action,nullptr)==0;
     }
     ~SweepSignal(){if(installed)sigaction(SIGINT,&previous,nullptr);}
-    bool stopped()const{return sweep_interrupted!=0;}
+    bool stopped()const{return sweep_interrupted.load(std::memory_order_relaxed);}
 };
 #endif
 
@@ -265,8 +281,8 @@ inline std::optional<std::string> read_line(const std::string& prompt,
 #endif
     std::cout<<prompt<<std::flush;
     if(!tty){
-        bool oversized=false;
-        while(read_framed_line(std::cin,line,oversized,line_limit+1)){
+        bool oversized=false,discard=false;
+        while(read_framed_line(std::cin,line,oversized,discard,line_limit+1)){
             if(oversized)continue;
             if(!line.empty()&&line.back()=='\r')line.pop_back();
             if(line.size()<=line_limit)return line;

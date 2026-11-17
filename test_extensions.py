@@ -8,7 +8,7 @@ import unittest
 from d0 import Pool
 from d0_journal import Journal
 from d0_sqlite import checkpoint
-from pid import Limits
+from pid import Limits, encode
 from test_d0_sqlite import Native, database
 from test_pair_phases import literal
 
@@ -162,27 +162,47 @@ class ExtensionPersistence(unittest.TestCase):
             self.assertEqual(restored.analyze(154142, L0).apply(values, 10**30), expected)
 
     def test_activity_native_interchange(self):
-        pool = Pool(); analysis = pool.analyze(3551, L0); word = analysis.recipe.parts[0].word
-        query = word.activity(); mask = (1 << word.width)-1
-        word.prepare().trajectory(mask)
-        for variable in range(word.width):
-            query.last_supply(mask, variable)
+        drain = encode((((0,), (), (1,)), ((1,), (), ())), limits=L0)[0]
+        pool, cases = Pool(), {}
+        for pid in (3551, drain):
+            word = pool.analyze(pid, L0).recipe.parts[0].word
+            query, mask = word.activity(), (1 << word.width)-1
+            for entry in (0, mask):
+                word.prepare().trajectory(entry)
+                query.cycle_activity(entry)
+                for variable in range(word.width):
+                    query.last_supply(entry, variable)
+            cases[pid] = word.width, mask, query
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent/'build') as root:
             path = Path(root)/'activity.sqlite'; pool.save(path)
-            with Native() as native:
-                native.request('load '+str(path))
-                a = native.request('analyze 3551 0 - - -'); wid = a['parts'][0]['word_id']
-                self.assertEqual(native.request(f'activitycycle {wid} {mask}')['activity'], query.cycle_activity(mask))
-                for variable in range(word.width):
-                    result = native.request(f'activitysupply {wid} {mask} {variable}')
-                    expected = query.last_supply(mask, variable)
-                    self.assertEqual(result['infinite'], expected is None)
-                    if expected is not None:
-                        self.assertEqual(tuple(result['supply']), expected)
-                native.request('save '+str(path))
+            def activity_blobs():
+                with database(path) as db:
+                    return db.execute('SELECT value FROM d0_entries WHERE slot=112 ORDER BY owner').fetchall()
+
+            original = activity_blobs()
+            self.assertEqual(len(original), len(cases))
+            selected = f'loadselectedlearned 2 3551 0 - - - {drain} 0 - - -'
+            for command in ('load', selected):
+                with self.subTest(command=command), Native() as native:
+                    native.request(f'{command} {path}')
+                    for pid, (width, mask, query) in cases.items():
+                        analysis = native.request(f'analyze {pid} 0 - - -')
+                        wid = analysis['parts'][0]['word_id']
+                        for entry in (0, mask):
+                            self.assertEqual(native.request(f'activitycycle {wid} {entry}')['activity'],
+                                             query.cycle_activity(entry))
+                            for variable in range(width):
+                                result = native.request(f'activitysupply {wid} {entry} {variable}')
+                                expected = query.last_supply(entry, variable)
+                                self.assertEqual(result['infinite'], expected is None)
+                                if expected is not None:
+                                    self.assertEqual(tuple(result['supply']), expected)
+                    native.request(f'save {path}')
+                self.assertEqual(activity_blobs(), original)
             restored = Pool(); restored.load(path)
-            other = restored.analyze(3551, L0).recipe.parts[0].word.activity()
-            self.assertEqual(other.snapshot(), query.snapshot())
+            for pid, (_, _, query) in cases.items():
+                other = restored.analyze(pid, L0).recipe.parts[0].word.activity()
+                self.assertEqual(other.snapshot(), query.snapshot())
 
 
 if __name__ == '__main__':

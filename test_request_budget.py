@@ -1,14 +1,19 @@
 """Bounded requests preserve exact results and leave resident facts usable."""
+from contextlib import contextmanager
 import json
 from pathlib import Path
+from queue import Queue
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Thread
 import unittest
+from unittest.mock import patch
 
 from compiler.backends import EvaluationError, GmpEvaluator, PythonEvaluator
+from compiler.decimal_io import format_decimal
 from d0 import Pool
 from pid import Call, decode, encode
-from native_test_paths import native_executable
+from native_test_paths import native_executable, native_timeout
 from test_hierarchy import literal_hierarchy
 
 
@@ -40,6 +45,34 @@ class CompilerBudgetTests(unittest.TestCase):
         width = (1 << 20)+1
         with PythonEvaluator(max_bits=width, isolated=False).session() as evaluator:
             self.assertEqual(evaluator.apply(1, (1 << (width-1),)), (0,))
+
+    def check_pid_metadata_quota(self, make):
+        pid = encode((((0,), (), (1,)),) * 49)[0]
+        higher = (1 << 20)+1
+        too_long = 1 << (higher-1)
+        with make(max_bits=4).session() as evaluator:
+            self.assertGreater(pid.bit_length(), evaluator.max_bits)
+            self.assertEqual(evaluator.apply(pid, (1, 2)), (0, 3))
+            with self.assertRaisesRegex(EvaluationError, "presupuesto del intérprete"):
+                evaluator.apply(too_long, (1,))
+        with make(max_instructions=1, max_bits=higher).session() as evaluator:
+            with self.assertRaisesRegex(EvaluationError, "instruction limit exceeded"):
+                evaluator.apply(too_long, (1,))
+            self.assertEqual(evaluator.apply(1, (2,)), (0,))
+
+    def test_python_metadata_keeps_its_floor_and_allows_explicit_extension(self):
+        self.check_pid_metadata_quota(lambda **caps: PythonEvaluator(isolated=False, **caps))
+
+    def test_gmp_metadata_keeps_its_floor_and_allows_explicit_extension(self):
+        executable = require_native()
+        self.check_pid_metadata_quota(lambda **caps: GmpEvaluator(executable, **caps))
+
+    def test_python_transport_timeout_selects_a_worker(self):
+        with patch("compiler.backends.find_spec", return_value=None), PythonEvaluator(timeout=5).session() as evaluator:
+            self.assertEqual(evaluator.apply(7, (3, 4)), (0, 7))
+            self.assertIsNotNone(evaluator._worker.process)
+        with self.assertRaisesRegex(ValueError, "isolated Python worker"):
+            PythonEvaluator(isolated=False, timeout=5)
 
     def check_adapter(self, evaluator):
         self.assertEqual(evaluator.apply(7, (3, 4)), (0, 7))
@@ -112,6 +145,63 @@ class ProtocolBudgetTests(unittest.TestCase):
         self.assertEqual(replies[1], {"error": "request byte limit exceeded"})
         self.assertEqual(replies[2]["width"], 1)
         self.assertEqual(self.batch(("analyze 4 - - 1 -",), "--unbounded")[0]["width"], 1)
+
+    @contextmanager
+    def live_batch(self, *options):
+        with subprocess.Popen((self.executable, *options, "--batch"), stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            output = Queue()
+
+            def read_lines():
+                for line in process.stdout:
+                    output.put(line)
+
+            def send(data):
+                process.stdin.write(data)
+                process.stdin.flush()
+
+            def receive():
+                return json.loads(output.get(timeout=native_timeout(8)))
+
+            reader = Thread(target=read_lines, daemon=True)
+            reader.start()
+            try:
+                yield send, receive
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=native_timeout(8)), 0)
+                reader.join()
+                self.assertTrue(output.empty())
+                self.assertEqual(process.stderr.read(), b"")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                reader.join()
+
+    def test_oversized_line_replies_before_newline_and_resumes_after_it(self):
+        with self.live_batch() as (send, receive):
+            send(b"x" * ((4 << 20) + 1))
+            self.assertEqual(receive(), {"error": "request byte limit exceeded"})
+            send(b"analyze 2\nanalyze 1\n")
+            self.assertEqual(receive()["width"], 1)
+
+    def test_oversized_block_row_replies_and_preserves_prefix_and_next_row(self):
+        with self.live_batch("--unbounded") as (send, receive):
+            prefix = b"applyl0 0 1 2 3 4"
+            send(b"analyze 7\napplymany 2\n"+prefix+b"\n"+ b"x"*((1 << 20)-len(prefix)+1))
+            self.assertEqual(receive()["id"], 0)
+            self.assertEqual(receive(), {"values": [0, 7]})
+            self.assertEqual(receive(), {"error": "worker block byte limit exceeded"})
+            send(b"applyl0 0 1 2 100 100\napplyl0 0 1 2 9 4\n")
+            self.assertEqual(receive(), {"values": [0, 13]})
+
+    def test_explicit_metadata_extension_keeps_state_and_stop_quotas(self):
+        higher = (1 << 20)+1
+        horizon = format_decimal(1 << (higher-1))
+        commands = ("analyze 7", f"evaluatel0 0 {horizon} 0 2 1 2")
+        self.assertEqual(self.batch(commands)[1], {"error": "input integer bit limit exceeded"})
+        self.assertEqual(self.batch(commands, "--max-bits", higher)[1],
+                         {"values": [0, 3], "steps": 1, "first_zero": 1, "terminated": True})
 
     def test_small_numeric_limit_keeps_compact_horizon_and_stop(self):
         horizon = 1 << 96

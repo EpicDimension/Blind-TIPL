@@ -644,7 +644,6 @@ Z affine_quotient(Z value,const Z& drift,const Z& growth,const Z& factor,const Z
 
 Vector next_control_values(const LinearCooked&plan,const LinearCycle&cycle,const Vector&origin,
                            const std::vector<std::size_t>*names,const Z&count,std::size_t budget,bool strict){
-    if(strict)budget=numeric_limit::bits;
     Z exponent=count;
     mpz_sub_ui(exponent.v,exponent.v,1);
     const auto r=mpz_fdiv_q_ui(exponent.v,exponent.v,cycle.period);
@@ -719,6 +718,9 @@ Result linear_run(const LinearCooked&plan,const std::vector<pid_row>&original,
                   bool full,Statistics&stats,std::size_t power_budget=0,bool prove_never=false,
                   bool*future_stop=nullptr,bool late=false){
     Result out;
+    const auto quota=static_cast<std::size_t>(numeric_limit::bits);
+    const auto materialization_budget=power_budget&&quota?std::min(quota,power_budget):
+        full&&quota?quota:power_budget;
     std::size_t scalar_limit=late?2*plan.late_nodes+plan.depth:0;
     if(late)for(const auto& cycle:plan.cycles)scalar_limit+=(cycle.warm+2)*cycle.policies.size();
     const auto&rows=full?original:plan.projected;
@@ -982,11 +984,11 @@ Result linear_run(const LinearCooked&plan,const std::vector<pid_row>&original,
                 }else if(cycle.kind==7&&exterior&&same_vector(samples()[0],samples()[cycle.dominant->period()])){
                     linear_advance(values,rows,cycle,*count,false,stats,cycle.dominant->period());
                 }else{
-                    const auto materialization_budget=late&&!plan.late_universal?std::size_t(1048576):power_budget;
+                    if(!full&&!materialization_budget)throw LinearMaterialization();
                     values=exterior?next_full_values(plan,cycle,original,std::move(values),*count,materialization_budget):
                         cycle.kind==7?dominant_advance(cycle,samples(),*count,materialization_budget):
                         next_control_values(plan,cycle,*origin,origin_names,*count,materialization_budget,
-                                            full&&numeric_limit::bits);
+                                             full&&quota&&!power_budget);
                     mpz_addmul_ui(stats.jumped_passes.v,count->v,phases);
                 }
             }else if(cycle.kind==2)quadratic_advance(values,rows,cycle,*count,exterior,stats);
@@ -1018,11 +1020,27 @@ Result linear_run(const LinearCooked&plan,const std::vector<pid_row>&original,
     return out;
 }
 
-std::optional<Result> try_late(const LinearCooked&plan,const std::vector<pid_row>&original,
-                              const Vector&input,mpz_srcptr horizon,std::size_t stop,Statistics&stats){
+std::optional<Result> run_calendar(const LinearCooked&plan,const std::vector<pid_row>&original,
+                                  const Vector&input,mpz_srcptr horizon,std::optional<std::size_t>stop,
+                                  bool full,Statistics&stats,std::size_t power_budget,
+                                  bool prove_never=false,bool* future_stop=nullptr){
+    if(full)return linear_run(plan,original,input,horizon,stop,true,stats);
     auto measured=stats;
     try{
-        auto result=linear_run(plan,original,input,horizon,stop,false,measured,0,false,nullptr,true);
+        auto result=linear_run(plan,original,input,horizon,stop,false,measured,power_budget,prove_never,future_stop);
+        stats=std::move(measured);
+        return result;
+    }catch(const LinearMaterialization&){
+        return std::nullopt;
+    }
+}
+
+std::optional<Result> try_late(const LinearCooked&plan,const std::vector<pid_row>&original,
+                              const Vector&input,mpz_srcptr horizon,std::size_t stop,Statistics&stats,
+                              std::size_t power_budget){
+    auto measured=stats;
+    try{
+        auto result=linear_run(plan,original,input,horizon,stop,false,measured,power_budget,false,nullptr,true);
         stats=std::move(measured);
         return result;
     }catch(const LateDeclined&){
@@ -1043,6 +1061,8 @@ std::optional<Result> try_next_full(const LinearCooked&plan,const std::vector<pi
         stats=std::move(measured);
         return result;
     }catch(const LinearMaterialization&){
+        return std::nullopt;
+    }catch(const numeric_limit::Exceeded&){
         return std::nullopt;
     }
 }

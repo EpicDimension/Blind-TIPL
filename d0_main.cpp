@@ -1,5 +1,6 @@
 #include "d0.hpp"
 #include "console.hpp"
+#include "console_terminal.hpp"
 #include "instruction_limit.hpp"
 #include "worker_process.hpp"
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <streambuf>
@@ -18,11 +20,16 @@
 #include <string_view>
 #include <utility>
 #include <unordered_map>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 using d0::Z;
 
 struct RequestBudget {
     static constexpr std::size_t max_line = 4u << 20;
+    // The compiler wire adds a one-byte tag outside this payload limit.
+    static constexpr std::size_t max_tagged_request = max_line + 1;
     static constexpr std::size_t max_cells = 1u << 20;
     static constexpr std::size_t max_repetitions = 1u << 20;
     std::size_t instructions = d0::instruction_limit::default_max_instructions;
@@ -83,7 +90,11 @@ static Z input_integer(std::string_view text,unsigned long bits) {
         throw std::length_error("input integer bit limit exceeded");
     return value;
 }
-static unsigned long metadata_bits(bool bounded){return bounded?d0::numeric_limit::console_bits:0;}
+static unsigned long metadata_bits(bool bounded) {
+    // Preserve compact metadata even when the state quota is small. An explicit
+    // larger bit budget may extend it, within the independent request byte cap.
+    return bounded ? std::max(d0::numeric_limit::console_bits, d0::numeric_limit::bits) : 0;
+}
 static Z number(TextRequest& in,bool bounded){return input_integer(token(in),metadata_bits(bounded));}
 static std::size_t size(TextRequest& in){return index(token(in));}
 static void end(TextRequest& in){if(!in.tail().empty())throw std::invalid_argument("extra argument");}
@@ -202,7 +213,14 @@ static void check_repetitions(std::size_t repetitions,bool bounded) {
     if (bounded && repetitions > RequestBudget::max_repetitions)
         throw std::length_error("repetition limit exceeded");
 }
-static void error_json(std::ostream& response,const std::string& message){response<<"{\"error\":\"";for(char c:message){if(c=='"'||c=='\\')response<<'\\';if(static_cast<unsigned char>(c)<32)response<<' ';else response<<c;}response<<"\"}";}
+
+static void error_json(std::ostream& response,const std::string& message,std::string_view kind={}){
+    response<<"{\"error\":\"";
+    for(char c:message){if(c=='"'||c=='\\')response<<'\\';if(static_cast<unsigned char>(c)<32)response<<' ';else response<<c;}
+    response<<'"';
+    if(!kind.empty())response<<",\"error_kind\":\""<<kind<<'"';
+    response<<'}';
+}
 static pid_limits limits_from(TextRequest& in,std::string_view bound){
     pid_limits limits{};
     for(unsigned i=0;i<4;++i){
@@ -216,7 +234,7 @@ static pid_limits limits_from(TextRequest& in,std::string_view bound){
     return limits;
 }
 static void run(d0::Engine& engine,std::string_view line,std::ostream& response,bool bounded,
-                PublishedIds* ids,std::optional<d0::Engine>* staged_load){
+                PublishedIds* ids,std::optional<d0::Engine>* staged_load,bool* service_saved){
     TextRequest in(line);auto op=token(in);
     const auto identifier=[&](RecoveryKind kind){
         const auto number=size(in);
@@ -325,7 +343,7 @@ static void run(d0::Engine& engine,std::string_view line,std::ostream& response,
         auto id=handle();auto mask=number(in,bounded);auto t=number(in,bounded);end(in);auto out=engine.mask_after(id,mask.v,t.v);response<<"{\"mask\":"<<out.str()<<'}';
     }else if(op=="firstzero"){
         auto id=handle();auto mask=number(in,bounded);auto var=size(in);end(in);Z step;bool exists=engine.first_zero_exact(id,mask.v,var,step);response<<"{\"step\":";if(exists)response<<step.str();else response<<"null";response<<'}';
-    }else if(op=="save"||op=="load"||op=="loadselected"||op=="loadselectedlearned"){
+    }else if(op=="save"||op=="servicecheckpoint"||op=="load"||op=="loadselected"||op=="loadselectedlearned"){
         std::vector<d0::ProgramRequest> requests;
         const bool selected=op=="loadselected"||op=="loadselectedlearned";
         if(selected){
@@ -337,6 +355,11 @@ static void run(d0::Engine& engine,std::string_view line,std::ostream& response,
         if(op=="save"){
             response<<"{\"saved\":true}";
             engine.save(path);
+        }else if(op=="servicecheckpoint"){
+            const auto result=engine.checkpoint_service(path);
+            response<<"{\"saved\":"<<(result.written?"true":"false")<<",\"full\":"<<(result.full?"true":"false")
+                    <<",\"bytes\":"<<result.bytes<<'}';
+            if(service_saved)*service_saved=result.written;
         }else{
             if(!engine.empty())throw std::invalid_argument("load requires an empty engine");
             d0::Engine candidate;
@@ -613,17 +636,19 @@ static bool respond(d0::Engine& engine, std::string_view line,
                     ResponseBuffer& buffer, std::ostream& response,
                     const RequestBudget& budget, bool long_line=false, PublishedIds* ids=nullptr,
                     std::optional<d0::Engine>* staged_load=nullptr,bool typed=false,
-                    std::string* fault_line=nullptr,const CompilerBatchHeader* batch=nullptr) {
+                    std::string* fault_line=nullptr,const CompilerBatchHeader* batch=nullptr,
+                    bool* service_saved=nullptr) {
     buffer.reset(budget.enabled?budget.response_bytes:0);
     try {
-        if (long_line || (budget.enabled && line.size()>RequestBudget::max_line))
+        const auto maximum=typed?RequestBudget::max_tagged_request:RequestBudget::max_line;
+        if (long_line || (budget.enabled && line.size()>maximum))
             throw std::length_error("request byte limit exceeded");
         const d0::instruction_limit::Scope instructions(budget.enabled?budget.instructions:0);
         const d0::numeric_limit::Scope numeric(budget.enabled?budget.bits:0);
         if(typed)run_compiler_apply(engine,line,buffer,budget,*ids,fault_line,batch);
         else{
             if(line.find('\0')!=line.npos)throw std::invalid_argument("invalid request");
-            run(engine,line,response,budget.enabled,ids,staged_load);
+            run(engine,line,response,budget.enabled,ids,staged_load,service_saved);
         }
     } catch (const std::bad_alloc&) {
         if(ids)d0::worker::allocation_failed();
@@ -637,33 +662,21 @@ static bool respond(d0::Engine& engine, std::string_view line,
     return true;
 }
 
-// getline(char*, n) consumes a complete short line without per-byte stream
-// overhead. If the ceiling is reached, discard the rest of that request.
-static bool read_request(std::istream& input,std::string& line,bool& too_long,
-                         std::size_t maximum=RequestBudget::max_line) {
-    std::array<char,4096> bytes;
-    line.clear();
-    too_long=false;
-    for (;;) {
-        input.getline(bytes.data(),static_cast<std::streamsize>(bytes.size()));
-        if (input.bad()) return false;
-        const auto count=input.gcount();
-        const bool more=input.fail()&&!input.eof();
-        const auto length=static_cast<std::size_t>(count-(count&&!more&&!input.eof()));
-        if (length>maximum-line.size()) {
-            if (more) {
-                input.clear();
-                input.ignore(std::numeric_limits<std::streamsize>::max(),'\n');
-            }
-            std::string{}.swap(line);
-            too_long=true;
-            return true;
-        }
-        line.append(bytes.data(),length);
-        if (!more) return count||!line.empty();
-        input.clear();
+class RequestLines {
+    std::istream& input;
+    bool discard = false;
+public:
+    explicit RequestLines(std::istream& input) : input(input) {}
+
+    bool read_unlimited(std::string& line) {
+        d0::console::discard_framed_tail(input,discard);
+        return bool(std::getline(input,line));
     }
-}
+
+    bool read(std::string& line, bool& too_long, std::size_t maximum=RequestBudget::max_line) {
+        return d0::console::read_framed_line(input,line,too_long,discard,maximum);
+    }
+};
 
 static int read_budget(int argc,char** argv,RequestBudget& budget) {
     int argument=1;
@@ -694,6 +707,7 @@ static int read_budget(int argc,char** argv,RequestBudget& budget) {
 }
 
 static constexpr std::size_t recovery_domains=static_cast<std::size_t>(RecoveryKind::guarded_word_prepared)+1;
+using d0::worker::RecoveryLimit;
 // Preserve the old bound on the number of expanded IDs sent to Engine on restore.
 static constexpr std::size_t recovery_id_limit=d0::worker::journal_limit/sizeof(d0::RecoveryId);
 using IdRanges=std::array<std::string_view,recovery_domains>;
@@ -789,7 +803,7 @@ static std::vector<d0::RecoveryId> decode_ids(std::string_view encoded){
     for(const auto group:groups)
         count+=static_cast<std::size_t>(std::count_if(group.begin(),group.end(),
             [](unsigned char digit){return !(digit&128);}));
-    if(count>recovery_id_limit)throw std::length_error("GMP recovery identifier limit exceeded");
+    if(count>recovery_id_limit)throw RecoveryLimit(RecoveryLimit::identifiers);
     ids.reserve(count);
     visit_ids(groups,[&](std::size_t kind,std::size_t id){
         ids.push_back({static_cast<RecoveryKind>(kind),id});
@@ -815,12 +829,12 @@ public:
                 added_count+=additions[i];
             }
             if(bytes>d0::worker::journal_limit-size||added_count>recovery_id_limit-count)
-                throw std::length_error("GMP recovery identifier limit exceeded");
+                throw RecoveryLimit(RecoveryLimit::identifiers);
             for(std::size_t i=0;i<groups.size();++i)
                 if(!added[i].empty())groups[i].reserve(groups[i].size()+added[i].size());
         }else for(std::size_t i=0;i<counts.size();++i){
             if(additions[i]>std::numeric_limits<std::size_t>::max()-counts[i])
-                throw std::length_error("GMP recovery identifier limit exceeded");
+                throw RecoveryLimit(RecoveryLimit::identifiers);
         }
         commit();
         if(persistent){
@@ -836,6 +850,11 @@ public:
         for(const auto expired:counts)append_id(encoded,expired);
         return encoded;
     }
+    std::size_t retained_bytes()const noexcept{
+        std::size_t bytes=sizeof(*this);
+        for(const auto& group:groups)bytes+=group.capacity();
+        return bytes;
+    }
 };
 
 static bool is_worker_operation(std::string_view line,std::string_view operation){
@@ -849,10 +868,37 @@ static bool evaluation_row(std::string_view line){
     return is_worker_operation(line,"applyl0")||is_worker_operation(line,"evaluatel0");
 }
 
-static std::string response_error(const std::string& message){
+static std::string_view recovery_error_kind(const std::exception& error){
+    const auto* limit=dynamic_cast<const RecoveryLimit*>(&error);
+    return limit?limit->code():std::string_view{};
+}
+
+static std::string response_error(const std::string& message,std::string_view kind={}){
     std::ostringstream output;
-    error_json(output,message);
+    error_json(output,message,kind);
     return output.str();
+}
+
+static std::filesystem::path recovery_base_file(const std::filesystem::path& directory,unsigned base){
+    return directory/(base?"anchor-1.sqlite":"anchor-0.sqlite");
+}
+
+static std::filesystem::path make_recovery_directory(){
+    const auto* configured=std::getenv("PID_WORKER_RECOVERY_DIR");
+    const auto root=configured?std::filesystem::u8path(configured):std::filesystem::temp_directory_path();
+    std::random_device random;
+    for(unsigned attempt=0;attempt<8;++attempt){
+        std::ostringstream name;
+        name<<"pid-gmp-"<<std::hex<<random()<<'-'<<random()<<'-'<<random()<<'-'<<random();
+        auto path=root/name.str();
+#ifdef _WIN32
+        if(std::filesystem::create_directory(path))return path;
+#else
+        if(::mkdir(path.c_str(),0700)==0)return path;
+        if(errno!=EEXIST)break;
+#endif
+    }
+    throw std::runtime_error("cannot create a private GMP recovery directory");
 }
 
 static int technical_worker(){
@@ -878,8 +924,17 @@ static int technical_worker(){
         throw std::out_of_range("integer bit limit too large");
     budget.bits=static_cast<unsigned long>(worker_bits);
     budget.response_bytes=index(field(settings));
+    auto recovery_directory=std::filesystem::u8path(field(settings));
+    const auto saved_base=field(settings);
+    std::optional<unsigned> active_base;
+    if(!saved_base.empty()){
+        if(!cache||recovery_directory.empty()||(saved_base!="0"&&saved_base!="1"))
+            throw std::runtime_error("invalid GMP recovery base");
+        active_base=saved_base=="1"?1:0;
+        cache->restore_base(recovery_base_file(recovery_directory,*active_base).u8string());
+    }
     complete(settings);
-    write_frame(std::cout,"pid-tree-v1:worker1");
+    write_frame(std::cout,"pid-tree-v1:worker2");
     const auto* cut=std::getenv("PID_TEST_WORKER_REQUEST");
     const auto* boundary=std::getenv("PID_TEST_WORKER_BOUNDARY");
     const auto answer=[&](std::string_view line,bool too_long,std::size_t& remaining,bool typed=false,
@@ -887,10 +942,12 @@ static int technical_worker(){
         std::string fault_line;
         if(!typed)inject_failure(line,"before_request");
         std::optional<d0::Engine> staged_load;
+        bool service_saved=false;
         const auto good=respond(engine,line,buffer,response,budget,too_long,
-                                &ids,cache?&staged_load:nullptr,typed,typed&&cut&&boundary?&fault_line:nullptr,batch);
+            &ids,cache?&staged_load:nullptr,typed,typed&&cut&&boundary?&fault_line:nullptr,batch,&service_saved);
         const auto fault_request=typed?std::string_view(fault_line):line;
         d0::RecoveryCheckpoint checkpoint;
+        std::optional<unsigned> proposed_base;
         if(!good)ids.reject();
         // A successful save may have side effects outside the recovery DB.
         // The client may see a lost response, so the supervisor never replays it.
@@ -901,16 +958,40 @@ static int technical_worker(){
                 if(staged_load)current.track_recovery_cache(true);
                 const bool force_full=cut&&boundary&&fault_request==cut&&
                     std::string_view(boundary)=="journal_full";
-                checkpoint=current.checkpoint_recovery(*cache,ids.pending(),force_full?0:remaining);
+                const bool interrupt_base=failure_at(fault_request,"after_reanchor");
+                const bool anchor_load=good&&staged_load&&!recovery_directory.empty();
+                checkpoint=current.checkpoint_recovery(*cache,ids.pending(),force_full?0:remaining,!anchor_load);
+                if(good&&!checkpoint.journal_full&&!recovery_directory.empty()&&
+                        (anchor_load||(service_saved&&(force_full||interrupt_base||remaining<journal_limit/2)))){
+                    const auto candidate=active_base?1-*active_base:0;
+                    const auto file=recovery_base_file(recovery_directory,candidate);
+                    try{
+                        std::filesystem::remove(file);
+                        for(const auto* suffix:{"-journal","-wal","-shm"}){
+                            auto sidecar=file;
+                            sidecar+=suffix;
+                            std::filesystem::remove(sidecar);
+                        }
+                        cache->save_base(file.u8string());
+                        proposed_base=candidate;
+                    }catch(const std::bad_alloc&){throw;}
+                    catch(const std::exception&){
+                        // A service save can succeed even if no new base can be made.
+                        // A staged load without row capture needs the base to recover.
+                        if(anchor_load)throw;
+                    }
+                    if(proposed_base&&interrupt_base)allocation_failed();
+                }
             }catch(const std::bad_alloc&){allocation_failed();}
             catch(const std::exception& e){
                 ids.reject();
-                write_frame(std::cout,pack('F',{e.what()}));
+                write_frame(std::cout,pack('F',{e.what(),recovery_error_kind(e)}));
                 return false;
             }
             if(checkpoint.journal_full){
                 ids.reject();
-                write_frame(std::cout,pack('F',{"GMP recovery journal is full"}));
+                const RecoveryLimit error(RecoveryLimit::journal);
+                write_frame(std::cout,pack('F',{error.what(),error.code()}));
                 return false;
             }
             if(staged_load)engine.swap(*staged_load);
@@ -925,7 +1006,8 @@ static int technical_worker(){
         }
         if(!checkpoint.changes.empty())
             remaining-=std::min(remaining,checkpoint.changes.size()+Journal::overhead);
-        const auto answer=pack(good?'A':'E',{buffer.body(),checkpoint.changes,encode_ids(checkpoint.ids),workers});
+        const auto answer=pack(good?'A':'E',{buffer.body(),proposed_base?std::string_view{}:checkpoint.changes,
+            encode_ids(checkpoint.ids),workers,proposed_base?(*proposed_base?"1":"0"):""});
         if(cut&&boundary&&fault_request==cut&&std::string_view(boundary)=="partial_response"){
             const auto bytes=size_bytes(answer.size());
             std::cout.write(bytes.data(),bytes.size());
@@ -933,6 +1015,7 @@ static int technical_worker(){
             allocation_failed();
         }
         write_frame(std::cout,answer);
+        if(proposed_base)active_base=proposed_base;
         return true;
     };
     while(read_frame(std::cin,message)){
@@ -942,6 +1025,11 @@ static int technical_worker(){
         if(command=='J'){
             if(cache)cache->replay(payload);
             write_frame(std::cout,"J");
+        }else if(command=='D'){
+            if(!recovery_directory.empty())throw std::runtime_error("duplicate GMP recovery directory");
+            recovery_directory=std::filesystem::u8path(field(payload));
+            complete(payload);
+            write_frame(std::cout,"D");
         }else if(command=='R'){
             const auto workers=index(field(payload));
             auto saved=field(payload);
@@ -952,7 +1040,7 @@ static int technical_worker(){
                 for(auto& count:counts)count=read_id(saved);
                 complete(saved);
                 ids.expire(counts.data());
-            }else if(has_state)ids.import(engine.restore_recovery(*cache,decode_ids(saved),true));
+            }else if(has_state||active_base)ids.import(engine.restore_recovery(*cache,decode_ids(saved),true));
             engine.set_hierarchy_workers(workers);
             write_frame(std::cout,"R");
         }else if(command=='G'){
@@ -960,7 +1048,7 @@ static int technical_worker(){
             while(!payload.empty()){
                 const auto line=field(payload);
                 if(!evaluation_row(line))
-                    write_frame(std::cout,pack('E',{response_error("expected applyl0 or evaluatel0 in block"),{}, {}, {}}));
+                    write_frame(std::cout,pack('E',{response_error("expected applyl0 or evaluatel0 in block"),{}, {}, {}, {}}));
                 else if(!answer(line,false,remaining))return 0;
             }
         }else if(command=='Q'){
@@ -972,6 +1060,14 @@ static int technical_worker(){
         }else if(command=='V'){
             auto remaining=read_id(payload);
             if(!answer(payload,false,remaining,true))return 0;
+        }else if(command=='M'){
+            complete(payload);
+            const auto memory=engine.memory_profile();
+            std::ostringstream result;
+            result<<"{\"retained\":"<<memory.retained<<",\"instruction_rows\":"<<memory.instruction_rows
+                  <<",\"hierarchy_events\":"<<memory.hierarchy_events<<",\"recipes\":"<<memory.recipes
+                  <<",\"indexes\":"<<memory.indexes<<",\"recovery_sqlite\":"<<(cache?cache->retained_bytes():0)<<'}';
+            write_frame(std::cout,result.str());
         }else if(command=='K'){
             auto remaining=read_id(payload);
             const auto header=compiler_batch_header(payload);
@@ -991,6 +1087,8 @@ class TechnicalSession {
     d0::worker::Process process;
     d0::worker::Journal journal;
     RecoveryManifest identities;
+    std::filesystem::path recovery_directory;
+    std::optional<unsigned> active_base;
     std::size_t workers=1;
     const char* executable;
     const RequestBudget& budget;
@@ -1000,8 +1098,9 @@ class TechnicalSession {
         using namespace d0::worker;
         process.start(executable,"--pid-technical-worker");
         process.send(pack('B',{budget.enabled?"1":"0",std::to_string(budget.instructions),
-                              std::to_string(budget.bits),std::to_string(budget.response_bytes)}).substr(1));
-        if(process.receive()!="pid-tree-v1:worker1")throw std::runtime_error("incompatible GMP worker");
+            std::to_string(budget.bits),std::to_string(budget.response_bytes),recovery_directory.u8string(),
+            active_base?(*active_base?"1":"0"):""}).substr(1));
+        if(process.receive()!="pid-tree-v1:worker2")throw std::runtime_error("incompatible GMP worker");
         journal.replay([&](std::string_view rows){
             std::string frame="J";
             frame.append(rows);
@@ -1010,6 +1109,16 @@ class TechnicalSession {
         });
         process.send(pack('R',{std::to_string(workers),identities.encoded(),journal.empty()?"0":"1"}));
         if(process.receive()!="R")throw std::runtime_error("cannot restore GMP identifiers");
+    }
+
+    void open_recovery_directory(){
+        if(!d0::RecoveryCache::available()||!recovery_directory.empty())return;
+        try{recovery_directory=make_recovery_directory();}
+        catch(const std::runtime_error&){return;}
+        if(process.running()){
+            process.send(d0::worker::pack('D',{recovery_directory.u8string()}));
+            if(process.receive()!="D")throw std::runtime_error("cannot configure GMP recovery directory");
+        }
     }
 
     std::size_t request_budget()const{
@@ -1023,7 +1132,10 @@ class TechnicalSession {
         if(!message.empty()&&message[0]=='F'){
             auto payload=std::string_view(message).substr(1);
             const auto error=field(payload);
+            const auto kind=field(payload);
             complete(payload);
+            if(kind=="recovery_journal_full")throw RecoveryLimit(RecoveryLimit::journal);
+            if(kind=="recovery_identifier_limit")throw RecoveryLimit(RecoveryLimit::identifiers);
             throw std::runtime_error(std::string(error));
         }
         if(message.empty()||(message[0]!='A'&&message[0]!='E'))throw std::runtime_error("invalid GMP response");
@@ -1031,10 +1143,31 @@ class TechnicalSession {
         const auto body=field(payload),change=field(payload);
         const auto encoded=field(payload);
         const auto new_workers=field(payload);
+        const auto proposed_base=field(payload);
         complete(payload);
         const auto next_workers=new_workers.empty()?workers:index(new_workers);
-        if(encoded.empty())journal.append(change);
-        else identities.accept(encoded,[&]{journal.append(change);});
+        std::optional<unsigned> next_base;
+        if(!proposed_base.empty()){
+            const auto candidate=active_base?1-*active_base:0;
+            if(message[0]!='A'||!change.empty()||recovery_directory.empty()||proposed_base!=(candidate?"1":"0")||
+                !std::filesystem::is_regular_file(recovery_base_file(recovery_directory,candidate)))
+                throw std::runtime_error("invalid GMP recovery base confirmation");
+            next_base=candidate;
+        }
+        const auto confirm=[&]{
+            if(next_base){
+                // The working database and the base share SQLite object IDs,
+                // so confirmed public identifiers do not need to be remapped.
+                journal.clear();
+                if(active_base){
+                    std::error_code ignored;
+                    std::filesystem::remove(recovery_base_file(recovery_directory,*active_base),ignored);
+                }
+                active_base=next_base;
+            }else journal.append(change);
+        };
+        if(encoded.empty())confirm();
+        else identities.accept(encoded,confirm);
         workers=next_workers;
         if(typed&&message[0]=='A')publish_frame(body);
         else publish_text(body);
@@ -1079,7 +1212,7 @@ class TechnicalSession {
                 // Earlier rows reached publication. Only skip the row whose
                 // reply was lost, then restart on the known remaining suffix.
                 process.stop();
-                publish_text(response_error(error.what()));
+                publish_text(response_error(error.what(),recovery_error_kind(error)));
                 std::cout.flush();
                 first_output=false;
                 ++row;
@@ -1088,7 +1221,13 @@ class TechnicalSession {
     }
 public:
     TechnicalSession(const char* path,const RequestBudget& limits):executable(path),budget(limits){}
-    ~TechnicalSession(){process.finish();}
+    ~TechnicalSession(){
+        process.finish();
+        if(!recovery_directory.empty()){
+            std::error_code ignored;
+            std::filesystem::remove_all(recovery_directory,ignored);
+        }
+    }
     void enable_compiler_wire() noexcept {compiler_wire=true;}
     void publish_text(std::string_view text){
         if(compiler_wire){
@@ -1102,7 +1241,21 @@ public:
         using namespace d0::worker;
         bool submitted_save=false;
         try{
+            if(!typed&&!too_long&&(is_worker_operation(line,"servicecheckpoint")||is_worker_operation(line,"load")||
+                is_worker_operation(line,"loadselected")||is_worker_operation(line,"loadselectedlearned")))
+                open_recovery_directory();
             if(!process.running())start();
+            if(!typed&&!too_long&&line=="memoryprofile"){
+                process.send("M");
+                auto profile=process.receive();
+                if(profile.empty()||profile.back()!='}')throw std::runtime_error("invalid GMP memory profile");
+                profile.pop_back();
+                std::ostringstream result;
+                result<<profile<<",\"recovery_journal\":"<<journal.bytes()
+                      <<",\"supervisor_ids\":"<<identities.retained_bytes()<<'}';
+                publish_text(result.str());
+                return true;
+            }
             if(typed){
                 std::string request(1,'V');
                 append_id(request,request_budget());
@@ -1110,7 +1263,7 @@ public:
                 process.send(request);
             }else{
                 const auto request=pack('Q',{line,too_long?"1":"0",std::to_string(request_budget())});
-                submitted_save=is_worker_operation(line,"save");
+                submitted_save=is_worker_operation(line,"save")||is_worker_operation(line,"servicecheckpoint");
                 process.send(request);
             }
             return receive(typed);
@@ -1118,7 +1271,7 @@ public:
             process.stop();
             std::string message=e.what();
             if(submitted_save)message+="; the SQLite save may have committed";
-            publish_text(response_error(message));
+            publish_text(response_error(message,recovery_error_kind(e)));
             return false;
         }
     }
@@ -1147,18 +1300,7 @@ static std::size_t evaluation_block_size(std::string_view header){
 
 template<class ReadRow,class PublishRow,class RunBlock>
 static void evaluation_block(std::size_t count,ReadRow read,PublishRow publish,RunBlock run_block){
-    struct Row {std::string input;const char* error=nullptr;};
-    std::vector<Row> rows(count);
-    std::size_t left=d0::worker::block_bytes;
-    for(auto& row:rows){
-        bool overflow=false;
-        if(!read(row.input,overflow,left))row.error="incomplete evaluation block";
-        else if(overflow)row.error="worker block byte limit exceeded";
-        else{
-            left-=row.input.size();
-            if(!evaluation_row(row.input))row.error="expected applyl0 or evaluatel0 in block";
-        }
-    }
+    std::vector<std::string> rows(count);
     std::vector<std::string_view> block;
     block.reserve(count);
     bool first_output=true;
@@ -1168,13 +1310,22 @@ static void evaluation_block(std::size_t count,ReadRow read,PublishRow publish,R
         first_output=false;
         block.clear();
     };
-    for(const auto& row:rows){
-        if(row.error){
+    std::size_t left=d0::worker::block_bytes;
+    for(auto& row:rows){
+        bool overflow=false;
+        const char* error=nullptr;
+        if(!read(row,overflow,left))error="incomplete evaluation block";
+        else if(overflow)error="worker block byte limit exceeded";
+        else{
+            left-=row.size();
+            if(!evaluation_row(row))error="expected applyl0 or evaluatel0 in block";
+        }
+        if(error){
             emit();
-            publish(response_error(row.error));
-            if(first_output)std::cout.flush();
+            publish(response_error(error));
+            std::cout.flush();
             first_output=false;
-        }else block.push_back(row.input);
+        }else block.push_back(row);
     }
     emit();
 }
@@ -1187,7 +1338,7 @@ static bool read_compiler_frame(std::string& frame,const RequestBudget& budget){
     }
     const auto length=d0::worker::read_size(head.data());
     if(!length)throw std::invalid_argument("empty compiler frame");
-    if(length>(budget.enabled?RequestBudget::max_line+1:compiler_frame_limit))
+    if(length>(budget.enabled?RequestBudget::max_tagged_request:compiler_frame_limit))
         throw std::length_error("compiler request frame limit exceeded");
     if(length>d0::worker::block_bytes&&std::cin.peek()=='B')
         throw std::length_error("compiler binary block byte limit exceeded");
@@ -1268,16 +1419,22 @@ static bool console_default(std::string_view executable){
 
 static int run_console_cli(int argc,char** argv,bool public_console,bool tty){
     const auto usage=[public_console]{
-        if(public_console)std::cerr<<"usage: console [--db PATH] [--batch FILE]\n";
-        else std::cerr<<"usage: d0 [--interactive] [--db PATH]\n";
+        if(public_console)std::cerr<<"usage: console [-D0 | -L0] [--db PATH] [--batch FILE]\n";
+        else std::cerr<<"usage: d0 [--interactive] [-D0 | -L0] [--db PATH]\n";
         return 2;
     };
     std::string_view db_name,batch_name;
+    auto mode=d0::console::Mode::canonical;
     bool interactive=false;
     for(int i=1;i<argc;++i){
         const std::string_view arg=argv[i];
         if(!public_console&&arg=="--interactive"&&!interactive){
             interactive=true;
+            continue;
+        }
+        if(const auto selected=d0::console::parse_mode(arg)){
+            if(mode!=d0::console::Mode::canonical)return usage();
+            mode=*selected;
             continue;
         }
         const auto assignment=arg.find('=');
@@ -1288,7 +1445,7 @@ static int run_console_cli(int argc,char** argv,bool public_console,bool tty){
         if(assignment==arg.npos){
             if(++i==argc)return usage();
             const std::string_view value=argv[i];
-            if(public_console&&value.substr(0,2)=="--")return usage();
+            if((public_console&&value.substr(0,2)=="--")||d0::console::parse_mode(value))return usage();
             *target=value;
         }else{
             *target=arg.substr(assignment+1);
@@ -1298,7 +1455,7 @@ static int run_console_cli(int argc,char** argv,bool public_console,bool tty){
     std::string path;
     try{if(!db_name.empty())path=std::filesystem::u8path(db_name.begin(),db_name.end()).u8string();}
     catch(const std::exception& error){std::cerr<<"SQLite: "<<error.what()<<'\n';return 2;}
-    if(batch_name.empty())return d0::console::run_recovered(argv[0],path,tty);
+    if(batch_name.empty())return d0::console::run_recovered(argv[0],path,tty,nullptr,mode);
     std::ifstream input;
     std::filesystem::path batch_path;
     try{
@@ -1309,7 +1466,7 @@ static int run_console_cli(int argc,char** argv,bool public_console,bool tty){
     if(!input){std::cerr<<"Cannot open batch file: "<<batch_name<<'\n';return 1;}
     std::error_code file_type_error;
     d0::console::BatchInput batch{input,true,std::filesystem::is_regular_file(batch_path,file_type_error)};
-    return d0::console::run_recovered(argv[0],path,false,&batch);
+    return d0::console::run_recovered(argv[0],path,false,&batch,mode);
 }
 
 static int frontend(int argc,char** argv){
@@ -1326,7 +1483,8 @@ static int frontend(int argc,char** argv){
     const bool tty=d0::console::terminal();
     if(argc>0&&console_default(argv[0]))return run_console_cli(argc,argv,true,tty);
     if(argc==1&&tty)return d0::console::run_recovered(argv[0],{},tty);
-    if(argc>1&&(std::string_view(argv[1])=="--interactive"||std::string_view(argv[1])=="--db"))
+    if(argc>1&&(std::string_view(argv[1])=="--interactive"||std::string_view(argv[1])=="--db"||
+               d0::console::parse_mode(argv[1])))
         return run_console_cli(argc,argv,false,tty);
     RequestBudget budget;
     int argument;
@@ -1360,16 +1518,21 @@ static int frontend(int argc,char** argv){
     }
     std::string line;
     bool too_long=false;
+    RequestLines requests(std::cin);
     // A compiler client sends its first binary frame only after reading this acknowledgement.
     bool can_negotiate=session&&argument+1==argc&&std::string_view(argv[argument])=="--batch";
-    while (budget.enabled?read_request(std::cin,line,too_long):bool(std::getline(std::cin,line))) {
+    while (budget.enabled?requests.read(line,too_long):requests.read_unlimited(line)) {
         if(std::exchange(can_negotiate,false)&&!too_long&&(line=="compilerwire 1"||line=="compilerwire 1\r")){
             std::cout<<"{\"compilerwire\":1}\n"<<std::flush;
             try{return run_compiler_wire(*session,budget);}
             catch(const std::exception& error){std::cerr<<"GMP compiler wire: "<<error.what()<<'\n';return 1;}
         }
-        if (!too_long && line.find_first_not_of(" \t\r") == std::string::npos) continue;
-        if(!too_long&&is_worker_operation(line,"applymany")){
+        if (too_long) {
+            std::cout<<response_error("request byte limit exceeded")<<'\n'<<std::flush;
+            continue;
+        }
+        if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+        if(is_worker_operation(line,"applymany")){
             std::size_t count=0;
             try{count=evaluation_block_size(line);}
             catch(const std::exception& error){
@@ -1388,8 +1551,8 @@ static int frontend(int argc,char** argv){
                     }
                 }
             };
-            evaluation_block(count,[](std::string& row,bool& overflow,std::size_t left){
-                return read_request(std::cin,row,overflow,left);
+            evaluation_block(count,[&](std::string& row,bool& overflow,std::size_t left){
+                return requests.read(row,overflow,left);
             },[](std::string_view reply){std::cout<<reply<<'\n';},run_block);
         }else answer(line,too_long);
         std::cout.flush();

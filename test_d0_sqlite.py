@@ -34,6 +34,51 @@ L0D0 = Limits(max_depth=0, max_deltas=0)
 
 
 class RestoreCatalogTests(unittest.TestCase):
+    def test_recipe_and_child_record_are_decoded_once(self):
+        from collections import Counter
+
+        import d0_binary
+        import d0_sqlite_selection
+        from d0_sqlite import load
+        from pid import Call
+        from test_hierarchy import fixture
+
+        child = Call(((0,), (), (1,)), (((2,), (), ()),))
+        pid, _, values, names = fixture((child,), {0: 3, 1: 2, 2: 5})
+        observer = names.index(2)
+        pool = Pool()
+        plan = pool.analyze(pid)
+        self.assertEqual(plan.prepare_children(), 1)
+        expected = plan.evaluate(values, 7, stop_variable=observer)
+
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+            path = Path(tmp)/'trees.sqlite'
+            pool.save(path)
+            with database(path) as connection:
+                blobs = Counter(value for value, in connection.execute(
+                    'SELECT data FROM d0_objects WHERE kind=7 UNION ALL '
+                    'SELECT value FROM d0_entries WHERE slot=82'))
+            self.assertEqual(sum(blobs.values()), 3)
+            decode = d0_binary.tree_unpack
+            for programs in (None, (pid,)):
+                for learned in (True, False):
+                    with self.subTest(programs=programs, learned=learned):
+                        calls = Counter()
+
+                        def unpack(blob):
+                            if blob in blobs:
+                                calls[blob] += 1
+                            return decode(blob)
+
+                        with (patch.object(d0_binary, 'tree_unpack', unpack),
+                              patch.object(d0_sqlite_selection, 'tree_unpack', unpack)):
+                            restored = load(path, programs=programs, learned=learned)
+                        self.assertEqual(calls, blobs)
+                        result = restored.analyze(pid).evaluate(values, 7, stop_variable=observer)
+                        self.assertEqual((result.values, result.steps, result.first_zero, result.terminated),
+                                         (expected.values, expected.steps, expected.first_zero, expected.terminated))
+
     def test_selected_restore_uses_the_catalog_from_its_snapshot(self):
         from contextlib import closing
         from d0_sqlite import SqliteWindow, load, load_resident

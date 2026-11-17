@@ -200,6 +200,11 @@ static int request(int argc, char **argv)
             || (limit && !decimal(limit))) {
         return reject("invalid command or limits");
     }
+    if (limit && !limit[strspn(limit, "0")]) {
+        /* Every valid PID has an instruction. Keep invalid PID precedence. */
+        return reject(argv[1][strspn(argv[1], "0")] ?
+                "instruction limit exceeded" : pid_error(PID_INVALID));
+    }
     mpz_init(n); mpz_init(result);
     if (mpz_set_str(n, argv[1], 10) || mpz_sgn(n) <= 0) {
         status = reject(pid_error(PID_INVALID));
@@ -235,9 +240,15 @@ static int batch(void)
             if (used + 1 >= capacity) {
                 char *next;
                 size_t count = capacity ? capacity * 2 : 256;
-                if (count < capacity || count > SIZE_MAX / 2) { free(line); return 1; }
+                if (count < capacity || count > SIZE_MAX / 2) {
+                    failed = reject("batch input line is too long");
+                    break;
+                }
                 next = realloc(line, count);
-                if (!next) { free(line); return 1; }
+                if (!next) {
+                    failed = reject("could not allocate batch input line");
+                    break;
+                }
                 line = next; capacity = count;
             }
             line[used++] = (char)ch;

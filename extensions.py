@@ -14,8 +14,8 @@ class PrefixSpec:
 
 
 def classify(pool, program, width, finite=None):
-    from coexistence import recognize
-    certificate = recognize(program)
+    from coexistence import _recognize_word
+    certificate = _recognize_word(program, width)
     if certificate is not None:
         tail = certificate.select(program)
         mapping = tuple(sorted({v for row in tail for role in row for v in role}))

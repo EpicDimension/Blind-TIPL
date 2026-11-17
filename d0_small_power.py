@@ -20,6 +20,11 @@ _AGGREGATE_BITS = ContextVar('aggregate_bits', default=MATRIX_BITS)
 LIMIT_ERROR = 'La evaluacion supera el limite numerico de la consola.'
 
 
+class NumericLimitExceeded(RuntimeError):
+    def __init__(self, message=LIMIT_ERROR):
+        super().__init__(message)
+
+
 @contextmanager
 def numeric_budget(bits, *, aggregate_bits=None):
     """Bound materialized integers within this evaluation. Zero is unlimited."""
@@ -46,13 +51,13 @@ def check_output_bits(values, bits):
         for value in values:
             bits -= value.bit_length() or 1
             if bits < 0:
-                raise RuntimeError(LIMIT_ERROR)
+                raise NumericLimitExceeded()
 
 
 def check_integer_bits(value):
     limit = _INTEGER_BITS.get()
     if limit and value.bit_length() > limit:
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
     return value
 
 
@@ -63,7 +68,7 @@ def check_state_bits(values):
         for value in values:
             bits = value.bit_length() or 1
             if bits > limit or bits > remaining:
-                raise RuntimeError(LIMIT_ERROR)
+                raise NumericLimitExceeded()
             remaining -= bits
     return values
 
@@ -71,13 +76,13 @@ def check_state_bits(values):
 def check_integer_row(values):
     limit = _INTEGER_BITS.get()
     if limit and any(value.bit_length() > limit for value in values):
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
     return values
 
 
 def check_matrix_size(width):
     if _INTEGER_BITS.get() and width*width > min(MATRIX_CELLS, _AGGREGATE_BITS.get()):
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
 
 
 def check_matrix_bits(rows, limit, *, maximum=None):
@@ -87,15 +92,15 @@ def check_matrix_bits(rows, limit, *, maximum=None):
             bits = int(value).bit_length()
             remaining -= bits or 1
             if (maximum is None and bits > limit) or remaining < 0:
-                raise RuntimeError(LIMIT_ERROR)
+                raise NumericLimitExceeded()
     if maximum is not None and maximum.bit_length() > limit:
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
 
 
 def check_product_bits(left, right, limit):
     """Reject an oversized nonzero product using its exact bit lower bound."""
     if left and right and left.bit_length()+right.bit_length()-1 > limit:
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
 
 
 def bounded_product(left, right, limit):
@@ -103,7 +108,7 @@ def bounded_product(left, right, limit):
         check_product_bits(left, right, limit)
     result = left*right
     if limit and result.bit_length() > limit:
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
     return result
 
 
@@ -121,16 +126,16 @@ def binomial_exceeds_bits(n, k, limit):
 
 def bounded_binomial(n, k, limit):
     if limit and binomial_exceeds_bits(n, k, limit):
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
     result = comb(n, k)
     if limit and result.bit_length() > limit:
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
     return result
 
 
 def check_power_bits(base, count, limit):
     if limit and abs(base) > 1 and count > (limit-1)//(base.bit_length()-1):
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
 
 
 def optional_mpz():
@@ -197,11 +202,11 @@ def scalar_power(base, count):
             if mpz:
                 value = mpz(base)**count
                 if limit and value.bit_length() > limit:
-                    raise RuntimeError(LIMIT_ERROR)
+                    raise NumericLimitExceeded()
                 return int(value)
     value = pow(base, count)
     if limit and value.bit_length() > limit:
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
     return value
 
 
@@ -607,6 +612,53 @@ def functional_power(owner, steps):
     return owner.pool._matrix(tuple(map(tuple, result)))
 
 
+def _permutation_accumulator_power(owner, steps):
+    """Rotate the permutation and sum full cycles and a suffix at each sink."""
+    n = owner.size
+    rows = [[] for _ in range(n)]
+    for i, j in zip(*owner.array.nonzero()):
+        rows[i].append(int(j))
+    pred = {i: row[0] for i, row in enumerate(rows) if len(row) == 1}
+    if set(pred.values()) != pred.keys():
+        return None
+    taps = {}
+    for i, row in enumerate(rows):
+        if i in pred:
+            continue
+        if i not in row:
+            return None
+        source = row[1] if row[0] == i else row[0]
+        if source not in pred:
+            return None
+        taps[i] = source
+
+    orbits = {}
+    for i in pred:
+        if i in orbits:
+            continue
+        cycle = [i]
+        while (following := pred[cycle[-1]]) != i:
+            cycle.append(following)
+        period = len(cycle)
+        repeated = cycle + cycle
+        for offset, vertex in enumerate(cycle):
+            orbits[vertex] = repeated, period, offset
+
+    result = [[0]*n for _ in rows]
+    for i, (cycle, period, offset) in orbits.items():
+        result[i][cycle[offset+steps % period]] = 1
+    for i, source in taps.items():
+        row = result[i]
+        row[i] = 1
+        cycle, period, offset = orbits[source]
+        turns, tail = divmod(steps, period)
+        for j in cycle[offset:offset+period]:
+            row[j] = turns
+        for j in cycle[offset:offset+tail]:
+            row[j] += 1
+    return owner.pool._matrix(tuple(map(tuple, result)))
+
+
 def weighted_functional_power(owner, steps):
     """Exact weighted column graph power, retaining no auxiliary plan."""
     steps = _natural(steps)
@@ -614,6 +666,13 @@ def weighted_functional_power(owner, steps):
     if not 2 <= n <= 16:
         return None
     if n >= 4 and owner.maximum <= 1:
+        if owner.row_sum_bound == 2 and len(owner.live) == n and steps >= 64:
+            limit = _INTEGER_BITS.get()
+            if not limit or (limit == CONSOLE_BITS and _AGGREGATE_BITS.get() == MATRIX_BITS
+                             and steps.bit_length() <= 128):
+                result = _permutation_accumulator_power(owner, steps)
+                if result is not None:
+                    return result
         return functional_power(owner, steps)
     destinations, weights = [-1]*n, [0]*n
     for i, row in enumerate(owner.array):
@@ -891,7 +950,7 @@ def fibonacci_coefficients(modulus, steps, ladder, reverse_pair=False):
         raise ValueError('reversed Fibonacci coefficients require a pair')
     limit = _INTEGER_BITS.get()
     if limit and steps >= 2*limit+2:  # F_n >= 2**floor((n-2)/2)
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
     if steps < n:
         result = (0,)*steps+(1,)+(0,)*(n-steps-1)
         return result[::-1] if reverse_pair else result
@@ -1045,6 +1104,78 @@ class Binomial:
             current = following
             coefficient = coefficient*(steps-k)//(k+1)
         return owner.pool._matrix(tuple(map(tuple, result)))
+
+
+def bounded_nonnegative_power(owner, steps):
+    """Retry a signed compact power with bounded nonnegative coefficients."""
+    n = owner.size
+    check_matrix_size(n)
+    if not steps:
+        return owner.pool._identity(n)
+    return owner.pool._matrix(_bounded_nonnegative_power(owner, steps, None))
+
+
+def bounded_nonnegative_apply(owner, values, steps):
+    """Apply an exact power while charging the resulting state."""
+    result = _bounded_nonnegative_power(owner, steps, values)
+    return check_state_bits(tuple(row[0] for row in result))
+
+
+def _bounded_nonnegative_power(owner, steps, values):
+    n = owner.size
+    # Each other cell of the requested result costs at least one bit.
+    cells = n*n if values is None else n
+    limit = min(_INTEGER_BITS.get(), _AGGREGATE_BITS.get()-cells+1)
+    matrix = tuple(tuple(map(int, row)) for row in owner.array)
+
+    live = 0
+    if values is None or all(values):
+        # When every column contributes, a path that can extend forever
+        # proves overflow even before reaching the requested exponent.
+        outgoing = [sum(1 << i for i in range(n) if matrix[i][j]) for j in range(n)]
+        live = (1 << n)-1
+        while (following := sum(1 << j for j, edges in enumerate(outgoing) if edges & live)) != live:
+            live = following
+
+    def overflow(row):
+        if live >> row & 1:
+            raise NumericLimitExceeded()
+        # Finite paths can disappear upon multiplication by a zero.
+        return -1
+
+    def product(left, right):
+        result = [[0]*len(right[0]) for _ in range(n)]
+        for i, row in enumerate(left):
+            output = result[i]
+            for a, incoming in zip(row, right):
+                if not a:
+                    continue
+                for j, b in enumerate(incoming):
+                    if not b or output[j] < 0:
+                        continue
+                    if a < 0 or b < 0 or a.bit_length()+b.bit_length()-1 > limit:
+                        output[j] = overflow(i)
+                    else:
+                        value = output[j]+a*b
+                        output[j] = value if value.bit_length() <= limit else overflow(i)
+        return tuple(map(tuple, result))
+
+    square = tuple(tuple(v if v.bit_length() <= limit else overflow(i) for v in row)
+                   for i, row in enumerate(matrix))
+    result = None if values is None else tuple((value,) for value in values)
+    while steps:
+        if steps & 1:
+            result = square if result is None else product(square, result)
+        steps >>= 1
+        if steps:
+            following = product(square, square)
+            if following == square:
+                result = square if result is None else product(square, result)
+                break
+            square = following
+    if any(value < 0 for row in result for value in row):
+        raise NumericLimitExceeded()
+    return result
 
 
 class Plan:

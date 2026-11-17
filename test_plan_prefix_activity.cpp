@@ -39,6 +39,8 @@ struct Graph {
 };
 static std::vector<pid_row> rows(std::istream& in,std::size_t count){std::vector<pid_row> out(count);for(auto& row:out)for(unsigned g=0;g<3;++g){in>>row.size[g];if(row.size[g]>2)throw std::runtime_error("bad test row");for(unsigned j=0;j<row.size[g];++j)in>>row.variable[g][j];}return out;}
 int main(int argc,char** argv)try{
+    const Z zero;
+    if(!pid_d0_activity::detail::key(zero.v).empty())throw std::runtime_error("noncanonical activity zero key");
     const bool check_only=argc==4&&std::string(argv[3])=="--check";
     if(argc!=3&&!check_only)throw std::runtime_error("expected fixture and output paths, optionally --check");
     std::ifstream input(argv[1]);std::ofstream output(argv[2]);

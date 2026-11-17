@@ -29,6 +29,13 @@ def frame(body):
     return LENGTH.pack(len(body)) + body
 
 
+def magnitudes_filling(size, width):
+    free = size - width * LENGTH.size
+    length, extra = divmod(free, width)
+    return b''.join(frame(bytes(length + (coordinate < extra) - 1) + b'\1')
+                    for coordinate in range(width))
+
+
 def compact(identifier, *values):
     return b'U' + WORD.pack(identifier) + compact_state(*values)
 
@@ -231,6 +238,27 @@ class NativeCompilerWireTests(unittest.TestCase):
                                         options=('--max-bits', str(width)))
         self.assertEqual(read_json(text), {'values': [0]})
         self.assertEqual(binary, b'U' + compact_state(0))
+
+    def test_typed_and_text_frames_share_the_payload_boundary(self):
+        limit = (4 << 20) + 1
+        width = 8
+        pid, _ = encode(tuple(((i,), (), ()) for i in range(width)))
+        text = b'Tapplyl0 0 1 8' + b' 1' * width
+        large_header = b'L' + WORD.pack(0) + bytes((width,))
+        project_header = struct.pack('<BQIII', ord('P'), 0, width, 1, 0) + b'L'
+        replies = self.exchange(
+            f'Tanalyze {pid}'.encode(), b'Tcompilerproject 1',
+            text.ljust(limit), large_header + magnitudes_filling(limit-len(large_header), width),
+            project_header + magnitudes_filling(limit-len(project_header), width),
+            compact(0, *range(width)), options=('--max-bits', str(1 << 23)))
+        self.assertEqual(read_json(replies[0])['width'], width)
+        self.assertEqual(read_json(replies[1]), {'compilerproject': 1})
+        self.assertEqual(read_json(replies[2]), {'values': [0] * width})
+        self.assertEqual(replies[3:], [b'U' + compact_state(*([0] * width)),
+                                       b'U' + compact_state(0), b'U' + compact_state(*([0] * width))])
+        data, error, status = self.raw(LENGTH.pack(limit+1))
+        self.assertEqual((data, status), (b'', 1))
+        self.assertIn(b'compiler request frame limit exceeded', error)
 
     def test_child_diagnostics_name_the_invalid_coordinate(self):
         meta, part, call, valid = self.exchange(

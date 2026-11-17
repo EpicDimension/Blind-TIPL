@@ -374,7 +374,7 @@ def _feedback_plan(word, group):
     return plans[key]
 
 
-def run_feedback_group(word, group, values, horizon, stop, dates, exact_pass):
+def run_feedback_group(word, group, values, horizon, stop, dates, exact_pass, scope=None):
     if horizon < 64 or word.width > 128 or not group.activation:
         return None
     plan = _feedback_plan(word, group)
@@ -433,5 +433,14 @@ def run_feedback_group(word, group, values, horizon, stop, dates, exact_pass):
             prefix += coupled.steps
         elif coupled is not None:
             steps, found, never = coupled
+            return prefix+steps, found, never
+    if horizon-prefix >= 4096:
+        from hierarchy_feedback_periodic import feedback_periodic
+
+        periodic = feedback_periodic(word, group, values, horizon-prefix, stop, dates, scope)
+        if isinstance(periodic, FeedbackPrefix):
+            prefix += periodic.steps
+        elif periodic is not None:
+            steps, found, never = periodic
             return prefix+steps, found, never
     return FeedbackPrefix(prefix) if prefix else None

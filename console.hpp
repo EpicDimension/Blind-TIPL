@@ -1,10 +1,10 @@
 #ifndef PID_CONSOLE_HPP
 #define PID_CONSOLE_HPP
 
-#include "d0.hpp"
+#include "console_input.hpp"
+#include "console_mode.hpp"
 #include "console_terminal.hpp"
 #include "instruction_limit.hpp"
-#include "numeric_limit.hpp"
 #include "worker_process.hpp"
 #include <algorithm>
 #include <chrono>
@@ -17,67 +17,6 @@
 #include <unordered_map>
 
 namespace d0::console {
-
-constexpr std::string_view whitespace=" \t\r\n\f\v";
-
-inline std::string_view trim(std::string_view input){
-    const auto first=input.find_first_not_of(whitespace);
-    if(first==input.npos)return {};
-    return input.substr(first,input.find_last_not_of(whitespace)-first+1);
-}
-
-inline bool decimal(std::string_view token){
-    return !token.empty()&&std::all_of(token.begin(),token.end(),[](char c){return c>='0'&&c<='9';});
-}
-
-inline bool read_quantity(std::string_view token,Z& value){
-    if(!decimal(token))return false;
-    const auto first=token.find_first_not_of('0');
-    if(first==token.npos)return true;
-    token.remove_prefix(first);
-    // A d-digit decimal integer needs at least 3(d-1)+1 bits.
-    if(token.size()-1>(numeric_limit::bits-1)/3)return false;
-    value=Z(std::string(token));
-    return mpz_sizeinbase(value.v,2)<=numeric_limit::bits;
-}
-
-struct Input {
-    Vector values;
-    std::vector<bool> marked;
-    Z upper;
-    std::size_t sweep;
-    explicit Input(std::size_t width):values(width),marked(width),sweep(width){}
-};
-
-inline std::optional<Input> parse_input(std::string_view line,std::size_t width){
-    if(line.size()>line_limit)return std::nullopt;
-    const numeric_limit::Scope numeric(numeric_limit::console_bits);
-    line=trim(line);
-    Input input(width);
-    for(std::size_t i=0;!line.empty();++i){
-        if(i==width)return std::nullopt;
-        const auto separator=line.find_first_of(whitespace);
-        auto token=line.substr(0,separator);
-        line=separator==line.npos?std::string_view{}:trim(line.substr(separator));
-        if(token.front()=='('&&token.back()==')'){
-            if(token.size()<=2)return std::nullopt;
-            input.marked[i]=true;
-            token=token.substr(1,token.size()-2);
-        }
-        const auto hyphen=token.find('-');
-        const auto lower=token.substr(0,hyphen);
-        if(!read_quantity(lower,input.values[i]))return std::nullopt;
-        if(hyphen!=token.npos){
-            const auto upper=token.substr(hyphen+1);
-            if(input.sweep!=width||!read_quantity(upper,input.upper))return std::nullopt;
-            if(mpz_cmp(input.values[i].v,input.upper.v)>0)return std::nullopt;
-            input.sweep=i;
-        }
-    }
-    if(mpz_sgn(input.upper.v)==0&&std::none_of(input.values.begin(),input.values.end(),
-                                    [](const Z& z){return mpz_sgn(z.v)!=0;}))return std::nullopt;
-    return input;
-}
 
 struct History {
     std::deque<std::string> pids,states;
@@ -121,23 +60,6 @@ inline std::size_t growth(Engine& engine,std::size_t& retained){
     return retained>before?retained-before:0;
 }
 
-inline std::string format_state(const Vector& values,const std::vector<bool>& marked){
-    std::size_t remaining=numeric_limit::console_bits;
-    for(const auto& value:values){
-        const auto bits=mpz_sizeinbase(value.v,2);
-        if(bits>remaining)numeric_limit::exceeded();
-        remaining-=bits;
-    }
-    std::string line;
-    for(std::size_t i=0;i<values.size();++i){
-        if(i)line+=' ';
-        if(marked[i])line+='(';
-        line+=values[i].str();
-        if(marked[i])line+=')';
-    }
-    return line;
-}
-
 struct BatchInput {
     std::istream& stream;
     bool first_line=true;
@@ -145,9 +67,9 @@ struct BatchInput {
 
     std::optional<std::string> read(){
         std::string line;
-        bool oversized=false;
+        bool oversized=false,discard=false;
         // The first line can contain a UTF-8 BOM, and any line can end in CRLF.
-        while(read_framed_line(stream,line,oversized,line_limit+(first_line?4:1))){
+        while(read_framed_line(stream,line,oversized,discard,line_limit+(first_line?4:1))){
             const auto has_bom=first_line&&line.compare(0,3,"\xef\xbb\xbf")==0;
             first_line=false;
             if(oversized)continue;
@@ -162,7 +84,9 @@ struct BatchInput {
     }
 };
 
-enum class SessionExit {done,failed,restart};
+enum class SessionExit {done,failed,restart,cancelled};
+
+inline constexpr std::string_view worker_version="pid-tree-v1:console2";
 
 inline std::size_t worker_number(std::string_view text){
     std::size_t number=0;
@@ -194,6 +118,7 @@ class CalculationWorker {
     Analysis analysis;
     Engine* selected=&engine;
     std::size_t retained=0;
+    bool disk_denied=false;
 
     struct Confirmation {
         std::string changes;
@@ -227,27 +152,32 @@ class CalculationWorker {
         if(!RecoveryCache::available())throw std::runtime_error("SQLite support was disabled at build time");
         if(evaluating&&fallbacks.find(current)==fallbacks.end()&&!selected->console_checkpoint_pending())
             return {};
-        const auto start=Clock::now();
-        try{
-            if(leaving&&window)window->retry_write();
-            const auto bytes=selected->checkpoint_console(path,request,window?&*window:nullptr);
-            if(leaving&&window)window->finish_batch_pid(final);
-            const auto elapsed=Clock::now()-start;
-            auto old=fallbacks.find(current);
-            if(old!=fallbacks.end()){
-                if(selected==&engine)fallbacks.erase(old);
-                else old->second->cache.reset();
+        if(!disk_denied||leaving){
+            const auto start=Clock::now();
+            try{
+                if(leaving&&window)window->retry_write();
+                const auto bytes=selected->checkpoint_console(path,request,window?&*window:nullptr);
+                if(leaving&&window)window->finish_batch_pid(final);
+                const auto elapsed=Clock::now()-start;
+                auto old=fallbacks.find(current);
+                if(old!=fallbacks.end()){
+                    if(selected==&engine)fallbacks.erase(old);
+                    else old->second->cache.reset();
+                }
+                return {{},'D',bytes,elapsed};
+            }catch(const std::bad_alloc&){throw;}
+            catch(const SqliteWriteDenied& error){
+                if(leaving)throw std::runtime_error(std::string("SQLite: ")+error.what());
+                disk_denied=true;
+            }catch(const std::exception& error){
+                if(leaving)throw std::runtime_error(std::string("SQLite: ")+error.what());
             }
-            return {{},'D',bytes,elapsed};
-        }catch(const std::bad_alloc&){throw;}
-        catch(const std::exception& error){
-            if(leaving)throw std::runtime_error(std::string("SQLite: ")+error.what());
-            return {recovery_delta([&]{
-                auto& backup=fallback(current);
-                if(!backup.cache)backup.cache.emplace();
-                return selected->checkpoint_recovery_for(*backup.cache,request.pid.v,&request.limits,remaining);
-            }),'R'};
         }
+        return {recovery_delta([&]{
+            auto& backup=fallback(current);
+            if(!backup.cache)backup.cache.emplace();
+            return selected->checkpoint_recovery_for(*backup.cache,request.pid.v,&request.limits,remaining);
+        }),'R'};
     }
 
     static void send(char type,std::initializer_list<std::string_view> fields={}){
@@ -273,10 +203,10 @@ class CalculationWorker {
         selected=&engine;
         if(known!=fallbacks.end()&&known->second->recovered){
             selected=known->second->recovered.get();
-            analysis=selected->analyze(key.v);
+            analysis=selected->analyze(key.v,&request.limits);
             source=ResolveSource::ram;
         }else{
-            analysis=engine.resolve(key.v,nullptr,path,true,&source,window?&*window:nullptr);
+            analysis=engine.resolve(key.v,&request.limits,path,true,&source,window?&*window:nullptr);
         }
         current=normalized;
         request.pid=std::move(key);
@@ -291,7 +221,7 @@ class CalculationWorker {
     }
 
     void evaluate(std::string_view line,std::size_t& remaining,bool ordinary=false){
-        auto entry=parse_input(line,analysis.width);
+        auto entry=parse_input(line,analysis.width,line_limit);
         if(!entry){send('I');return;}
         const bool sweep=entry->sweep<entry->values.size();
         if(ordinary&&sweep)throw std::invalid_argument("range inside console worker block");
@@ -330,6 +260,8 @@ class CalculationWorker {
 
     bool evaluate_row(std::string_view line,std::size_t& remaining,bool ordinary=false){
         try{
+            if(worker::failure_at(line,"await_interrupt"))
+                for(;;)std::this_thread::sleep_for(std::chrono::seconds(1));
             worker::inject_failure(line,"before_request");
             evaluate(line,remaining,ordinary);
         }catch(const std::bad_alloc&){worker::allocation_failed();}
@@ -338,7 +270,8 @@ class CalculationWorker {
         return true;
     }
 public:
-    CalculationWorker(std::string_view database,bool batch):path(database){
+    CalculationWorker(std::string_view database,bool batch,Mode mode):path(database){
+        request.limits=mode_limits(mode);
         if(path.empty()&&RecoveryCache::available()){
             memory.emplace();
             engine.track_recovery_cache();
@@ -348,12 +281,15 @@ public:
     }
 
     void run(){
-        send('H',{"pid-tree-v1:console1"});
+        send('H',{worker_version});
         std::string message;
         while(worker::read_frame(std::cin,message)){
             if(message.empty())throw std::runtime_error("empty console worker request");
             const auto command=message[0];
             auto fields=std::string_view(message).substr(1);
+            // Retry on the next request, which may find repaired permissions
+            // or a different file. BUSY remains under the window's backoff.
+            disk_denied=false;
             if(command=='G'){
                 auto remaining=worker_number(worker::field(fields));
                 while(!fields.empty())
@@ -408,8 +344,11 @@ inline int run_worker(){
     auto payload=std::string_view(message);
     const auto path=worker::field(payload);
     const auto batch=worker::field(payload)=="1";
+    const auto option=worker::field(payload);
     worker::complete(payload);
-    CalculationWorker(path,batch).run();
+    const auto mode=option.empty()?std::optional<Mode>{Mode::canonical}:parse_mode(option);
+    if(!mode)throw std::runtime_error("invalid console worker mode");
+    CalculationWorker(path,batch,*mode).run();
     return 0;
 }
 
@@ -423,7 +362,9 @@ class RemoteConsole {
     Clock::duration saved_time{};
     const char* executable;
     const std::string& path;
+    Mode mode;
     bool batch;
+    const SweepSignal* cancellation;
 
     struct CalculationError:std::runtime_error {using std::runtime_error::runtime_error;};
 
@@ -489,8 +430,8 @@ class RemoteConsole {
 
     void start(std::string_view active){
         process.start(executable,"--pid-console-worker");
-        process.send(worker::pack('B',{path,batch?"1":"0"}).substr(1));
-        if(process.receive()!=worker::pack('H',{"pid-tree-v1:console1"}))throw std::runtime_error("incompatible console worker");
+        process.send(worker::pack('B',{path,batch?"1":"0",mode_option(mode)}).substr(1));
+        if(process.receive()!=worker::pack('H',{worker_version}))throw std::runtime_error("incompatible console worker");
         const auto replay=[&](std::string_view pid,const worker::Journal& data){
             data.replay([&](std::string_view rows){
                 process.send(worker::pack('J',{pid,rows}));
@@ -523,19 +464,30 @@ class RemoteConsole {
         return remaining>overhead?remaining-overhead:0;
     }
 public:
-    RemoteConsole(const char* image,const std::string& database,bool is_batch):
-        executable(image),path(database),batch(is_batch){}
+    RemoteConsole(const char* image,const std::string& database,const SweepSignal* signal,Mode mode):
+        executable(image),path(database),mode(mode),batch(signal!=nullptr),cancellation(signal){
+        if(cancellation)process.watch(*cancellation);
+    }
     ~RemoteConsole(){process.finish();}
 
+    bool cancelled()const{return cancellation&&cancellation->stopped();}
+
+    void cancel(){
+        process.stop();
+        process.end_cancellation();
+        cancellation=nullptr;
+    }
+
     template<class Use> bool request(char op,std::string_view value,std::string_view active,Use use){
+        const bool evaluating=op=='E';
+        std::optional<SweepSignal> signal;
+        if(evaluating&&!batch)signal.emplace();
         ensure_running(active);
         const auto budget=std::to_string(request_budget(op=='S'?value:active));
         process.send(worker::pack(op,{value,budget}));
-        const bool evaluating=op=='E';
         if(evaluating){
-            SweepSignal signal;
             while(!receive(use)){
-                if(signal.stopped()){process.stop();return false;}
+                if(cancelled()||(signal&&signal->stopped())){process.stop();return false;}
             }
         }else receive(use);
         return true;
@@ -546,17 +498,17 @@ public:
     template<class Begin,class Use,class Error>
     BlockResult request_block(const std::vector<std::string_view>& rows,std::string_view active,
                               Begin begin,Use use,Error error){
-        SweepSignal signal;
         std::size_t row=0;
         bool prepare_retried=false;
         while(row<rows.size()){
+            if(cancelled())return {row,true};
             std::string request;
             try{
                 ensure_running(active);
                 request=worker::pack_block(request_budget(active),rows,row);
             }catch(const std::exception& failure){
                 process.stop();
-                if(signal.stopped())return {row,true};
+                if(cancelled())return {row,true};
                 if(!prepare_retried){prepare_retried=true;continue;}
                 begin(row);
                 error(failure.what());
@@ -564,27 +516,35 @@ public:
                 return {row,false};
             }
             prepare_retried=false;
-            if(signal.stopped()){process.stop();return {row,true};}
-            begin(row);
+            bool begun=false;
+            const auto begin_row=[&]{
+                if(!begun){begin(row);begun=true;}
+            };
             try{
                 process.send(request);
                 while(row<rows.size()){
                     try{
-                        if(!receive(use))
+                        if(!receive([&](char type,std::string_view body){
+                            begin_row();
+                            use(type,body);
+                        }))
                             throw std::runtime_error("unexpected range inside console worker block");
-                    }catch(const CalculationError& failure){error(failure.what());}
-                    ++row;
-                    if(signal.stopped()){
-                        process.stop();
-                        return {row,true};
+                        begin_row();  // Invalid rows are confirmed by an empty reply.
+                    }catch(const CalculationError& failure){
+                        if(cancelled())return {row,true};
+                        begin_row();
+                        error(failure.what());
                     }
-                    if(row<rows.size())begin(row);
+                    ++row;
+                    if(cancelled())return {row,true};
+                    begun=false;
                 }
             }catch(const std::exception& failure){
                 process.stop();
+                if(cancelled())return {row,true};
+                begin_row();
                 error(failure.what());
                 ++row;
-                if(signal.stopped())return {row,true};
             }
         }
         return {row,false};
@@ -592,8 +552,10 @@ public:
 };
 
 inline SessionExit run_remote_session(const char* executable,const std::string& path,bool tty,
-                                      BatchInput* batch,bool& restart_allowed){
-    RemoteConsole remote(executable,path,batch!=nullptr);
+                                      BatchInput* batch,bool& restart_allowed,Mode mode){
+    std::optional<SweepSignal> signal;
+    if(batch)signal.emplace();
+    RemoteConsole remote(executable,path,signal?&*signal:nullptr,mode);
     History history;
     std::string active;
     std::size_t width=0;
@@ -613,9 +575,16 @@ inline SessionExit run_remote_session(const char* executable,const std::string& 
             return true;
         }catch(const std::exception& error){
             if(batch)output.flush();
+            if(remote.cancelled())return false;
             std::cerr<<error.what()<<'\n';
             return false;
         }
+    };
+    const auto cancel=[&]{
+        output.flush();
+        remote.cancel();
+        if(!active.empty()&&!path.empty()&&!leave(true))return SessionExit::failed;
+        return SessionExit::cancelled;
     };
     const auto echo=[&](const std::string& prompt,const std::string& line){
         std::cout<<prompt<<line<<'\n';
@@ -645,10 +614,12 @@ inline SessionExit run_remote_session(const char* executable,const std::string& 
         return line;
     };
     for(;;){
+        if(remote.cancelled())return cancel();
         const auto prompt=active.empty()?"0> ":std::to_string(width)+"> ";
         std::optional<std::string> input;
         if(batch)input=next_batch();
         else input=read_line(prompt,tty?history.lines(active.empty()):std::vector<const std::string*>{},tty);
+        if(remote.cancelled())return cancel();
         if(!input){
             if(batch&&(batch->stream.bad()||!batch->stream.eof())){
                 output.flush();
@@ -657,7 +628,7 @@ inline SessionExit run_remote_session(const char* executable,const std::string& 
             }
             if(batch){std::cout<<prompt<<'\n';output.flush();}
             if(!active.empty()){
-                if(!leave(true))return SessionExit::failed;
+                if(!leave(true))return remote.cancelled()?cancel():SessionExit::failed;
                 if(batch)std::cout<<"0> \n"<<std::flush;
             }
             return SessionExit::done;
@@ -670,6 +641,7 @@ inline SessionExit run_remote_session(const char* executable,const std::string& 
             auto bytes=input->size();
             raw.push_back(std::move(*input));
             while(raw.size()<worker::block_lines){
+                if(remote.cancelled())return cancel();
                 auto next=next_batch();
                 if(!next)break;
                 if(!ordinary(trim(*next))||next->size()>worker::block_bytes-bytes){
@@ -694,8 +666,8 @@ inline SessionExit run_remote_session(const char* executable,const std::string& 
                         first_result=false;
                     }
                 },[&](const char* error){output.flush();std::cerr<<error<<'\n';});
-                if(!result.cancelled)
-                    for(auto i=raw.size();i>result.completed;--i)pending.push_front(std::move(raw[i-1]));
+                if(result.cancelled)return cancel();
+                for(auto i=raw.size();i>result.completed;--i)pending.push_front(std::move(raw[i-1]));
                 output.flush();
                 continue;
             }
@@ -703,10 +675,17 @@ inline SessionExit run_remote_session(const char* executable,const std::string& 
             *input=std::move(raw.front());
             line=trim(*input);
         }
-        if(batch)echo(prompt,*input);
+        bool echoed=false;
+        const auto echo_once=[&]{
+            if(batch&&!echoed){echo(prompt,*input);echoed=true;}
+        };
+        if(active.empty()||line.empty()||line=="0")echo_once();
         if(line.empty()||line=="0"){
             if(batch)output.flush();
-            if(!active.empty()){if(leave(false))active.clear();}
+            if(!active.empty()){
+                if(leave(false))active.clear();
+                if(remote.cancelled())return cancel();
+            }
             else if(!batch)return SessionExit::done;
             else if(restart_allowed){restart_allowed=false;return SessionExit::restart;}
             continue;
@@ -731,27 +710,35 @@ inline SessionExit run_remote_session(const char* executable,const std::string& 
             }else{
                 bool ran=false;
                 const bool completed=remote.request('E',line,active,[&](char type,std::string_view body){
+                    echo_once();
                     read_result(ran,type,body);
                 });
+                if(completed)echo_once();
                 if(ran){
-                    if(!completed)metrics(output,0);
+                    if(!completed&&!batch)metrics(output,0);
                     if(tty)history.state(line);
                 }
                 if(batch)output.flush();
             }
         }catch(const std::exception& error){
+            if(remote.cancelled())return cancel();
+            echo_once();
             if(batch)output.flush();
             std::cerr<<error.what()<<'\n';
         }
+        if(remote.cancelled())return cancel();
     }
 }
 
-inline int run_recovered(const char* executable,const std::string& path,bool tty,BatchInput* batch=nullptr){
+inline int run_recovered(const char* executable,const std::string& path,bool tty,BatchInput* batch=nullptr,
+                         Mode mode=Mode::canonical){
     bool restart_allowed=true;
     for(;;){
-        const auto status=run_remote_session(executable,path,tty,batch,restart_allowed);
+        const auto status=run_remote_session(executable,path,tty,batch,restart_allowed,mode);
+        if(status==SessionExit::cancelled)return 130;
         if(status!=SessionExit::restart)return status==SessionExit::done?0:1;
         std::cout<<"> console.exe";
+        if(mode!=Mode::canonical)std::cout<<' '<<mode_option(mode);
         if(!path.empty()){
             std::cout<<" --db ";
             if(path.find_first_of(whitespace)==path.npos)std::cout<<path;

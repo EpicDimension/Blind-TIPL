@@ -1,6 +1,6 @@
 """Public interactive console contract for Python and the GMP executable."""
 
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, closing, redirect_stdout
 import io
 import json
 import os
@@ -54,6 +54,38 @@ def run_console(command, source='', folder=HERE, db=None, batch=None):
                    PYTHONIOENCODING='utf-8')
     return subprocess.run(args, input=source, capture_output=True, cwd=folder, env=environ,
                           text=True, encoding='utf-8', timeout=30)
+
+
+def interrupt_batch(process):
+    if os.name != 'nt':
+        os.killpg(process.pid, signal.SIGINT)
+        return
+    command = '''
+import ctypes
+from ctypes import wintypes
+import sys
+from time import sleep
+
+k = ctypes.WinDLL('kernel32', use_last_error=True)
+k.FreeConsole()
+if not k.AttachConsole(int(sys.argv[1])):
+    raise ctypes.WinError(ctypes.get_last_error())
+
+@ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+def ignore_break(event):
+    return event == 1
+
+if not k.SetConsoleCtrlHandler(ignore_break, True):
+    raise ctypes.WinError(ctypes.get_last_error())
+if not k.GenerateConsoleCtrlEvent(1, 0):
+    raise ctypes.WinError(ctypes.get_last_error())
+sleep(.1)
+'''
+    result = subprocess.run((sys.executable, '-B', '-c', command, str(process.pid)),
+                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=10,
+                            capture_output=True, encoding='utf-8')
+    if result.returncode:
+        raise RuntimeError(f'Windows control event helper exited {result.returncode}\n{result.stderr}')
 
 
 def transcript(output):
@@ -125,6 +157,24 @@ class PosixTerminalTests(unittest.TestCase):
     @staticmethod
     def driver():
         return native_command('test_console_terminal_native', None)
+
+    def test_open_oversized_frame_is_rejected_before_delimiter(self):
+        from selectors import DefaultSelector, EVENT_READ
+
+        with subprocess.Popen([*self.driver(), '--frames'], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as process, DefaultSelector() as ready:
+            try:
+                process.stdin.write(b'x'*9)
+                process.stdin.flush()
+                ready.register(process.stdout, EVENT_READ)
+                self.assertTrue(ready.select(timeout=5))
+                self.assertEqual(process.stdout.readline(), b'rejected\n')
+                remaining, _ = process.communicate(b' discarded\nnext\n', timeout=5)
+                self.assertEqual((process.returncode, remaining), (0, b'next\n'))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(5)
 
     def test_interrupted_read_and_escape(self):
         import termios
@@ -203,6 +253,64 @@ raise SystemExit(console.main())
 
 
 class ConsoleContract:
+    def test_interrupted_batch_keeps_only_confirmed_rows_and_reopens_sqlite(self):
+        BUILD.mkdir(exist_ok=True)
+        if os.name == 'nt':
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = subprocess.SW_HIDE
+            platform = dict(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
+        else:
+            platform = dict(start_new_session=True)
+        for stalled in ('5 0', '(5-5) 0'):
+            with self.subTest(stalled=stalled), tempfile.TemporaryDirectory(dir=BUILD) as directory, ExitStack() as stack:
+                folder = Path(directory)
+                script, database = folder/'script.txt', folder/'cache.sqlite'
+                script.write_text(f'7\n3 4\n{stalled}\n9 0\n0\n7\n42 1\n0\n', encoding='utf-8')
+                lock = None
+                if stalled == '5 0':
+                    Pool().save(database)
+                    lock = stack.enter_context(closing(sqlite3.connect(database)))
+                    lock.execute('BEGIN IMMEDIATE')
+                env = dict(os.environ, PID_TEST_WORKER_REQUEST=stalled,
+                           PID_TEST_WORKER_BOUNDARY='await_interrupt', PYTHONIOENCODING='utf-8')
+                with subprocess.Popen([*self.command, '--batch', str(script), '--db', str(database)],
+                                      cwd=HERE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, encoding='utf-8', **platform) as process:
+                    transcript_lines = []
+                    seen = Event()
+
+                    def read():
+                        for line in process.stdout:
+                            transcript_lines.append(line.removesuffix('\n'))
+                            if line == '0 7\n':
+                                seen.set()
+
+                    reader = Thread(target=read, daemon=True)
+                    reader.start()
+                    try:
+                        self.assertTrue(seen.wait(15), transcript_lines)
+                        sleep(.1)
+                        self.assertIsNone(process.poll())
+                        if lock is not None:
+                            lock.rollback()
+                        interrupt_batch(process)
+                        self.assertEqual(process.wait(10), 130)
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+                            process.wait(10)
+                        reader.join(5)
+                    self.assertFalse(reader.is_alive())
+                    self.assertEqual(process.stderr.read(), '')
+                self.assertEqual([line for line in transcript_lines if not METRIC.fullmatch(line)],
+                                 ['0> 7', '2> 3 4', '0 7'])
+                restored = Pool().load(database, programs=[MOVE]).analyze(MOVE)
+                self.assertIn(3, restored.parts[0].word.prepared.support.nodes)
+                self.assertNotIn(1, restored.parts[0].word.prepared.support.nodes)
+                state = restored.evaluate((3, 4), 8, stop_variable=0)
+                self.assertEqual((state.values, state.steps, state.first_zero), ((0, 7), 1, 1))
+
     def assert_console(self, source, *, db=None, folder=HERE, command=None):
         result = run_console(self.command if command is None else command, source, folder, db)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -548,6 +656,28 @@ class PythonReplTests(ConsoleContract, unittest.TestCase):
             self.assertEqual(console._run(None, io.StringIO(f'{MOVE}\n({decimal})')), 0)
         self.assertIn(f'(0) {decimal}\n', output.getvalue())
 
+    def test_managed_console_selects_large_decimal_pid_without_supervisor_conversion(self):
+        import console
+        from compiler.decimal_io import format_decimal
+        from pid import encode
+
+        pid, _ = encode((((0,), (), (1,)),) * 2100)
+        digits = format_decimal(pid)
+        self.assertGreater(len(digits), 4300)
+
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+            path = Path(folder)/'large-pid.sqlite'
+            out = io.StringIO()
+            batch = io.StringIO(f'000{digits}\n3 4\n5 6\n0\n')
+            with (patch.object(console, 'parse_decimal', side_effect=AssertionError('supervisor conversion')),
+                  redirect_stdout(out)):
+                self.assertEqual(console._run(path, batch, managed=True), 0)
+            self.assertEqual([line for line in out.getvalue().splitlines() if line in ('0 7', '0 11')],
+                             ['0 7', '0 11'])
+            restored = Pool().load(path, programs=(pid,)).analyze(pid)
+            self.assertEqual(restored.apply((3, 4)), (0, 7))
+
     command = python_command()
     console_name = 'console.py'
 
@@ -690,6 +820,66 @@ class NativeReplTests(ConsoleContract, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.command = native_command()
+
+    def test_numbering_modes_keep_distinct_sqlite_entries_across_batch_restart(self):
+        pid = 22  # A canonical call, an L0 delta, and a D0 transfer.
+        modes = {None: Limits(), '-L0': Limits(max_depth=0), '-D0': Limits(max_deltas=0)}
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            folder = Path(directory)
+            db = folder/'cache.sqlite'
+            batch = folder/'entries.txt'
+            canonical = Pool()
+            canonical.analyze(pid).apply((2, 3, 4, 5), 1)
+            canonical.save(db)
+            for option, limits in modes.items():
+                with self.subTest(option=option):
+                    width = Pool().analyze(pid, limits).width
+                    values = tuple(range(2, width + 2))
+                    tree = decode(pid, limits=limits)
+                    state = literal_hierarchy(tree, values, 1)[0]
+                    row = ' '.join(map(str, values))
+                    rendered = ' '.join(map(str, state))
+                    batch.write_text(f'{pid}\n{row}\n0\n0\n{pid}\n{row}', encoding='ascii')
+                    command = self.command if option is None else [*self.command, option]
+                    result = run_console(command, folder=folder, db=db.name, batch=batch.name)
+                    self.assertEqual((result.returncode, result.stderr), (0, ''), result.stdout)
+                    invocation = ' '.join([self.console_name] + ([] if option is None else [option]))
+                    output = result.stdout.splitlines()
+                    metrics = [line for line in output if METRIC.fullmatch(line)]
+                    lines = [line for line in output if not METRIC.fullmatch(line)]
+                    self.assertEqual(lines, [f'0> {pid}', f'{width}> {row}', rendered, f'{width}> 0',
+                                             '0> 0', f'> {invocation} --db {db.name}', f'0> {pid}',
+                                             f'{width}> {row}', rendered, f'{width}> ', '0> '])
+                    self.assertTrue(metrics[-1].startswith('0.0000 KB, '), output)
+            restored = Pool().load(db)
+            self.assertEqual(set(restored._analyses), {(pid, limits) for limits in modes.values()})
+            for limits in modes.values():
+                analysis = restored.analyze(pid, limits)
+                values = tuple(range(2, analysis.width + 2))
+                actual = analysis.evaluate(values, 5, stop_variable=0)
+                self.assertEqual((actual.values, actual.steps, actual.first_zero, actual.terminated),
+                                 literal_hierarchy(decode(pid, limits=limits), values, 5, 0))
+
+    def test_d0_nested_calls_restore_numbering_after_worker_oom(self):
+        limits = Limits(max_deltas=0)
+        pid, names = encode(NESTED_GUARD, limits=limits, index_to_name=True)
+        given = (5, 7, 2, 2, 0, 0)
+        values = tuple(given[v] for v in names)
+        row = ' '.join(map(str, values))
+        failed = row.replace('5', '6', 1)
+        state = ' '.join(map(str, literal_hierarchy(decode(pid, limits=limits), values, 1)[0]))
+        with patch.dict(os.environ, PID_TEST_WORKER_REQUEST=failed,
+                        PID_TEST_WORKER_BOUNDARY='before_request'):
+            result = run_console([*self.command, '-D0'], f'{pid}\n{row}\n{failed}\n{row}\n0\n0\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.splitlines(), ['GMP worker ran out of memory'])
+        self.assertEqual(result.stdout.count(f'> {state}\n'), 2, result.stdout)
+
+    def test_numbering_flags_are_mutually_exclusive(self):
+        result = run_console([*self.command, '-D0', '-L0'])
+        self.assertEqual((result.returncode, result.stdout), (2, ''))
+        self.assertIn('[-D0 | -L0]', result.stderr)
 
     def assert_json_batch(self, command):
         process = run_console(command, 'stats\nanalyze 7\n')

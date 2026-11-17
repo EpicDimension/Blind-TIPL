@@ -69,6 +69,73 @@ class MonomialGMP(unittest.TestCase):
 
 
 class NativeComparable(unittest.TestCase):
+    def test_bounded_monomial_date_after_fallback_and_cross_reopen(self):
+        from test_d0_sqlite import Native
+
+        rows, _ = monomial_word(17, 19, 1, 2)
+        limits = Limits(max_depth=0)
+        number, names = encode(rows, limits=limits, index_to_name=True)
+        stop = names.index(0)
+        dense = tuple((7*v+3) % 17 for v in names)
+        sparse = tuple(1 << 128 if v == 0 else int(v == 1) for v in names)
+
+        def payload(values):
+            return ' '.join(map(str, (len(values), *values)))
+
+        def check_native(native):
+            identifier = native.request(f'analyze {number} 0 - - -')['id']
+            native.request(f'applyl0 {identifier} 2 {payload(dense)}')
+            for values, horizon, expected in (
+                (dense, 257, ('NEVER', 257)),
+                (sparse, 2432, ('UP_TO', 2432)),
+                (sparse, 2433, ('FOUND', 2433)),
+                (dense, 1 << 96, ('NEVER', 1 << 96)),
+            ):
+                date = native.request(f'firstzerountil {identifier} {horizon} {stop} {payload(values)}')
+                self.assertEqual((date['status'], date['steps']), expected)
+
+        with tempfile.TemporaryDirectory(dir=HERE/'build') as directory:
+            first, second = (Path(directory)/leaf for leaf in ('python.sqlite', 'native.sqlite'))
+            pool = Pool()
+            plan = pool.analyze(number, limits)
+            plan.apply(dense, 2)
+            pool.save(first)
+            with Native('--max-bits', '4096') as native:
+                native.request(f'load "{first}"')
+                check_native(native)
+                native.request(f'save "{second}"')
+            restored = Pool()
+            restored.load(second)
+            replay = restored.analyze(number, limits)
+            self.assertEqual(replay.apply(dense, 2), plan.apply(dense, 2))
+            for values, horizon, status in ((dense, 257, 'NEVER'), (sparse, 2433, 'FOUND')):
+                date = replay.first_zero_until(values, horizon, stop)
+                self.assertEqual((date.status, date.steps), (status, horizon))
+
+        saturated_sink = tuple(255 if v == 7 else (7*v+3) % 17 for v in names)
+        with Native('--max-bits', '8') as native:
+            identifier = native.request(f'analyze {number} 0 - - -')['id']
+            native.request(f'applyl0 {identifier} 2 {payload(dense)}')
+            date = native.request(f'firstzerountil {identifier} 257 {stop} {payload(saturated_sink)}')
+            self.assertEqual(date, {'status': 'NEVER', 'steps': 257})
+            self.assertIn('error', native.request(
+                f'applyl0 {identifier} 1 {payload(saturated_sink)}', allow_error=True))
+
+    def test_monomial_date_can_use_larger_comparison_integers(self):
+        from test_d0_sqlite import Native
+
+        rows, width = monomial_word(3, 5, 2, 3)
+        limits = Limits(max_depth=0)
+        number, labels = encode(rows, limits=limits)
+        initial = (1 << 4100, 1)+(0,)*(width-2)
+        values = tuple(initial[v] for v, _ in sorted(labels.items(), key=lambda item: item[1]))
+        payload = ' '.join(map(str, (width, *values)))
+        with Native('--max-bits', '4110') as native:
+            meta = native.request(f'analyze {number} 0 - - -')
+            for _ in range(2):
+                result = native.request(f'firstzeroknown {meta["id"]} {labels[0]} {payload}')
+                self.assertEqual(result['step'], 12941)
+
     def test_astronomical_zero_uses_private_return_solver(self):
         from test_d0_sqlite import Native
         # Separate arrival PCs prevent the direct producer-subset pair

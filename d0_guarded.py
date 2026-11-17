@@ -10,7 +10,25 @@ from types import SimpleNamespace
 from d0 import (np, Support, _Cycle, _CycleNode, _Node, _natural, _vector, _public,
                 Evaluation)
 from d0_hot import row_dot
-from d0_small_power import _INTEGER_BITS, LIMIT_ERROR, check_matrix_size, check_state_bits
+from d0_small_power import (_INTEGER_BITS, LIMIT_ERROR, NumericLimitExceeded,
+                            check_matrix_size, check_state_bits)
+
+
+def checked_identity(identity):
+    """Validate stored guarded coordinates before constructing a flow."""
+    if (type(identity) is not tuple or len(identity) != 3 or
+            type(identity[0]) is not int or identity[0] != 1):
+        raise ValueError('invalid guarded identity')
+    version, width, program = identity
+    if type(width) is not int or width <= 0 or type(program) is not tuple:
+        raise ValueError('invalid guarded identity')
+    if width > 5*len(program):
+        raise ValueError('guarded word variables must fill its width')
+    from components import _metadata
+    try:
+        return version, width, _metadata(program, 5, width)[0]
+    except (TypeError, IndexError, OverflowError) as error:
+        raise ValueError('invalid guarded identity') from error
 
 
 def _public_matrix(matrix):
@@ -211,6 +229,7 @@ class Flow(Support):
         super().__init__(pool, (), identity)
         self.width = width  # A conditional flow has no single Boolean matrix.
         self.program, self.root = program, None
+        # Edges memoize new reductions. Keep aliases imported from snapshots.
         self._states, self._resolved, self._aliases, self.products = {}, {}, {}, {}
         self._entry_mask = None
         self._consumed = sum(1 << source for source in {s for (s,), _, _ in program})
@@ -259,7 +278,7 @@ class Flow(Support):
         rows, facts = self._rows(rows), self._facts(facts)
         original = pc, rows, facts
         known = self._states.get(original)
-        if known is None:
+        if known is None and self._aliases:
             known = self._aliases.get(original)
         if known is not None:
             return known
@@ -292,8 +311,6 @@ class Flow(Support):
             self.revision += 1
             if (journal := self.pool._journal) is not None:
                 journal.flow(self, known.__sizeof__()+120)
-        if key is not original:
-            self._aliases[original] = known
         return known
 
     def resolve(self, mask):
@@ -446,6 +463,42 @@ class Flow(Support):
         known = self.products.get(key)
         if known is not None:
             return known
+        if count >= 16:
+            node = self.nodes[mask]
+            states = node.cycle.states
+            if not node.distance and 64 <= len(states) and count <= len(states):
+                try:
+                    return self._cycle_product(states, node.phase, count)
+                except NumericLimitExceeded:
+                    # Grouping can expose a large intermediate that the
+                    # original suffix order would eliminate before retaining.
+                    pass
+        return self._suffix_product(mask, count)
+
+    def _cycle_product(self, states, phase, count):
+        start = states[phase]
+        key = start, count
+        known = self.products.get(key)
+        if known is not None:
+            return known
+        if count == 1:
+            return self._matrix_for(start)
+        period = len(states)
+        if count > period-phase:
+            left = period-phase
+        else:
+            # Split at the largest aligned boundary strictly inside the span.
+            edge = 1 << ((phase ^ (phase+count-1)).bit_length()-1)
+            left = edge - (phase & (edge-1))
+        first = self._cycle_product(states, phase, left)
+        last = self._cycle_product(states, (phase+left) % period, count-left)
+        result = last.product(first)
+        self.products[key] = result
+        if (journal := self.pool._journal) is not None:
+            journal.flow(self, 88)
+        return result
+
+    def _suffix_product(self, mask, count):
         path, current, remaining = [], mask, count
         while remaining and (current, remaining) not in self.products:
             path.append((current, remaining))
@@ -458,7 +511,7 @@ class Flow(Support):
             self.products[current, remaining] = result
             if (journal := self.pool._journal) is not None:
                 journal.flow(self, 88)
-        return self.products[key]
+        return result
 
     def chunks(self, mask, steps):
         if not steps:
@@ -528,19 +581,22 @@ class Flow(Support):
                 aliases)
 
     @classmethod
-    def restore(cls, pool, identity, snapshot, decode_matrix, row_atoms=None, *, image_tables=None):
+    def restore(cls, pool, identity, snapshot, decode_matrix, row_atoms=None, *, image_tables=None,
+                _checked_identity=False):
         try:
-            return cls._restore(pool, identity, snapshot, decode_matrix, row_atoms, image_tables)
+            return cls._restore(pool, identity, snapshot, decode_matrix, row_atoms, image_tables,
+                                _checked_identity)
         except (TypeError, IndexError, KeyError, OverflowError) as error:
             raise ValueError('malformed guarded cache snapshot') from error
 
     @classmethod
-    def _restore(cls, pool, identity, snapshot, decode_matrix, row_atoms=None, image_tables=None):
+    def _restore(cls, pool, identity, snapshot, decode_matrix, row_atoms, image_tables, checked):
         if not isinstance(identity, tuple) or len(identity) != 3 or identity[0] != 1:
             raise ValueError('invalid guarded identity')
-        flow = cls(pool, identity[2], identity[1])
         if not isinstance(snapshot, tuple) or len(snapshot) != 11 or snapshot[0] != 1:
             raise ValueError('invalid guarded snapshot version')
+        _, width, program = identity
+        flow = cls._from_word(pool, program, width, 0) if checked else cls(pool, program, width)
         _, root, rows, raw_facts, states, resolved, cycles, nodes, zeros, products, aliases = snapshot
         def integer(v, label='snapshot integer'):
             if type(v) is not int or v < 0:
@@ -871,6 +927,8 @@ class GuardedD0:
         return self.trajectory(mask).mask_after(steps)
 
     def first_zero(self, mask, variable):
+        if self._finite is False:
+            return self.flow.first_zero(mask, variable)
         finite = self.finite_plan()
         if finite is not None:
             return finite.first_zero(mask, variable)

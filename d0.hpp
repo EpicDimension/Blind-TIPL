@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -85,6 +86,10 @@ struct RecoveryCheckpoint {
     std::size_t bytes=0;
     bool journal_full=false;
 };
+struct ServiceCheckpoint {
+    std::size_t bytes=0;
+    bool written=false, full=false;
+};
 enum class ResolveSource { ram, sqlite, cooked };
 struct ConsoleCacheStats {
     std::size_t checkpoints=0, empty_checkpoints=0, full_checkpoints=0;
@@ -112,6 +117,11 @@ struct Stats {
     std::size_t generic_ledger_nodes = 0, generic_ledger_bytes = 0;
     std::size_t dynamic_queries = 0, dynamic_jumps = 0, dynamic_proofs = 0;
 };
+class SqliteWriteDenied : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 class SqliteWindow {
     struct Impl;
     std::unique_ptr<Impl> impl;
@@ -142,6 +152,12 @@ public:
     RecoveryCache& operator=(const RecoveryCache&) = delete;
     static bool available() noexcept;
     void replay(std::string_view changes);
+    void save_base(const std::string& path);
+    void restore_base(const std::string& path);
+    std::size_t retained_bytes() const noexcept;
+};
+struct EngineMemoryProfile {
+    std::size_t retained=0, instruction_rows=0, hierarchy_events=0, recipes=0, indexes=0;
 };
 class Engine {
     struct Impl;
@@ -150,6 +166,10 @@ class Engine {
     std::unique_ptr<Impl> impl;
     std::size_t prepare_word(std::size_t);
     Vector apply_short_d0_parts(std::size_t, const Vector&, mpz_srcptr);
+    // Internal dates also accept states derived by a proof after validating
+    // the original input at the public entry point.
+    bool first_zero_known_from_state(std::size_t, const Vector&, std::size_t, Z&);
+    BoundedZero first_zero_known_until_from_state(std::size_t, const Vector&, mpz_srcptr, std::size_t);
     std::size_t load_impl(const std::string&,const std::vector<ProgramRequest>*,bool learned,
                           bool accept_empty=false,const Engine* proof_source=nullptr,SqliteWindow* window=nullptr,
                           std::unique_ptr<GuardImage>* guard_image=nullptr,RecoveryCache* recovery=nullptr,
@@ -157,9 +177,9 @@ class Engine {
     void write_checkpoint(Checkpoint&,const std::vector<std::string>* keys,bool write_ledger=true,
                           std::vector<RecoveryId>* recovery_ids=nullptr) const;
     void write_console_checkpoint(Checkpoint&,const std::string& key,unsigned bindings,
-                                  std::vector<RecoveryId>* recovery_ids=nullptr) const;
+                                  std::vector<RecoveryId>* recovery_ids=nullptr,bool service=false) const;
     Stats own_stats() const;
-    std::size_t own_retained_bytes(bool seed_guards=false) const;
+    std::size_t own_retained_bytes(bool seed_guards=false,EngineMemoryProfile* profile=nullptr) const;
 public:
     Engine(); ~Engine();
     Engine(const Engine&) = delete;
@@ -217,6 +237,7 @@ public:
     Stats stats_for(std::size_t analysis) const;
     // Estimated retained object storage and occupied GMP limbs, excluding SQLite.
     std::size_t retained_bytes() const;
+    EngineMemoryProfile memory_profile() const;
     void track_console_cache(bool persist);
     void require_console_checkpoint();
     std::size_t console_retained_bytes();
@@ -225,7 +246,7 @@ public:
     bool console_checkpoint_pending() const noexcept;
     void track_recovery_cache(bool preserve_guard_preparation=false);
     RecoveryCheckpoint checkpoint_recovery(RecoveryCache&,const std::vector<RecoveryId>& ids,
-                                           std::size_t remaining_bytes);
+                                           std::size_t remaining_bytes,bool capture_changes=true);
     RecoveryCheckpoint checkpoint_recovery_for(RecoveryCache&,mpz_srcptr pid,const pid_limits* limits,
                                                std::size_t remaining_bytes);
     std::vector<RecoveryId> restore_recovery(RecoveryCache&,std::vector<RecoveryId> ids,
@@ -233,6 +254,8 @@ public:
     std::size_t checkpoint_console(const std::string& path,const ProgramRequest& program,
                                    SqliteWindow* window=nullptr);
     void save(const std::string& path) const;
+    // Persist confirmed facts recorded since the last service checkpoint.
+    ServiceCheckpoint checkpoint_service(const std::string& path);
     // Merge selected PID sessions in one transaction; return changed logical payload bytes.
     std::size_t save_selected(const std::string& path,const std::vector<ProgramRequest>& programs,
                               SqliteWindow* window=nullptr) const;

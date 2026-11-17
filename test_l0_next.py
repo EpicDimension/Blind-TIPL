@@ -237,10 +237,27 @@ class NextCalendar(unittest.TestCase):
         values = (0, 1, 13, 0, 5, 5, (1 << 5000)+13, 1, 0, 0)
         horizon = 1 << 20
         plan = GenericPlan(rows, width)
-        result = plan.run(values, horizon)
+        route = GenericPlan._next_run
+        handoffs = []
+
+        def trace_tail(plan, state, remaining, stop, dates):
+            tail = route(plan, state, remaining, stop, dates)
+            handoffs.append((state, remaining, tail.stats['literal_passes']))
+            return tail
+
+        with patch.object(GenericPlan, '_next_run', trace_tail):
+            result = plan.run(values, horizon)
         self.assertEqual((plan.next_stage, result.steps), (1, horizon))
-        self.assertLess(result.stats['literal_passes'], 32)
-        self.assertEqual(result.values, plan.run(values, horizon).values)
+        (origin, remaining, tail_literal), = handoffs
+        self.assertLess(remaining, horizon)
+        self.assertEqual(origin, literal(rows, values, horizon-remaining).values)
+        self.assertLess(tail_literal, 32)
+        self.assertEqual(result.stats['literal_passes'], 32+tail_literal)
+        self.assertEqual(result.stats['literal_passes']+result.stats['jumped_passes'], horizon)
+        self.assertEqual(plan.literal_passes, result.stats['literal_passes'])
+        hot = plan.run(values, horizon)
+        self.assertLess(hot.stats['literal_passes'], 32)
+        self.assertEqual(result.values, hot.values)
 
     @static_routes
     def test_automatic_priority_on_cold_date(self):
@@ -307,8 +324,9 @@ class NextCalendar(unittest.TestCase):
                 expected = literal(rows, values, horizon)
                 self.assertGreater(max(value.bit_length() for value in expected.values), limit)
                 with numeric_budget(limit):
+                    self.assertIsNone(plan._next.try_full(values, horizon))
                     with self.assertRaisesRegex(RuntimeError, LIMIT_ERROR):
-                        plan._next.try_full(values, horizon)
+                        plan.run(values, horizon)
                     for stop in range(width):
                         with self.subTest(stop=stop):
                             want = literal(rows, values, horizon, stop).first_zero
@@ -320,6 +338,18 @@ class NextCalendar(unittest.TestCase):
                     if pid in (COMPOSED_CASES[2][0], COMPOSED_CASES[3][0]):
                         result = plan._next.try_full(values, 64)
                         self.assertEqual(result.values, literal(rows, values, 64).values)
+
+    def test_composed_growing_advance_honors_an_internal_cap(self):
+        pid, stage, values = COMPOSED_CASES[0]
+        rows, width = program(pid)
+        plan = GenericPlan(rows, width)
+        self.assertEqual(plan.prepare_next(stage), 3)
+        expected = literal(rows, values, 257).values
+        self.assertEqual(plan._next.try_full(values, 257).values, expected)
+        cap = max(value.bit_length() for value in values)
+        with patch('l0_linear.CONSOLE_BITS', cap):
+            self.assertIsNone(plan._next.try_full(values, 257))
+            self.assertEqual(plan.run(values, 257).values, expected)
 
     def test_composed_readers_separate_huge_dates_and_state(self):
         horizon = 1 << 1024
@@ -410,7 +440,7 @@ class NextCalendar(unittest.TestCase):
         self.assertEqual((saved[0], saved[-1]), (7, (2, plan.next_depth, 1)))
         merged = merge_snapshots(cold, saved, program=rows, width=width)
         self.assertEqual(merged, merge_snapshots(saved, cold, program=rows, width=width))
-        self.assertEqual(GenericPlan.restore(rows, width, merged).export()[-1], saved[-1])
+        self.assertEqual(GenericPlan.restore(rows, width, merged, ledger=Ledger()).export()[-1], saved[-1])
         ledger = Ledger()
         fresh = GenericPlan(rows, width, ledger=ledger)
         for recipe in ((0, 1, 1), (2, 3, 1), (2, plan.next_depth, 2)):
@@ -455,7 +485,7 @@ class NextCalendarNative(unittest.TestCase):
                 values = tuple(range(1, width+1))
                 horizon, stop = 257, rows[0][0][0]
                 expected = literal(rows, values, horizon, stop)
-                plan = GenericPlan(rows, width)
+                plan = GenericPlan(rows, width, ledger=Ledger())
                 self.assertEqual(plan.prepare_next(), 3)
                 self.assertEqual(plan.export()[-1], (3, depth, 3))
                 admitted, state, date = native_session(rows, width, (
@@ -467,7 +497,7 @@ class NextCalendarNative(unittest.TestCase):
                     self.assertEqual(date[1], expected.first_zero)
                 reopened, snapshot = native_wire(rows, values, horizon, stop, plan.export())
                 self.assertEqual(reopened, state)
-                self.assertEqual(GenericPlan.restore(rows, width, snapshot).export()[-1], (3, depth, 3))
+                self.assertEqual(GenericPlan.restore(rows, width, snapshot, ledger=Ledger()).export()[-1], (3, depth, 3))
 
     def test_native_automatic_snapshot_rechecks_its_own_recipe(self):
         for pid, stage, kind in (CASES[0], CASES[2], CASES[4], CASES[6]):
@@ -488,7 +518,7 @@ class NextCalendarNative(unittest.TestCase):
 
     def test_native_rechecks_snapshot_kind(self):
         rows, width = program(CASES[2][0])
-        plan = GenericPlan(rows, width)
+        plan = GenericPlan(rows, width, ledger=Ledger())
         self.assertEqual(plan.prepare_next(2), 1)
         saved = plan.export()
         forged = (*saved[:-1], (2, plan.next_depth, 2))
@@ -516,13 +546,13 @@ class NextCalendarNative(unittest.TestCase):
                         self.assertEqual(got, (0, want.first_zero))
                     elif got[0] == 0:
                         self.assertGreater(got[1], 257)
-                plan = GenericPlan(rows, width)
+                plan = GenericPlan(rows, width, ledger=Ledger())
                 self.assertEqual(plan.prepare_next(stage), kind)
                 got, returned = native_wire(rows, values, 257, None, plan.export())
                 want = literal(rows, values, 257)
                 self.assertEqual(got[1:], (want.steps, *want.values))
                 self.assertEqual((returned[0], returned[-1]), (7, (stage, replies[0]['depth'], kind)))
-                restored = GenericPlan.restore(rows, width, returned)
+                restored = GenericPlan.restore(rows, width, returned, ledger=Ledger())
                 self.assertEqual(restored.export()[-1], returned[-1])
                 self.assertEqual(restored.run(values, 257).values, want.values)
 

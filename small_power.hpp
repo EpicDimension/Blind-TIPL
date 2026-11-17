@@ -3,6 +3,7 @@
 #include "d0.hpp"
 #include "fibonacci_power.hpp"
 #include "numeric_limit.hpp"
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 
@@ -164,6 +165,78 @@ template<class Basis> inline Matrix materialize(const Vector&coefficients,const 
         const auto unit=mpz_cmpabs_ui(coefficients[k].v,1)==0?mpz_sgn(coefficients[k].v):0;for(std::size_t i=0;i<n*n;++i)if(detail::nonzero(basis[k]->a[i])){if(unit>0)mpz_add(out.a[i].v,out.a[i].v,basis[k]->a[i].v);else if(unit<0)mpz_sub(out.a[i].v,out.a[i].v,basis[k]->a[i].v);else numeric_limit::add_product(out.a[i].v,coefficients[k].v,basis[k]->a[i].v);}}
     numeric_limit::check_matrix(out);
     return out;
+}
+
+/* Saturate a positive entry only after proving it cannot fit the final power.
+   A later zero coefficient can still erase it. Negative cells exist in this
+   scratch computation only and are never published as matrix powers. */
+inline Matrix bounded_power(const Matrix& a,mpz_srcptr exponent){
+    const auto n=a.n;
+    detail::width(n);
+    if(a.a.size()!=n*n||mpz_sgn(exponent)<0||!numeric_limit::bits)
+        throw std::invalid_argument("invalid bounded small power");
+    numeric_limit::check_matrix_cells(n);
+    auto blank=[&]{Matrix out;out.n=n;out.a.resize(n*n);return out;};
+    if(!mpz_sgn(exponent)){
+        auto out=blank();
+        for(std::size_t i=0;i<n;++i)mpz_set_ui(out.a[i*n+i].v,1);
+        return out;
+    }
+    const auto limit=std::min<std::size_t>(numeric_limit::bits,numeric_limit::aggregate_bits-n*n+1);
+    std::array<std::uint32_t,16> outgoing{};
+    for(std::size_t i=0;i<n;++i)for(std::size_t j=0;j<n;++j)
+        if(detail::nonzero(a.a[i*n+j]))outgoing[j]|=std::uint32_t{1}<<i;
+    auto live=(std::uint32_t{1}<<n)-1;
+    for(;;){
+        std::uint32_t following=0;
+        for(std::size_t i=0;i<n;++i)if(outgoing[i]&live)following|=std::uint32_t{1}<<i;
+        if(following==live)break;
+        live=following;
+    }
+    const auto overflow=[&](Z& cell,std::size_t row){
+        // From here a positive path of every length exists.
+        if(live&(std::uint32_t{1}<<row))numeric_limit::exceeded();
+        Z marker;mpz_set_si(marker.v,-1);cell=std::move(marker);
+    };
+    const auto product=[&](const Matrix& left,const Matrix& right){
+        auto out=blank();
+        for(std::size_t i=0;i<n;++i)for(std::size_t k=0;k<n;++k){
+            const auto& x=left.a[i*n+k];const auto sx=mpz_sgn(x.v);
+            if(!sx)continue;
+            for(std::size_t j=0;j<n;++j){
+                const auto& y=right.a[k*n+j];const auto sy=mpz_sgn(y.v);
+                auto& sum=out.a[i*n+j];
+                if(!sy||mpz_sgn(sum.v)<0)continue;
+                if(sx<0||sy<0||mpz_sizeinbase(x.v,2)>limit-(mpz_sizeinbase(y.v,2)-1))
+                    overflow(sum,i);
+                else{
+                    mpz_addmul(sum.v,x.v,y.v);
+                    if(mpz_sizeinbase(sum.v,2)>limit)overflow(sum,i);
+                }
+            }
+        }
+        return out;
+    };
+    Matrix result,square=blank();
+    for(std::size_t i=0;i<n*n;++i){
+        if(mpz_sizeinbase(a.a[i].v,2)>limit)overflow(square.a[i],i/n);
+        else square.a[i]=a.a[i];
+    }
+    const auto bits=mpz_sizeinbase(exponent,2);
+    for(std::size_t bit=0;bit<bits;++bit){
+        if(mpz_tstbit(exponent,static_cast<mp_bitcnt_t>(bit)))
+            result=result.n?product(result,square):square;
+        if(bit+1==bits)break;
+        auto following=product(square,square);
+        if(detail::same(following.a,square.a)){
+            result=result.n?product(result,square):std::move(square);
+            break;
+        }
+        square=std::move(following);
+    }
+    for(const auto& cell:result.a)if(mpz_sgn(cell.v)<0)numeric_limit::exceeded();
+    numeric_limit::check_matrix(result);
+    return result;
 }
 template<class Basis> inline bool validate_basis(const Matrix&a,const Vector&reduction,const Basis&basis){
     try{detail::shape(a,basis);const auto n=a.n;if(reduction.size()!=n)return false;

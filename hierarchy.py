@@ -4,10 +4,11 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from math import gcd
 
-from hierarchy_clock import run_autonomous_group
+from hierarchy_clock import run_autonomous_group, run_rearmed_cut_group
 from hierarchy_feedback import run_feedback_group
 from hierarchy_feedback_ray import FeedbackPrefix
 from hierarchy_lower import run_bounded_group
+from hierarchy_payments import run as run_ordered_payments
 from l0_generic import Result, one_pass
 from l0_projection import mask_code, observation
 
@@ -936,6 +937,75 @@ def _level(atoms):
     return _Level(groups, 0 if single else writes & ~reads), sources, guards, produces
 
 
+def _residual_level(word, group, inactive):
+    if word.width > 128 or len(group.operations) > 256:
+        return None
+    pool = word.pool
+    journal = pool._journal
+    if journal is not None:
+        from d0_journal import runtime_bytes
+
+    cache = getattr(pool, '_hierarchy_residual_levels', None)
+    if cache is None:
+        cache = pool._hierarchy_residual_levels = {}, set()
+        if journal is not None:
+            journal.retained += runtime_bytes(cache)
+    levels, rejected = cache
+    key = word, id(group), inactive
+    if key in levels:
+        return levels[key]
+    if key in rejected or len(levels) >= 32:
+        return None
+
+    events = word.program
+    atoms, budget = [], 256
+    for index, op in enumerate(group.operations):
+        if isinstance(op, _Block):
+            budget -= len(op.rows)
+            if budget < 0:
+                break
+            for row in op.rows:
+                s, g, t = row
+                atoms.append((row, _mask(s), _mask(g), _mask(t), 0))
+        elif not inactive >> index & 1:
+            budget -= op.end-op.start
+            if budget < 0:
+                break
+            sources = guards = produces = 0
+            for pc in range(op.start+1, op.end-1):
+                _, row = events[pc]
+                if row is not None:
+                    s, g, t = row
+                    sources |= _mask(s)
+                    guards |= _mask(g)
+                    produces |= _mask(t)
+            # Keep the original call's flat preparation, scope and ordinal.
+            atoms.append((op, sources | (1 << op.timer),
+                          guards | (0 if op.guard is None else 1 << op.guard),
+                          produces | (0 if op.counter is None else 1 << op.counter),
+                          sources | guards | produces))
+    else:
+        if len(atoms) > 1:
+            level = _level(atoms)[0]
+            if len(level.groups) > 1:
+                # Group accelerators use id(group). Keep admitted variants alive
+                # for as long as those RAM-only caches can refer to them.
+                before = levels.__sizeof__()
+                levels[key] = level
+                if journal is not None:
+                    shared = tuple(atom[0] for atom in atoms)
+                    journal.retained += (levels.__sizeof__()-before+runtime_bytes(key, (word,))
+                                         + runtime_bytes(level, shared))
+                return level
+
+    if len(rejected) < 128:
+        before = rejected.__sizeof__()
+        rejected.add(key)
+        if journal is not None:
+            journal.retained += rejected.__sizeof__()-before+runtime_bytes(key, (word,))
+    return None
+
+
 def _tape(events):
     levels = [None]
     stack = [[0, None, [], 0, 0]]
@@ -995,12 +1065,20 @@ class _LevelRun:
     def advance(self, tape, word, values, previous):
         if previous is not None and self.order[self.position-1] == self.owner:
             self.steps, self.found, self.never = previous
-        if self.position == len(self.order):
-            return self.steps, self.found, self.never
-        index = self.order[self.position]
-        self.position += 1
-        return _GroupRun(self.groups[index], values, self.steps, self.stop if index == self.owner else None,
-                         self.dates, self.scope)
+        while self.position < len(self.order):
+            index = self.order[self.position]
+            self.position += 1
+            group = self.groups[index]
+            stop = self.stop if index == self.owner else None
+            if group.call_mask and self.steps >= 64 and getattr(word.pool, '_hierarchy_payment_plans', None):
+                result = run_ordered_payments(word, group, values, self.steps, stop,
+                                              self.dates, self.scope, hot_only=True)
+                if result is not None:
+                    if index == self.owner:
+                        self.steps, self.found, self.never = result
+                    continue
+            return _GroupRun(group, values, self.steps, stop, self.dates, self.scope)
+        return self.steps, self.found, self.never
 
 
 
@@ -1030,7 +1108,7 @@ def _feedback_branch(control, values):
 class _GroupRun:
     __slots__ = ('group', 'steps', 'stop', 'at', 'pc', 'call', 'acted', 'reads',
                  'flags', 'observers', 'checkpoint', 'baseline', 'power', 'period', 'never', 'dates', 'inactive',
-                 'wait', 'lower_after_probe', 'scope', 'feedback_retry')
+                 'wait', 'lower_after_probe', 'scope', 'feedback_retry', 'repartitioned')
 
     def __init__(self, group, values, steps, stop, dates, scope=None):
         self.group, self.steps, self.stop = group, steps, stop
@@ -1038,6 +1116,7 @@ class _GroupRun:
         self.scope = scope
         self.at = self.pc = 0
         self.inactive = 0
+        self.repartitioned = False
         self.call = None
         self.acted = self.never = False
         self.wait = _WAIT_PENDING if group.idle is not None and steps >= _WAIT_MIN else 0
@@ -1146,7 +1225,8 @@ class _GroupRun:
         def exact_pass(state):
             _drive(tape, word, state, _GroupRun(self.group, state, 1, None, False, self.scope))
 
-        result = run_feedback_group(word, self.group, values, horizon, self.stop, self.dates, exact_pass)
+        result = run_feedback_group(word, self.group, values, horizon, self.stop, self.dates,
+                                    exact_pass, self.scope)
         if isinstance(result, FeedbackPrefix):
             self.at += result.steps
             self.pc = 0
@@ -1161,7 +1241,36 @@ class _GroupRun:
             return None
         return result
 
+    def _lower(self, word, values, horizon):
+        result = run_autonomous_group(word, self.group, values, horizon, self.stop, self.dates)
+        if result is not None:
+            return result
+        large = horizon >= 1 << 16
+        payments = not word.deltas and horizon >= 64 and (large or self.dates or self.stop is None)
+        if payments and large:
+            # A conservative lowering can still run another hierarchical
+            # evaluator. Try the bounded calendar before that work at large T.
+            result = run_ordered_payments(word, self.group, values, horizon, self.stop, self.dates, self.scope)
+            if result is not None:
+                return result
+        result = run_bounded_group(word, self.group, values, horizon, self.stop, self.dates)
+        if result is None and payments and not large:
+            result = run_ordered_payments(word, self.group, values, horizon, self.stop, self.dates, self.scope)
+        return result
+
+    def _repartition(self, word):
+        if not self.inactive or self.inactive == self.group.call_mask or self.at == self.steps:
+            return None
+        level = _residual_level(word, self.group, self.inactive)
+        if level is None:
+            return None
+        self.repartitioned = True
+        return _LevelRun(level, self.steps-self.at, self.stop, self.dates, self.scope)
+
     def advance(self, tape, word, values, previous):
+        if self.repartitioned:
+            elapsed, found, never = previous
+            return self.at+elapsed, found, never or self.never
         operations = self.group.operations
         if len(operations) == 1 and isinstance(operations[0], _Block):
             return operations[0].run(word, values, self.steps, self.stop, self.dates)
@@ -1193,10 +1302,7 @@ class _GroupRun:
                 elif self.steps >= 17 and self._short_first_call(values):
                     self.lower_after_probe = 1
             if not self.lower_after_probe:
-                autonomous = run_autonomous_group(word, self.group, values, self.steps, self.stop, self.dates)
-                if autonomous is not None:
-                    return autonomous
-                lowered = run_bounded_group(word, self.group, values, self.steps, self.stop, self.dates)
+                lowered = self._lower(word, values, self.steps)
                 if lowered is not None:
                     return lowered
                 if self.steps >= 66:
@@ -1208,6 +1314,8 @@ class _GroupRun:
                     self.feedback_retry = None
                 if feedback is not None:
                     return feedback
+                if self.at and (residual := self._repartition(word)) is not None:
+                    return residual
         if previous is not None:
             elapsed = previous[0]
             call = self.call
@@ -1300,16 +1408,32 @@ class _GroupRun:
                     if feedback is not None:
                         elapsed, found, never = feedback
                         return self.at+elapsed, found, never
-            if self.at == self.lower_after_probe:
+            probe_ready = self.at == self.lower_after_probe
+            if probe_ready:
                 remaining = self.steps-self.at
-                lowered = run_autonomous_group(word, self.group, values, remaining, self.stop, self.dates)
-                if lowered is None:
-                    lowered = run_bounded_group(word, self.group, values, remaining, self.stop, self.dates)
+                lowered = self._lower(word, values, remaining)
                 if lowered is None:
                     lowered = self._feedback(tape, word, values, remaining)
                 if lowered is not None:
                     elapsed, found, never = lowered
                     return self.at+elapsed, found, never
+            if self.at == 1 and self.steps-self.at >= 16:
+                jumped = run_rearmed_cut_group(word, self.group, values, self.steps-self.at, self.stop, self.dates)
+                if jumped is not None:
+                    elapsed, found, spent = jumped
+                    self.at += elapsed
+                    if found or self.at == self.steps:
+                        return self.at, found, self.never and not found
+                    if spent:
+                        return self._idle(word, values)
+                    # One partial call may remain. Its ordinary execution
+                    # checks the next root boundary and then enters idle.
+                    self.wait, self.reads, self.feedback_retry = 0, (), None
+            # Let the original first pass learn its child links before
+            # we run the reduced groups for the remaining horizon.
+            if self.inactive and (probe_ready or self.at == 1 and not self.lower_after_probe):
+                if (residual := self._repartition(word)) is not None:
+                    return residual
             self.pc, self.acted = 0, False
         return self.at, False, self.never
 
@@ -1569,6 +1693,15 @@ def _short_pass(tape, state, credits, persistent=False):
                 return False
             one_pass(body[0][1], state)
             count = 1
+        elif 2 <= amount <= 4 and len(body) == 1 and not body[0][0] and len(body[0][1]) <= 4:
+            rows = body[0][1]
+            for count in range(1, amount+1):
+                credits[0] -= 1
+                if credits[0] < 0:
+                    return False
+                one_pass(rows, state)
+                if guard != -1 and not state[guard]:
+                    break
         else:
             for count in range(1, amount+1):
                 credits[0] -= 1
@@ -1651,6 +1784,176 @@ def _private_chain(syntax, values, steps, stop=None, *, dates=False):
                   1 if found else None,'FOUND' if found else 'NEVER' if stop is not None else 'UP_TO',{})
 
 
+def _root_blocked(program, call_spans, values):
+    def active(pc):
+        _, ((source,), guards, _) = program[pc]
+        return values[source] and all(values[v] for v in guards)
+
+    pc = 0
+    for start, end in call_spans:
+        if any(active(i) for i in range(pc, start+1)):
+            return False
+        pc = end
+    return not any(active(i) for i in range(pc, len(program)))
+
+
+def stabilized_root_zero(word, values, stop):
+    """Return whether a positive D0 reader reaches zero at the first root boundary, or None."""
+    if getattr(word, 'syntax', None) is not None:
+        if not values[0]:
+            return False
+    else:
+        program = word.program
+        if _root_blocked(program, word.call_spans, values):
+            return False
+        if word.call_spans != ((0, len(program)),):
+            if any(row is not None and stop in row[0] for _, row in program):
+                return None
+            return False
+    # A lone call exhausts the root timer or leaves its guard at zero.
+    return run_word(word, values, 1, stop, dates=True).status == 'FOUND'
+
+
+def _mass_plan(events, width):
+    active = guards = 0
+    for _, row in events:
+        if row is not None:
+            active |= 1 << row[0][0]
+            guards |= _mask(row[1])
+    arcs = [(row[0][0], _mask(row[2]) & active) for _, row in events if row is not None]
+    if any(targets.bit_count() > 1 for _, targets in arcs):
+        reach = [0]*width
+        for source, targets in arcs:
+            reach[source] |= targets
+        coordinates = tuple(_bits(active))
+        for v in coordinates:
+            bit, following = 1 << v, reach[v]
+            for source in coordinates:
+                if reach[source] & bit:
+                    reach[source] |= following
+        # Edges inside an SCC force equal weights. A fan-out into that
+        # SCC would increase mass. Otherwise give each SCC the maximum
+        # of 1 and its external row weight sums in reverse DAG order.
+        if any(any(reach[v] >> source & 1 for v in _bits(targets))
+               for source, targets in arcs if targets.bit_count() > 1):
+            return None
+    # Use exact integers for sources and Boolean bits for other guards.
+    # No remaining coordinate is read, so its additions can be erased.
+    kinds = bytes(1 if active >> v & 1 else 2 if guards >> v & 1 else 0 for v in range(width))
+    return _short_tape(events), kinds
+
+
+def _mass_add(state, kinds, v, amount):
+    kind = kinds[v]
+    if kind == 1:
+        state[v] += amount
+    elif kind:
+        state[v] = 1
+
+
+def _mass_compact(state, kinds):
+    return sum(max(1, value.bit_length()) for value, kind in zip(state, kinds) if kind == 1) <= 1 << 18
+
+
+def _mass_child(body, state, kinds, credits, remaining, guard):
+    checkpoint = state.copy() if remaining >= 8 and _mass_compact(state, kinds) else None
+    power, period = 1, 0
+    while remaining:
+        if not _mass_pass(body, state, kinds, credits):
+            return None
+        remaining -= 1
+        if guard >= 0 and not state[guard]:
+            break
+        if checkpoint is not None:
+            period += 1
+            if state == checkpoint:
+                # The guard was positive at every boundary of this period.
+                remaining %= period
+                checkpoint = None
+            elif power == 1024:
+                checkpoint = None
+            elif power == period:
+                checkpoint = state.copy() if _mass_compact(state, kinds) else None
+                power <<= 1
+                period = 0
+    return remaining
+
+
+def _mass_pass(tape, state, kinds, credits):
+    credits[0] -= 1
+    for op in tape:
+        credits[0] -= 1 if op[0] else len(op[1])
+        if credits[0] < 0:
+            return False
+        if not op[0]:
+            for (source,), guards, targets in op[1]:
+                amount = state[source]
+                if amount and (not guards or state[guards[0]] and (len(guards) == 1 or state[guards[1]])):
+                    state[source] = 0
+                    for v in targets:
+                        _mass_add(state, kinds, v, amount)
+            continue
+        _, timer, guard, counter, body, _ = op
+        amount = state[timer]
+        if amount and (guard < 0 or state[guard]):
+            remaining = _mass_child(body, state, kinds, credits, amount, guard)
+            if remaining is None:
+                return False
+            paid = amount-remaining
+            # The codec reserves the timer and counter throughout the body.
+            state[timer] = remaining
+            if counter >= 0:
+                _mass_add(state, kinds, counter, paid)
+    return credits[0] >= 0
+
+
+def bounded_mass_root_zero(word, values, stop):
+    """Return the first zero, -1 for a proved repeat, or None on decline."""
+    if word.width > 64 or len(word.program) > 256:
+        return None
+    pool = word.pool
+    plans = getattr(pool, '_hierarchy_mass_plans', None)
+    if plans is None:
+        plans = pool._hierarchy_mass_plans = {}
+        if (journal := pool._journal) is not None:
+            journal.retained += plans.__sizeof__()
+    if word in plans:
+        plan = plans[word]
+    else:
+        plan = _mass_plan(word.program, word.width)
+        if len(plans) < 64:
+            before = plans.__sizeof__()
+            plans[word] = plan
+            if (journal := pool._journal) is not None:
+                from d0_journal import runtime_bytes
+
+                journal.retained += (plans.__sizeof__()-before+
+                                     runtime_bytes(plan, tuple(row for _, row in word.program)))
+    if plan is None:
+        return None
+    tape, kinds = plan
+    if not _mass_compact(values, kinds):
+        return None
+    state = [value if kind == 1 else int(kind == 2 and bool(value)) for value, kind in zip(values, kinds)]
+    checkpoint = state.copy()
+    power, period = 1, 0
+    credits = [8192]
+    for elapsed in range(1, 1025):
+        if not _mass_pass(tape, state, kinds, credits):
+            return None
+        if not state[stop]:
+            return elapsed
+        if checkpoint is not None:
+            period += 1
+            if state == checkpoint:
+                return -1
+            if power == period:
+                checkpoint = state.copy() if _mass_compact(state, kinds) else None
+                power <<= 1
+                period = 0
+    return None
+
+
 def run_word(word, values, steps, stop=None, *, dates=False):
     """Run a validated call word, observing STOP at its own pass boundaries."""
     if stop is not None and not values[stop]:
@@ -1694,6 +1997,13 @@ def run_word(word, values, steps, stop=None, *, dates=False):
                 if simple:
                     steps = proof >> 1
         if not simple:
+            if not date_bound and not word.deltas and steps >= 2:
+                from hierarchy_support import first_zero as first_support_zero
+
+                date = first_support_zero(word, values, stop, steps)
+                if date is not None:
+                    return (Result(values, date, date, 'FOUND', {}) if date >= 0 else
+                            Result(values, steps, None, 'NEVER', {}))
             # Preserve projection and solver admission at the original T. A
             # child can form a huge unrelated output in one root pass.
             result = _projected_date(word, values, steps, stop)

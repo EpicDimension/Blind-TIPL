@@ -1039,6 +1039,118 @@ public:
     }
 };
 
+inline std::uint64_t projection_mask(const std::vector<std::size_t>& coordinates){
+    std::uint64_t mask=0;
+    for(auto coordinate:coordinates)mask|=std::uint64_t(1)<<coordinate;
+    return mask;
+}
+
+template<class Events>
+bool nonincreasing_mass(std::size_t width,const Events& events,const Projection& projection){
+    const auto active=projection_mask(projection.readers);
+    const auto forks=[&](const auto& event){
+        if(event.kind==2||event.row.size[2]!=2)return false;
+        const auto& target=event.row.variable[2];
+        return (active>>target[0]&1)&&(active>>target[1]&1);
+    };
+    if(std::none_of(events.begin(),events.end(),forks))return true;
+
+    // Every active source and destination within an SCC must have the same
+    // weight (each edge forces source >= destination). A fork can therefore
+    // have no internal edge. With that condition, weight each SCC from the
+    // sinks up by the maximum of 1 and its outgoing rows' target weight sums.
+    std::array<std::uint64_t,64> reach{};
+    for(const auto& event:events){
+        if(event.kind==2)continue;
+        const auto& row=event.row;
+        const auto source=row.variable[0][0];
+        reach[source]|=std::uint64_t(1)<<source;
+        for(unsigned i=0;i<row.size[2];++i){
+            const auto bit=std::uint64_t(1)<<row.variable[2][i];
+            reach[source]|=active&bit;
+        }
+    }
+    for(std::size_t via=0;via<width;++via)
+        for(std::size_t source=0;source<width;++source)
+            if(reach[source]>>via&1)reach[source]|=reach[via];
+    for(const auto& event:events){
+        if(!forks(event))continue;
+        const auto& row=event.row;
+        const auto source=row.variable[0][0];
+        const auto& target=row.variable[2];
+        if(((reach[target[0]]|reach[target[1]])>>source)&1)return false;
+    }
+    return true;
+}
+
+template<class Events>
+std::optional<BoundedZero> bounded_mass_zero(const Events& events,const std::vector<std::size_t>& next,
+        const Projection& projection,const Vector& input,const std::vector<std::size_t>& map,std::size_t stop){
+    constexpr std::size_t bit_limit=1u<<18;
+    std::size_t bits=0;
+    for(auto reader:projection.readers){
+        const auto add=mpz_sizeinbase(input[map[reader]].v,2);
+        if(add>bit_limit-bits)return std::nullopt;
+        bits+=add;
+    }
+    Vector state(map.size());
+    for(auto reader:projection.readers)state[reader]=input[map[reader]];
+    for(auto guard:projection.guards)mpz_set_ui(state[guard].v,positive(input[map[guard]]));
+    const auto active=projection_mask(projection.readers),flags=projection_mask(projection.guards);
+    const auto add=[&](std::size_t target,mpz_srcptr amount){
+        if(active>>target&1)mpz_add(state[target].v,state[target].v,amount);
+        else if(flags>>target&1)mpz_set_ui(state[target].v,1);
+    };
+    unsigned budget=8192;
+    const auto charge=[&](){if(!budget)return false; --budget; return true;};
+    const auto pass=[&](const auto& run,std::size_t begin,std::size_t end)->bool{
+        if(!charge())return false;
+        for(auto pc=begin;pc<end;pc=events[pc].kind?next[pc]:pc+1){
+            if(!charge())return false;
+            const auto& event=events[pc];
+            const auto& row=event.row;
+            auto& source=state[row.variable[0][0]];
+            const auto enabled=[&](){
+                for(unsigned i=0;i<row.size[1];++i)if(!positive(state[row.variable[1][i]]))return false;
+                return true;
+            };
+            if(!positive(source)||!enabled())continue;
+            if(event.kind==0){
+                for(unsigned i=0;i<row.size[2];++i)add(row.variable[2][i],source.v);
+                mpz_set_ui(source.v,0);
+                continue;
+            }
+            // Neither the timer nor the return counter is visible to the child.
+            // A repeated projected body boundary can skip passes without payment
+            // until the call returns. Its guard is tested before skipping.
+            auto remaining=source;
+            std::optional<Repeat> repeat;
+            if(mpz_cmp_ui(remaining.v,8)>=0)repeat.emplace(projection,state);
+            while(positive(remaining)){
+                if(!run(run,pc+1,next[pc]-1))return false;
+                mpz_sub_ui(remaining.v,remaining.v,1);
+                if(!enabled())break;
+                if(repeat&&repeat->observe(state,remaining))repeat.reset();
+            }
+            if(row.size[2]){
+                Z paid;
+                mpz_sub(paid.v,source.v,remaining.v);
+                add(row.variable[2][0],paid.v);
+            }
+            mpz_swap(source.v,remaining.v);
+        }
+        return true;
+    };
+    Repeat orbit(projection,state);
+    Z no_skip;
+    for(unsigned long steps=1;steps<=1024;++steps){
+        if(!pass(pass,0,events.size()))break;
+        if(!positive(state[stop]))return BoundedZero{BoundedStatus::found,Z(steps)};
+        if(orbit.observe(state,no_skip))return BoundedZero{BoundedStatus::never,{}};
+    }
+    return std::nullopt;
+}
+
 }} // namespace d0::hierarchy_accel
 
 #endif

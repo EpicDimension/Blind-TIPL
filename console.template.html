@@ -1,0 +1,572 @@
+<!doctype html>
+<!-- Includes SQLite 3.54.1 and GNU MP, available under LGPL v3+ or GPL v2+.
+     Build recipe: build_console.py. GMP license: https://gmplib.org/manual/Copying -->
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>PID System</title>
+  <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAiUlEQVR4nGNgQAPiSor/aYnR7aObxXgdQm/LMRwxoA4YKMvhjhh1wKgDCClY/HofHA9YCNDSEURHAa0cQVIaoIUjSE6E1HYEWbmAmo4gOxtSyxFDLwQGNA0MaC4Y0HKAkOXI8tgwRQ4gxiCaOoDUEBoQB9AlEY46YPg6YMA7JoPCAQPeOR3I7jkA13Wzuv8Rz2sAAAAASUVORK5CYII=">
+  <style>
+    :root {
+      font-family: "IBM Plex Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+      color-scheme: dark;
+      background: #101414;
+      color: #e0e9e4;
+      --surface: #161d1c;
+      --border: #374540;
+      --muted: #a9b9b1;
+      --accent: #a3ebbe;
+      --error: #ffc4b4;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+
+    .layout {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      gap: 0.85rem;
+      width: min(100%, 74rem);
+      height: 100vh;
+      height: 100dvh;
+      margin-inline: auto;
+      padding: clamp(0.75rem, 3vw, 2rem);
+    }
+
+    .masthead, .footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem 1rem;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+    }
+
+    .notices {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.3rem 0.85rem;
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+
+    .notice:empty { position: absolute; }
+    #status { color: var(--accent); }
+
+    .terminal {
+      overflow: auto;
+      overflow-anchor: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.65rem;
+      padding: clamp(0.85rem, 3vw, 1.85rem);
+      font-size: 1rem;
+      line-height: 1.55;
+      tab-size: 4;
+    }
+
+    .line {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .line.command { margin-block-start: 0.85em; }
+    .line.command:first-child { margin-block-start: 0; }
+    .prompt { color: var(--accent); font-weight: 650; }
+    .line.metrics { color: var(--muted); font-size: 0.85em; }
+    .line.error { color: var(--error); }
+
+    #command-line {
+      display: flex;
+      align-items: baseline;
+      gap: 0.8ch;
+    }
+
+    #transcript:not(:empty) + #command-line { margin-block-start: 0.85em; }
+
+    #input {
+      flex: 1;
+      min-width: 0;
+      margin: 0;
+      padding: 0 0.2ch;
+      border: 0;
+      border-radius: 0.15rem;
+      background: transparent;
+      color: inherit;
+      caret-color: var(--accent);
+      font: inherit;
+    }
+
+    #input:focus-visible {
+      outline: 1px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    #command-line[aria-busy="true"] .prompt { color: var(--muted); }
+
+    .footer { color: var(--muted); font-size: 0.8rem; }
+    .footer kbd { font: inherit; color: #cfddd5; }
+    .separator { color: var(--muted); margin-inline: 0.35em; }
+
+    button {
+      margin-inline-start: auto;
+      min-height: 2.125rem;
+      padding: 0.25rem 0.65rem;
+      border: 1px solid var(--border);
+      border-radius: 0.35rem;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) { background: var(--surface); color: #e0e9e4; }
+    button:disabled { opacity: 0.55; cursor: default; }
+    button:focus-visible, .terminal:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    ::selection { background: var(--accent); color: var(--surface); }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    @media (max-width: 34rem) {
+      .layout { gap: 0.65rem; }
+      .footer, .notices { font-size: 0.75rem; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <header class="masthead">
+      <h1>PID System</h1>
+      <div class="notices">
+        <span id="cache-mode" class="notice" role="status"></span>
+        <span id="status" class="notice" role="status"></span>
+      </div>
+    </header>
+    <main id="terminal" class="terminal" aria-label="Consola" tabindex="0">
+      <div id="transcript" role="log" aria-label="Resultados de la consola"></div>
+      <form id="command-line">
+        <label for="input" id="input-label" class="sr-only">PID decimal</label>
+        <span id="prompt" class="prompt" aria-hidden="true">0&gt;</span>
+        <input id="input" type="text" autocomplete="off" autocapitalize="off"
+          spellcheck="false" enterkeyhint="go" aria-describedby="keyboard-help">
+      </form>
+    </main>
+    <footer class="footer">
+      <span aria-hidden="true"><kbd>↑</kbd> <kbd>↓</kbd> Historial<span class="separator">·</span><kbd>Ctrl+C</kbd> Interrumpir</span>
+      <span id="keyboard-help" class="sr-only">Usa las flechas arriba y abajo para recorrer el historial y Control C para interrumpir el cálculo.</span>
+      <button id="reset" type="button">Reiniciar caché</button>
+    </footer>
+  </div>
+  <script>
+    'use strict';
+
+    const workerSource = '__PID_WORKER_B64__';
+    const wasmSource = '__PID_WASM_B64__';
+    const terminal = document.querySelector('#terminal');
+    const transcript = document.querySelector('#transcript');
+    const form = document.querySelector('#command-line');
+    const promptLabel = document.querySelector('#prompt');
+    const input = document.querySelector('#input');
+    const inputLabel = document.querySelector('#input-label');
+    const resetButton = document.querySelector('#reset');
+    const cacheMode = document.querySelector('#cache-mode');
+    const operationStatus = document.querySelector('#status');
+    const output = document.createDocumentFragment();
+    const pidHistory = [];
+    const stateHistory = [];
+    let recallIndex = null;
+    let draft = '';
+    let active = null;
+    let connection = null;
+    let sequence = 0;
+    let operation = null;
+    let followOutput = true;
+    let renderPending = false;
+
+    function unpack(base64) {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < bytes.length; index++) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      return bytes;
+    }
+
+    function releaseWorkerUrl(current) {
+      if (current.url) {
+        URL.revokeObjectURL(current.url);
+        current.url = null;
+      }
+    }
+
+    function disconnect(current, error = new Error('Se cerró el motor.')) {
+      if (current === connection) {
+        connection = null;
+        cacheMode.textContent = '';
+      }
+      current.worker.onmessage = null;
+      current.worker.onerror = null;
+      current.worker.onmessageerror = null;
+      current.worker.terminate();
+      releaseWorkerUrl(current);
+      for (const pending of current.pending.values()) {
+        pending.reject(error);
+      }
+      current.pending.clear();
+    }
+
+    function createWorker() {
+      const script = new TextDecoder().decode(unpack(workerSource));
+      const url = URL.createObjectURL(new Blob([script], {type: 'text/javascript'}));
+      let worker;
+      try {
+        worker = new Worker(url, {name: 'PID System'});
+      } catch (error) {
+        URL.revokeObjectURL(url);
+        throw error;
+      }
+
+      const current = {worker, url, pid: null, pending: new Map()};
+      worker.onmessage = ({data}) => {
+        releaseWorkerUrl(current);
+        const pending = current.pending.get(data?.id);
+        if (!pending) return;
+        if (typeof data.row === 'string') {
+          showCacheMode(data);
+          pending.onRow?.(data.row);
+          return;
+        }
+        if (!data.result || typeof data.result !== 'object') {
+          disconnect(current, new Error('El motor devolvió una respuesta inválida.'));
+          return;
+        }
+        current.pending.delete(data.id);
+        pending.resolve(data.result);
+      };
+      worker.onerror = (event) => {
+        event.preventDefault();
+        disconnect(current, new Error(event.message || 'El motor se detuvo.'));
+      };
+      worker.onmessageerror = () => {
+        disconnect(current, new Error('No se pudo leer la respuesta del motor.'));
+      };
+      connection = current;
+      return current;
+    }
+
+    function request(current, action, fields = {}, onRow) {
+      const id = ++sequence;
+      const result = new Promise((resolve, reject) => {
+        current.pending.set(id, {resolve, reject, onRow});
+        try {
+          current.worker.postMessage({id, action, ...fields}, fields.wasm ? [fields.wasm] : []);
+        } catch (error) {
+          disconnect(current, error);
+        }
+      }).then((reply) => {
+        if (reply.error || reply.fatal) {
+          const error = new Error(reply.error || 'El motor se detuvo.');
+          if (reply.fatal) disconnect(current, error);
+          throw error;
+        }
+        if (!reply.ok && !reply.invalid) {
+          throw new Error('El motor devolvió una respuesta inválida.');
+        }
+        showCacheMode(reply);
+        return reply;
+      });
+      return {id, result};
+    }
+
+    function showCacheMode({persistent}) {
+      if (typeof persistent !== 'boolean') return;
+      const label = persistent ? '' : 'Caché en memoria';
+      if (cacheMode.textContent !== label) cacheMode.textContent = label;
+    }
+
+    async function engine(selected) {
+      let current = connection;
+      if (!current) {
+        current = createWorker();
+        try {
+          const {result} = request(current, 'init', {wasm: unpack(wasmSource).buffer});
+          const reply = await result;
+          if (!reply.ok) throw new Error('No se pudo iniciar el motor.');
+        } catch (error) {
+          if (connection === current) disconnect(current, error);
+          throw error;
+        }
+      }
+
+      if (selected && current.pid !== selected.pid) {
+        const reply = await request(current, 'select', {text: selected.pid}).result;
+        if (!reply.ok) throw new Error('No se pudo recuperar el PID activo.');
+        current.pid = selected.pid;
+      }
+      return current;
+    }
+
+    function renderOutput() {
+      if (renderPending) return;
+      renderPending = true;
+      requestAnimationFrame(() => {
+        renderPending = false;
+        transcript.append(output);
+        if (followOutput) terminal.scrollTop = terminal.scrollHeight;
+      });
+    }
+
+    function appendLine(kind, text, source) {
+      const line = document.createElement('div');
+      line.className = `line ${kind}`;
+      line.textContent = text;
+      if (typeof source === 'string') line.dataset.source = source;
+      output.append(line);
+      renderOutput();
+      return line;
+    }
+
+    function metrics({bytes, ms, source}) {
+      if (Number.isFinite(bytes) && Number.isFinite(ms)) {
+        appendLine('metrics', `${(bytes / 1000).toFixed(4)} KB, ${ms.toFixed(4)} ms`, source);
+      }
+    }
+
+    function clearRecall() {
+      recallIndex = null;
+      draft = '';
+    }
+
+    function remember(history, value, limit) {
+      const oldIndex = history.indexOf(value);
+      if (oldIndex !== -1) history.splice(oldIndex, 1);
+      if (history.length === limit) history.shift();
+      history.push(value);
+    }
+
+    function setActive(selected) {
+      active = selected;
+      promptLabel.textContent = `${selected ? selected.width : 0}>`;
+      inputLabel.textContent = selected ? `Estado de ${selected.width} variables` : 'PID decimal';
+    }
+
+    function clearSession() {
+      output.replaceChildren();
+      transcript.replaceChildren();
+      pidHistory.length = 0;
+      stateHistory.length = 0;
+      setActive(null);
+      input.value = '';
+      clearRecall();
+    }
+
+    async function runOperation(message, work, options = {}) {
+      if (operation) return;
+      const current = {interruptible: options.interruptible, evaluation: null, cancelling: false};
+      operation = current;
+      operationStatus.textContent = message;
+      form.setAttribute('aria-busy', 'true');
+      input.readOnly = true;
+      resetButton.disabled = true;
+      let notice = '';
+      try {
+        notice = await work(current) || '';
+      } catch (error) {
+        options.echo?.();
+        appendLine('error', error?.message || 'El motor se detuvo.');
+      } finally {
+        operation = null;
+        operationStatus.textContent = notice;
+        form.removeAttribute('aria-busy');
+        input.readOnly = false;
+        resetButton.disabled = false;
+      }
+    }
+
+    function trimInput(line) {
+      const space = ' \t\n\v\f\r';
+      let start = 0;
+      let end = line.length;
+      while (start < end && space.includes(line[start])) start++;
+      while (end > start && space.includes(line[end - 1])) end--;
+      return line.slice(start, end);
+    }
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (operation) return;
+      const raw = input.value;
+      const selected = active;
+      const enteredPrompt = promptLabel.textContent;
+      input.value = '';
+      clearRecall();
+      followOutput = true;
+      operationStatus.textContent = '';
+      if (raw.length > 4 * 1024 * 1024) return;
+      const line = trimInput(raw);
+
+      let printed = false;
+      function echo() {
+        if (printed) return;
+        printed = true;
+        const command = appendLine('command', '');
+        const label = document.createElement('span');
+        label.className = 'prompt';
+        label.textContent = enteredPrompt;
+        command.append(label, ` ${raw}`);
+      }
+
+      if (!selected) {
+        if (line === '0') {
+          void runOperation('Cerrando sesión…', async () => {
+            const current = connection;
+            if (current) {
+              try {
+                const reply = await request(current, 'close').result;
+                if (!reply.ok) throw new Error('No se pudo cerrar la sesión.');
+              } finally {
+                if (connection === current) disconnect(current);
+              }
+            }
+            clearSession();
+          });
+          return;
+        }
+        if (!/^[0-9]+$/.test(line)) return;
+        const pid = line.replace(/^0+/, '');
+        if (!pid) return;
+
+        void runOperation('Abriendo PID…', async () => {
+          const current = await engine();
+          const reply = await request(current, 'select', {text: pid}).result;
+          if (reply.invalid) return;
+          if (!Number.isSafeInteger(reply.width) || reply.width < 0) {
+            const error = new Error('El motor devolvió un número de variables inválido.');
+            disconnect(current, error);
+            throw error;
+          }
+          const canonical = typeof reply.pid === 'string' ? reply.pid : pid;
+          current.pid = canonical;
+          setActive({pid: canonical, width: reply.width});
+          remember(pidHistory, canonical, 64);
+          echo();
+          metrics(reply);
+        }, {interruptible: true, echo});
+        return;
+      }
+
+      if (!line || line === '0') {
+        void runOperation('Guardando caché…', async () => {
+          const current = await engine(selected);
+          const reply = await request(current, 'leave').result;
+          if (!reply.ok) throw new Error('No se pudo cerrar el PID activo.');
+          current.pid = null;
+          setActive(null);
+          echo();
+          metrics(reply);
+        }, {echo});
+        return;
+      }
+
+      void runOperation('Evaluando…', async (running) => {
+        const current = await engine(selected);
+        const pending = request(current, 'evaluate', {text: line}, (row) => {
+          echo();
+          appendLine('result', row);
+        });
+        running.evaluation = pending.id;
+        const reply = await pending.result;
+        if (reply.invalid) return;
+        echo();
+        metrics(reply);
+        if (reply.cancelled) return 'Evaluación interrumpida.';
+        remember(stateHistory, line, 32);
+      }, {interruptible: true, echo});
+    });
+
+    input.addEventListener('keydown', (event) => {
+      if (operation || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      const history = active ? stateHistory : pidHistory;
+      if (!history.length) return;
+      if (recallIndex === null) {
+        if (event.key === 'ArrowDown') return;
+        draft = input.value;
+        recallIndex = history.length;
+      }
+      event.preventDefault();
+      const step = event.key === 'ArrowUp' ? -1 : 1;
+      recallIndex = Math.max(0, Math.min(history.length, recallIndex + step));
+      input.value = recallIndex === history.length ? draft : history[recallIndex];
+      input.setSelectionRange(input.value.length, input.value.length);
+      if (recallIndex === history.length) clearRecall();
+    });
+
+    window.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.repeat || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== 'c' || window.getSelection()?.toString()) return;
+      if (document.activeElement === input && input.selectionStart !== input.selectionEnd) return;
+      if (operation?.interruptible && connection) {
+        event.preventDefault();
+        if (operation.evaluation && !operation.cancelling) {
+          operation.cancelling = true;
+          operationStatus.textContent = 'Interrumpiendo…';
+          void request(connection, 'cancel', {target: operation.evaluation}).result.catch(() => {});
+        } else {
+          disconnect(connection, new Error('Cálculo interrumpido.'));
+        }
+      } else if (!operation && document.activeElement === input) {
+        event.preventDefault();
+        input.value = '';
+        clearRecall();
+      }
+    });
+
+    resetButton.addEventListener('click', async () => {
+      if (operation || !window.confirm('¿Reiniciar la caché? Se borrará la caché guardada en este navegador y se cerrará la sesión actual.')) return;
+      followOutput = true;
+      await runOperation('Reiniciando caché…', async () => {
+        const current = connection || createWorker();
+        try {
+          const reply = await request(current, 'reset').result;
+          if (!reply.ok) throw new Error('No se pudo reiniciar la caché.');
+        } finally {
+          if (connection === current) disconnect(current);
+        }
+        clearSession();
+        return 'Caché reiniciada.';
+      });
+      if (document.activeElement === document.body || document.activeElement === resetButton) {
+        input.focus({preventScroll: true});
+      }
+    });
+
+    terminal.addEventListener('scroll', () => {
+      followOutput = terminal.scrollHeight - terminal.clientHeight - terminal.scrollTop <= 24;
+    });
+
+    if (window.matchMedia('(pointer: fine)').matches) input.focus({preventScroll: true});
+  </script>
+</body>
+</html>

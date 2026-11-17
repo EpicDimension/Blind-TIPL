@@ -1,5 +1,6 @@
 #include "d0.hpp"
 
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -54,7 +55,12 @@ void profile_check(const std::string& path,bool corrected){
 
     d0::Engine engine;
     d0::SqliteWindow window(path,d0::SqliteWindow::Mode::wal_full);
+    const auto idle_memory=engine.memory_profile().retained;
     engine.track_console_cache(true);
+    const auto tracked_memory=engine.memory_profile().retained;
+    require(tracked_memory>idle_memory,"memory profile omitted checkpoint tracking");
+    require(engine.retained_bytes()==tracked_memory,"retained estimates disagree on checkpoint tracking");
+    require(engine.console_cache_stats().memory_walks==0,"memory profile forced an incremental console recount");
     auto peer=open_peer(path);
     exec(peer.get(),"BEGIN IMMEDIATE");
     auto source=d0::ResolveSource::cooked;
@@ -121,6 +127,115 @@ void profile_check(const std::string& path,bool corrected){
             "reopened SQLite profile computed different state or STOP");
     require(journal_mode(path)=="delete","reopening through WAL FULL changed journal mode");
 }
+
+void legacy_wal_check(const std::string& path,bool corrected){
+    const d0::ProgramRequest first{d0::Z(7ul), {}}, second{d0::Z(11ul), {}};
+    d0::Engine seed;
+    seed.analyze(first.pid.v);
+    seed.save(path);
+    d0::SqliteWindow window(path);
+    {
+        d0::Engine reader;
+        require(reader.load_selected(path,{first},true,&window)==1,"window failed to load DELETE cache");
+        require(window.retained_bytes()>0,"window did not retain its DELETE reader");
+    }
+    auto peer=open_peer(path);
+    exec(peer.get(),"PRAGMA journal_mode=WAL");
+    require(journal_mode(path)=="wal","peer failed to switch an idle window to WAL");
+
+    const auto read=[&](const d0::ProgramRequest& program){
+        d0::Engine reader;
+        require(reader.load_selected(path,{program},true,&window)==1,"window lost selected WAL recipe");
+        if(!mpz_cmp_ui(program.pid.v,7)){
+            const auto root=reader.analyze(program.pid.v);
+            const auto result=reader.evaluate_analyzed(root.id,{d0::Z(3ul),d0::Z(4ul)},d0::Z(5ul).v,0);
+            require(result.terminated&&result.has_first_zero&&!mpz_cmp_ui(result.first_zero.v,1)&&
+                    !mpz_cmp_ui(result.values[0].v,0)&&!mpz_cmp_ui(result.values[1].v,7),
+                    "WAL reader changed the state or STOP");
+        }
+    };
+    read(first);
+    require((window.retained_bytes()>0)==corrected,"window retained a reader on legacy WAL");
+
+    d0::Engine producer;
+    producer.analyze(second.pid.v);
+    exec(peer.get(),"BEGIN IMMEDIATE");
+    bool busy=false;
+    try{producer.save_selected(path,{second},&window);}
+    catch(const std::runtime_error& error){
+        if(std::string_view(error.what()).find("locked")==std::string_view::npos)throw;
+        busy=true;
+    }
+    require(busy,"window ignored a WAL writer lock");
+    read(first);
+    exec(peer.get(),"ROLLBACK");
+    window.retry_write();
+    require(producer.save_selected(path,{second},&window)>0,"unlocked WAL writer lost the pending program");
+    read(second);
+    require((window.retained_bytes()>0)==corrected,"window retained a legacy WAL handle");
+    peer.reset();
+
+    const auto retired=std::filesystem::u8path(path+".moved");
+    const auto replacement=path+".replacement";
+    seed.save(replacement);
+    if(corrected)window.close();
+    std::filesystem::rename(std::filesystem::u8path(path),retired);
+    std::filesystem::rename(std::filesystem::u8path(replacement),std::filesystem::u8path(path));
+    read(first);
+    require(window.retained_bytes()>0,"replacement did not reopen a reusable DELETE reader");
+    d0::Engine absent;
+    require(!absent.load_selected(path,{second},true,&window),"replacement reused a stale WAL binding");
+}
+
+#ifdef _WIN32
+void readonly_repair_check(const std::string& path){
+    const d0::ProgramRequest request{d0::Z(7ul), {}};
+    const d0::Z mask(3ul), horizon(5ul);
+    d0::Engine seed;
+    seed.analyze(request.pid.v);
+    seed.save(path);
+    const auto file=std::filesystem::u8path(path);
+    using Perm=std::filesystem::perms;
+    using Mode=std::filesystem::perm_options;
+    const auto original=std::filesystem::status(file).permissions();
+    std::filesystem::permissions(file,Perm::owner_write|Perm::group_write|Perm::others_write,Mode::remove);
+    try{
+        d0::SqliteWindow window(path);
+        d0::Engine engine;
+        engine.track_console_cache(true);
+        const auto root=engine.resolve(request.pid.v,nullptr,path,true,nullptr,&window);
+        const auto retained=window.retained_bytes();
+        require(retained>0,"window did not keep a reader for the readonly test");
+        require(!mpz_cmp_ui(engine.mask_after_analyzed(root.id,mask.v,horizon.v).v,2),
+                "readonly fixture returned a different mask");
+        bool refused=false;
+        try{engine.checkpoint_console(path,request,&window);}
+        catch(const d0::SqliteWriteDenied&){refused=true;}
+        require(refused&&engine.console_checkpoint_pending(),"readonly checkpoint lost pending facts");
+        require(window.retained_bytes()==retained,"readonly checkpoint did not discard only the writer");
+
+        std::filesystem::permissions(file,original);
+        require(engine.checkpoint_console(path,request,&window)>0,"repaired file did not accept pending facts");
+        require(!engine.console_checkpoint_pending(),"repaired checkpoint retained committed facts");
+        window.close();
+
+        d0::Engine reopened;
+        require(reopened.load_selected(path,{request},true)==1,"did not reopen repaired database");
+        const auto restored=reopened.analyze(request.pid.v);
+        const auto before=reopened.stats().successor_computations;
+        require(!mpz_cmp_ui(reopened.mask_after_analyzed(restored.id,mask.v,horizon.v).v,2)&&
+                reopened.stats().successor_computations==before,"repaired database lost learned successors");
+        const auto result=reopened.evaluate_analyzed(restored.id,{d0::Z(3ul),d0::Z(4ul)},horizon.v,0);
+        require(result.terminated&&result.has_first_zero&&!mpz_cmp_ui(result.first_zero.v,1)&&
+                !mpz_cmp_ui(result.values[0].v,0)&&!mpz_cmp_ui(result.values[1].v,7),
+                "repaired database changed state or STOP");
+    }catch(...){
+        std::error_code ignored;
+        std::filesystem::permissions(file,original,ignored);
+        throw;
+    }
+}
+#endif
 }
 
 int main(int argc,char** argv)try{
@@ -132,6 +247,10 @@ int main(int argc,char** argv)try{
     if((profile!="normal"&&profile!="corrected")||argc!=3)return 2;
     if(profile=="corrected")require(corrected,"Corrected profile requires corrected native SQLite");
     profile_check(argv[2],corrected);
+    legacy_wal_check(std::string(argv[2])+".legacy",corrected);
+#ifdef _WIN32
+    readonly_repair_check(std::string(argv[2])+".readonly");
+#endif
     return 0;
 }catch(const std::exception& error){
     std::cerr<<error.what()<<'\n';

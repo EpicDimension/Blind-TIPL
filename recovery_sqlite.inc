@@ -87,6 +87,18 @@ struct RecoveryCapture {
     }
 };
 
+static void backup_recovery_base(Sql& source,Sql& destination){
+    auto* backup=sqlite3_backup_init(destination.db,"main",source.db,"main");
+    if(!backup){
+        destination.check(sqlite3_errcode(destination.db));
+        throw std::runtime_error("cannot open SQLite recovery backup");
+    }
+    const auto status=sqlite3_backup_step(backup,-1);
+    const auto finished=sqlite3_backup_finish(backup);
+    destination.check(finished);
+    if(status!=SQLITE_DONE)throw std::runtime_error("incomplete SQLite recovery backup");
+}
+
 static void replay_recovery_rows(Sql& sql,std::string_view data) {
     if(data.empty())return;
     Transaction transaction(sql,"BEGIN IMMEDIATE");

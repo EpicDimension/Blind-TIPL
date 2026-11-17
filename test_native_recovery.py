@@ -26,10 +26,12 @@ class NativeRecoveryTests(unittest.TestCase):
         if not cls.native.is_file() or not cls.console.is_file():
             raise unittest.SkipTest("compile d0 and console first")
 
-    def batch(self, commands, *options, fault=None, reply_count=None):
+    def batch(self, commands, *options, fault=None, reply_count=None, recovery_dir=None):
         env = os.environ.copy()
         if fault is not None:
             env["PID_TEST_WORKER_REQUEST"], env["PID_TEST_WORKER_BOUNDARY"] = fault
+        if recovery_dir is not None:
+            env["PID_WORKER_RECOVERY_DIR"] = str(recovery_dir)
         call = subprocess.run((self.native, *options, "--batch"),
                               input="\n".join(commands), env=env,
                               encoding="utf-8", capture_output=True, timeout=35, check=True)
@@ -91,10 +93,66 @@ class NativeRecoveryTests(unittest.TestCase):
             ("matrix 2 1 1 1 0", "power 0 8", rejected, "stats", "power 0 8", "stats"),
             fault=(rejected, "journal_full"))
         self.assertEqual(matrix["id"], 0)
-        self.assertEqual(failed, {"error": "GMP recovery journal is full"})
+        self.assertEqual(failed, {"error": "GMP recovery journal is full",
+                                  "error_kind": "recovery_journal_full"})
         self.assertEqual(after["power_misses"], 0)
         self.assertEqual(repeated, first)
         self.assertEqual((stats["power_hits"], stats["power_misses"]), (1, 0))
+
+    def test_load_establishes_recovery_base_without_journal_budget(self):
+        with TemporaryDirectory(dir=BUILD, prefix="recovery-base-load-") as folder:
+            database = Path(folder) / "seed.sqlite"
+            save, load = f'save "{database}"', f'load "{database}"'
+            self.batch(("analyze 7", "applyl0 0 1 2 3 4", save))
+            commands = (load, "memoryprofile", "applyl0 0 1 2 5 2", "applyl0 0 1 2 3 4")
+            for fault in ((load, "journal_full"), (commands[2], "before_request")):
+                with self.subTest(fault=fault):
+                    loaded, memory, attempt, recovered = self.batch(commands, fault=fault, recovery_dir=folder)
+                    self.assertTrue(loaded["loaded"])
+                    self.assertEqual(memory["recovery_journal"], 0)
+                    if fault[0] != load:
+                        self.assertEqual(attempt, {"error": "GMP worker ran out of memory"})
+                    self.assertEqual(recovered, {"values": [0, 7]})
+                    self.assertEqual(list(Path(folder).iterdir()), [database])
+
+    def test_service_checkpoint_reanchors_confirmed_learning_near_journal_limit(self):
+        with TemporaryDirectory(dir=BUILD, prefix="recovery-base-service-") as folder:
+            database = Path(folder) / "service.sqlite"
+            checkpoint = f'servicecheckpoint "{database}"'
+            first, before, saved, after, second, next_before, next_saved, next_after, usable = self.batch((
+                "analyze 7", "memoryprofile", checkpoint, "memoryprofile",
+                "analyze 11", "memoryprofile", checkpoint, "memoryprofile", "applyl0 0 1 2 3 4",
+            ), fault=(checkpoint, "journal_full"), recovery_dir=folder)
+            self.assertEqual(first["id"], 0)
+            self.assertEqual(second["id"], 1)
+            self.assertTrue(saved["saved"])
+            self.assertGreater(before["recovery_journal"], 0)
+            self.assertEqual(after["recovery_journal"], 0)
+            self.assertTrue(next_saved["saved"])
+            self.assertFalse(next_saved["full"])
+            self.assertGreater(next_before["recovery_journal"], 0)
+            self.assertEqual(next_after["recovery_journal"], 0)
+            self.assertEqual(usable, {"values": [0, 7]})
+            with closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM l0_programs").fetchone(), (2,))
+
+    def test_lost_service_reanchor_keeps_prior_base_and_delta(self):
+        with TemporaryDirectory(dir=BUILD, prefix="recovery-base-ambiguous-") as folder:
+            seed = Path(folder) / "seed.sqlite"
+            database = Path(folder) / "service.sqlite"
+            self.batch(("analyze 7", f'save "{seed}"'))
+            checkpoint = f'servicecheckpoint "{database}"'
+            loaded, second, before, ambiguous, after, state = self.batch((
+                f'load "{seed}"', "analyze 11", "memoryprofile", checkpoint, "memoryprofile", "applyl0 0 1 2 3 4",
+            ), fault=(checkpoint, "after_reanchor"), recovery_dir=folder)
+            self.assertTrue(loaded["loaded"])
+            self.assertEqual(second["id"], 1)
+            self.assertIn("the SQLite save may have committed", ambiguous["error"])
+            self.assertGreater(before["recovery_journal"], 0)
+            self.assertEqual(after["recovery_journal"], before["recovery_journal"])
+            self.assertEqual(state, {"values": [0, 7]})
+            with closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM l0_programs").fetchone(), (2,))
 
     def test_recovery_preserves_lazy_guard_and_following_public_ids(self):
         commands = (

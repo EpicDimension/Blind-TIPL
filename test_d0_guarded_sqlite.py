@@ -251,6 +251,7 @@ with patch.object(d0,"_materialized_events",forbidden), patch.object(d0.Support,
         mask = mask_of(values)
         # A Boolean query resolves its face, retaining untouched alternatives.
         engine.trajectory(mask)
+        self.assertEqual(engine.flow.stats()['aliases'], 0)
         self.assertTrue(any(child is None for state in engine.flow._states.values()
                             if state.pc < len(program) for child in state.children))
         self.assertTrue(any(state.pc == len(program) and state._matrix is None
@@ -538,6 +539,37 @@ class NativeGuardedSQLiteTests(_CacheTestCase):
         self.assertEqual(branch_shape(partial.flow), original)
         pending = remap((5, 0, 7, 0, 1, 1), labels)
         self.assertEqual(tuple(partial.apply(pending, 7)), literal(program, pending, 7))
+
+    def test_python_extension_preserves_legacy_aliases(self):
+        number, labels = encode(DOUBLE_RAW, limits=L0D0)
+        first = remap((5, 0, 7, 0, 1, 0), labels)
+        second = remap((5, 0, 7, 0, 1, 1), labels)
+        with Native() as native:
+            handle = native.request(f'cook {number} 0 0 - -')['id']
+            native.request(f'trajectory {handle} {mask_of(first)}')
+            native.request('save '+json.dumps(self.path.as_posix()))
+
+        pool = Pool().load(self.path)
+        engine, program, _ = cook_raw(pool, DOUBLE_RAW)
+        aliases = branch_shape(engine.flow)[-1]
+        self.assertTrue(aliases)
+        self.assertNotIn(mask_of(second), engine.flow.resolved)
+        stop = labels[0]
+        answer = engine.evaluate(second, 7, stop_variable=stop)
+        self.assertEqual((tuple(answer.values), answer.steps, answer.first_zero, answer.terminated),
+                         (literal(program, second), 1, 1, True))
+        self.assertEqual(branch_shape(engine.flow)[-1], aliases)
+        pool.save(self.path)
+
+        with Native() as native:
+            native.request('load '+json.dumps(self.path.as_posix()))
+            handle = native.request(f'cook {number} 0 0 - -')['id']
+            entry = ' '.join(map(str, second))
+            stopped = native.request(f'evaluate {handle} 7 {stop} {len(second)} {entry}')
+        self.assertEqual((tuple(stopped['values']), stopped['steps'], stopped['first_zero'],
+                          stopped['terminated']), (tuple(answer.values), 1, 1, True))
+        recovered, _, _ = cook_raw(Pool().load(self.path), DOUBLE_RAW)
+        self.assertEqual(branch_shape(recovered.flow)[-1], aliases)
 
     def test_initial_zero_stop_snapshot_has_no_unresolved_zero_orphans(self):
         number, labels = encode(CYCLE_RAW, limits=L0D0)

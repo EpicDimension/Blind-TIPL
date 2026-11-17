@@ -94,6 +94,18 @@ class MaterializationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, LIMIT_ERROR):
                 _replay_live((1, 1), (None, None), ((matrix, 7, ()),), 1)
 
+    def test_crossed_growth_in_replay_checks_only_required_outputs(self):
+        matrix = ((0, 4, 0), (4, 0, 0), (0, 0, 1))
+        cases = ((matrix, 5, ()),)
+        self.assertIsNone(_replay_live((1, 0), (None, None), cases, 1, cap=8))
+        self.assertEqual(_replay_live((1, 0), (None, None), cases, 1), (0, 1024))
+        with numeric_budget(8):
+            with patch('l0_generic.power_apply', side_effect=AssertionError('unchecked power')):
+                self.assertEqual(_replay_live((1, 0), (None, 0), cases, 1), (0, 0))
+                self.assertEqual(_replay_live((0, 0), (None, None), cases, 1), (0, 0))
+                with self.assertRaisesRegex(RuntimeError, LIMIT_ERROR):
+                    _replay_live((1, 0), (0, None), cases, 1)
+
     def test_component_executor_checks_the_joined_output(self):
         root = (Call(((0,), (), ()), (((1,), (), (2, 3)),)),
                 Call(((4,), (), ()), (((5,), (), (6, 7)),)))

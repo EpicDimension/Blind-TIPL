@@ -14,6 +14,7 @@ Examples:
   .\build.ps1 -TestSuite
   .\build.ps1 -TestSuite -Rebuild
   .\build.ps1 -TestSuite -Sanitize
+  .\build.ps1 -D0 -SqliteProfile normal
   .\build.ps1 -D0 -NoSqlite
   .\build.ps1 -D0 -OptimizeSize -OutputName d0-small.exe
   .\build.ps1 -D0 -PGO
@@ -44,6 +45,7 @@ param(
     [string]$Library,
     [string]$Runtime,
     [string]$VcVars,
+    [ValidateSet('normal','corrected')][string]$SqliteProfile = 'corrected',
     [string]$SqliteInclude,
     [string]$SqliteLibrary,
     [string]$SqliteRuntime,
@@ -69,6 +71,7 @@ if ($BenchmarkPublic) {
 }
 if ($D0 -and $ApiTest) { throw '-D0 or -Console cannot be combined with -ApiTest.' }
 $externalSqlite = $SqliteInclude -or $SqliteLibrary -or $SqliteRuntime
+$vendoredSqlite = $D0 -and !$NoSqlite -and !$externalSqlite -and $SqliteProfile -eq 'corrected'
 if ($externalSqlite) {
     if (!$D0 -or $NoSqlite -or !$SqliteInclude -or !$SqliteLibrary -or !$SqliteRuntime) {
         throw 'External SQLite requires -D0 or -Console, plus -SqliteInclude, -SqliteLibrary and -SqliteRuntime.'
@@ -133,6 +136,9 @@ if ($explicitGmp -and $gmpPaths.include -and ([IO.Path]::GetFullPath($gmpPaths.i
 if ($externalSqlite -and (Split-Path -Leaf $Runtime) -eq (Split-Path -Leaf $SqliteRuntime)) {
     throw 'GMP and SQLite runtimes must use different file names.'
 }
+if ($vendoredSqlite -and (Split-Path -Leaf $Runtime) -eq 'sqlite3.dll') {
+    throw 'GMP and SQLite runtimes must use different file names.'
+}
 
 # Separate publish directories for incompatible DLLs, including variants whose
 # libraries have the same embedded DLL name. The ordinary profile keeps build/.
@@ -145,6 +151,8 @@ if ($explicitGmp) {
 if ($externalSqlite) {
     $key = Get-NativeBuildFingerprint @($SqliteInclude,$SqliteLibrary,$SqliteRuntime)
     $libraryTags += 'sqlite-' + $key.Substring(0,12)
+} elseif ($D0 -and !$NoSqlite -and !$vendoredSqlite) {
+    $libraryTags += 'sqlite-normal'
 }
 $buildDir = Get-NativeBuildDirectory -Root $projectDir -Compiler $Compiler -Sanitize:$Sanitize `
     -NoSqlite:$NoSqlite -OptimizeSize:$OptimizeSize -LibrariesTag ($libraryTags -join '-')
@@ -270,17 +278,37 @@ try {
             '/D_CRT_SECURE_NO_WARNINGS', "/external:I$Include", '/external:W0') + $sanitizerArgs
         $sqliteLibraries = @()
         $sqliteArgs = @()
+        Write-Host "Compiler: $compilerExe"
         if ($D0 -and !$NoSqlite) {
             $sqliteArgs += '/DD0_SQLITE'
             if ($externalSqlite) {
                 $sqliteArgs += "/external:I$SqliteInclude"
                 $sqliteLibraries = @($SqliteLibrary)
+            } elseif ($vendoredSqlite) {
+                # The same DLL is loaded by the native suite and the private Python
+                # profile. Keep the DLL independent of native ASan and PGO.
+                $sqliteArtifacts = $artifacts.Clone()
+                $sqliteArtifacts.Debug = $false
+                $sqliteArtifacts.LinkDriver = @()
+                $sqliteArtifacts.LinkArguments = @()
+                $sqliteOptions = @('/nologo', '/TC', '/O2', '/MD',
+                    '/DSQLITE_API=__declspec(dllexport)', '/DSQLITE_THREADSAFE=1',
+                    '/DSQLITE_DEFAULT_SYNCHRONOUS=2', '/DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2',
+                    '/DSQLITE_ENABLE_COLUMN_METADATA')
+                $sqliteObject = Join-Path $objectDir 'sqlite3.obj'
+                $sqliteSource = Join-Path $projectDir 'sqlite3.c'
+                $generation = Invoke-NativeCompile $sqliteSource $sqliteObject $sqliteOptions $sqliteArtifacts
+                Invoke-NativeLink sqlite3 @($sqliteObject) @($generation) @() $sqliteArtifacts -Dll
+                $artifacts.Compiled = $sqliteArtifacts.Compiled
+                $artifacts.Linked = $sqliteArtifacts.Linked
+                $SqliteRuntime = Join-Path $buildDir 'sqlite3.dll'
+                $sqliteArgs += "/external:I$projectDir"
+                $sqliteLibraries = @(Join-Path $objectDir 'sqlite3.lib')
             } else {
                 $sqliteArgs += '/DD0_WINSQLITE'
                 $sqliteLibraries = @('winsqlite3.lib')
             }
         }
-        Write-Host "Compiler: $compilerExe"
         $engine = @('pid', 'd0', 'l0_control', 'l0_topology', 'l0_generic')
         if ($TestSuite) {
             # Build each common translation unit once. Drivers which include
@@ -344,7 +372,7 @@ try {
             $libraries = @(if ($targets[$target] -contains 'd0') { $sqliteLibraries }) + @($Library)
             if ($PGO) {
                 Copy-Item -LiteralPath $Runtime -Destination $staging
-                if ($externalSqlite) { Copy-Item -LiteralPath $SqliteRuntime -Destination $staging }
+                if ($SqliteRuntime) { Copy-Item -LiteralPath $SqliteRuntime -Destination $staging }
                 $linkArgs = @('/nologo', '/MD') + $objects + $libraries
                 $profileLink = @('/link', '/LTCG', '/OPT:REF', '/OPT:ICF')
                 $diagnostics = & $compilerExe @linkArgs /Fe:profile.exe @profileLink '/GENPROFILE:COUNTER32,PGD=workload.pgd'
@@ -403,6 +431,8 @@ try {
     }
 }
 if ($PassThru) {
-    if ($KeepLock) { [pscustomobject]@{ Directory = $buildDir; Lock = $buildLock } }
+    if ($KeepLock) {
+        [pscustomobject]@{ Directory = $buildDir; Lock = $buildLock; SqliteRuntime = $SqliteRuntime }
+    }
     else { $buildDir }
 }

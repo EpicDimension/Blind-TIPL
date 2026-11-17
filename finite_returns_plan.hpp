@@ -27,11 +27,27 @@ public:
          rows(*owned_rows),width(n),spec(std::move(s)),ops(std::move(o)){
         if(!spec.kind||spec.width!=n)throw std::invalid_argument("finite return certificate dimensions");
     }
-    V apply(const V&values,const B&steps){check(values);if(mpz_sgn(steps.v)<0)throw std::invalid_argument("negative finite-return horizon");if(detail::zero(steps))return values;
-        switch(spec.kind){case 1:return comparable(values,steps,std::nullopt).values;case 2:return mono().apply(values,steps);case 3:return euclid(values,steps,std::nullopt).values;case 4:return guarded(values,steps,std::nullopt).values;default:throw std::logic_error("finite return kind");}}
+    V apply(const V&values,const B&steps){
+        check(values);
+        if(mpz_sgn(steps.v)<0)throw std::invalid_argument("negative finite-return horizon");
+        if(detail::zero(steps))return values;
+        if(spec.kind==2)return mono().apply(values,steps);
+        Result result;
+        switch(spec.kind){
+        case 1:result=comparable(values,steps,std::nullopt);break;
+        case 3:result=euclid(values,steps,std::nullopt);break;
+        case 4:result=guarded(values,steps,std::nullopt);break;
+        default:throw std::logic_error("finite return kind");
+        }
+        d0::numeric_limit::check_state(result.values);
+        return std::move(result.values);
+    }
     V apply(const V&values,mpz_srcptr steps){B t;mpz_set(t.v,steps);return apply(values,t);}
     bool first_zero(const V&values,std::size_t variable,B&answer){check(values);if(variable>=width)throw std::out_of_range("finite return variable");
         if(detail::zero(values[variable])){mpz_set_ui(answer.v,0);return true;}bool consumed=false;for(const auto&r:rows)for(unsigned k=0;k<r.size[0];++k)consumed|=r.variable[0][k]==variable;if(!consumed)return false;
+        // The caller's quota applies to real inputs, not to internal states
+        // or algebra used solely to prove a date.
+        d0::numeric_limit::Scope comparisons(0);
         if(spec.kind==2)return mono().first_zero(values,variable,answer);Result r;
         if(spec.kind==1)r=comparable(values,std::nullopt,variable);else if(spec.kind==3)r=euclid(values,std::nullopt,variable);else if(spec.kind==4)r=guarded(values,std::nullopt,variable);else throw std::logic_error("finite return kind");
         if(!r.zero)return false;answer=std::move(*r.zero);return true;
@@ -47,8 +63,19 @@ public:
         for(auto v:spec.guards)if(bit(mask0,v))set(positive,v);else if(writes.count(v))inactive.push_back(v);if(spec.kind!=4||inactive.empty())throw std::invalid_argument("invalid terminal guard clock source");return guard_event(mask0,positive,inactive);}
 private:
     struct Result {V values;std::optional<B> zero;};
-    void check(const V&x)const{if(x.size()!=width)throw std::invalid_argument("finite return input width");for(const auto&v:x)if(mpz_sgn(v.v)<0)throw std::invalid_argument("negative finite return input");}
-    MonomialDescriptor&mono(){if(!monomial){monomial=std::make_unique<MonomialDescriptor>(rows,width,spec.pc,spec.p,spec.q,spec.a,spec.b);changed();}return *monomial;}
+    void check(const V&x)const{
+        if(x.size()!=width)throw std::invalid_argument("finite return input width");
+        for(const auto&v:x)if(mpz_sgn(v.v)<0)throw std::invalid_argument("negative finite return input");
+        d0::numeric_limit::check_state(x);
+    }
+    MonomialDescriptor&mono(){
+        if(!monomial){
+            d0::numeric_limit::Scope structural(0);
+            monomial=std::make_unique<MonomialDescriptor>(rows,width,spec.pc,spec.p,spec.q,spec.a,spec.b);
+            changed();
+        }
+        return *monomial;
+    }
     Result euclid(V values,std::optional<B>steps,std::optional<std::size_t>variable){using namespace detail;B elapsed;const auto&matrices=*spec.euclid;
         auto one=[&](){values=literal(rows,std::move(values)).values;mpz_add_ui(elapsed.v,elapsed.v,1);if(steps)mpz_sub_ui(steps->v,steps->v,1);return variable&&zero(values[*variable]);};
         for(std::size_t k=0;k<spec.warmup;++k){if(steps&&zero(*steps))return {values,{}};if(one())return {{},elapsed};}

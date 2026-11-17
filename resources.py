@@ -79,13 +79,20 @@ def _sparse(row):
     return tuple((i, value) for i, value in enumerate(row) if value)
 
 
-def _debit(row, values):
+def _debit(row, values, limit=0):
     if not row:
         return 0
     if len(row) == 1:
         j, c = row[0]
-        return values[j] if c == 1 else c*values[j]
-    return sum(c*values[j] for j, c in row)
+        if c == 1 and not limit:
+            return values[j]
+        return bounded_product(c, values[j], limit) if limit else c*values[j]
+    if not limit:
+        return sum(c*values[j] for j, c in row)
+    result = sum(bounded_product(c, values[j], limit) for j, c in row)
+    if result.bit_length() > limit:
+        raise RuntimeError(LIMIT_ERROR)
+    return result
 
 
 def _power_cap(base, exponent, cap):
@@ -327,11 +334,11 @@ class _Functional:
             tails[i] = values[i]+tails[self.following[i]]
         return prefixes, tails
 
-    def summed(self, values, count, columns=None):
+    def summed(self, values, count, columns=None, *, limit=0):
         prefixes, tails = self._sums(values)
-        return self._summed(prefixes, tails, count, columns)
+        return self._summed(prefixes, tails, count, columns, limit=limit)
 
-    def _summed(self, prefixes, tails, count, columns):
+    def _summed(self, prefixes, tails, count, columns, *, limit=0):
         output = [0]*len(tails)
         for i in self.live if columns is None else columns:
             if self.depth[i] < 0:
@@ -345,13 +352,17 @@ class _Functional:
             whole, tail = divmod(count-depth, length)
             end = start+tail
             extra = prefix[end]-prefix[start] if end <= length else prefix[-1]-prefix[start]+prefix[end-length]
-            output[i] = tails[i]+whole*prefix[-1]+extra
+            total = bounded_product(whole, prefix[-1], limit) if limit else whole*prefix[-1]
+            output[i] = tails[i]+total+extra
+        if limit and any(v.bit_length() > limit for v in output):
+            raise RuntimeError(LIMIT_ERROR)
         return tuple(output)
 
     def debit(self, values, rows, count, cap=None):
+        limit = _INTEGER_BITS.get() if cap is None else 0
         columns = {j for row in rows for j, _ in row}
-        summed = self.summed(values, count, columns)
-        result = tuple(_debit(row, summed) for row in rows)
+        summed = self.summed(values, count, columns, limit=limit)
+        result = tuple(_debit(row, summed, limit) for row in rows)
         return result if cap is None else tuple(min(value, cap) for value in result)
 
     def crossing(self, values, rows, fuel, limit=None):
@@ -1316,6 +1327,7 @@ class ResourcePlan:
     def _shadow(self, active, route, values, steps, cap=None, capped=None):
         prefix, cycle, _ = route
         debits = (0,)*len(self.resources)
+        limit = _INTEGER_BITS.get() if cap is None else 0
         preserved = None
         def strip_reserves():
             nonlocal values, preserved
@@ -1388,14 +1400,18 @@ class ResourcePlan:
             loops, tail = divmod(steps, len(cycle))
             if loops:
                 operator = self._block(active, cycle)
-                debit = tuple(_debit(row, values) for row in operator.b)
+                debit = tuple(_debit(row, values, limit) for row in operator.b)
                 # Cycle support is invariant. A zero debit remains zero; a
                 # stationary debit is an exact quotient, including huge T.
                 stationary = not any(debit) or operator.stationary(values)
                 if stationary:
                     if cap is None:
                         values = operator.m.apply(values, loops)
-                        debits = tuple(a+loops*b for a, b in zip(debits, debit))
+                        if limit:
+                            debits = tuple(check_integer_bits(a+bounded_product(loops, b, limit))
+                                           for a, b in zip(debits, debit))
+                        else:
+                            debits = tuple(a+loops*b for a, b in zip(debits, debit))
                     else:
                         first = tuple(min(v, cap) for v in operator.m.dot(values))
                         if first != values:
@@ -1578,7 +1594,8 @@ class ResourcePlan:
         result = list(values)
         for v, amount in zip(self.resources, debit):
             result[v] -= amount
-        return tuple(result)
+        values = tuple(result)
+        return check_state_bits(values) if cap is None else values
 
     def _apply(self, values, steps):
         if steps <= 2:
@@ -1624,6 +1641,27 @@ class ResourcePlan:
             values = self._literal(values)
             steps -= 1
         return values
+
+    def bounded_zero_probe(self, values, horizon, variable):
+        """A date or -1 within a short capped replay, None on decline."""
+        rows = len(self.word.program)
+        if rows > 32 or max(values).bit_length() > 256:
+            return None
+        potential = sum(w*v for w, v in zip(self.weights, values))
+        cap = potential+1
+        if cap.bit_length() > 256:
+            return None
+        # Weighted reserves stay exact. Unweighted values above the initial
+        # potential cannot change a minimum or a guard by being clipped.
+        state = tuple(v if w else min(v, cap) for v, w in zip(values, self.weights))
+        for elapsed in range(1, min(horizon, 12, 96//rows)+1):
+            following = self._literal(state, cap)
+            if not following[variable]:
+                return elapsed
+            if following == state:
+                return -1
+            state = following
+        return None
 
     def _first_zero(self, values, variable):
         elapsed = 0

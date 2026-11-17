@@ -1,6 +1,7 @@
 """Private Python worker transport and recoverable SQLite cache in RAM."""
 
 from contextlib import nullcontext
+import errno
 import marshal
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import struct
 import subprocess
 import sys
 
-from worker_lifetime import reap_worker
+from worker_lifetime import WorkerIOTimeout, ipc_deadline, ipc_timeout, reap_worker, start_worker, watch_parent
 
 
 _SIZE = struct.Struct('<I')
@@ -21,6 +22,7 @@ _COMPACT_WORDS = tuple(struct.Struct('<'+'Q'*width) for width in range(_COMPACT_
 _COMPACT_PACKETS = tuple(struct.Struct('<I'+'Q'*width) for width in range(_COMPACT_WIDTH+2))
 _COMPACT_BYTES = _COMPACT_WORDS[-1].size
 _COMPACT_APPLY = object()
+_UNREAD = object()
 _CACHE_BYTES = 64 << 20
 _FRAME_BYTES = 2*_CACHE_BYTES+4096
 _COPY_BYTES = 64 << 10
@@ -39,6 +41,11 @@ _EXIT_SERIALIZATION = 74
 class WorkerStopped(RuntimeError):
     """The worker stopped before delivering a complete response."""
 
+
+class WorkerOutOfMemory(WorkerStopped):
+    """The Python worker reported its memory exit status."""
+
+
 class _FrameRejected(ValueError):
     pass
 
@@ -51,9 +58,15 @@ class _RecoveryRejected(Exception):
     """The worker mutated its evaluator but could not checkpoint the change."""
 
 
+def _broken_pipe(error):
+    # Windows pipe writes can report EINVAL after the child closes its end.
+    return (isinstance(error, BrokenPipeError)
+            or (os.name == 'nt' and isinstance(error, OSError) and error.errno == errno.EINVAL))
+
+
 def _stopped(error, code):
     if code == _EXIT_MEMORY:
-        return WorkerStopped('El trabajador Python se quedó sin memoria.')
+        return WorkerOutOfMemory('El trabajador Python se quedó sin memoria.')
     if code == _EXIT_FRAME:
         return WorkerStopped(_FRAME_ERROR)
     if code == _EXIT_SERIALIZATION:
@@ -451,7 +464,8 @@ def _parameter_bytes(value):
 class PythonWorker:
     """One subprocess per active session, restarted only on a subsequent request."""
 
-    def __init__(self, service, options):
+    def __init__(self, service, options, *, timeout=None):
+        self._timeout = ipc_timeout(timeout)
         self.service = service
         self.options = options
         self._recovery = MemoryCache(), set()
@@ -470,22 +484,29 @@ class PythonWorker:
 
     def _start(self):
         windows = os.name == 'nt'
-        options = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if windows
+        options = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | (
+            subprocess.CREATE_NO_WINDOW if self.service == 'console' and self.options[1] else 0)} if windows
                    else {'start_new_session': True})
         limit = _worker_memory_limit() if windows else 0
-        self.process = subprocess.Popen(
-            [sys.executable, '-B', str(Path(__file__).resolve()), self.service],
+        args = [sys.executable, '-B', str(Path(__file__).resolve()), self.service]
+        if sys.platform == 'linux':
+            args.append(str(os.getpid()))
+        self.process = start_worker(
+            subprocess.Popen, args,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=_child_environment(), **options,
         )
         try:
             if windows:
                 # The worker waits for startup data before loading its service.
                 self._close_job = _own_worker_windows(self.process.pid, limit)
-            _send_start(self.process.stdin, self.options, self.cache, tuple(self.pending_disk), self._recent)
-            if _receive(self.process.stdout) != 'ready':
-                raise WorkerStopped('El trabajador Python no pudo inicializarse.')
-        except WorkerStopped as error:
-            failure = _stopped(error, self.drop(graceful=error.__cause__ is not None))
+            if self._timeout is None:
+                self._handshake()
+            else:
+                with ipc_deadline(self.process, self._timeout):
+                    self._handshake()
+        except (WorkerStopped, OSError) as error:
+            graceful = _broken_pipe(error) or (isinstance(error, WorkerStopped) and error.__cause__ is not None)
+            failure = _stopped(error, self.drop(graceful=graceful))
             if failure is error:
                 raise
             raise failure from error
@@ -495,6 +516,11 @@ class PythonWorker:
         except BaseException:
             self.drop()
             raise
+
+    def _handshake(self):
+        _send_start(self.process.stdin, self.options, self.cache, tuple(self.pending_disk), self._recent)
+        if _receive(self.process.stdout) != 'ready':
+            raise WorkerStopped('El trabajador Python no pudo inicializarse.')
 
     def _accept_cache(self, statements, debt):
         if debt is not None and not isinstance(debt, tuple):
@@ -524,7 +550,7 @@ class PythonWorker:
             else:
                 self._recovery = cache, pending
 
-    def _submit(self, action, args, *, compact=False):
+    def _submit(self, action, args, compact=False):
         if self.process is None:
             self._start()
         if compact:
@@ -537,8 +563,17 @@ class PythonWorker:
         _send(self.process.stdin, (action, args))
         return False
 
-    def _reply(self, *, compact=False):
-        message = _receive(self.process.stdout, _compact_response if compact else None)
+    def _timed_reply(self, submit=None, *args):
+        if self.process is None:
+            self._start()
+        with ipc_deadline(self.process, self._timeout):
+            compact = submit(*args) if submit is not None else False
+            message = _receive(self.process.stdout, _compact_response if compact else None)
+        return self._reply(message)
+
+    def _reply(self, message=_UNREAD, *, compact=False):
+        if message is _UNREAD:
+            message = _receive(self.process.stdout, _compact_response if compact else None)
         if (not isinstance(message, tuple) or len(message) != 5
                 or type(message[0]) is not bool
                 or (message[4] is not None and not isinstance(message[4], str))):
@@ -559,16 +594,23 @@ class PythonWorker:
         self._recent = (pid, *(root for root in recent if root != pid))[:_RECENT_ROOTS]
 
     def _failure(self, error):
-        if isinstance(error, WorkerStopped):
-            return _stopped(error, self.drop(graceful=True))
-        self.drop()
+        graceful = isinstance(error, WorkerStopped) or _broken_pipe(error)
+        failure = _stopped(error, self.drop(graceful=graceful))
+        if isinstance(failure, WorkerStopped):
+            return failure
+        if isinstance(error, WorkerIOTimeout):
+            return WorkerStopped(str(error))
         return WorkerStopped('La petición del trabajador Python quedó sin confirmar.')
 
     def call(self, action, *args):
         """Accept one final response, including its recovery data, before returning."""
         try:
-            compact = self._submit(action, args, compact=self.service == 'compiler' and action == 'apply')
-            final, value, error = self._reply(compact=True) if compact else self._reply()
+            compact = self.service == 'compiler' and action == 'apply'
+            if self._timeout is None:
+                compact = self._submit(action, args, compact=compact)
+                final, value, error = self._reply(compact=True) if compact else self._reply()
+            else:
+                final, value, error = self._timed_reply(self._submit, action, args, compact)
             if not final:
                 raise WorkerStopped('Se esperaba una respuesta final del trabajador Python.')
         except (WorkerStopped, OSError, sqlite3.Error, MemoryError) as exc:
@@ -581,21 +623,30 @@ class PythonWorker:
             raise
         if error is not None:
             raise RuntimeError(error)
-        if value is not None and (action == 'select' or action == 'apply'):
-            self._remember_root(args[0])
+        if value is not None and action in ('select', 'select_decimal', 'apply'):
+            self._remember_root(value[0] if action == 'select_decimal' else args[0])
         return value
 
     def request(self, action, *args):
         accepted_final = False
         try:
-            self._submit(action, args)
-            while not accepted_final:
-                accepted_final, value, error = self._reply()
+            if self._timeout is None:
+                self._submit(action, args)
+                reply = self._reply
+                response = reply()
+            else:
+                reply = self._timed_reply
+                response = reply(self._submit, action, args)
+            while True:
+                accepted_final, value, error = response
                 if error is not None:
                     raise RuntimeError(error)
-                if accepted_final and value is not None and (action == 'select' or action == 'apply'):
-                    self._remember_root(args[0])
+                if accepted_final and value is not None and action in ('select', 'select_decimal', 'apply'):
+                    self._remember_root(value[0] if action == 'select_decimal' else args[0])
                 yield value
+                if accepted_final:
+                    return
+                response = reply()
         except (WorkerStopped, OSError, sqlite3.Error, MemoryError) as exc:
             failure = self._failure(exc)
             if failure is exc:
@@ -606,7 +657,7 @@ class PythonWorker:
                 self.drop()
             raise
 
-    def request_many(self, action, rows):
+    def request_many(self, action, rows, cancelled=None):
         """Yield one accepted value or exception per row, in input order."""
         if not 0 < len(rows) <= BLOCK_ROWS:
             raise ValueError('invalid Python worker block size')
@@ -625,14 +676,36 @@ class PythonWorker:
                     cursor += 1
                     yield rejection
                     continue
+                if self.process is None:
+                    try:
+                        try:
+                            self._start()
+                        except (WorkerStopped, OSError):
+                            if cancelled is not None and cancelled():
+                                raise
+                            # No block reached stdin. Give the same rows one
+                            # replacement handshake before assigning a failure.
+                            self._start()
+                    except (WorkerStopped, OSError, sqlite3.Error, MemoryError) as exc:
+                        cursor += 1
+                        yield self._failure(exc)
+                        continue
                 submitted = cursor+count
                 try:
-                    if self.process is None:
-                        self._start()
-                    _write_payload(self.process.stdin, data)
-                    del data
+                    timeout = self._timeout
+                    if timeout is None:
+                        _write_payload(self.process.stdin, data)
+                        del data
                     while cursor < submitted:
-                        final, value, error = self._reply()
+                        if timeout is None:
+                            final, value, error = self._reply()
+                        else:
+                            with ipc_deadline(self.process, timeout):
+                                if cursor == submitted-count:
+                                    _write_payload(self.process.stdin, data)
+                                    del data
+                                message = _receive(self.process.stdout)
+                            final, value, error = self._reply(message)
                         if not final:
                             raise WorkerStopped('Se esperaba una respuesta final del trabajador Python.')
                         if error is None and value is not None and action == 'apply':
@@ -729,8 +802,8 @@ def _serve(service, handler, memory, source, output):
 
 
 def _main(service):
-    _limit_worker()
     try:
+        _limit_worker()
         options, disk, recent, kind, size = _receive(sys.stdin.buffer)
         memory = _read_cache(sys.stdin.buffer, kind, size)
     except WorkerStopped:
@@ -755,6 +828,8 @@ def _main(service):
         _send(sys.stdout.buffer, 'ready')
         with scope:
             _serve(service, handler, memory, sys.stdin.buffer, sys.stdout.buffer)
+    except MemoryError:
+        os._exit(_EXIT_MEMORY)
     finally:
         if service == 'console' and handler is not None:
             handler.close()
@@ -762,6 +837,8 @@ def _main(service):
 
 
 if __name__ == '__main__':
+    if sys.platform == 'linux' and len(sys.argv) == 3:
+        watch_parent(int(sys.argv[2]))
     if hasattr(sys, 'set_int_max_str_digits'):
         sys.set_int_max_str_digits(0)
     _main(sys.argv[1])

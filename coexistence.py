@@ -49,14 +49,19 @@ class Prefix:
 
 
 def _minimal(values):
-    result, start, rank = [], 0, 0
+    if type(values) is list and len(values) < 2:
+        return tuple(values) if not values or values[0].bit_count() <= _RANK else ()
+    result, shorter, rank = [], (), -1
     for value in sorted(set(values), key=lambda v: (v.bit_count(), v)):
         count = value.bit_count()
         if count > _RANK:
-            continue
+            break
         if count != rank:
-            rank, start = count, len(result)
-        if not any(value & old == old for old in result[:start]):
+            rank, shorter = count, tuple(result)
+        for old in shorter:
+            if value & old == old:
+                break
+        else:
             result.append(value)
     return tuple(result)
 
@@ -169,22 +174,7 @@ def _compact_row(state, row):
     return following, _compact_minimal(unchanged)
 
 
-def cook(program):
-    """Return the deterministic rank-four prefix recipe for L0 ``program``.
-
-    Variable indices are locally compressed; large indices do not allocate
-    correspondingly large bitmasks.  For more than64 distinct variables the
-    relational clauses use sorted tuples of at most four compact indices.
-    There is no family, clause-count or variable-count admission threshold.
-    """
-    program = _checked(program)
-    variables = sorted({v for row in program for role in row for v in role})
-    mapping = {v: i for i, v in enumerate(variables)}
-    rows = tuple(tuple(tuple(sorted(mapping[v] for v in role)) for role in row)
-                 for row in program)
-    small = len(variables) <= 64
-    if small:
-        rows = tuple(tuple(sum(1 << v for v in role) for role in row) for row in rows)
+def _cook_rows(rows, small):
     transfer = _small_row if small else _compact_row
     state, steps = (0, ()), 0
     while True:
@@ -208,11 +198,47 @@ def cook(program):
     return Prefix(steps, keep)
 
 
+def cook(program):
+    """Return the deterministic rank-four prefix recipe for L0 ``program``.
+
+    Variable indices are locally compressed; large indices do not allocate
+    correspondingly large bitmasks.  For more than 128 distinct variables the
+    relational clauses use sorted tuples of at most four compact indices.
+    There is no family, clause-count or variable-count admission threshold.
+    """
+    program = _checked(program)
+    variables = sorted({v for row in program for role in row for v in role})
+    mapping = {v: i for i, v in enumerate(variables)}
+    rows = tuple(tuple(tuple(sorted(mapping[v] for v in role)) for role in row)
+                 for row in program)
+    small = len(variables) <= 128
+    if small:
+        rows = tuple(tuple(sum(1 << v for v in role) for role in row) for row in rows)
+    return _cook_rows(rows, small)
+
+
 def recognize(program):
     """A pending-only classifier helper; None means no instruction was removed."""
     program = tuple(program)
     result = cook(program)
     return result if result.prunes(len(program)) else None
+
+
+def _recognize_word(program, width):
+    """Use the validated dense indices of an internal L0 word."""
+    if width > 128:
+        return recognize(program)
+    rows = []
+    for row in program:
+        masks = []
+        for role in row:
+            if len(role) == 2:
+                masks.append((1 << role[0]) | (1 << role[1]))
+            else:
+                masks.append(1 << role[0] if role else 0)
+        rows.append(tuple(masks))
+    result = _cook_rows(rows, True)
+    return result if result.prunes(len(rows)) else None
 
 
 def restore(program, snapshot):

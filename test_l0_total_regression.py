@@ -202,6 +202,19 @@ class GenericContractTests(unittest.TestCase):
         self.assertEqual(normalize_status(result.status), "FOUND")
         self.assertEqual(result.steps, 9)
 
+    def test_short_date_checks_all_consumed_coordinates_on_witness_match(self):
+        rows = (((0,), (3,), ()), ((1, 2), (), (3,)), ((3,), (), (2,)))
+        plan = generic_plan(rows, 4)
+        # Coordinate 0 never moves at a pass boundary. Coordinate 1 still
+        # exhausts on pass five, so agreement on the witness is insufficient.
+        for horizon, status, elapsed in ((4, 'UP_TO', 4), (12, 'FOUND', 5)):
+            result = plan.run((1, 9, 2, 0), horizon, 1, _termination_only=True)
+            self.assertEqual((result.status, result.steps), (status, elapsed))
+        rows = (((0,), (), (2,)), ((1,), (), (0,)), ((2,), (), (1,)))
+        plan = generic_plan(rows, 3)
+        result = plan.run((4, 7, 0), 12, 0, _termination_only=True)
+        self.assertEqual((result.status, result.stats['literal_passes']), ('NEVER', 3))
+
     def test_zero_horizon_does_not_compile_faces(self):
         case = next(c for c in cases() if c.name == "zero_horizon")
         plan = generic_plan(case.rows, len(case.values))

@@ -91,6 +91,42 @@ def multi_word(k, rotate=0):
 
 
 class FiniteReturns(unittest.TestCase):
+    def test_bounded_reader_reuses_a_monomial_without_searching_the_global_date(self):
+        from d0_small_power import numeric_budget
+        from pid import Limits, encode
+
+        rows, width = monomial_word(17, 19, 1, 2)
+        limits = Limits(max_depth=0)
+        pid, names = encode(rows, limits=limits, index_to_name=True)
+        plan = Pool().analyze(pid, limits)
+        stop = names.index(0)
+        dense = tuple((7*v+3) % 17 for v in names)
+        sparse = tuple(1 << 128 if v == 0 else int(v == 1) for v in names)
+        plan.apply(dense, 2)
+        # A later zero in the sparse entry lies outside the bounded query.
+        # After falling back, the original reader still proves NEVER again.
+        with numeric_budget(4096), patch.object(_Cumulant, 'compile',
+                                               side_effect=AssertionError('unbounded search')):
+            a = plan.first_zero_until(dense, 257, stop)
+            self.assertEqual((a.status, a.certificate), ('NEVER', 'specialized-prefix'))
+            b = plan.first_zero_until(sparse, 257, stop)
+            self.assertEqual((b.status, b.steps), ('UP_TO', 257))
+            self.assertEqual(plan.first_zero_until(dense, 257, stop).status, 'NEVER')
+
+    def test_monomial_date_does_not_use_the_state_quota_for_comparisons(self):
+        from d0_small_power import numeric_budget
+
+        rows, width = monomial_word(3, 5, 2, 3)
+        descriptor = Descriptor(recognition(rows, width))
+        initial = (1 << 4100, 1)+(0,)*(width-2)
+        with numeric_budget(4110):
+            self.assertEqual(descriptor.first_zero(initial, 0), 12941)
+        with numeric_budget(4100):
+            with self.assertRaisesRegex(RuntimeError, 'limite numerico'):
+                descriptor.first_zero(initial, 0)
+            with self.assertRaisesRegex(RuntimeError, 'limite numerico'):
+                descriptor.apply(initial, 0)
+
     def test_sparse_monomial_readers_preserve_the_dense_snapshot(self):
         from finite_returns import _eye, _fixed, _matrix, _mm, _mv
 

@@ -13,7 +13,7 @@ from types import MappingProxyType
 import numpy as np
 
 from d0_binary import Reader, matrix_pack, matrix_unpack
-from d0_small_power import (_AGGREGATE_BITS, _INTEGER_BITS, LIMIT_ERROR, MATRIX_CELLS,
+from d0_small_power import (_AGGREGATE_BITS, _INTEGER_BITS, MATRIX_CELLS, NumericLimitExceeded,
                             bounded_binomial, bounded_product, check_integer_bits,
                             check_integer_row, check_state_bits,
                             check_matrix_bits, check_matrix_size, check_product_bits,
@@ -200,6 +200,17 @@ class _Cycle:
     states: tuple
 
 
+class _CycleZeros:
+    """Derived only from an existing cycle; no partial proof chain on disk."""
+    __slots__ = ('primary', 'rows', 'others', 'mask', 'observer', 'date')
+
+    def __init__(self, cycle):
+        self.primary = cycle
+        self.rows = {}
+        self.others = None
+        self.mask = self.observer = self.date = None
+
+
 @dataclass(frozen=True, slots=True)
 class _CycleNode:
     successor: int
@@ -280,12 +291,13 @@ class Trajectory:
 
 
 class Support:
-    __slots__ = ("pool", "columns", "width", "identity", "nodes", "zeros", "_ancestors")
+    __slots__ = ("pool", "columns", "width", "identity", "nodes", "zeros", "_ancestors",
+                 "_cycle_zeros")
 
     def __init__(self, pool, columns, identity):
         self.pool, self.columns, self.width = pool, columns, len(columns)
         self.identity, self.nodes, self.zeros = identity, {}, {}
-        self._ancestors = None
+        self._ancestors = self._cycle_zeros = None
 
     def _mask(self, mask):
         mask = _natural(mask, "mask")
@@ -406,27 +418,138 @@ class Support:
                 return elapsed
         return None
 
+    def _cycle_zero(self, node, variable, bit):
+        if node.distance:
+            return self
+        cycle, phase = node.cycle, node.phase
+        known = self._cycle_zeros
+        if known is None:
+            rows = None
+        elif known.primary is cycle:
+            rows = known.rows
+        else:
+            rows = known.others.get(cycle.states[0]) if known.others is not None else None
+        packed = rows.get(variable) if rows is not None else None
+        if packed is None:
+            states = cycle.states
+            period = len(states)
+            if period < 512:
+                return self
+            used = getattr(self.pool, '_cycle_zero_bytes', 0)
+            charge = 320+2*period
+            if rows is None:
+                charge += 256  # A new reader table also owns its dictionary.
+            if charge > (32 << 10)-used:
+                return self
+            # A zero close to this phase is cheaper to learn as a path.
+            end = phase+period//16
+            for offset in range(phase+1, end+1):
+                if not states[offset % period] & bit:
+                    return self
+            from array import array
+            from sys import getsizeof
+            following = last = -1
+            for offset in range(period-1, -1, -1):
+                if not states[offset] & bit:
+                    if last < 0:
+                        last = offset
+                    elif packed is None:
+                        packed = array('H', (0,))*period
+                        for between in range(offset+1, last):
+                            packed[between] = last-between
+                    following = offset
+                if packed is not None:
+                    packed[offset] = following-offset
+            if packed is None:
+                # An empty or single-zero cycle is described by one phase.
+                packed = last
+                charge -= 2*period
+            else:
+                distance = following+1
+                for offset in range(period-1, last, -1):
+                    packed[offset] = distance
+                    distance += 1
+            added = 0
+            if known is None:
+                known = self._cycle_zeros = _CycleZeros(cycle)
+                rows = known.rows
+                added = getsizeof(known)+getsizeof(rows)
+            elif rows is None:
+                if known.others is None:
+                    known.others = {}
+                    added = getsizeof(known.others)
+                before = getsizeof(known.others)
+                rows = known.others[states[0]] = {}
+                added += getsizeof(known.others)-before+getsizeof(rows)
+            before = getsizeof(rows)
+            rows[variable] = packed
+            self.pool._cycle_zero_bytes = used+charge
+            if (journal := self.pool._journal) is not None:
+                storage = getsizeof(packed) if type(packed) is not int or packed > 256 else 0
+                journal.retained += (added+getsizeof(rows)-before+storage
+                                     + (getsizeof(variable) if variable > 256 else 0)
+                                     + (getsizeof(charge) if not used else 0))
+        if type(packed) is int:
+            date = None if packed < 0 else packed-phase
+            if date is not None and date < 0:
+                date += len(cycle.states)
+        else:
+            # Zero in a distance row means NEVER for a positive entry mask.
+            date = packed[phase] or None
+        known.observer, known.date = variable, date
+        known.mask = cycle.states[phase]
+        return date
+
     def first_zero(self, mask, variable):
-        mask = _natural(mask, "mask")
+        if type(mask) is not int or mask < 0:
+            mask = _natural(mask, "mask")
         if mask.bit_length() > self.width:
             raise ValueError("mask outside matrix")
-        variable = _natural(variable, "variable")
+        if type(variable) is not int or variable < 0:
+            variable = _natural(variable, "variable")
         if variable >= self.width:
             raise ValueError("variable outside matrix")
         bit = 1 << variable
         if not mask & bit:
             return 0
-        columns = self.columns
-        if columns[variable] & bit if columns else self._never_zero(variable):
-            return None
-        # An ancestral certificate is an exact global answer for every mask.
-        # Existing learned dates stay authoritative; disjoint RAM-only readers
-        # need no orbit lookup until one is actually present.
         if self.zeros:
             known = self.zeros.get((mask, variable), self)
             if known is not self:
+                columns = self.columns
+                if columns[variable] & bit if columns else self._never_zero(variable):
+                    return None
                 return known
-        if columns and (not self.nodes or mask not in self.nodes):
+        derived = self._cycle_zeros
+        resident = None
+        if derived is not None:
+            # An admitted row certifies the entire cycle. Only misses need
+            # the structural test again, and legacy dates keep precedence.
+            if derived.mask == mask and derived.observer == variable:
+                return derived.date
+            resident = self.nodes.get(mask)
+            if resident is not None and not resident.distance and resident.cycle is derived.primary:
+                packed = derived.rows.get(variable)
+                if packed is not None:
+                    phase = resident.phase
+                    if type(packed) is int:
+                        date = None if packed < 0 else packed-phase
+                        if date is not None and date < 0:
+                            date += len(derived.primary.states)
+                    else:
+                        date = packed[phase] or None
+                    derived.mask = derived.primary.states[phase]
+                    derived.observer, derived.date = variable, date
+                    return date
+        columns = self.columns
+        if columns[variable] & bit if columns else self._never_zero(variable):
+            return None
+        if derived is None and len(self.nodes) >= 512:
+            resident = self.nodes.get(mask)
+        if resident is not None:
+            date = self._cycle_zero(resident, variable, bit)
+            if date is not self:
+                return date
+        if columns and resident is None and (not self.nodes or mask not in self.nodes):
             cached = self._ancestors
             tests = cached[1].get(variable) if cached else None
             if tests is None:
@@ -438,7 +561,29 @@ class Support:
                 if len(tests) == 1:
                     return None
                 return self._read_ancestors(tests, mask)
-        node = self._populate(mask)
+        return self._walk_first_zero(mask, variable, bit, resident)
+
+    def _resident_first_zero(self, mask, variable, node):
+        """Exact date for a checked input after the structural positivity test."""
+        known = self.zeros.get((mask, variable), self) if self.zeros else self
+        if node is None and known is self:
+            return self
+        bit = 1 << variable
+        if not mask & bit:
+            return 0
+        if known is not self:
+            return known
+        derived = self._cycle_zeros
+        if derived is not None and derived.mask == mask and derived.observer == variable:
+            return derived.date
+        date = self._cycle_zero(node, variable, bit)
+        return self._walk_first_zero(mask, variable, bit, node) if date is self else date
+
+    def _walk_first_zero(self, mask, variable, bit, node):
+        if node is None:
+            node = self._populate(mask)
+        else:
+            self.pool._stats["trajectory_hits"] += 1
         path, state, answer = [], mask, None
         zeros, nodes = self.zeros, self.nodes
         for _ in range(node.distance+len(node.cycle.states)):
@@ -660,7 +805,7 @@ class _Matrix:
                 for value in self._bounded_rows(values, limit):
                     remaining -= value.bit_length() or 1
                     if remaining < 0:
-                        raise RuntimeError(LIMIT_ERROR)
+                        raise NumericLimitExceeded()
                     result.append(value)
                 return tuple(result)
         if n == 1:
@@ -720,7 +865,7 @@ class _Matrix:
                     check_product_bits(coefficient, value, limit)
                     total += coefficient*value
                     if total.bit_length() > limit:
-                        raise RuntimeError(LIMIT_ERROR)
+                        raise NumericLimitExceeded()
             yield total
 
     def _bounded_product(self, other, limit):
@@ -731,7 +876,7 @@ class _Matrix:
             for row, value in zip(output, self._bounded_rows(tuple(map(int, values)), limit)):
                 remaining -= value.bit_length() or 1
                 if remaining < 0:
-                    raise RuntimeError(LIMIT_ERROR)
+                    raise NumericLimitExceeded()
                 row[column] = value
         return tuple(map(tuple, output))
 
@@ -741,12 +886,12 @@ class _Matrix:
         maximum_bits = self.maximum.bit_length() or 1
         aggregate = _AGGREGATE_BITS.get()-(total_cells-cells)
         if total_cells > MATRIX_CELLS or maximum_bits > limit or cells > aggregate:
-            raise RuntimeError(LIMIT_ERROR)
+            raise NumericLimitExceeded()
         if maximum_bits*cells > aggregate:
             if self._total_bits is None:
                 self._total_bits = sum(int(value).bit_length() or 1 for value in self.array.flat)
             if self._total_bits > aggregate:
-                raise RuntimeError(LIMIT_ERROR)
+                raise NumericLimitExceeded()
         return self
 
     def product(self, other):
@@ -831,7 +976,15 @@ class _Matrix:
             self.pool._stats["power_hits"] += 1
             return known._within_budget(limit) if limit else known
         self.pool._stats["power_misses"] += 1
-        result = self._power_cold(steps)
+        try:
+            result = self._power_cold(steps)
+        except NumericLimitExceeded:
+            if self.size not in (2, 3):
+                raise
+            from d0_small_power import bounded_nonnegative_power
+
+            result = self.powers[steps] = bounded_nonnegative_power(self, steps)
+            self._learn(1, steps, 64)
         return result._within_budget(limit) if limit else result
 
     def _legacy_ladder(self, profile, steps):
@@ -1003,27 +1156,11 @@ class _Matrix:
               (result := self._binomial_power(steps)) is not None):
             pass
         elif _small_power_selected(self, steps):
-            if len(self.squares) == 1:
-                self.squares.append(self.product(self))
-                self._learn(2, 1, 8)
-            square = self.squares[1]
-            if square is self:
-                result = self
-            elif square.is_identity:
-                result = self if steps & 1 else square
-            elif square.is_zero:
-                result = square
-            else:
-                plans = getattr(self.pool, '_small_powers', None)
-                if plans is None:
-                    plans = self.pool._small_powers = {}
-                plan = plans.get(self.identity)
-                if plan is None:
-                    from d0_small_power import Plan, share
-                    plan = plans[self.identity] = Plan(self)
-                    share(plan)
-                    self._learn(141, owned=128+8*(len(plan.basis)+len(plan.modulus)))
-                result = plan.power(steps)
+            try:
+                result = self._compact_power(steps)
+            except NumericLimitExceeded:
+                from d0_small_power import bounded_nonnegative_power
+                result = bounded_nonnegative_power(self, steps)
         else:
             result, bit, remaining = None, 0, steps
             while remaining:
@@ -1045,6 +1182,26 @@ class _Matrix:
         self.powers[steps] = result
         self._learn(1, steps, 64)
         return result
+
+    def _compact_power(self, steps):
+        if len(self.squares) == 1:
+            self.squares.append(self.product(self))
+            self._learn(2, 1, 8)
+        square = self.squares[1]
+        if square is self or square.is_identity and steps & 1:
+            return self
+        if square.is_identity or square.is_zero:
+            return square
+        plans = getattr(self.pool, '_small_powers', None)
+        if plans is None:
+            plans = self.pool._small_powers = {}
+        plan = plans.get(self.identity)
+        if plan is None:
+            from d0_small_power import Plan, share
+            plan = plans[self.identity] = Plan(self)
+            share(plan)
+            self._learn(141, owned=128+8*(len(plan.basis)+len(plan.modulus)))
+        return plan.power(steps)
 
     def _binomial_power(self, steps):
         binomial = self.binomial
@@ -1229,7 +1386,7 @@ class _Matrix:
                         check_product_bits(c, values[j], limit)
                     scalar += values[j] if c == 1 else c*values[j]
                     if limit and scalar.bit_length() > limit:
-                        raise RuntimeError(LIMIT_ERROR)
+                        raise NumericLimitExceeded()
                 if not scalar:
                     return (0,)*self.size
                 scale = self._rank_scale(steps)
@@ -1242,7 +1399,7 @@ class _Matrix:
                         check_product_bits(c, scalar, limit)
                     value = scalar if c == 1 else c*scalar
                     if limit and value.bit_length() > limit:
-                        raise RuntimeError(LIMIT_ERROR)
+                        raise NumericLimitExceeded()
                     result.append(value)
                 return check_state_bits(tuple(result))
             first = self.dot(values)
@@ -1257,10 +1414,17 @@ class _Matrix:
                     check_product_bits(value, factor, limit)
                 product = value*factor
                 if limit and product.bit_length() > limit:
-                    raise RuntimeError(LIMIT_ERROR)
+                    raise NumericLimitExceeded()
                 result.append(product)
             return check_state_bits(tuple(result))
-        first = self.dot(values)
+        try:
+            first = self.dot(values)
+        except NumericLimitExceeded:
+            if self.size not in (2, 3):
+                raise
+            from d0_small_power import bounded_nonnegative_apply
+
+            return bounded_nonnegative_apply(self, values, steps)
         if first == values or not any(first):
             return first
         # Every PID has a zero last-source row. After the first pass that
@@ -1296,61 +1460,71 @@ class _Matrix:
                 for i, value in zip(indices, applied):
                     result[i] = value
                 return tuple(result)
-        if self.size == 2:
-            a, b, c, d = self.small
-            trace, determinant = a+d, a*d-b*c
-            if trace == 2 and determinant == 1:
-                # (A-I)^2=0: no exponent-specific cache entry is needed.
-                result = values[0]+steps*(first[0]-values[0]), values[1]+steps*(first[1]-values[1])
-                return check_integer_row(result) if limit else result
-            if trace == 0 and determinant == -1:
-                return first if steps & 1 else values
-            if not determinant and trace <= 1:
-                return first if trace else (0, 0)
-            pair = self.coefficients.get(steps)
-            if pair is None:
-                if not determinant:
-                    pair = (_scalar_power(trace, steps-1), 0)
-                elif a == d and (not b or not c):
-                    factor = _scalar_power(a, steps-1)
-                    pair = steps*factor, (1-steps)*a*factor
-                elif not trace:
-                    factor = _scalar_power(-determinant, steps//2)
-                    pair = (factor, 0) if steps & 1 else (0, factor)
-                elif trace == 1 and determinant == -1:
-                    pair = self._fibonacci_legacy((2, trace, determinant), (1, 1), steps, True)
-                else:
-                    # Cayley-Hamilton: A^t = u*A+v*I. Cache both the
-                    # coefficient squares and completed exponents.
-                    ladder = self._legacy_ladder((2, trace, determinant), steps)
-                    before = len(ladder)
-                    u, v, bit, remaining = 0, 1, 0, steps
-                    try:
-                        while remaining:
-                            if bit == len(ladder):
-                                p, q = check_integer_row(ladder[-1]) if limit else ladder[-1]
-                                pp = p*p
-                                next_row = (pp*trace+2*p*q, q*q-pp*determinant)
-                                ladder.append(check_integer_row(next_row) if limit else next_row)
-                            if remaining & 1:
-                                p, q = check_integer_row(ladder[bit]) if limit else ladder[bit]
-                                up = u*p
-                                u, v = up*trace+u*q+v*p, v*q-up*determinant
-                                if limit:
-                                    check_integer_row((u, v))
-                            bit += 1
-                            remaining >>= 1
-                    finally:
-                        _learn_ladder(self, 4, ladder, before)
-                    pair = u, v
-                if not self.coefficients:
-                    self.coefficients = {}
-                self.coefficients[steps] = check_integer_row(pair) if limit else pair
-                self._learn(3, steps, 88+sum(v.__sizeof__() for v in pair))
-            u, v = check_integer_row(pair) if limit else pair
-            result = u*first[0]+v*values[0], u*first[1]+v*values[1]
-            return check_integer_row(result) if limit else result
+        if self.size == 2 or (self.size == 3 and limit):
+            try:
+                if self.size == 2:
+                    return self._apply_pair(values, first, steps, limit)
+                return self.power(steps).dot(values)
+            except NumericLimitExceeded:
+                from d0_small_power import bounded_nonnegative_apply
+
+                return bounded_nonnegative_apply(self, values, steps)
         return self.power(steps).dot(values)
+
+    def _apply_pair(self, values, first, steps, limit):
+        a, b, c, d = self.small
+        trace, determinant = a+d, a*d-b*c
+        if trace == 2 and determinant == 1:
+            # (A-I)^2=0: no exponent-specific cache entry is needed.
+            result = values[0]+steps*(first[0]-values[0]), values[1]+steps*(first[1]-values[1])
+            return check_integer_row(result) if limit else result
+        if trace == 0 and determinant == -1:
+            return first if steps & 1 else values
+        if not determinant and trace <= 1:
+            return first if trace else (0, 0)
+        pair = self.coefficients.get(steps)
+        if pair is None:
+            if not determinant:
+                pair = (_scalar_power(trace, steps-1), 0)
+            elif a == d and (not b or not c):
+                factor = _scalar_power(a, steps-1)
+                pair = steps*factor, (1-steps)*a*factor
+            elif not trace:
+                factor = _scalar_power(-determinant, steps//2)
+                pair = (factor, 0) if steps & 1 else (0, factor)
+            elif trace == 1 and determinant == -1:
+                pair = self._fibonacci_legacy((2, trace, determinant), (1, 1), steps, True)
+            else:
+                # Cayley-Hamilton: A^t = u*A+v*I. Cache both the
+                # coefficient squares and completed exponents.
+                ladder = self._legacy_ladder((2, trace, determinant), steps)
+                before = len(ladder)
+                u, v, bit, remaining = 0, 1, 0, steps
+                try:
+                    while remaining:
+                        if bit == len(ladder):
+                            p, q = check_integer_row(ladder[-1]) if limit else ladder[-1]
+                            pp = p*p
+                            next_row = (pp*trace+2*p*q, q*q-pp*determinant)
+                            ladder.append(check_integer_row(next_row) if limit else next_row)
+                        if remaining & 1:
+                            p, q = check_integer_row(ladder[bit]) if limit else ladder[bit]
+                            up = u*p
+                            u, v = up*trace+u*q+v*p, v*q-up*determinant
+                            if limit:
+                                check_integer_row((u, v))
+                        bit += 1
+                        remaining >>= 1
+                finally:
+                    _learn_ladder(self, 4, ladder, before)
+                pair = u, v
+            if not self.coefficients:
+                self.coefficients = {}
+            self.coefficients[steps] = check_integer_row(pair) if limit else pair
+            self._learn(3, steps, 88+sum(v.__sizeof__() for v in pair))
+        u, v = check_integer_row(pair) if limit else pair
+        result = u*first[0]+v*values[0], u*first[1]+v*values[1]
+        return check_integer_row(result) if limit else result
 
 
 @dataclass(frozen=True, slots=True)

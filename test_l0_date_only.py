@@ -125,9 +125,9 @@ class DateOnlyPythonTests(unittest.TestCase):
         full = actual.run(values, 2, 0)
         self.assertEqual((full.values, full.steps, full.terminated), literal(refill, values, 2, 0))
 
-    def test_warm_date_projects_an_original_delta_and_ignores_a_shared_sink(self):
+    def test_warm_date_projects_an_original_delta_past_an_unrelated_shared_guard(self):
         rows = (((0, 1), (), (2, 3)), ((2,), (), (0,)),
-                ((4,), (), (5, 3)), ((5,), (), (4,)),
+                ((4,), (), (5, 3)), ((5,), (3,), (4,)),
                 ((6,), (7,), (8, 3)), ((8,), (), (6,)))
         pool, analysis, _, names, values = prepared(rows, (2, 203, 0, 9, 3, 0, 5, 1, 0))
         variable = names[1]

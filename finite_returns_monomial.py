@@ -561,8 +561,9 @@ class Descriptor:
         return _Cumulant(model, prefix), (_project(self._Bmat, px) if self.pre else px)
 
     def apply(self, initial, steps):
+        initial = check_state_bits(tuple(initial))
         if steps < self.start:
-            state = tuple(initial)
+            state = initial
             for _ in range(steps):
                 state = check_state_bits(_literal(self.spec.program, state))
             return state
@@ -579,8 +580,31 @@ class Descriptor:
             raise ArithmeticError('negative original-pass reader')
         return check_state_bits(tuple(values))
 
+    def bounded_zero_probe(self, initial, horizon, variable):
+        """A date or -1 from the positive prefix, None if the probe declines."""
+        if not (self._positive_mask >> variable & 1) or horizon < self.start:
+            return None
+        rows = self.spec.program
+        if (self.start * len(rows) > 2048 or initial.count(0) > len(initial)//2 or
+                max(initial).bit_length() > 256):
+            return None
+        state, streak = initial, 0
+        for elapsed in range(1, self.start+1):
+            state, flow, _ = _literal(rows, state, (0,))
+            if not state[variable]:
+                return elapsed
+            if max(state).bit_length() > 256:
+                return None
+            if flow[0]:
+                streak += 1
+            elif elapsed > self.start-self._positive_window:
+                return None
+            else:
+                streak = 0
+        return -1 if streak >= self._positive_window else None
+
     def first_zero(self, initial, variable):
-        state = tuple(initial)
+        state = check_state_bits(tuple(initial))
         positive_reader = bool(self._positive_mask >> variable & 1)
         streak = 0
         for t in range(self.start):

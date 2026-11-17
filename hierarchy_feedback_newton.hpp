@@ -4,6 +4,7 @@
 #include "hierarchy_feedback_polynomial.hpp"
 #include "hierarchy_feedback_ray.hpp"
 #include "l0_dynamic.hpp"
+#include "numeric_limit.hpp"
 #include <algorithm>
 
 namespace d0::hierarchy_feedback {
@@ -97,6 +98,33 @@ inline Newton newton_subtract(const Newton& a,const Newton& b){
     return out;
 }
 
+inline std::size_t newton_ceil_log2(std::size_t count){
+    std::size_t bits=0;
+    for(auto n=count-1;n;n>>=1)++bits;
+    return bits;
+}
+
+inline bool newton_numeric_state(const std::vector<Newton>& state,mpz_srcptr last,
+                                 std::size_t* maximum=nullptr){
+    auto remaining=numeric_limit::aggregate_bits;
+    const auto index_bits=mpz_sizeinbase(last,2);
+    for(const auto& curve:state){
+        std::size_t bound=0,terms=0;
+        for(std::size_t j=0;j<curve.size()&&mpz_cmp_ui(last,static_cast<unsigned long>(j))>=0;++j){
+            if(!mpz_sgn(curve[j].v))continue;
+            // Each binomial factor is at most last**j. Bound signed sums
+            // using absolute values, including any cancelled terms.
+            bound=std::max(bound,mpz_sizeinbase(curve[j].v,2)+j*index_bits);
+            ++terms;
+        }
+        bound=terms?bound+newton_ceil_log2(terms):1;
+        if(bound>numeric_limit::bits||bound>remaining)return false;
+        remaining-=bound;
+        if(maximum)*maximum=std::max(*maximum,bound);
+    }
+    return true;
+}
+
 template<class Events,class Step>
 struct NewtonReplay {
     const Events& events;
@@ -108,6 +136,8 @@ struct NewtonReplay {
     int work=2048;
     const std::vector<std::size_t>* slots=nullptr;
     std::vector<Newton>* payments=nullptr;
+    bool certify_numeric=false;
+    std::vector<Newton>* active_requests=nullptr;
 
     template<class Check>
     static bool row(const pid_row& r,std::vector<Newton>& values,Vector* inner,Check&& check){
@@ -226,9 +256,24 @@ struct NewtonReplay {
                 for(std::size_t j=0;j<quota.size();++j)mpz_addmul(minimum[j].v,tail[j].v,condition.rate.v);
             if(!newton_fence(bound.v,minimum,budget))return std::nullopt;
         }
+        const auto advance=[&](std::vector<Newton>& values){
+            for(std::size_t v=0;v<values.size();++v)if(mpz_sgn(motion[v].v))
+                for(std::size_t j=0;j<quota.size();++j)mpz_addmul(values[v][j].v,paid[j].v,motion[v].v);
+        };
+        if(certify_numeric){
+            auto finish=state;
+            advance(finish);
+            std::size_t maximum=0;
+            if(!newton_numeric_state(state,bound.v,&maximum)||
+               !newton_numeric_state(finish,bound.v,&maximum))return std::nullopt;
+            // At child-pass boundaries each coordinate is linear in the
+            // inner index for fixed outer k. A row at most doubles their sum.
+            const auto peak=maximum+newton_ceil_log2(state.size())+end-begin;
+            if(peak>numeric_limit::bits||peak>numeric_limit::aggregate_bits/state.size())
+                return std::nullopt;
+            state=std::move(finish);
+        }else advance(state);
         last=std::move(bound);
-        for(std::size_t v=0;v<state.size();++v)if(mpz_sgn(motion[v].v))
-            for(std::size_t j=0;j<quota.size();++j)mpz_addmul(state[v][j].v,paid[j].v,motion[v].v);
         return paid;
     }
 
@@ -277,11 +322,14 @@ struct NewtonReplay {
             auto& out=(*payments)[(*slots)[pc]];
             for(std::size_t j=0;j<paid.size();++j)mpz_add(out[j].v,out[j].v,paid[j].v);
         }
+        if(active_requests&&end-begin>1&&mpz_sgn(paid[0].v)&&(*slots)[pc]<active_requests->size())
+            (*active_requests)[(*slots)[pc]]=quota;
         return true;
     }
 
     bool run(std::size_t begin,std::size_t end,unsigned depth=0){
         if(depth>8)return false;
+        if(certify_numeric&&!newton_numeric_state(state,last.v))return false;
         for(auto pc=begin;pc<end;){
             if(--work<0||!budget.charge(state.front().size()))return false;
             if(events[pc].kind){
@@ -294,6 +342,7 @@ struct NewtonReplay {
                 if(!row(events[pc].row,state,nullptr,check))return false;
                 ++pc;
             }
+            if(certify_numeric&&!newton_numeric_state(state,last.v))return false;
         }
         return true;
     }

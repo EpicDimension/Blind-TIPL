@@ -9,7 +9,7 @@ from time import monotonic
 
 import d0_binary as binary
 from d0_sqlite_selection import (_GUARD_IMAGE_MIN, _SelectedTree, _query_ids,
-                                 checked_object, prepare_plan_owner_index)
+                                 checked_object, object_columns, prepare_plan_owner_index)
 
 
 _META = {"format": "pid-d0-sqlite-v1", "enumeration": "pid-tree-v1"}
@@ -885,6 +885,18 @@ def _sqlite_busy(error):
     return (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
+def _sqlite_write_denied(error):
+    if isinstance(error, PermissionError):
+        return True
+    if not isinstance(error, sqlite3.Error):
+        return False
+    code = getattr(error, 'sqlite_errorcode', None)
+    if code is None:
+        return str(error).partition(':')[0] in ('attempt to write a readonly database',
+                                                'access permission denied', 'not authorized')
+    return (code & 0xff) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM, sqlite3.SQLITE_AUTH)
+
+
 class _SqliteRetryPending(sqlite3.OperationalError):
     """A previous SQLite lock still has an active retry interval."""
 
@@ -964,7 +976,10 @@ class SqliteWindow:
         delay = 0.025 if previous is None else min(0.25, previous[1]*2)
         self._backoff[write] = monotonic()+delay, delay
 
-    def release(self, handle):
+    def release(self, handle, *, write_denied=False):
+        if write_denied and handle is self._connection:
+            # SQLite can keep a read-only file handle after permissions change.
+            self._connection = None
         if handle is not self._reader and handle is not self._connection:
             handle.close()
 
@@ -979,7 +994,7 @@ class SqliteWindow:
         handle = self._connection
         self._batch_pids += 1
         wal = self._wal_path
-        if wal is not None and self._batch_pids >= self._wal_retry_pid:
+        if handle is not None and wal is not None and self._batch_pids >= self._wal_retry_pid:
             try:
                 over_budget = wal.stat().st_size >= self._BATCH_WAL_BYTES
             except OSError:
@@ -1093,6 +1108,7 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
     counters = dict(inserted_objects=0, written_entries=0, written_programs=0, written_bytes=0)
     if _journal is not None:
         counters.update(objects_visited=0, facts_visited=0, fallback=_force or _journal.full)
+    write_denied = False
     try:
         opened = None
         if _memory is not None:
@@ -1535,13 +1551,14 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
         commit()
         return counters
     except BaseException as error:
+        write_denied = _sqlite_write_denied(error)
         connection.rollback()
         if window is not None and isinstance(error, sqlite3.OperationalError) and _sqlite_busy(error):
             window._record_busy(write=True)
         raise
     finally:
         if window is not None:
-            window.release(connection)
+            window.release(connection, write_denied=write_denied)
         elif borrowed is None:
             connection.close()
 
@@ -1643,7 +1660,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             selected_entries = selected_bindings = None
             objects = {owner: checked_object(owner, kind, digest, data)
                        for owner, kind, digest, data in
-                       connection.execute("SELECT id,kind,hash,data FROM d0_objects")}
+                       connection.execute(f"SELECT {object_columns()} FROM d0_objects")}
 
         def bindings(table):
             if selected_bindings is not None:
@@ -1723,8 +1740,12 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
         finite_records, finite_delta_records, reduction_records = {}, {}, {}
         resource_records, resource_power_records, extension_records, activity_records = {}, {}, {}, {}
         generic_records, small_power_records = {}, {}
-        entry_rows = (connection.execute("SELECT owner,slot,key,value FROM d0_entries")
-                      if selected_entries is None else selected_entries)
+        entry_rows = selected_entries
+        if entry_rows is None:
+            query = "SELECT owner,slot,key,value FROM d0_entries"
+            if any(kind > 17 for kind, _ in objects.values()):
+                query += " WHERE owner NOT IN (SELECT id FROM d0_objects WHERE kind>17)"
+            entry_rows = connection.execute(query)
 
         def restore_tree(value):
             # Selection marks the tree descriptors it already decoded.
@@ -1752,7 +1773,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             if owner in objects and objects[owner][0] == 16:
                 if slot not in (110, 111, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129):
                     raise ValueError('invalid extension plan entry')
-                extension_records.setdefault(owner, {}).setdefault(slot, {})[binary.tree_unpack(_blob(key))] = binary.tree_unpack(_blob(value))
+                extension_records.setdefault(owner, {}).setdefault(slot, {})[binary.tree_unpack(_blob(key))] = restore_tree(value)
                 continue
             if owner in objects and objects[owner][0] == 14:
                 if slot not in (101, 103, 104, 105):
@@ -1760,9 +1781,9 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if slot in (104, 105):
                     if _blob(key):
                         raise ValueError("invalid zero-potential tail key")
-                    resource_records.setdefault(owner, {})[slot] = binary.tree_unpack(_blob(value))
+                    resource_records.setdefault(owner, {})[slot] = restore_tree(value)
                     continue
-                decoded = binary.tree_unpack(_blob(value)) if slot == 101 else _read_uint(value)
+                decoded = restore_tree(value) if slot == 101 else _read_uint(value)
                 resource_records.setdefault(owner, {}).setdefault(slot, {})[binary.tree_unpack(_blob(key))] = decoded
                 continue
             if owner in objects and objects[owner][0] == 15:
@@ -1773,7 +1794,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             if owner in objects and objects[owner][0] == 13:
                 if slot != 100:
                     raise ValueError("invalid reduction owner entry")
-                reduction_records.setdefault(owner, {})[binary.tree_unpack(_blob(key))] = binary.tree_unpack(_blob(value))
+                reduction_records.setdefault(owner, {})[binary.tree_unpack(_blob(key))] = restore_tree(value)
                 continue
             if owner in objects and objects[owner][0] == 11:
                 if slot not in (95, 96, 97, 98):
@@ -1792,7 +1813,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                     raise ValueError("invalid finite D0 owner entry")
                 decoded_key = (_read_natural(key) if slot in (85, 87, 88, 91)
                                else binary.tree_unpack(_blob(key)))
-                finite_records.setdefault(owner, {}).setdefault(slot, {})[decoded_key] = binary.tree_unpack(_blob(value))
+                finite_records.setdefault(owner, {}).setdefault(slot, {})[decoded_key] = restore_tree(value)
                 continue
             if owner in objects and objects[owner][0] == 9:
                 if slot == 83:
@@ -1821,17 +1842,11 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             if owner in objects and objects[owner][0] > 4:
                 continue  # Other caches may share the object/entry tables.
             require(owner, 2 if slot in (5, 6) else 1)
-            key, value = _blob(key), _blob(value)
+            key = _blob(key)
             matrix = matrices.get(owner)
-            if slot == 99:
-                from d0_hot import validate_scatter
-                if key:
-                    raise ValueError("invalid D0 scatter key")
-                matrix.scatter = validate_scatter(matrix, binary.tree_unpack(value))
-                continue
             if slot == 90:
                 from d0_hot import validate_transient
-                record = binary.tree_unpack(value)
+                record = restore_tree(value)
                 if key or not isinstance(record, tuple) or len(record) != 5 or record[0] != 1:
                     raise ValueError("invalid D0 transient record")
                 _, length, indices, mid, rows = record
@@ -1841,6 +1856,13 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 matrix.transient = descriptor
                 if descriptor[2] is not None and descriptor[2].size >= 17:
                     descriptor[2]._prepare_permutation()
+                continue
+            value = _blob(value)
+            if slot == 99:
+                from d0_hot import validate_scatter
+                if key:
+                    raise ValueError("invalid D0 scatter key")
+                matrix.scatter = validate_scatter(matrix, binary.tree_unpack(value))
                 continue
             if slot == 64:
                 mask, reached = _read_natural(key), _read_natural(value)
@@ -2098,7 +2120,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             if kind != 5:
                 continue
             from d0_guarded import Flow
-            identity = binary.tree_unpack(data)
+            identity = data.value
             if owner not in guard_records:
                 if learned:
                     raise ValueError("missing guarded snapshot")
@@ -2106,7 +2128,8 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             image = raw_guard_images.get(owner)
             image_tables = [] if image is not None else None
             flow = Flow.restore(pool, identity, guard_records[owner],
-                                lambda mid: matrices[require(mid, 1)], row_atoms=row_atoms, image_tables=image_tables)
+                                lambda mid: matrices[require(mid, 1)], row_atoms=row_atoms,
+                                image_tables=image_tables, _checked_identity=True)
             flow.identity = len(pool._guard_flows)
             pool._retain_flow(flow)
             objects[owner] = kind, flow
@@ -2147,7 +2170,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                     words[owner] = remember_word(pool, 5, flow.width, flow.program,
                                                   GuardedD0(pool, flow))
                 elif kind in (6, 8):
-                    identity = binary.tree_unpack(data)
+                    identity = restore_tree(data)
                     if (not isinstance(identity, tuple) or len(identity) != 3 or
                             identity[0] != 1):
                         raise ValueError("invalid component word identity")
@@ -2161,7 +2184,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             for owner, (kind, data) in objects.items():
                 if kind != 7:
                     continue
-                identity = binary.tree_unpack(data)
+                identity = restore_tree(data)
                 if (not isinstance(identity, tuple) or len(identity) != 3 or
                         identity[0] != 1 or not isinstance(identity[2], tuple)):
                     raise ValueError("invalid component recipe")
@@ -2200,7 +2223,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if kind != 9:
                     continue
                 from nonrenewable import restore_plan
-                identity = binary.tree_unpack(data)
+                identity = restore_tree(data)
                 if (not isinstance(identity, tuple) or len(identity) != 4 or
                         identity[0] != 1):
                     raise ValueError("invalid nonrenewable plan identity")
@@ -2215,7 +2238,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if kind != 10:
                     continue
                 from finite_d0 import restore_plan
-                identity = binary.tree_unpack(data)
+                identity = restore_tree(data)
                 if (not isinstance(identity, tuple) or len(identity) != 5 or
                         identity[0] != 1):
                     raise ValueError("invalid finite D0 plan identity")
@@ -2274,7 +2297,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if kind != 11:
                     continue
                 from finite_delta import restore_plan
-                identity = binary.tree_unpack(data)
+                identity = restore_tree(data)
                 if (not isinstance(identity, tuple) or len(identity) != 5 or
                         identity[0] != 1):
                     raise ValueError("invalid finite delta plan identity")
@@ -2292,7 +2315,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if kind != 13:
                     continue
                 from reductions import restore_plan
-                identity = binary.tree_unpack(data)
+                identity = restore_tree(data)
                 if (not isinstance(identity, tuple) or len(identity) != 4 or
                         identity[0] != 1):
                     raise ValueError("invalid reduction plan identity")
@@ -2304,7 +2327,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if kind != 15:
                     continue
                 from resources import get_operator
-                identity = binary.tree_unpack(data)
+                identity = restore_tree(data)
                 if (not isinstance(identity, tuple) or len(identity) != 3 or identity[0] != 1):
                     raise ValueError("invalid resource operator identity")
                 _, mid, rows = identity
@@ -2330,7 +2353,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if kind != 14:
                     continue
                 from resources import restore_plan
-                identity = binary.tree_unpack(data)
+                identity = restore_tree(data)
                 if (not isinstance(identity, tuple) or len(identity) != 4 or identity[0] != 1):
                     raise ValueError("invalid resource plan identity")
                 _, wid, reserves, weights = identity
@@ -2351,7 +2374,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             for owner, (kind, data) in objects.items():
                 if kind == 16:
                     from extensions import restore_identity, restore_pair_records
-                    record = binary.tree_unpack(data)
+                    record = restore_tree(data)
                     if not isinstance(record, tuple) or len(record) != 4 or record[0] != 1:
                         raise ValueError('invalid extension identity')
                     _, wid, tag, certificate = record
@@ -2366,7 +2389,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                         raise ValueError('unexpected extension cache records')
                 elif kind == 17:
                     from d0_activity import ActivityQueries
-                    record = binary.tree_unpack(data)
+                    record = restore_tree(data)
                     if not isinstance(record, tuple) or len(record) != 2 or record[0] != 1 or owner not in activity_records:
                         raise ValueError('invalid activity identity')
                     _, wid = record

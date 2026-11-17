@@ -3,12 +3,14 @@
 from dataclasses import dataclass, field
 from math import gcd, isqrt
 
+from d0_small_power import LIMIT_ERROR, _AGGREGATE_BITS, _INTEGER_BITS
 from hierarchy_clock_ray import affine_run, quadratic_clock
-from l0_generic import one_pass
+from l0_generic import Zero, one_pass
 from l0_projection import mask_code, stop_slice
 
 
 _MATERIALIZED_GROWTH = 1 << 18
+_RESIDENT_ORBIT_STATES = 4096
 _UNKNOWN = object()
 
 
@@ -47,6 +49,7 @@ class _Program:
         word = part.word
         mapping = tuple(self.coordinates[v] for v in part.local_to_global)
         rows = None if word.calls else word.program
+        owner = (word, mapping, variable) if part.family == 'D0' else None
         projected = None if rows is None else stop_slice(rows, word.width, variable)
         if projected is not None:
             coordinates, rows, variable = projected
@@ -54,7 +57,7 @@ class _Program:
             recipe = _split_flat(word.pool, rows, len(mapping))
         else:
             recipe = intern_recipe(word.pool, word.width, (Part(word, tuple(range(word.width))),))
-        return _Observation(Analysis(word.pool, recipe), mapping, variable, rows)
+        return _Observation(Analysis(word.pool, recipe), mapping, variable, rows, owner=owner)
 
 
 @dataclass(slots=True)
@@ -66,6 +69,7 @@ class _Observation:
     monitor: object = None
     profile: object = None
     last: tuple | None = None
+    owner: tuple | None = None
 
     def entry(self, values):
         width = len(values)
@@ -78,7 +82,27 @@ class _Observation:
         following = self.analysis.mask_after(support, steps)
         return tuple((following >> v) & 1 for v in range(len(entry)))
 
-    def known_zero(self, entry):
+    def _resident(self, values):
+        if self.owner is None or values is None:
+            return None
+        word, mapping, variable = self.owner
+        prepared = word.prepared
+        if prepared is None:
+            return None
+        support = prepared.support
+        if not support.nodes and not support.zeros:
+            return None
+        width = len(values)
+        mask = sum(1 << i for i, v in enumerate(mapping) if v < width and values[v])
+        return support, mask, variable
+
+    def known_zero(self, entry, values=None):
+        found = self._resident(values)
+        if found is not None:
+            support, mask, variable = found
+            date = _resident_zero(support, mask, variable)
+            if date is not _UNKNOWN:
+                return Zero('NEVER', 0, 'D0-support', {}) if date is None else Zero('FOUND', date, 'D0-support', {})
         route = self.analysis.recipe._routes[self.variable]
         if route is None or self.analysis.parts[route[0]].supported:
             return self.analysis.first_zero_global(entry, self.variable)
@@ -103,7 +127,22 @@ class _Observation:
         answer = self.monitor.first_zero_until((*entry, wanted), horizon, len(entry))
         return (answer.steps if answer.status == 'FOUND' else None,)
 
-    def orbit(self, entry):
+    def orbit(self, entry, values=None):
+        initial = None
+        if self.owner is not None and self.last is not None:
+            initial = sum(1 << v for v, value in enumerate(entry) if value)
+            if self.last[0] == initial and self.last[1] is not None:
+                return self.last[1]
+        found = self._resident(values)
+        if found is not None:
+            support, mask, variable = found
+            if _resident_orbit(support, mask):
+                trajectory = support.trajectory(mask)
+                result = _Orbit(len(trajectory.prefix), _ZeroMasks(trajectory.states, 1 << variable))
+                if initial is None:
+                    initial = sum(1 << v for v, value in enumerate(entry) if value)
+                self.last = initial, result
+                return result
         rows = self.rows
         if rows is None or len(entry) > 24 or len(rows) > 96:
             return None
@@ -114,9 +153,9 @@ class _Observation:
             else:
                 self.profile = False, frozenset(v for sources, _, _ in rows for v in sources)
         boolean, code = self.profile
-        if boolean:
+        if boolean and initial is None:
             initial = sum(1 << v for v, value in enumerate(entry) if value)
-        else:
+        elif not boolean:
             if any(entry[v].bit_length() > 512 for v in code):
                 return None
             initial = tuple(value if v in code else int(bool(value)) for v, value in enumerate(entry))
@@ -157,10 +196,37 @@ class _Observation:
         return result
 
 
+def _resident_orbit(support, mask):
+    node = support.nodes.get(mask)
+    return node is not None and node.distance + len(node.cycle.states) <= _RESIDENT_ORBIT_STATES
+
+
+def _resident_zero(support, mask, variable):
+    date = support.zeros.get((mask, variable), _UNKNOWN)
+    if date is _UNKNOWN and _resident_orbit(support, mask):
+        return support.first_zero(mask, variable)
+    return date
+
+
+@dataclass(frozen=True, slots=True)
+class _ZeroMasks:
+    masks: object
+    bit: int
+
+    def __len__(self):
+        return len(self.masks)
+
+    def __getitem__(self, position):
+        return not self.masks[position] & self.bit
+
+    def __iter__(self):
+        return (not mask & self.bit for mask in self.masks)
+
+
 @dataclass(frozen=True, slots=True)
 class _Orbit:
     prefix: int
-    zeros: tuple
+    zeros: tuple | _ZeroMasks
 
     @property
     def period(self):
@@ -176,22 +242,24 @@ class _Orbit:
         if not increment:
             return begin if self.empty(base) else None
         first = None
-        for at in range(self.prefix):
-            if self.zeros[at]:
-                index, remainder = divmod(at-base, increment)
-                if not remainder and begin <= index <= end:
-                    first = index if first is None else min(first, index)
         period = self.period
         divisor = gcd(period, increment)
         modulus = period//divisor
         inverse = pow(increment//divisor, -1, modulus) if modulus > 1 else 0
-        begin = max(begin, _ceil(self.prefix-base, increment))
-        for at in range(self.prefix, len(self.zeros)):
-            residue = at-base
-            if self.zeros[at] and not residue % divisor:
-                index = begin+(residue//divisor*inverse-begin) % modulus
-                if index <= end and (first is None or index < first):
-                    first = index
+        cycle_begin = max(begin, _ceil(self.prefix-base, increment))
+        for at, empty in enumerate(self.zeros):
+            if not empty:
+                continue
+            if at < self.prefix:
+                index, remainder = divmod(at-base, increment)
+                if not remainder and begin <= index <= end:
+                    first = index if first is None else min(first, index)
+            else:
+                residue = at-base
+                if not residue % divisor:
+                    index = cycle_begin+(residue//divisor*inverse-cycle_begin) % modulus
+                    if index <= end and (first is None or index < first):
+                        first = index
         return first
 
 
@@ -601,19 +669,19 @@ def _sample_observation(probe, clock, values, horizon, absorbing):
     entry = probe.entry(values)
     bounded = horizon > _MATERIALIZED_GROWTH
     if absorbing:
-        zero = probe.known_zero(entry)
+        zero = probe.known_zero(entry, values)
         if zero is not None:
             if zero.status != 'FOUND':
                 return None, True
             root = clock.first(zero.steps, horizon, bounded=bounded)
             return None if root is _UNKNOWN else (root, False)
-    orbit = None if absorbing else probe.orbit(entry)
+    orbit = None if absorbing else probe.orbit(entry, values)
     if orbit is not None:
         result = clock.sampled(orbit, horizon)
         if result is not None:
             return result
     elif bounded and not absorbing:
-        zero = probe.known_zero(entry)
+        zero = probe.known_zero(entry, values)
         if zero is not None:
             if zero.status != 'FOUND':
                 return None, True
@@ -701,7 +769,7 @@ class _Autonomous:
         probe = self.observe(self.clip)
         entry = probe.entry(values)
         bounded = horizon > _MATERIALIZED_GROWTH
-        answer = probe.known_zero(entry)
+        answer = probe.known_zero(entry, values)
         limit = None
         if answer is None:
             limit = clock.bounded_ticks(horizon) if bounded else clock.ticks(horizon)
@@ -890,3 +958,179 @@ def run_autonomous_group(word, group, values, steps, stop, dates):
         return run_sibling_group(word, group, values, steps, stop, dates)
     plan = _autonomous_plan(word, group)
     return None if plan is None else plan.run(values, steps, stop, dates)
+
+
+_REARMED_ROWS = 4096
+
+
+def _active_rows(code, mask, active=None):
+    for (required, source, outputs), row in code:
+        if mask & required == required:
+            if active is not None:
+                active.append(row)
+            mask = (mask ^ source) | outputs
+    return mask
+
+
+def _resident_cutoff(call, mask):
+    if call.flat.prepared is None:
+        return _UNKNOWN
+    analysis, mapping, indices = call.flat.prepared
+    route = analysis.recipe._routes[indices[call.guard]]
+    if route is None:
+        return None
+    index, variable = route
+    part = analysis.parts[index]
+    prepared = part.word.prepared
+    if prepared is None:
+        return _UNKNOWN
+    entry = sum(1 << i for i, v in enumerate(part.local_to_global) if mask >> mapping[v] & 1)
+    return _resident_zero(prepared.support, entry, variable)
+
+
+@dataclass(slots=True)
+class _RearmedCut:
+    call: object
+    coordinates: tuple
+    codes: tuple
+    last: tuple | None = None
+
+    def prepare(self, mask, journal):
+        if self.last is not None and self.last[0] == mask:
+            return self.last[1]
+        from hierarchy import _Block
+
+        call = self.call
+        guard = 1 << call.guard
+        before, body, after = self.codes
+        active = []
+        current = _active_rows(before, mask, active)
+        phase = None
+        if current & guard:
+            limit = (_REARMED_ROWS-len(before)-len(after))//len(body)
+            cutoff = _resident_cutoff(call, current)
+            if cutoff is _UNKNOWN or cutoff and cutoff <= limit:
+                for paid in range(1, (limit if cutoff is _UNKNOWN else cutoff)+1):
+                    current = _active_rows(body, current, active)
+                    if not current & guard:
+                        end = _active_rows(after, current, active)
+                        if end == mask:
+                            forks = (sum(len(row[2]) == 2 for _, row in before+after)+
+                                     paid*sum(len(row[2]) == 2 for _, row in body))
+                            phase = paid, _Block(tuple(active)), forks
+                        break
+        if journal is not None:
+            if self.last is not None and self.last[1] is not None:
+                old = self.last[1][1]
+                journal.retained -= old.__sizeof__()+old.rows.__sizeof__()+self.last[1].__sizeof__()
+            if phase is not None:
+                new = phase[1]
+                journal.retained += new.__sizeof__()+new.rows.__sizeof__()+phase.__sizeof__()
+            if self.last is None:
+                journal.retained += 88
+        self.last = mask, phase
+        return phase
+
+    def run(self, word, values, steps, stop, dates):
+        call = self.call
+        timer = values[call.timer]
+        if timer < 8:
+            return None
+        mask = sum(1 << v for v in self.coordinates if values[v])
+        phase = self.prepare(mask, word.pool._journal)
+        if phase is None:
+            return None
+        paid, body, forks = phase
+        elapsed = min(steps, timer//paid)
+        if elapsed < 8:
+            return None
+        if not dates:
+            if limit := _INTEGER_BITS.get():
+                width = len(values)
+                # Each active fan-out at most doubles the total mass. Include
+                # disabled rows in the bound to cover original intermediates.
+                worst = max(v.bit_length() for v in values)+(width-1).bit_length()+elapsed*forks
+                if worst > min(limit, _AGGREGATE_BITS.get()//(width*width)):
+                    return None
+
+            try:
+                body.run(word, values, elapsed, None, False)
+            except RuntimeError as exc:
+                if str(exc) != LIMIT_ERROR:
+                    raise
+                return None
+        # Support repeats at every full payment. The only new zero at a
+        # full root boundary can be the isolated timer on its last payment.
+        payment = elapsed*paid
+        values[call.timer] = remaining = timer-payment
+        if call.counter is not None:
+            values[call.counter] += payment
+        found = stop == call.timer and not remaining
+        if dates and not found and elapsed < steps:
+            if remaining:
+                # A short last payment ends before the certified first zero
+                # of the guard. Replay only the masks at its original cuts.
+                before, body, after = self.codes
+                mask = _active_rows(before, mask)
+                for _ in range(remaining):
+                    mask = _active_rows(body, mask)
+                mask = _active_rows(after, mask)
+                elapsed += 1
+                values[call.timer] = 0
+                if call.counter is not None:
+                    values[call.counter] += remaining
+                found = stop == call.timer or stop in self.coordinates and not mask >> stop & 1
+                remaining = 0
+            for coordinate in self.coordinates:
+                values[coordinate] = (mask >> coordinate) & 1
+        return elapsed, found, not remaining
+
+
+def _prepare_rearmed_cut(group, at, call):
+    before = tuple(row for op in group.operations[:at] for row in op.rows)
+    after = tuple(row for op in group.operations[at+1:] for row in op.rows)
+    outer = before+after
+    if not any(call.guard in row[2] for row in outer):
+        return None
+    body = call.flat.rows
+    if len(outer)+len(body) > 256 or any(len(s) != 1 for s, _, _ in outer+body):
+        return None
+    if not any(call.guard in s for s, _, _ in body):
+        return None
+    for s, g, t in outer:
+        if call.timer in s+g+t or call.counter in s+g+t:
+            return None
+    coordinates = tuple(sorted({v for s, g, t in outer+body for v in s+g+t}))
+    codes = tuple(tuple(zip(mask_code(rows)[1], (row if not row[1] else (row[0], (), row[2]) for row in rows)))
+                  for rows in (before, body, after))
+    return _RearmedCut(call, coordinates, codes)
+
+
+def run_rearmed_cut_group(word, group, values, steps, stop, dates):
+    if len(group.activation) != 1 or word.width > 64:
+        return None
+    at, call, _ = group.activation[0]
+    if call.flat is None or call.guard is None or not group.targets >> call.guard & 1:
+        return None
+    pool = word.pool
+    journal = pool._journal
+    plans = getattr(pool, '_hierarchy_rearmed_cut', None)
+    if plans is None:
+        plans = pool._hierarchy_rearmed_cut = {}
+        if journal is not None:
+            journal.retained += plans.__sizeof__()
+    key = word, id(group)
+    if key in plans:
+        plan = plans[key]
+    else:
+        if len(plans) >= 32:
+            return None
+        plan = _prepare_rearmed_cut(group, at, call)
+        before = plans.__sizeof__()
+        plans[key] = plan
+        if journal is not None:
+            from d0_journal import runtime_bytes
+
+            shared = (call, *call.flat.rows, *(row for i, op in enumerate(group.operations) if i != at for row in op.rows))
+            journal.retained += plans.__sizeof__()-before+88+runtime_bytes(plan, shared)
+    return None if plan is None else plan.run(word, values, steps, stop, dates)

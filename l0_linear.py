@@ -4,7 +4,8 @@ from dataclasses import dataclass, replace
 from math import isqrt
 from sys import getsizeof
 
-from d0_small_power import LIMIT_ERROR, _INTEGER_BITS, bounded_product, check_state_bits, numeric_budget
+from d0_small_power import (CONSOLE_BITS, NumericLimitExceeded, _INTEGER_BITS, bounded_product,
+                            check_state_bits, numeric_budget)
 from l0_affine_geometric import AffineGeometricClock, certify as affine_geometric, early as early_affine_geometric
 from l0_affine_geometric import first as affine_geometric_first
 from l0_affine_geometric import power_in_bits
@@ -29,8 +30,15 @@ class _OutputBudget(Exception):
 
 def _output_budget(strict):
     if strict and _INTEGER_BITS.get():
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
     raise _OutputBudget
+
+
+def _materialization_cap(cap, strict):
+    quota = _INTEGER_BITS.get() if strict else 0
+    if quota:
+        return quota if cap is None else min(quota, cap)
+    return cap
 
 
 def _quotient_limit(a, divisor, cap):
@@ -41,9 +49,7 @@ def _quotient_limit(a, divisor, cap):
 def _bounded_term(a, b, cap, strict):
     try:
         return bounded_product(a, b, cap)
-    except RuntimeError as error:
-        if str(error) != LIMIT_ERROR:
-            raise
+    except NumericLimitExceeded:
         _output_budget(strict)
 
 
@@ -300,7 +306,7 @@ class _Cycle:
         return valid, stop_at
 
     def advance_core(self, state, count, cap=None, *, strict=True):
-        cap = (_INTEGER_BITS.get() if strict else 0) or cap
+        cap = _materialization_cap(cap, strict)
         if count <= self.warm:
             for _ in range(count):
                 state = matvec(self.matrix, state)
@@ -334,7 +340,6 @@ class _Cycle:
         return tuple(output)
 
     def _advance_affine_geometric(self, state, count, phase, cap, factor, *, strict=True):
-        cap = (_INTEGER_BITS.get() if strict else 0) or cap
         divisor = (factor-1)**2
         output, powers = [], {}
         for readers in self.stops:
@@ -395,15 +400,21 @@ class _Algebraic:
         return len(self.stops)
 
     @classmethod
-    def cook(cls, regions, recipe, work):
+    def cook(cls, regions, recipe, work, rows):
         parameters = algebra_certificate(recipe.matrix, work)
         if parameters is None:
             raise LinearUnavailable('cycle lacks an exact quadratic-root recurrence')
+
+        def intern(row):
+            return rows.setdefault(row, row)
+
         prefix, stops = identity(len(recipe.matrix)), []
         for node in recipe.nodes:
             prefix = matmul(regions[node].matrix, prefix)
-            stops.append(prefix)
-        return cls(recipe.matrix, recipe.predicates, tuple(stops), parameters, recipe.nodes[-1],
+            stops.append(tuple(map(intern, prefix)))
+        matrix = tuple(map(intern, recipe.matrix))
+        predicates = tuple((intern(row), relation) for row, relation in recipe.predicates)
+        return cls(matrix, predicates, tuple(stops), parameters, recipe.nodes[-1],
                    tuple(regions[node].decisions for node in recipe.nodes))
 
     def _samples(self, state, count):
@@ -459,6 +470,8 @@ class _Algebraic:
         return None if absent else valid, stop_at
 
     def advance_core(self, state, count, cap=None, *, strict=True):
+        if cap is not None:
+            cap = _materialization_cap(cap, strict)
         warm = len(self.matrix)
         if count < warm+2:
             result = self._samples(state, count)[-1]
@@ -610,6 +623,8 @@ class _Dominant:
         return date, valid is None
 
     def advance_core(self, state, count, cap=None, *, strict=True):
+        if cap is not None:
+            cap = _materialization_cap(cap, strict)
         warm = min(self.warm, count)
         state = self._advance(state, warm)
         count -= warm
@@ -624,11 +639,9 @@ class _Dominant:
             raise _OutputBudget
         coefficients = _dominant_coefficients(self.proof, count)
         output = tuple(dot(coefficients, column) for column in zip(*samples))
-        if strict:
-            check_state_bits(output)
         if cap is not None and any(value.bit_length() > cap for value in output):
             raise _OutputBudget
-        return output
+        return check_state_bits(output) if strict else output
 
     def polynomial_state(self, state):
         state = self._advance(state, self.warm)
@@ -938,7 +951,7 @@ class LinearFlatPlan:
                 try:
                     try:
                         if _stage in (3, 4, 5, 6) or _composed:
-                            self.cycles[anchor] = _Algebraic.cook(report.regions, recipe, work)
+                            self.cycles[anchor] = _Algebraic.cook(report.regions, recipe, work, rows)
                             algebra = True
                             continue
                     except LinearUnavailable:
@@ -1078,16 +1091,17 @@ class LinearFlatPlan:
         stats['jumped_passes'] += count*phases-evaluated
         return tuple(short)
 
-    def _advance_growing(self, cycle, state, count):
+    def _advance_growing(self, cycle, state, count, cap):
         from l0_generic import _bounded_affine_power
 
         matrix = identity(self.width)
         for policy in cycle.policies:
             leaf = compile_leaf(self.program, self.width, decisions=policy)
             matrix = matmul(leaf.matrix, matrix)
-        if not _INTEGER_BITS.get():
+        cap = _materialization_cap(cap, True)
+        if cap is None:
             return power_apply(matrix, count, state)
-        output = _bounded_affine_power(matrix, count, state)
+        output = _bounded_affine_power(matrix, count, state, cap)
         if output is None:
             raise _OutputBudget
         return check_state_bits(output)
@@ -1171,9 +1185,9 @@ class LinearFlatPlan:
                     if count:
                         stats['linear_cycles'] += 1
                         if project and cycle.degree == 0:
-                            if (cycle.policies and self.width <= 16 and
-                                    count*(1+2*len(self.program)*phases) <= cap):
-                                state = self._advance_growing(cycle, state, count)
+                            if (cycle.policies and self.width <= 16 and (cap is None or
+                                    count*(1+2*len(self.program)*phases) <= cap)):
+                                state = self._advance_growing(cycle, state, count, cap)
                                 stats['jumped_passes'] += count*phases
                             elif cycle.polynomial_state(core):
                                 state = self._advance_full(cycle, state, count, stats)
@@ -1312,18 +1326,21 @@ class LinearFlatPlan:
         if self.stage not in (1, 3, 4, 5, 6):
             return None
         try:
-            return self._full(values, horizon, stop, 1 << 20)
-        except _OutputBudget:
+            return self._full(values, horizon, stop, CONSOLE_BITS)
+        except (_OutputBudget, NumericLimitExceeded):
             return None
 
     def _zero(self, values, horizon, stop, prove_never=False):
-        # The literal prefix and policy changes only supply STOP comparisons.
-        if _INTEGER_BITS.get():
+        # Keep symbolic comparisons exact. Only reconstruct a concrete
+        # boundary between cycles within the materialization allowance.
+        cap = _INTEGER_BITS.get() or CONSOLE_BITS
+        try:
             with numeric_budget(0):
-                return self._zero_unchecked(values, horizon, stop, prove_never)
-        return self._zero_unchecked(values, horizon, stop, prove_never)
+                return self._zero_unchecked(values, horizon, stop, cap, prove_never)
+        except _OutputBudget:
+            return None
 
-    def _zero_unchecked(self, values, horizon, stop, prove_never):
+    def _zero_unchecked(self, values, horizon, stop, cap, prove_never):
         from l0_generic import Zero
 
         values, horizon, stop = self._input(values, horizon, stop)
@@ -1340,7 +1357,7 @@ class LinearFlatPlan:
             return Zero('FOUND', elapsed, self.acceleration, {'literal_passes': elapsed})
         state = tuple(values[v] for v in self.names)
         status, date, _, stats = self._execute(state, None if horizon is None else horizon-elapsed,
-                                               self.local[stop], False, prove_never=prove_never)
+                                                self.local[stop], False, cap, prove_never=prove_never)
         stats['literal_passes'] += elapsed
         return Zero(status, date+elapsed, None if status == 'UP_TO' else self.acceleration, stats)
 

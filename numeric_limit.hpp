@@ -29,9 +29,12 @@ public:
     Scope& operator=(const Scope&) = delete;
 };
 
-[[noreturn]] inline void exceeded() {
-    throw std::runtime_error("La evaluacion supera el limite numerico de la consola.");
-}
+class Exceeded : public std::runtime_error {
+public:
+    Exceeded() : std::runtime_error("La evaluacion supera el limite numerico de la consola.") {}
+};
+
+[[noreturn]] inline void exceeded() { throw Exceeded(); }
 
 // For |base| >= 2, the power has at least 1 + exponent * floor(log2(|base|)) bits.
 inline void check_power(mpz_srcptr base, mpz_srcptr exponent) {

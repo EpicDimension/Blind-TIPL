@@ -429,8 +429,9 @@ class PythonRecovery(unittest.TestCase):
                         support = analysis.parts[0].word.prepared.support
                         self.assertIn(3, support.nodes)
                         self.assertNotIn(1, support.nodes)
-                    result = session.worker.call('evaluate', 7, '8 9')
-                    self.assertEqual(result[:2], ('0 17', 0))
+                    self.assertTrue(session.cancelled)
+                result = session.worker.call('evaluate', 7, '8 9')
+                self.assertEqual(result[:2], ('0 17', 0))
 
     def test_unconfirmed_worker_exit_keeps_prior_in_memory_facts(self):
         with closing(PythonWorker('console', (None, False))) as worker:
@@ -779,6 +780,20 @@ class NativeAdapterRecovery(unittest.TestCase):
                 self.assertIs(evaluator._process, process)
                 self.assertEqual(evaluator._analyses[7], first)
                 self.assertEqual(evaluator.apply(7, (8, 7)), (0, 15))
+
+    def test_full_recovery_journal_retires_the_gmp_supervisor(self):
+        executable = require_native()
+        with patch.dict(os.environ, PID_TEST_WORKER_REQUEST='analyze 11',
+                        PID_TEST_WORKER_BOUNDARY='journal_full'):
+            with GmpEvaluator(executable).session() as evaluator:
+                self.assertEqual(evaluator.apply(7, (3, 4)), (0, 7))
+                process = evaluator._process
+                with self.assertRaisesRegex(WorkerExited, 'GMP recovery journal is full'):
+                    evaluator.apply(11, (1, 2, 3))
+                self.assertIsNone(evaluator._process)
+                self.assertIsNotNone(process.poll())
+                self.assertEqual(evaluator.apply(7, (8, 7)), (0, 15))
+                self.assertIsNot(evaluator._process, process)
 
     def test_old_native_transport_failure_rebinds_only_after_failed_request(self):
         with GmpEvaluator(require_native()).session() as evaluator:

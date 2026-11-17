@@ -11,20 +11,21 @@ from threading import Thread
 from weakref import finalize
 
 from pid import DEFAULT_MAX_INSTRUCTIONS, instruction_budget
-from worker_lifetime import reap_worker
+from worker_lifetime import WorkerIOTimeout, ipc_deadline, ipc_timeout, reap_worker
 
 from .decimal_io import format_decimal, parse_decimal
 
 
 _DEFAULT_BITS = 1 << 20
-_MAX_PID_BITS = 1 << 20
+_DEFAULT_METADATA_BITS = 1 << 20
 _DEFAULT_STATE_BITS = 1 << 20
 _MAX_WIDTH = 1 << 18
 # Compiler wire v1. The frame length excludes its four-byte prefix.
 _WIRE_WIDTH = 8
 # Leave room for the supervisor's recovery envelope.
 _WIRE_MAX_BYTES = (128 << 20)-64
-_BOUNDED_WIRE_BYTES = (4 << 20)+1
+_REQUEST_PAYLOAD_BYTES = 4 << 20
+_BOUNDED_WIRE_BYTES = _REQUEST_PAYLOAD_BYTES + 1  # Include the tag.
 _WIRE_SIZE = Struct("<I")
 _WIRE_WIDE_APPLY = Struct("<IBQB")
 _WIRE_APPLY = tuple(Struct("<IB" + "Q"*(width+1)) for width in range(_WIRE_WIDTH+1))
@@ -57,11 +58,11 @@ class EvaluationError(RuntimeError):
 
 
 class WorkerExited(EvaluationError):
-    """The native transport stopped before completing a request."""
+    """The worker session stopped before completing a request."""
 
 
 class WorkerMemoryError(EvaluationError):
-    """The native supervisor recovered after an allocation failure."""
+    """A worker ran out of memory during a request."""
 
 
 def _pack_apply(identifier, values, max_bytes):
@@ -118,7 +119,8 @@ def _state_fits(values, max_bits):
 
 
 def _check_size(pid, values, max_bits):
-    if max_bits is not None and (len(values) > _MAX_WIDTH or pid.bit_length() > _MAX_PID_BITS
+    if max_bits is not None and (len(values) > _MAX_WIDTH
+                                 or pid.bit_length() > max(_DEFAULT_METADATA_BITS, max_bits)
                                  or not _state_fits(values, max_bits)):
         raise EvaluationError("La entrada supera el presupuesto del intérprete.")
 
@@ -267,17 +269,25 @@ def _unpack_magnitudes(data, cursor, width):
 
 
 class PythonEvaluator:
-    """Evaluate one root pass using a reusable Python engine pool."""
+    """Evaluate one root pass using a reusable Python engine pool.
+
+    The optional timeout is in seconds per subprocess frame.
+    """
 
     def __init__(self, *, max_instructions=DEFAULT_MAX_INSTRUCTIONS, max_bits=_DEFAULT_BITS,
-                 isolated=None):
+                 isolated=None, timeout=None):
         _budget(max_instructions, max_bits)
         self.max_instructions = max_instructions
         self.max_bits = max_bits
+        self.timeout = ipc_timeout(timeout)
         self._pool = None
         self._worker = None
         self._worker_close = None
-        self._isolated = find_spec("gmpy2") is not None if isolated is None else isolated
+        if isolated is None:
+            isolated = self.timeout is not None or find_spec("gmpy2") is not None
+        if self.timeout is not None and not isolated:
+            raise ValueError("IPC timeout requires an isolated Python worker")
+        self._isolated = isolated
 
     def close(self):
         if self._worker_close is not None:
@@ -296,11 +306,13 @@ class PythonEvaluator:
         _check_input(pid, values)
         _check_size(pid, values, self.max_bits)
         if self._isolated:
-            from pid_worker import WorkerStopped
+            from pid_worker import WorkerOutOfMemory, WorkerStopped
 
             try:
                 result = self._get_worker().call("apply", pid, tuple(values))
                 return _check_output(result, len(values), "Python")
+            except WorkerOutOfMemory as error:
+                raise WorkerMemoryError(f"Python: {error}") from error
             except WorkerStopped as error:
                 raise WorkerExited(f"Python: {error}") from error
             except (ValueError, RuntimeError) as error:
@@ -311,14 +323,15 @@ class PythonEvaluator:
         from pid_worker import PythonWorker
 
         if self._worker is None:
-            self._worker = PythonWorker("compiler", (self.max_instructions, self.max_bits))
+            self._worker = PythonWorker("compiler", (self.max_instructions, self.max_bits),
+                                        timeout=self.timeout)
             self._worker_close = finalize(self, self._worker.close)
         return self._worker
 
     def apply_many(self, requests):
         """Yield a state or EvaluationError for each independent (PID, values) pair."""
         from contextlib import closing
-        from pid_worker import WorkerStopped
+        from pid_worker import WorkerOutOfMemory, WorkerStopped
 
         def charge(row):
             pid, values = row
@@ -346,7 +359,9 @@ class PythonEvaluator:
                     continue
                 with closing(self._get_worker().request_many('apply', block)) as results:
                     for (_, values), result in zip(block, results):
-                        if isinstance(result, WorkerStopped):
+                        if isinstance(result, WorkerOutOfMemory):
+                            yield WorkerMemoryError(f"Python: {result}")
+                        elif isinstance(result, WorkerStopped):
                             yield WorkerExited(f"Python: {result}")
                         elif isinstance(result, Exception):
                             yield EvaluationError(f"Python: {result}")
@@ -434,13 +449,20 @@ class _CompilerWorker:
 
 
 class GmpEvaluator:
-    """Evaluate one root pass via the technical protocol of a GMP engine."""
+    """Evaluate one root pass via the technical protocol of a GMP engine.
 
-    def __init__(self, executable, *, max_instructions=DEFAULT_MAX_INSTRUCTIONS, max_bits=_DEFAULT_BITS):
+    The optional timeout is in seconds per IPC frame (or legacy line).
+    """
+
+    _creationflags = 0
+
+    def __init__(self, executable, *, max_instructions=DEFAULT_MAX_INSTRUCTIONS, max_bits=_DEFAULT_BITS,
+                 timeout=None):
         _budget(max_instructions, max_bits)
         self.executable = Path(executable).expanduser().resolve()
         self.max_instructions = max_instructions
         self.max_bits = max_bits
+        self.timeout = ipc_timeout(timeout)
         self._process = None
         self._diagnostics = None
         self._in_session = False
@@ -468,6 +490,9 @@ class GmpEvaluator:
     @staticmethod
     def _send_request(process, command, operation, *, block=False):
         wire = command.encode("utf-8", "replace")
+        payload_limit = getattr(process, "_pid_request_payload_limit", None)
+        if payload_limit is not None and len(wire) > payload_limit:
+            raise EvaluationError("La entrada supera el límite de transporte de GMP.")
         if getattr(process, "_pid_compiler_wire", False):
             size = len(wire)+1
             if size > _WIRE_MAX_BYTES:
@@ -478,33 +503,52 @@ class GmpEvaluator:
         GmpEvaluator._send_bytes(process, data, operation)
 
     @staticmethod
+    def _transfer(process, operation, action, *args):
+        timeout = getattr(process, "_pid_io_timeout", None)
+        if timeout is None:
+            return action(*args)
+        try:
+            with ipc_deadline(process, timeout):
+                return action(*args)
+        except WorkerIOTimeout as error:
+            raise WorkerExited(f"Se agotó el plazo de comunicación con GMP durante {operation}.") from error
+
+    @staticmethod
+    def _write_packet(stream, data):
+        stream.write(data)
+        stream.flush()
+
+    @staticmethod
     def _send_bytes(process, data, operation):
         try:
-            process.stdin.write(data)
-            process.stdin.flush()
+            GmpEvaluator._transfer(process, operation, GmpEvaluator._write_packet, process.stdin, data)
         except (OSError, ValueError) as error:
             raise WorkerExited(f"GMP terminó durante {operation}.") from error
 
     @staticmethod
+    def _take_frame(stream):
+        header = stream.read(_WIRE_SIZE.size)
+        if len(header) != _WIRE_SIZE.size:
+            raise EOFError
+        size, = _WIRE_SIZE.unpack(header)
+        if not 0 < size <= _WIRE_MAX_BYTES:
+            raise ValueError("invalid GMP frame length")
+        data = stream.read(size)
+        if len(data) != size:
+            raise EOFError
+        return data
+
+    @staticmethod
     def _read_frame(process, operation):
         try:
-            header = process.stdout.read(_WIRE_SIZE.size)
-            if len(header) != _WIRE_SIZE.size:
-                raise EOFError
-            size, = _WIRE_SIZE.unpack(header)
-            if not 0 < size <= _WIRE_MAX_BYTES:
-                raise ValueError("invalid GMP frame length")
-            data = process.stdout.read(size)
-            if len(data) != size:
-                raise EOFError
-            return data
+            return GmpEvaluator._transfer(process, operation, GmpEvaluator._take_frame, process.stdout)
         except (OSError, EOFError, ValueError, MemoryError) as error:
             raise WorkerExited(f"GMP terminó durante {operation}.") from error
 
     @staticmethod
     def _read_line(process, operation):
         try:
-            line = process.stdout.readline()
+            line = GmpEvaluator._transfer(process, operation, process.stdout.readline)
         except (OSError, ValueError) as error:
             raise WorkerExited(f"GMP terminó durante {operation}.") from error
         if not line.endswith(b"\n" if isinstance(line, bytes) else "\n"):
@@ -529,11 +573,20 @@ class GmpEvaluator:
         if not isinstance(response, dict):
             raise WorkerExited(f"Respuesta inválida de GMP durante {operation}.")
         if "error" in response:
-            if response["error"] == "GMP worker ran out of memory":
-                raise WorkerMemoryError(f"GMP ({operation}): {response['error']}")
-            if response["error"] == "compiler result bit budget exceeded":
+            error = response["error"]
+            if error == "GMP worker ran out of memory":
+                raise WorkerMemoryError(f"GMP ({operation}): {error}")
+            if error == "compiler result bit budget exceeded":
                 raise EvaluationError("El resultado supera el presupuesto del intérprete.")
-            raise EvaluationError(f"GMP ({operation}): {response['error']}")
+            # Older supervisors put the fatal recovery limit in the error
+            # text, including on uncertain saves and batch preparation.
+            legacy = (error.removeprefix("cannot prepare GMP batch: ")
+                           .removesuffix("; the SQLite save may have committed")
+                      if isinstance(error, str) else None)
+            if (response.get("error_kind") in ("recovery_journal_full", "recovery_identifier_limit")
+                    or legacy in ("GMP recovery journal is full", "GMP recovery identifier limit exceeded")):
+                raise WorkerExited(f"GMP ({operation}): {error}")
+            raise EvaluationError(f"GMP ({operation}): {error}")
         return response
 
     @staticmethod
@@ -583,7 +636,7 @@ class GmpEvaluator:
     def _start(self):
         process = subprocess.Popen(
             self._command_line(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.PIPE, creationflags=self._creationflags,
         )
         self._process = process
         # Drain a separate pipe even while an engine is busy or has crashed.
@@ -604,6 +657,9 @@ class GmpEvaluator:
             reader.start()
             self._diagnostics = reader, tail
             process._pid_compiler_wire = False
+            if self.timeout is not None:
+                process._pid_io_timeout = self.timeout
+            process._pid_request_payload_limit = None if self.max_bits is None else _REQUEST_PAYLOAD_BYTES
             try:
                 reply = self._request(process, "compilerwire 1", "compilerwire")
             except EvaluationError as error:
@@ -835,12 +891,18 @@ class GmpEvaluator:
             while count:
                 try:
                     if binary:
-                        self._read_frame(process, "applymany")
+                        frame = self._read_frame(process, "applymany")
+                        line = frame[1:] if frame.startswith(b"J") else b""
                     else:
-                        self._read_control(process, "applymany")
+                        line = self._read_control(process, "applymany")
+                    key = b'"error"' if isinstance(line, bytes) else '"error"'
+                    if key in line:
+                        self._decode_reply(line, "applymany")
                 except WorkerExited:
                     self._close(failed=True)
                     break
+                except EvaluationError:
+                    pass
                 except KeyboardInterrupt:
                     self._close(failed=True)
                     raise

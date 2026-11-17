@@ -214,7 +214,7 @@ class PublicGlobalFirstZeroTests(unittest.TestCase):
         self.assertFalse(analysis.complete)
         self.assertEqual(tuple(analysis.apply(renamed, 0)), renamed)
 
-    def test_calls_are_finite_and_keep_global_proofs_separate(self):
+    def test_single_root_call_proves_global_stop_at_its_boundary(self):
         from pid import Call
         raw = (Call(((0,), (4,), (1,)), (((2,), (), (3,)),)),)
         _, analysis, _, names, values = self.prepare(raw, (1,)*5)
@@ -222,7 +222,8 @@ class PublicGlobalFirstZeroTests(unittest.TestCase):
         self.assertTrue(analysis.available)
         bounded = analysis.first_zero_until(values, 2, names[0])
         self.assertEqual((bounded.status, bounded.steps), ('FOUND', 1))
-        self.assertIsNone(analysis.first_zero_global(values, names[0]))
+        proof = analysis.first_zero_global(values, names[0])
+        self.assertEqual((proof.status, proof.steps), ('FOUND', 1))
         self.assertEqual(analysis.first_zero_global(values, names[4]).status, 'NEVER')
         initial_zero = list(values)
         initial_zero[names[0]] = 0

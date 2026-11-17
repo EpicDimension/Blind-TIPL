@@ -151,7 +151,8 @@ static Blob learned_owner_id(sqlite3_int64 id){
     return std::move(key.data);
 }
 
-static void select_learned(Sql& sql,std::unordered_set<sqlite3_int64>& verified){
+template<class WordIdentities>
+static void select_learned(Sql& sql,std::unordered_set<sqlite3_int64>& verified,const WordIdentities& word_identities){
     std::vector<sqlite3_int64> queue;
     std::unordered_set<sqlite3_int64> seen;
     {
@@ -170,11 +171,15 @@ static void select_learned(Sql& sql,std::unordered_set<sqlite3_int64>& verified)
             insert.id(1,id);insert.step();insert.reset();
         }
     };
-    Statement object(sql,"SELECT kind,hash,CASE WHEN kind IN (3,4,7,9,10,11,13,14,15,16,17) THEN data END "
+    Statement object(sql,"SELECT kind,CASE WHEN kind BETWEEN 1 AND 17 THEN hash END,"
+                         "CASE WHEN kind IN (3,4,5,7,9,10,11,13,14,15,16,17) "
+                         "OR (kind=6 AND length(data)<=65536) THEN data END "
                          "FROM d0_objects WHERE id=?1");
     Statement entries(sql,"SELECT slot,key,value FROM d0_entries WHERE owner=?1 AND slot IN "
                           "(1,2,5,7,8,32,65,80,81,82,88,90,91,96,100,101,102,103,104,105,110,111,120,121,129,141)");
     Statement supports(sql,"SELECT id,data FROM d0_objects WHERE kind=2 AND hash=?1");
+    std::optional<Statement> lane_lookup;
+    std::unordered_set<sqlite3_int64> derived_lanes;
     std::unordered_map<sqlite3_int64,std::vector<sqlite3_int64>> plans;
     std::optional<Statement> indexed_plans;
     bool plans_read=false;
@@ -183,9 +188,23 @@ static void select_learned(Sql& sql,std::unordered_set<sqlite3_int64>& verified)
         object.id(1,id);
         if(object.step()!=SQLITE_ROW)throw std::invalid_argument("missing selected learned object");
         const auto kind=object.id(0);
-        if(sqlite3_column_type(object.p,2)!=SQLITE_NULL){
+        if(kind<1||kind>17)throw std::invalid_argument("invalid selected learned object");
+        if(kind==5||sqlite3_column_type(object.p,2)!=SQLITE_NULL){
             if(verified.insert(id).second)check_object_hash(object,1,2);
-            select_learned_object(kind,object.blob_view(2),enqueue);
+            const auto data=object.blob_view(2);
+            if(kind==5||(kind==6&&!derived_lanes.count(id))){
+                for(const auto& lane:word_identities(id,kind,data,!derived_lanes.count(id))){
+                    if(!lane_lookup)lane_lookup.emplace(sql,"SELECT id,data FROM d0_objects WHERE kind=?1 AND hash=?2");
+                    lane_lookup->id(1,lane.first);lane_lookup->blob(2,fingerprint(lane.second));
+                    while(lane_lookup->step()==SQLITE_ROW)
+                        if(sqlite3_column_type(lane_lookup->p,1)==SQLITE_BLOB&&lane_lookup->blob_equals(1,lane.second)){
+                            const auto candidate=lane_lookup->id(0);
+                            derived_lanes.insert(candidate);
+                            enqueue(candidate);
+                        }
+                    lane_lookup->reset();
+                }
+            }else select_learned_object(kind,data,enqueue);
         }
         object.reset();
         if(kind==5||kind==6){
@@ -214,7 +233,6 @@ static void select_learned(Sql& sql,std::unordered_set<sqlite3_int64>& verified)
                 if(known!=plans.end())for(auto plan:known->second)enqueue(plan);
             }
         }
-        if(kind>17)continue;
         entries.id(1,id);
         while(entries.step()==SQLITE_ROW){
             const auto slot=entries.id(0);

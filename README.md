@@ -16,6 +16,26 @@ El intérprete está disponible desde la raíz del repositorio y al instalar
 `--gmp build/d0.exe` en Windows o `--gmp build/d0` en Linux al ejecutar un
 script. Consulta la [guía del intérprete](compiler/README.md).
 
+## Servicio de scripts
+
+`python -m pid_service serve --db build/jobs.sqlite --gmp build/d0.exe --slots 4`
+inicia un servicio en una máquina con cuatro puestos de cálculo locales.
+Configura primero `PID_SERVICE_TOKEN` en el entorno del servicio y del cliente.
+En Linux, usa el ejecutable `build/d0`. Para recibir clientes por red,
+configura HTTPS con `--tls-cert` y `--tls-key`.
+
+`python -m pid_service run programa.xd` envía el programa y reproduce la salida
+del compilador. Añade `--include biblioteca.xd` por cada archivo que necesite
+el script. `submit`, `job`, `result` y `cancel` permiten trabajar de forma
+asíncrona. La API HTTP `/v1/jobs` admite varios proyectos autenticados.
+
+`--cache-dir` conserva las cachés GMP en archivos SQLite del motor, separados
+de la base de peticiones y por proyecto y puesto de ejecución. `--mariadb-config`
+selecciona MariaDB para la cola con el extra de instalación `.[mariadb]`.
+El comando `cache` publica e importa instantáneas verificadas de la caché
+del motor. Consulta [la guía de operación](PID_SERVICE_OPERATIONS.md) para
+conectar clientes por HTTPS, guardar la cola y recuperar la caché.
+
 ## Consola
 
 Ejecuta `python console.py` o `python -m console`. Para la versión GMP, compila
@@ -27,9 +47,10 @@ La compilación instrumentada se entrena con entradas deterministas de
 `pgo_workload.py`. El directorio de entrenamiento se retira al publicar
 el ejecutable final. Si falla la compilación, conserva los archivos para diagnóstico.
 
-`0>` recibe el PID canónico decimal. El siguiente prompt muestra el número
-de variables. Cada vector ejecuta una pasada raíz con las guardas del PID y
-sin `STOP` externo.
+`0>` recibe el PID decimal en la numeración canónica. La consola GMP admite
+`-D0` para usar la numeración sin deltas y `-L0` para usar la numeración sin
+hijos. El siguiente prompt muestra el número de variables. Cada vector ejecuta
+una pasada raíz con las guardas del PID y sin `STOP` externo.
 Los valores omitidos se completan con ceros al final. Una línea vacía o `0`
 vuelve a `0>` y desde ahí cierra la consola interactiva. Los vectores totalmente
 nulos y las entradas inválidas se ignoran. Las flechas recorren los últimos 64 PID y
@@ -92,6 +113,33 @@ proceso conserva su propia caché en RAM. Si otro proceso retiene el bloqueo de
 SQLite unos cinco segundos, el intento de guardado puede fallar. Con la entrada
 abierta, la consola mantiene el PID activo y permite reintentar la salida. Si
 falla el guardado al recibir EOF, termina con código distinto de cero.
+
+### Consola HTML
+
+Abre `build/console.html` en el navegador. El archivo incorpora WebAssembly
+y funciona sin conexión. Abierto como archivo local, mantiene la caché en RAM.
+Servido desde `localhost` o HTTPS en un navegador compatible, guarda la caché
+SQLite en el almacenamiento privado del navegador (OPFS).
+
+Ejecuta el build desde la raíz del repositorio. La numeración queda fijada en
+el HTML generado.
+
+```powershell
+python build_console.py      # build/console.html      (canónica)
+python build_console.py -D0  # build/console-d0.html   (sin deltas)
+python build_console.py -L0  # build/console-l0.html   (sin hijos)
+```
+
+El script instala Emscripten 4.0.23 en `toolchain/` cuando falta. Usa el tarball
+oficial `gmp-6.3.0.tar.xz` del repositorio para generar `gmp.h` y `libgmp.a`
+en `build/console-html/` y los reutiliza en los siguientes builds. SQLite
+3.54.1 se compila desde `sqlite3.c` y `sqlite3.h` del repositorio.
+
+Para compilar GMP se necesitan Bash, GNU Make, M4 y un compilador C anfitrión.
+En Windows se usa Bash de Git for Windows y el entorno C/C++ de Visual Studio.
+El script descarga los paquetes de Make y M4 de MSYS2 en `toolchain/downloads/`
+cuando los necesita y faltan en la caché. Git ignora `toolchain/`. Una vez
+preparado, puedes borrar `build/` y reconstruir los tres modos sin conexión.
 
 ### Desde scripts
 
@@ -560,12 +608,18 @@ registradas. Cualquier omisión fuera de la lista de métodos esperados hace
 fallar el comando. La lista contempla las dos pruebas con
 pseudoterminal POSIX, las dos comparaciones con fuentes históricas externas
 y, si Python usa una SQLite anterior a la corrección de WAL, cuatro pruebas
-de esa función. `make check` se limita al codec C y `make all SQLITE=0`
+de esa función. Sin el SDK opcional de MCP se admiten las tres omisiones
+de aceptación MCP. Con Python 3.11 o posterior, instala `".[dev,gmp,mcp]"`
+y define `PID_TEST_REQUIRE_MCP=1` para exigir que las tres pasen.
+`make check` se limita al codec C y `make all SQLITE=0`
 permite compilar los binarios sin persistencia.
 
-El perfil normal usa WinSQLite en el motor Windows y la SQLite del
-intérprete para Python. Para el perfil corregido, apunta a una misma
-distribución SQLite con la corrección de WAL:
+En Windows, `build.ps1 -D0`, `-Console` y `-TestSuite` compilan el
+amalgamado SQLite incluido y publican `sqlite3.dll` junto a los ejecutables.
+`check.ps1` usa la misma DLL para Python y el motor nativo. El perfil
+`-SqliteProfile normal` publica los binarios en `build/sqlite-normal/`,
+usa WinSQLite en el motor y usa la SQLite del intérprete para Python.
+Para comprobar otra distribución SQLite corregida, pasa sus tres rutas:
 
 ```powershell
 .\check.ps1 -SqliteProfile corrected -SqliteInclude C:\sqlite\include `

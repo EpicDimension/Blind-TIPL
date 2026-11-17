@@ -321,6 +321,106 @@ static void failed_date_state_probe_selftest(){
     require(same(result.values,stopped)&&result.status==Status::found&&mpz_cmp_ui(result.steps.v,steps)==0&&
             fallback.statistics().dynamic_queries==2,"declined calendar blocked the fallback probe");
 }
+static void late_materialization_budget_selftest(){
+    using namespace d0::l0;
+    const std::vector<pid_row> rows{
+        {{1,2,2},{{0},{1,2},{3,4}}},
+        {{2,0,1},{{1,3},{},{4}}},
+        {{1,0,2},{{4},{},{0,1}}},
+        {{2,2,1},{{1,4},{5,6},{7}}},
+        {{2,0,1},{{7,8},{},{4}}},
+        {{2,0,2},{{1,3},{},{6,8}}}
+    };
+    const Vector input{Z(15),Z(15),Z(16),Z(11),Z(17),Z(),Z(512),Z(512),Z(16)};
+    const Z horizon(257);
+    Limits limits;
+    limits.power_bits=8;
+    Program ordinary(input.size(),rows), bounded(input.size(),rows,limits);
+    require(ordinary.prepare_late()==3&&bounded.prepare_late()==3,
+            "materialization budget test needs a late calendar");
+    const auto fast=ordinary.try_late_date(input,horizon.v,0);
+    require(fast&&mpz_cmp(fast->steps.v,horizon.v)==0&&
+            !bounded.try_late_date(input,horizon.v,0),
+            "late calendar did not honor the optional materialization budget");
+    unsigned long at;
+    const auto expected=oracle(rows,input,257,0,at);
+    const auto date=bounded.first_zero(input,horizon.v,0);
+    const auto actual=bounded.evaluate(input,horizon.v,0);
+    require(date.status!=Status::found&&mpz_cmp_ui(date.steps.v,at)==0&&
+            same(actual.values,expected)&&mpz_cmp_ui(actual.steps.v,at)==0,
+            "late materialization refusal changed the state or STOP");
+}
+static void next_materialization_budget_selftest(){
+    using namespace d0::l0;
+    const std::vector<pid_row> rows{
+        {{1,0,2},{{0},{},{1,2}}},
+        {{2,1,1},{{2,3},{4},{0}}},
+        {{2,0,1},{{4,5},{},{3}}},
+        {{1,0,2},{{2},{},{3,4}}},
+        {{1,0,2},{{1},{},{0,2}}},
+        {{2,1,2},{{0,5},{1},{3,6}}},
+        {{1,2,1},{{7},{8,9},{10}}}
+    };
+    const Vector input{Z(5),Z(5),Z(8),Z(1),Z(8),Z("18446744073709551618"),
+                       Z(2),Z(2),Z(1),Z(7),Z(3)};
+    const Z horizon(257);
+    Limits limits;
+    limits.power_bits=64;
+    Program ordinary(input.size(),rows), bounded(input.size(),rows,limits);
+    require(ordinary.prepare_next(6)==3&&bounded.prepare_next(6)==3,
+            "materialization budget test needs a growing Next calendar");
+    const auto snapshot=bounded.export_state();
+    Program restored(input.size(),rows,limits);
+    restored.import_state(snapshot);
+    const auto fast=ordinary.first_zero(input,horizon.v,0);
+    require(fast.status==Status::up_to&&mpz_cmp(fast.steps.v,horizon.v)==0&&
+            mpz_sgn(ordinary.statistics().jumped_passes.v)>0,
+            "ordinary Next calendar did not skip the growing segment");
+    for(auto* program:{&bounded,&restored}){
+        const auto date=program->first_zero(input,horizon.v,0);
+        require(date.status==fast.status&&mpz_cmp(date.steps.v,fast.steps.v)==0&&
+                program->literal_work()>ordinary.literal_work(),
+                "tight Next calendar reused an oversized advance or changed UP_TO");
+        unsigned long at=0;
+        const auto expected=oracle(rows,input,257,5,at);
+        const auto found=program->first_zero(input,horizon.v,5);
+        require(!mpz_sgn(expected[5].v)&&found.status==Status::found&&mpz_cmp_ui(found.steps.v,at)==0,
+                "declined Next calendar changed the bounded STOP date");
+        const auto global=program->first_zero_global(input,5);
+        require(!global||(global->status==Status::found&&mpz_cmp_ui(global->steps.v,at)==0),
+                "declined Next calendar gave an incorrect global answer");
+    }
+}
+
+static void flat_retention_budget_selftest(){
+    using namespace d0::l0;
+    const std::vector<pid_row> rows{
+        {{2,1,1},{{0,1},{2},{3}}},
+        {{1,0,2},{{4},{},{5,6}}},
+        {{1,0,1},{{5},{},{4}}},
+        {{1,0,1},{{6},{},{4}}}
+    };
+    const Vector input{Z(1),Z(1),Z(),Z(),Z(1),Z(),Z()};
+    const Z horizon(4096);
+    Program ordinary(input.size(),rows);
+    require(ordinary.prepare_flat(),"flat retention test needs a Flat plan");
+    Limits tight;
+    tight.cache_bytes=ordinary.cache_bytes();
+    const auto expected=ordinary.evaluate(input,horizon.v,0);
+    require(ordinary.cache_bytes()>tight.cache_bytes,"unrestricted Flat test did not retain a recipe");
+    auto ledger=std::make_shared<Ledger>(tight.regions,tight.cache_bytes);
+    Program standalone(input.size(),rows,tight), shared(input.size(),rows,tight,ledger);
+    for(auto* program:{&standalone,&shared}){
+        require(program->prepare_flat(),"tight Flat budget cannot retain its base plan");
+        for(unsigned i=0;i<2;++i){
+            const auto actual=program->evaluate(input,horizon.v,0);
+            require(same(actual.values,expected.values)&&actual.status==expected.status&&
+                    mpz_cmp(actual.steps.v,expected.steps.v)==0,"Flat retention refusal changed the evaluation");
+            require(program->cache_bytes()<=tight.cache_bytes,"Flat recipe exceeded its cache budget");
+        }
+    }
+}
+
 static void stable_core_selftest(){
     auto row=[](std::initializer_list<unsigned long>s,std::initializer_list<unsigned long>g,std::initializer_list<unsigned long>t){pid_row r{};unsigned j=0;for(auto v:s)r.variable[0][j++]=v;r.size[0]=j;j=0;for(auto v:g)r.variable[1][j++]=v;r.size[1]=j;j=0;for(auto v:t)r.variable[2][j++]=v;r.size[2]=j;return r;};
     {
@@ -425,6 +525,9 @@ static void selftest(){
     dynamic_retry_selftest();
     stop_prefix_selftest();
     failed_date_state_probe_selftest();
+    late_materialization_budget_selftest();
+    next_materialization_budget_selftest();
+    flat_retention_budget_selftest();
     dominant_wide_date_selftest();
     std::mt19937_64 rng(20261021);std::size_t queries=0,bounded=0,promotions=0;
     for(std::size_t trial=0;trial<12000;++trial){
@@ -574,6 +677,11 @@ static void selftest(){
     d0::l0::Program atomic_calendar(6,dead,d0::l0::Limits(),empty_ledger);const auto clean_plan=atomic_calendar.export_state(),clean_proofs=empty_ledger->export_state();const auto clean_nodes=empty_ledger->nodes(),clean_bytes=empty_ledger->bytes();bool rejected=false;try{atomic_calendar.import_state(corrupt_calendar);}catch(const std::invalid_argument&){rejected=true;}
     require(rejected&&atomic_calendar.export_state()==clean_plan&&empty_ledger->export_state()==clean_proofs&&empty_ledger->nodes()==clean_nodes&&empty_ledger->bytes()==clean_bytes,"late corrupt snapshot mutated shared knowledge");atomic_calendar.import_state(valid_calendar);auto atomic_zero=atomic_calendar.first_zero(dead_input,dead_t.v,3);require(atomic_zero.status==d0::l0::Status::found&&mpz_cmp(atomic_zero.steps.v,dead_t.v)==0,"valid import after rollback failed");
     d0::l0::Program already_flat(2,{a,b});require(already_flat.prepare_flat(),"atomic test Flat cooking failed");auto cooked_flat=already_flat.export_state();rejected=false;try{already_flat.import_state(cooked_flat);}catch(const std::invalid_argument&){rejected=true;}require(rejected&&already_flat.export_state()==cooked_flat,"restore replaced a populated Flat plan");
+    d0::l0::Limits tiny_flat;
+    tiny_flat.cache_bytes=64;
+    d0::l0::Program refused_flat(2,{a,b},tiny_flat);
+    require(!refused_flat.prepare_flat(),"standalone Flat cooking exceeded the retained byte profile");
+
     stable_core_selftest();
     bounded_ray_selftest();
     std::cout<<"{\"status\":\"PASS\",\"queries\":"<<queries<<",\"bounded_queries\":"<<bounded<<",\"promotions\":"<<promotions<<"}\n";
@@ -583,7 +691,9 @@ static void protocol(){
     while(std::cin>>n>>m>>ts>>stop>>mode){
         std::vector<pid_row> rows(m);for(auto&r:rows)for(unsigned role=0;role<3;++role){std::cin>>r.size[role];if(r.size[role]>2)throw std::invalid_argument("arity");for(unsigned j=0;j<r.size[role];++j)std::cin>>r.variable[role][j];}
         Vector x(n);for(auto&z:x){std::string s;std::cin>>s;if(mpz_set_str(z.v,s.c_str(),10))throw std::invalid_argument("integer");}
-        Z t(ts);d0::l0::Program p(n,rows);
+        Z t(ts);
+        auto ledger=mode==3?std::make_shared<d0::l0::Ledger>():nullptr;
+        d0::l0::Program p(n,rows,d0::l0::Limits(),std::move(ledger));
         const bool forced=mode==4||mode==5;if(forced)p.prepare_flat();
         if(mode==3){std::string hex;std::cin>>hex;if(hex.size()%2)throw std::invalid_argument("odd cache hex");std::string bytes;bytes.reserve(hex.size()/2);auto digit=[](char c)->unsigned{if(c>='0'&&c<='9')return static_cast<unsigned>(c-'0');if(c>='a'&&c<='f')return static_cast<unsigned>(c-'a'+10);throw std::invalid_argument("invalid cache hex");};for(std::size_t j=0;j<hex.size();j+=2)bytes.push_back(static_cast<char>(digit(hex[j])*16+digit(hex[j+1])));p.import_state(bytes);}
         if(mode==6){if(stop<0)throw std::invalid_argument("missing global stop");auto z=p.first_zero_global(x,static_cast<std::size_t>(stop));if(z)std::cout<<static_cast<unsigned>(z->status)<<' '<<z->steps.str()<<'\n';else std::cout<<"3 0\n";}

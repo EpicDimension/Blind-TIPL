@@ -27,16 +27,16 @@ completa con ambos perfiles:
 .\check.ps1 -Sanitize
 ```
 
-El perfil normal usa `build/*.exe`. Con `-Sanitize`, MSVC compila el
+El perfil corregido predeterminado usa `build/*.exe`. Con `-Sanitize`, MSVC compila el
 motor, el códec, la consola y los demás ejecutables de prueba con
 `/fsanitize=address` en `build/msvc-asan/`. El script copia la DLL de ASan
 del compilador junto a los binarios. El runner comprueba esos ejecutables
 antes de descubrir las pruebas y aplica la misma lista cerrada de omisiones.
 Cada ejecución guarda los diagnósticos en su propio subdirectorio
 `diagnostics-*`. La comprobación falla si ASan informa de un error, incluso
-cuando un test captura la salida del subproceso. GMP y SQLite se enlazan con
-sus bibliotecas habituales. Para usar la SQLite corregida, añade `-Sanitize`
-al comando del perfil `corrected` descrito en [Comprobar](README.md#comprobar).
+cuando un test captura la salida del subproceso. El motor enlaza con las
+bibliotecas GMP y SQLite sin instrumentar. Para usar WinSQLite, pasa
+`-SqliteProfile normal`, que añade `sqlite-normal` al directorio del perfil.
 
 `./build.ps1 -D0 -Sanitize` compila solo el motor en
 `build/msvc-asan/d0.exe`. ASan y PGO requieren perfiles separados. Se

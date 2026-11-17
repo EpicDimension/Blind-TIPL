@@ -8,6 +8,7 @@ import unittest
 from d0_binary import tree_unpack
 from l0_flat import FlatPlan, FlatUnavailable
 from l0_generic import GenericPlan
+from l0_words import Ledger
 from native_test_paths import BUILD, native_timeout
 from test_l0_generic_wire import require_native_driver
 from test_l0_total_regression import cases, literal, random_cases
@@ -88,7 +89,8 @@ class ForcedFlat(unittest.TestCase):
                 self.assertEqual((py.steps, py.values), (expected.steps, expected.values), context)
                 restored = restored_plans.get(image)
                 if restored is None:
-                    restored = restored_plans[image] = GenericPlan.restore(case.rows, width, tree_unpack(image))
+                    restored = GenericPlan.restore(case.rows, width, tree_unpack(image), ledger=Ledger())
+                    restored_plans[image] = restored
                 again = restored.run(case.values, horizon, stop)
                 self.assertEqual((again.steps, again.values), (expected.steps, expected.values), context)
                 if stop is not None:

@@ -8,6 +8,7 @@ from unittest.mock import patch
 from d0 import Pool
 from d0_binary import tree_pack, tree_unpack
 from d0_journal import Journal
+from d0_small_power import numeric_budget
 from d0_sqlite import checkpoint
 from l0_generic import GenericPlan
 from l0_words import Ledger
@@ -92,6 +93,35 @@ def fixed_pair():
 
 
 class DominantIntegration(unittest.TestCase):
+    def test_loaded_next_declines_growing_reconstruction_under_a_tight_date_budget(self):
+        rows, width = program(QUARTIC)
+        expected = literal(rows, QUARTIC_VALUES, 257, 5)
+        self.assertEqual(expected.first_zero, 77)
+        with TemporaryDirectory(dir=Path(__file__).resolve().parent) as temporary:
+            path = Path(temporary)/'date-budget.sqlite3'
+            quartic_checkpoint(path)
+            loaded = Pool()
+            loaded.load(path, programs=((QUARTIC, L0),), learned=True)
+            part, = (p for p in loaded.analyze(QUARTIC, L0).parts if p.word.family == 'delta')
+            local_values = tuple(QUARTIC_VALUES[i] for i in part.local_to_global)
+            plan = GenericPlan(rows, width)
+            self.assertEqual(plan.prepare_next(6, 3), 3)
+            restored = part.word.generic()
+            self.assertEqual(restored.next_stage, 6)
+            for candidate, values, stop, positive in (
+                    (plan, QUARTIC_VALUES, 5, 0),
+                    (restored, local_values, part.local_to_global.index(5), part.local_to_global.index(0))):
+                unrestricted = candidate._next.run_bounded(values, 257, stop)
+                self.assertEqual((unrestricted.status, unrestricted.steps), ('FOUND', 77))
+                with numeric_budget(80):
+                    self.assertIsNone(candidate._next.run_bounded(values, 257, stop))
+                    self.assertIsNone(candidate._next.first_zero_global(values, stop))
+                    actual = candidate.run_bounded(values, 257, stop)
+                    self.assertEqual((actual.status, actual.steps), ('FOUND', expected.first_zero))
+                    actual = candidate.run_bounded(values, 257, positive)
+                    self.assertEqual((actual.status, actual.steps), ('UP_TO', 257))
+                self.assertEqual(candidate._next.first_zero_global(values, stop).steps, 77)
+
     def test_states_and_every_stop(self):
         for pid, depth, entries in CASES:
             with self.subTest(pid=pid):

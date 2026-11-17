@@ -9,8 +9,9 @@ from unittest.mock import patch
 
 import d0
 from d0 import Pool
-from d0_binary import tree_pack
+from d0_binary import tree_pack, tree_unpack
 from d0_guarded import Facts, Flow, _clean
+from pid import Limits, encode
 from test_d0_guarded_sqlite import branch_shape
 from test_d0_sqlite import Native, database, fingerprint
 
@@ -251,6 +252,87 @@ class GuardedCompilerSqliteIntegrityTests(GuardedCompilerIntegrityTests):
                 for key in ('handles', 'matrices', 'supports', 'nodes'):
                     self.assertEqual(stats[key], 0)
                 native.request('load '+json.dumps(self.good.as_posix()))
+
+
+class GuardedIdentityTests(unittest.TestCase):
+    pid = encode(WORD)[0]
+    request = (pid, Limits())
+    values = (5, 1, 0)
+
+    @staticmethod
+    def change_width(connection, width):
+        for owner, data in connection.execute('SELECT id,data FROM d0_objects WHERE kind=5').fetchall():
+            version, _, rows = tree_unpack(data)
+            changed = tree_pack((version, width, rows))
+            connection.execute('UPDATE d0_objects SET data=?, hash=? WHERE id=?',
+                               (changed, fingerprint(changed), owner))
+
+    def evaluate(self, pool):
+        result = pool.analyze(self.pid).evaluate(self.values, 5, stop_variable=0)
+        self.assertEqual((result.values, result.steps, result.first_zero, result.terminated),
+                         ((0, 0, 5), 1, 1, True))
+
+    def test_guard_identity_precedes_flow_and_matrices_on_every_disk_load(self):
+        build = HERE/'build'
+        build.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=build, prefix='guard-identity-') as directory:
+            reference = Path(directory)/'valid.sqlite3'
+            inconsistent = Path(directory)/'inconsistent.sqlite3'
+            pool = Pool()
+            self.evaluate(pool)
+            pool.save(reference)
+            shutil.copy2(reference, inconsistent)
+            with database(inconsistent) as connection:
+                self.change_width(connection, 4)
+            for programs in (None, [self.request]):
+                for learned in (False, True):
+                    with self.subTest(programs=programs, learned=learned):
+                        fresh = Pool()
+                        before = fresh.stats()
+                        with patch.object(Flow, '_init_word', side_effect=AssertionError('constructed guard flow')), \
+                                patch.object(Pool, '_matrix_from_blob', side_effect=AssertionError('loaded matrix')):
+                            with self.assertRaisesRegex(ValueError, 'fill its width'):
+                                fresh.load(inconsistent, programs=programs, learned=learned)
+                        self.assertEqual(fresh.stats(), before)
+                        self.evaluate(fresh.load(reference, programs=programs, learned=learned))
+
+    def test_recovery_uses_the_same_guard_identity_validation(self):
+        from contextlib import closing
+        from d0_journal import Journal
+        from d0_sqlite import checkpoint, recover_recent
+        from pid_worker import CacheWrites
+
+        pool = Pool()
+        pool._journal = Journal(True)
+        self.evaluate(pool)
+        with closing(CacheWrites()) as cache:
+            checkpoint(pool, None, _memory=cache)
+            self.evaluate(recover_recent(cache, self.pid, (), self.request[1]))
+            self.change_width(cache.connection, 4)
+            with patch.object(Flow, '_init_word', side_effect=AssertionError('constructed guard flow')):
+                with self.assertRaisesRegex(ValueError, 'fill its width'):
+                    recover_recent(cache, self.pid, (), self.request[1])
+            self.assertFalse(cache.in_transaction)
+
+    def test_persisted_guard_budget_is_separate_from_query_budget(self):
+        from d0_small_power import LIMIT_ERROR, numeric_budget
+
+        rows = (((0,), (1,), (2, 3)), ((2,), (), (0,)), ((3,), (), (0,)))
+        pid = encode(rows)[0]
+        values = (1, 1, 0, 0)
+        pool = Pool()
+        self.assertEqual(pool.cook(pid).apply(values, 12), (4096, 1, 0, 0))
+        build = HERE/'build'
+        build.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=build, prefix='guard-budget-') as directory:
+            reference = Path(directory)/'valid.sqlite3'
+            pool.save(reference)
+            for programs in (None, [pid]):
+                with self.subTest(programs=programs), numeric_budget(8):
+                    restored = Pool().load(reference, programs=programs).cook(pid)
+                    self.assertEqual(restored.apply(values, 1), (2, 1, 0, 0))
+                    with self.assertRaisesRegex(RuntimeError, LIMIT_ERROR):
+                        restored.apply(values, 12)
 
 
 if __name__ == '__main__':

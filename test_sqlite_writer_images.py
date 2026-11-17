@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import d0_binary as wire
 from d0 import Pool
-from d0_guarded import Flow, merge_snapshots
+from d0_guarded import Flow, _move, merge_snapshots
 from d0_journal import Journal
 from d0_sqlite import _WriteImages, _guard_blob, _write_l0_runtime, checkpoint, load_resident
 from l0_words import Ledger, _ProofIndex, _pack_proofs
@@ -120,6 +120,21 @@ class WriterImages(unittest.TestCase):
         flow = Flow(Pool(), rows)
         for mask in (112, 52):
             flow.resolve(mask)
+        # Reopen the alias inputs written by the old compiler for these two
+        # edges. The first input owns a row table entry outside the states.
+        legacy = list(flow.snapshot(lambda _: self.fail('unexpected matrix')))
+        table = legacy[4]
+        root = legacy[1]
+        branch = table[root][4]
+        leaf = table[branch][3]
+        source, _, targets = rows[flow.root.pc]
+        raw = _move(flow.root.rows, source[0], targets)
+        self.assertNotIn(raw, legacy[2])
+        legacy[10] = ((table[root][0]+1, len(legacy[2]), table[branch][2], branch),
+                      (table[branch][0]+1, table[branch][1], table[leaf][2], leaf))
+        legacy[2] += (raw,)
+        flow = Flow.restore(Pool(), flow.object_identity, tuple(legacy),
+                            lambda _: self.fail('unexpected matrix'))
         facts = []
         prior = flow.snapshot(lambda _: self.fail('unexpected matrix'), fact_values=facts)
         blob, bounds = _guard_blob(prior, facts, None)
@@ -134,6 +149,8 @@ class WriterImages(unittest.TestCase):
         current = flow.snapshot(lambda _: self.fail('unexpected matrix'), fact_values=facts)
         self.assertGreater(len(current[2]), len(prior[2]))
         self.assertNotEqual(current[2][:len(prior[2])], prior[2])
+        self.assertNotEqual(current[10][0][1], prior[10][0][1])
+        self.assertEqual(current[2][current[10][0][1]], raw)
         actual, _ = _guard_blob(current, facts, known)
         self.assertEqual(actual, wire.tree_pack(current))
         restored = Flow.restore(Pool(), flow.object_identity, wire.tree_unpack(actual),

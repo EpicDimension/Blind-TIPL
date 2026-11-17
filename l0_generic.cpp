@@ -897,6 +897,12 @@ struct Ledger::Impl {
         parent=std::move(base);
     }
     bool reserve(std::size_t n,std::size_t b){if(frozen||nodes>max_nodes||n>max_nodes-nodes||bytes>max_bytes||b>max_bytes-bytes)return false;nodes+=n;bytes+=b;return true;}
+    bool reserve_date(std::size_t size){
+        const auto limit=std::min<std::size_t>(max_bytes,128u<<10);
+        if(frozen||date_cache_bytes>limit||size>limit-date_cache_bytes)return false;
+        date_cache_bytes+=size;
+        return true;
+    }
     void prepare_proofs(std::size_t count){
         const auto size=proof_order.size();
         if(count<=proof_order.capacity()-size)return;
@@ -1292,6 +1298,10 @@ struct Program::Impl {
     std::unique_ptr<EmissionDate> emission_date;
     bool emission_date_checked=false;
     std::ptrdiff_t root=0;std::size_t bytes=0,revision=0;
+    std::shared_ptr<Ledger> validation_ledger()const{
+        if(!ledger)return nullptr;
+        return std::make_shared<Ledger>(ledger->max_nodes(),ledger->max_bytes());
+    }
     SharedFormPool& form_pool(){if(ledger)return ledger->impl->forms;if(!local_forms)local_forms=std::make_unique<SharedFormPool>();return *local_forms;}
     SharedClockPool& clock_pool(){if(ledger)return ledger->impl->clocks;if(!local_clocks)local_clocks=std::make_unique<SharedClockPool>();return *local_clocks;}
     void share_word(CalWord&word){auto&forms=form_pool();word.matrix.share(forms);word.forms.share(forms);auto&clocks=clock_pool();for(auto&clock:word.clocks)clocks.intern(clock,forms);for(auto&clock:word.outputs)clocks.intern(clock,forms);}
@@ -1336,7 +1346,7 @@ struct Program::Impl {
             auto candidate=cook_flat(n,original,std::move(report),limits);if(!candidate)throw std::invalid_argument("loaded flat L0 arithmetic certificate failed");
             for(auto id:state.scalar){auto compiled=compile_policies(n,original,{candidate->policies[id]});auto matrix=compiled.matrix.release();std::size_t cost=128;for(const auto&r:matrix)cost+=form_cost(r);candidate->retained_bytes+=cost;candidate->full.emplace(std::make_pair(0u,id),std::move(matrix));}
             for(auto id:state.cycles){auto compiled=compile_policies(n,original,candidate->cycles[id].policies);auto matrix=compiled.matrix.release();std::size_t cost=128;for(const auto&r:matrix)cost+=form_cost(r);candidate->retained_bytes+=cost;candidate->full.emplace(std::make_pair(1u,id),std::move(matrix));}
-            const auto count=candidate->nodes.size()+candidate->policies.size()+candidate->cycles.size();if(ledger&&!ledger->reserve(count,candidate->retained_bytes))throw std::invalid_argument("flat L0 snapshot exceeds global budget");share_flat(*candidate);flat=std::move(candidate);
+            const auto count=candidate->nodes.size()+candidate->policies.size()+candidate->cycles.size();if(!reserve_prepared(count,candidate->retained_bytes))throw std::invalid_argument("flat L0 snapshot exceeds global budget");share_flat(*candidate);flat=std::move(candidate);
             flat->scalar_negative=state.scalar_negative;flat->cycle_negative=state.cycle_negative;
         }
         if(state.state)flat_state=write_flat_snapshot(state);else flat_state.clear();
@@ -1345,6 +1355,9 @@ struct Program::Impl {
     std::string flat_snapshot()const{
         if(!flat)return flat_state.empty()?empty_flat_snapshot(0):flat_state;
         auto state=read_flat_snapshot(flat_state);state.state=2;state.scalar_negative=flat->scalar_negative;state.cycle_negative=flat->cycle_negative;for(const auto&entry:flat->full){(entry.first.first==0?state.scalar:state.cycles).insert(entry.first.second);bit_clear(entry.first.first==0?state.scalar_negative:state.cycle_negative,entry.first.second);}return write_flat_snapshot(state);
+    }
+    bool reserve_prepared(std::size_t count,std::size_t cost){
+        return ledger?ledger->reserve(count,cost):count<=limits.regions&&cost<=limits.cache_bytes;
     }
     bool prepare_flat(){
         if(flat)return true;if(flat_attempted)return false;++revision;flat_attempted=true;
@@ -1356,7 +1369,7 @@ struct Program::Impl {
         auto report=classify_flat_candidate(n,original);auto candidate=cook_flat(n,original,std::move(report),limits);
         if(!candidate)return decline();
         const auto count=candidate->nodes.size()+candidate->policies.size()+candidate->cycles.size();
-        if(ledger&&!ledger->reserve(count,candidate->retained_bytes))return decline();
+        if(!reserve_prepared(count,candidate->retained_bytes))return decline();
         share_flat(*candidate);
         const auto&p=candidate->control.profile;std::string profile;wire_tuple(profile,10);for(auto value:{p.leaves,p.queries,p.pairs,p.rows,p.coefficient_bits,p.cells,p.work,p.cached_cones,p.clock_bits,p.bytes})wire_int(profile,value);
         FlatSnapshot state;
@@ -1367,7 +1380,7 @@ struct Program::Impl {
         if(linear)return !depth||linear->depth==depth;
         const auto attempts=depth?1u<<(depth-1):3u;
         if((linear_declined&attempts)==attempts||linear_budget||!has_delta||!limits.accelerate||
-           !limits.regions||!limits.cache_bytes||!limits.matrix_cells||!limits.work)return false;
+           !limits.regions||!limits.cache_bytes||!limits.matrix_cells||!limits.work||n>limits.matrix_width)return false;
         if(ledger&&(ledger->nodes()>=ledger->max_nodes()||ledger->max_bytes()-ledger->bytes()<128)){
             linear_budget=true;
             return false;
@@ -1390,19 +1403,19 @@ struct Program::Impl {
         auto candidate=cook_linear(n,original,std::move(report),histories);
         if(!candidate){linear_declined=3;return false;}
         const auto count=candidate->nodes.size()+candidate->policies+candidate->cycles.size();
-        if(ledger&&!ledger->reserve(count,candidate->retained_bytes)){
+        if(!reserve_prepared(count,candidate->retained_bytes)){
             linear_budget=true;
             return false;
         }
         share_linear(*candidate);linear=std::move(candidate);++revision;
         return true;
     }
-    Result run_linear(const Vector&input,mpz_srcptr horizon,std::optional<std::size_t>stop,bool full){
-        return linear_run(*linear,original,input,horizon,stop,full,stats);
+    std::optional<Result> run_linear(const Vector&input,mpz_srcptr horizon,std::optional<std::size_t>stop,bool full){
+        return run_calendar(*linear,original,input,horizon,stop,full,stats,limits.power_bits);
     }
     bool try_linear(const Z&elapsed,const Z&remaining){
         constexpr unsigned long min_remaining=1ul<<15;
-        return !flat&&!global_bound()&&linear_declined!=3&&!linear_budget&&has_delta&&limits.accelerate&&
+        return !linear&&!flat&&!global_bound()&&linear_declined!=3&&!linear_budget&&has_delta&&limits.accelerate&&
             mpz_cmp_ui(remaining.v,min_remaining)>=0&&mpz_cmp_ui(elapsed.v,32)>=0&&prepare_linear();
     }
     bool prepare_graph(unsigned depth,unsigned kinds,ControlScratch* scratch=nullptr){
@@ -1436,7 +1449,7 @@ struct Program::Impl {
         auto plan=cook_linear(n,original,std::move(report),histories,selected+2);
         if(!plan)return false;
         const auto count=plan->nodes.size()+plan->policies+plan->cycles.size();
-        if(ledger&&!ledger->reserve(count,plan->retained_bytes))return false;
+        if(!reserve_prepared(count,plan->retained_bytes))return false;
         share_linear(*plan);extended[selected]=std::move(plan);++revision;return true;
     }
     bool prepare_extended(unsigned depth,unsigned kind,ControlScratch* scratch=nullptr){
@@ -1448,7 +1461,7 @@ struct Program::Impl {
     }
     bool try_extension(const Z&elapsed,const Z&remaining,bool dates,ControlScratch* scratch){
         return mpz_cmp_ui(remaining.v,32768)>=0&&mpz_cmp_ui(elapsed.v,32)>=0&&!global_bound()&&
-            !flat&&prepare_graph(0,dates?3u:1u,scratch);
+            !flat&&!extended_plan(dates)&&prepare_graph(0,dates?3u:1u,scratch);
     }
     unsigned prepare_next(unsigned stage=0,unsigned depth=0,ControlScratch* scratch=nullptr){
         if(stage>next_stages||depth>3)throw std::invalid_argument("invalid L0 next stage or depth");
@@ -1463,7 +1476,7 @@ struct Program::Impl {
             auto plan=cook_next(n,original,choice,depth,scratch);
             if(!plan)return false;
             const auto count=plan->nodes.size()+plan->policies+plan->cycles.size();
-            if(ledger&&!ledger->reserve(count,plan->retained_bytes))return false;
+            if(!reserve_prepared(count,plan->retained_bytes))return false;
             share_linear(*plan);next_plan=std::move(plan);
             next_selector_checked=!scratch&&stage==next_plan->stage&&depth==next_plan->depth;
             ++revision;return true;
@@ -1479,7 +1492,7 @@ struct Program::Impl {
                                    std::optional<std::size_t>stop,bool full){
         if(full&&next_plan->kind==3)
             return try_next_full(*next_plan,original,input,horizon,stop,stats,limits.power_bits);
-        return linear_run(*next_plan,original,input,horizon,stop,full,stats);
+        return run_calendar(*next_plan,original,input,horizon,stop,full,stats,limits.power_bits);
     }
     bool try_next(const Z&elapsed,const Z&remaining,ControlScratch* scratch){
         return !next_plan&&next_declined!=(1u<<next_stages)-1&&!global_bound()&&!flat&&
@@ -1496,8 +1509,7 @@ struct Program::Impl {
         auto plan=fourth?cook_history_four(n,original,scratch):cook_composed_face(n,original,scratch);
         if(!plan)return 0;
         const auto count=plan->nodes.size()+plan->policies+plan->cycles.size();
-        if(ledger?!ledger->reserve(count,plan->retained_bytes):
-           (count>limits.regions||plan->retained_bytes>limits.cache_bytes))return 0;
+        if(!reserve_prepared(count,plan->retained_bytes))return 0;
         share_linear(*plan);
         selected=std::move(plan);
         return selected->kind;
@@ -1513,8 +1525,7 @@ struct Program::Impl {
         auto plan=cook_late(n,original,scratch);
         if(!plan)return 0;
         const auto count=plan->nodes.size()+plan->policies+plan->cycles.size();
-        if(ledger?!ledger->reserve(count,plan->retained_bytes):
-           count>limits.regions||plan->retained_bytes>limits.cache_bytes)return 0;
+        if(!reserve_prepared(count,plan->retained_bytes))return 0;
         share_linear(*plan);
         late_plan=std::move(plan);
         return late_plan->late_universal?3u:1u;
@@ -1529,7 +1540,7 @@ struct Program::Impl {
         }
         if(!consumed[stop]){early.status=Status::never;return early;}
         if(horizon&&!mpz_sgn(horizon))return early;
-        auto result=try_late(*late_plan,original,input,horizon,stop,stats);
+        auto result=try_late(*late_plan,original,input,horizon,stop,stats,limits.power_bits);
         if(result&&horizon&&result->status==Status::never)mpz_set(result->steps.v,horizon);
         return result;
     }
@@ -1541,7 +1552,7 @@ struct Program::Impl {
                                    std::optional<std::size_t> stop,bool full){
         const auto* plan=local_calendar();
         if(!plan||(full&&plan->kind==3))return std::nullopt;
-        return linear_run(*plan,original,input,horizon,stop,full,stats,0,!full&&horizon);
+        return run_calendar(*plan,original,input,horizon,stop,full,stats,limits.power_bits,!full&&horizon);
     }
     bool try_local(bool worked,const Z& remaining,ControlScratch* scratch){
         return !next_plan&&!local_calendar()&&!(face_checked&&history_checked)&&!global_bound()&&!flat&&
@@ -1630,24 +1641,25 @@ struct Program::Impl {
     std::optional<Result> run_guard_recipe(GuardBranch& branch,const Vector& input,mpz_srcptr horizon,
                                           std::optional<std::size_t> stop,bool full,bool&future_stop){
         auto& child=*branch.program->impl;
-        const auto run_calendar=[&](const LinearCooked& plan){
+        const auto run=[&](const LinearCooked& plan){
             const bool bounded_date=!full&&horizon;
-            return linear_run(plan,child.original,input,horizon,stop,full,stats,0,bounded_date,
-                              bounded_date?&future_stop:nullptr);
+            const auto budget=std::min(limits.power_bits,child.limits.power_bits);
+            return run_calendar(plan,child.original,input,horizon,stop,full,stats,budget,bounded_date,
+                                bounded_date?&future_stop:nullptr);
         };
-        if(child.linear)return run_calendar(*child.linear);
+        if(child.linear)return run(*child.linear);
         if(child.next_plan){
             if(full&&branch.kind==3){
                 if(mpz_cmp_ui(horizon,16384)<0)return std::nullopt;
                 return try_next_full(*child.next_plan,child.original,input,horizon,stop,stats,limits.power_bits);
             }
-            return run_calendar(*child.next_plan);
+            return run(*child.next_plan);
         }
         if(const auto* plan=child.extended_plan(!full))
-            return run_calendar(*plan);
+            return run(*plan);
         if(child.face_plan){
             if(full&&child.face_plan->kind==3)return std::nullopt;
-            return run_calendar(*child.face_plan);
+            return run(*child.face_plan);
         }
         if(branch.kind!=1)return std::nullopt;
         struct Observe {
@@ -1758,7 +1770,11 @@ struct Program::Impl {
     }
     FlatRun run_flat(const Vector&input,mpz_srcptr horizon,std::optional<std::size_t>stop,bool details){
         return flat_run(*flat,input,horizon,stop,bound(input,horizon),proof.kind==ProofKind::core_bounded,global_bound(),details,stats,
-            [&](std::size_t count,std::size_t cost){return !ledger||ledger->reserve(count,cost);},revision);
+            [&](std::size_t count,std::size_t cost){
+                if(ledger)return ledger->reserve(count,cost);
+                const auto retained=flat->retained_bytes;
+                return retained<=limits.cache_bytes&&cost<=limits.cache_bytes-retained;
+            },revision);
     }
     std::optional<Result> evaluate_flat(const Vector&input,mpz_srcptr horizon,std::optional<std::size_t>stop){
         if(!flat)return std::nullopt;auto out=run_flat(input,horizon,stop,true);Result answer;
@@ -1822,11 +1838,7 @@ struct Program::Impl {
         plan->rows.assign(tail.begin(),tail.begin()+count);
         const auto size=plan->bytes();
         if(size>limits.cache_bytes)return;
-        if(ledger){
-            auto& pool=*ledger->impl;
-            if(pool.date_cache_bytes+size>std::min<std::size_t>(pool.max_bytes,128u<<10))return;
-            pool.date_cache_bytes+=size;
-        }
+        if(ledger&&!ledger->impl->reserve_date(size))return;
         plan->consumed=consumed_mask;
         plan->inputs=inputs;
         emission_date=std::move(plan);
@@ -2146,6 +2158,13 @@ struct Program::Impl {
         bool phase_tried=phase_cap!=nullptr;
         bool guards_pending=!phase_cap&&(keep_recipes||stop)&&!next_plan&&!local_calendar()&&(!guards_checked||guards);
         const PassWork before(stats);
+        const auto finish_tail=[&](Result complete,bool exact,const PassWork& prefix){
+            if(exact)mpz_add(complete.steps.v,complete.steps.v,out.steps.v);
+            else prefix.discard_since(before,stats);
+            out.values=std::move(complete.values);out.mask=Z();out.steps=std::move(complete.steps);
+            out.terminated=complete.terminated;out.never=complete.status==Status::never;
+            out.recipes.clear();out.recipes_complete=false;
+        };
         const auto prior_passes=stats.bounded_passes;
         while(nonzero(remaining)){
             if(!phase_cap&&limits.accelerate&&!flat_attempted&&mpz_cmp_ui(out.steps.v,32)>=0&&mpz_cmp_ui(remaining.v,256)>=0&&prepare_flat()){
@@ -2199,42 +2218,53 @@ struct Program::Impl {
             if(advanced)continue;
             if(guards_pending&&stats.bounded_passes-prior_passes>=32&&mpz_cmp_ui(remaining.v,32768)>=0){
                 guards_pending=false;
-                if(auto* branch=guard_branch(input,true)){
+                const bool exact=!nonzero(out.mask);
+                const auto& origin=exact?out.values:input;
+                if(auto* branch=guard_branch(origin,true)){
                     const PassWork prefix(stats);
-                    if(auto complete=run_guards(*branch,input,horizon,stop,keep_recipes)){
-                        prefix.discard_since(before,stats);
-                        out.values=std::move(complete->values);out.mask=Z();out.steps=std::move(complete->steps);
-                        out.terminated=complete->terminated;out.never=complete->status==Status::never;
-                        out.recipes.clear();out.recipes_complete=false;return out;
+                    if(auto complete=run_guards(*branch,origin,exact?remaining.v:horizon,stop,keep_recipes)){
+                        finish_tail(std::move(*complete),exact,prefix);
+                        return out;
                     }
+                    PassWork(stats).discard_since(prefix,stats);
                 }
             }
             if(!phase_cap&&try_linear(out.steps,remaining)){
-                PassWork(stats).discard_since(before,stats);
-                auto complete=run_linear(input,horizon,stop,keep_recipes);
-                out.values=std::move(complete.values);out.mask=Z();out.steps=std::move(complete.steps);
-                out.terminated=complete.terminated;out.never=complete.status==Status::never;
-                out.recipes.clear();out.recipes_complete=false;
-                return out;
+                const bool exact=!nonzero(out.mask);
+                const PassWork prefix(stats);
+                if(auto complete=run_linear(exact?out.values:input,exact?remaining.v:horizon,stop,keep_recipes)){
+                    finish_tail(std::move(*complete),exact,prefix);
+                    return out;
+                }
             }
             if(!phase_cap&&!global_bound()&&mpz_cmp_ui(remaining.v,32768)>=0&&mpz_cmp_ui(out.steps.v,32)>=0){
+                const bool exact=!nonzero(out.mask);
+                const auto& origin=exact?out.values:input;
+                const auto tail=exact?remaining.v:horizon;
                 const PassWork prefix(stats);
+                const auto attempt=[&](auto evaluate){
+                    const PassWork start(stats);
+                    auto result=evaluate();
+                    if(!result)PassWork(stats).discard_since(start,stats);
+                    return result;
+                };
                 std::optional<Result> complete;
                 ControlScratch scratch;
-                if(!phase_tried){phase_tried=true;if(prepare_phase(1))complete=run_phase(input,horizon,stop,keep_recipes);}
+                if(!phase_tried){
+                    phase_tried=true;
+                    if(prepare_phase(1))complete=attempt([&]{return run_phase(origin,tail,stop,keep_recipes);});
+                }
                 if(!complete&&try_extension(out.steps,remaining,!keep_recipes,&scratch))
-                    complete=linear_run(*extended_plan(!keep_recipes),original,input,horizon,stop,keep_recipes,stats);
+                    complete=run_calendar(*extended_plan(!keep_recipes),original,origin,tail,stop,keep_recipes,stats,limits.power_bits);
                 if(!complete&&try_next(out.steps,remaining,&scratch))
-                    complete=run_next(input,horizon,stop,keep_recipes);
+                    complete=attempt([&]{return run_next(origin,tail,stop,keep_recipes);});
                 if(!complete&&try_local(stats.bounded_passes-prior_passes>=32,remaining,&scratch))
-                    complete=run_local(input,horizon,stop,keep_recipes);
+                    complete=attempt([&]{return run_local(origin,tail,stop,keep_recipes);});
                 if(!complete&&!keep_recipes&&stop&&stats.bounded_passes-prior_passes>=32&&try_prepare_late(horizon,&scratch))
-                    complete=run_late(input,horizon,*stop);
+                    complete=attempt([&]{return run_late(origin,tail,*stop);});
                 if(complete){
-                    prefix.discard_since(before,stats);
-                    out.values=std::move(complete->values);out.mask=Z();out.steps=std::move(complete->steps);
-                    out.terminated=complete->terminated;out.never=complete->status==Status::never;
-                    out.recipes.clear();out.recipes_complete=false;return out;
+                    finish_tail(std::move(*complete),exact,prefix);
+                    return out;
                 }
             }
             if(cooldown)--cooldown;record_one();abstract_pass(out.values,out.mask,cap);mpz_add_ui(out.steps.v,out.steps.v,1);mpz_sub_ui(remaining.v,remaining.v,1);
@@ -2793,9 +2823,10 @@ struct Program::Impl {
             auto result=evaluate_flat(probe.values,probe.remaining.v,stop);if(result){mpz_add(result->steps.v,result->steps.v,probe.steps.v);if(result->terminated)result->first_zero=result->steps;return std::move(*result);}
         }
         if(linear&&!flat&&mpz_cmp_ui(horizon,64)>=0)
-            return run_linear(input,horizon,stop,!termination_only);
+            if(auto result=run_linear(input,horizon,stop,!termination_only))return std::move(*result);
         if(mpz_cmp_ui(horizon,64)>=0)if(const auto*plan=extended_plan(termination_only))
-            return linear_run(*plan,original,input,horizon,stop,!termination_only,stats);
+            if(auto result=run_calendar(*plan,original,input,horizon,stop,!termination_only,stats,limits.power_bits))
+                return std::move(*result);
         // One short scalar chunk can reuse the packed loop without cooking more facts.
         bool short_state=false;
         if(next_plan&&mpz_cmp_ui(horizon,64)>=0&&!(try_dynamic&&date_recipe_state)){
@@ -2968,14 +2999,16 @@ struct Program::Impl {
                         if(auto result=run_guards(*branch,x,remaining.v,stop,!termination_only))return tail(std::move(*result));
                 }
                 if(try_linear(answer.steps,remaining))
-                    return tail(run_linear(x,remaining.v,stop,!termination_only));
+                    if(auto result=run_linear(x,remaining.v,stop,!termination_only))return tail(std::move(*result));
                 if(!phase_tried&&!global_bound()&&mpz_cmp_ui(answer.steps.v,wait)>=0&&mpz_cmp_ui(remaining.v,32768)>=0){
                     phase_tried=true;
                     if(prepare_phase(1))if(auto result=run_phase(x,remaining.v,stop,!termination_only))return tail(std::move(*result));
                 }
                 ControlScratch scratch;
                 if(try_extension(answer.steps,remaining,termination_only,&scratch))
-                    return tail(linear_run(*extended_plan(termination_only),original,x,remaining.v,stop,!termination_only,stats));
+                    if(auto result=run_calendar(*extended_plan(termination_only),original,x,remaining.v,stop,
+                                                !termination_only,stats,limits.power_bits))
+                        return tail(std::move(*result));
                 if(try_next(answer.steps,remaining,&scratch))
                     if(auto result=run_next(x,remaining.v,stop,!termination_only))return tail(std::move(*result));
                 if(try_local(stats.literal_passes-prior_passes>=wait,remaining,&scratch))
@@ -3070,19 +3103,18 @@ struct Program::Impl {
             if(probe.terminated||probe.fixed){answer.steps=std::move(probe.steps);answer.status=probe.terminated?Status::found:Status::never;return answer;}
             auto result=run_flat(probe.values,probe.remaining.v,variable,false);mpz_add(result.steps.v,result.steps.v,probe.steps.v);answer.steps=std::move(result.steps);answer.status=result.terminated?Status::found:result.never?Status::never:Status::up_to;return answer;
         }
-        if(linear&&!flat&&mpz_cmp_ui(horizon,64)>=0){
-            auto result=run_linear(input,horizon,variable,false);
-            answer.status=result.status;answer.steps=std::move(result.steps);
-            return answer;
-        }
-        if(mpz_cmp_ui(horizon,64)>=0)if(const auto*plan=extended_plan(true)){
-            auto result=linear_run(*plan,original,input,horizon,variable,false,stats);
-            answer.status=result.status;answer.steps=std::move(result.steps);return answer;
-        }
-        if(next_plan&&mpz_cmp_ui(horizon,64)>=0){
-            auto result=run_next(input,horizon,variable,false);
-            answer.status=result->status;answer.steps=std::move(result->steps);return answer;
-        }
+        if(linear&&!flat&&mpz_cmp_ui(horizon,64)>=0)
+            if(auto result=run_linear(input,horizon,variable,false)){
+                answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+            }
+        if(mpz_cmp_ui(horizon,64)>=0)if(const auto*plan=extended_plan(true))
+            if(auto result=run_calendar(*plan,original,input,horizon,variable,false,stats,limits.power_bits)){
+                answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+            }
+        if(next_plan&&mpz_cmp_ui(horizon,64)>=0)
+            if(auto result=run_next(input,horizon,variable,false)){
+                answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+            }
         if(!warm&&mpz_cmp_ui(horizon,64)>=0){
             if(auto* branch=guard_branch(input,false))
                 if(auto result=run_guards(*branch,input,horizon,variable,false)){
@@ -3232,11 +3264,18 @@ struct Program::Impl {
                 return answer;
             }
             if(mpz_cmp_ui(answer.steps.v,wait)>=0&&try_prepare_late(horizon)){
+                const bool exact=narrow?!bits:!nonzero(mask);
+                if(exact&&narrow){
+                    x.resize(n);
+                    for(std::size_t i=0;i<n;++i)set_u64(x[i],small[i]);
+                }
                 const PassWork prefix(stats);
-                if(auto result=run_late(input,horizon,variable)){
-                    prefix.discard_since(before,stats);
+                if(auto result=run_late(exact?x:input,exact?remaining.v:horizon,variable)){
+                    if(exact)mpz_add(result->steps.v,result->steps.v,answer.steps.v);
+                    else prefix.discard_since(before,stats);
                     answer.steps=std::move(result->steps);answer.status=result->status;return answer;
                 }
+                PassWork(stats).discard_since(prefix,stats);
             }
             if(narrow)packed_abstract<false>(small,bits,finite_cap,core);
             else abstract_pass(x,mask,cap,core);
@@ -3275,16 +3314,14 @@ std::optional<Zero> Program::first_zero_global_impl(const Vector& input,std::siz
         }
     }
     impl->ensure_certificate();if(!impl->global_bound()){
-        if(impl->linear){auto result=impl->run_linear(input,nullptr,variable,false);
-            answer.status=result.status;answer.steps=std::move(result.steps);return answer;}
-        if(const auto*plan=impl->extended_plan(true)){
-            auto result=linear_run(*plan,impl->original,input,nullptr,variable,false,impl->stats);
-            answer.status=result.status;answer.steps=std::move(result.steps);return answer;
-        }
-        if(impl->next_plan){
-            auto result=impl->run_next(input,nullptr,variable,false);
-            answer.status=result->status;answer.steps=std::move(result->steps);return answer;
-        }
+        const auto date=[](Result result){return Zero{result.status,std::move(result.steps)};};
+        if(impl->linear)
+            if(auto result=impl->run_linear(input,nullptr,variable,false))return date(std::move(*result));
+        if(const auto*plan=impl->extended_plan(true))
+            if(auto result=run_calendar(*plan,impl->original,input,nullptr,variable,false,
+                                        impl->stats,impl->limits.power_bits))return date(std::move(*result));
+        if(impl->next_plan)
+            if(auto result=impl->run_next(input,nullptr,variable,false))return date(std::move(*result));
         if(auto sliced=impl->sliced_global(input,variable))return sliced;
         if(allow_dynamic&&impl->dynamic_admitted(nullptr)&&impl->dynamic_cold()){
             auto out=impl->probe_dynamic(input,nullptr,variable,true);
@@ -3301,39 +3338,29 @@ std::optional<Zero> Program::first_zero_global_impl(const Vector& input,std::siz
             impl->account_dynamic(out,false);
         }
         ControlScratch scratch;
-        if(!(impl->phase_plan&&impl->phase_plan->kind==1)&&impl->prepare_linear(0,&scratch)){
-            auto result=impl->run_linear(input,nullptr,variable,false);
-            answer.status=result.status;answer.steps=std::move(result.steps);return answer;
-        }
-        if(!impl->prepare_phase(1)&&impl->prepare_graph(0,3,&scratch)){
-            auto result=linear_run(*impl->extended_plan(true),impl->original,input,nullptr,variable,false,impl->stats);
-            answer.status=result.status;answer.steps=std::move(result.steps);return answer;
-        }
+        if(!impl->linear&&!(impl->phase_plan&&impl->phase_plan->kind==1)&&impl->prepare_linear(0,&scratch))
+            if(auto result=impl->run_linear(input,nullptr,variable,false))return date(std::move(*result));
+        if(!impl->prepare_phase(1)&&!impl->extended_plan(true)&&impl->prepare_graph(0,3,&scratch))
+            if(auto result=run_calendar(*impl->extended_plan(true),impl->original,input,nullptr,variable,false,
+                                        impl->stats,impl->limits.power_bits))return date(std::move(*result));
         if(!impl->phase_plan&&!impl->prepare_phase(2)){
-            if(!impl->prepare_next(0,0,&scratch)){
-                if(auto* branch=impl->guard_branch(input,true))
-                    if(auto result=impl->run_guards(*branch,input,nullptr,variable,false)){
-                        answer.status=result->status;answer.steps=std::move(result->steps);return answer;
-                    }
-                if(impl->prepare_composed_face(&scratch)||impl->prepare_history_four(&scratch)){
-                    auto result=impl->run_local(input,nullptr,variable,false);
-                    answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+            if(!impl->next_plan&&impl->prepare_next(0,0,&scratch))
+                if(auto result=impl->run_next(input,nullptr,variable,false))return date(std::move(*result));
+            if(auto* branch=impl->guard_branch(input,true))
+                if(auto result=impl->run_guards(*branch,input,nullptr,variable,false))return date(std::move(*result));
+            if(impl->prepare_composed_face(&scratch)||impl->prepare_history_four(&scratch))
+                if(auto result=impl->run_local(input,nullptr,variable,false))return date(std::move(*result));
+            if(impl->prepare_late(&scratch))
+                if(auto result=impl->run_late(input,nullptr,variable))return date(std::move(*result));
+            if(allow_dynamic&&impl->original.size()<=64&&impl->dynamic_admitted(nullptr)){
+                auto out=impl->probe_dynamic(input,nullptr,variable,true,true);
+                const bool complete=out.complete&&out.status!=l0_dynamic::Status::up_to;
+                impl->account_dynamic(out,complete);
+                if(complete){
+                    answer.status=dynamic_status(out.status);answer.steps=std::move(out.steps);return answer;
                 }
-                if(impl->prepare_late(&scratch))if(auto result=impl->run_late(input,nullptr,variable)){
-                    answer.status=result->status;answer.steps=std::move(result->steps);return answer;
-                }
-                if(allow_dynamic&&impl->original.size()<=64&&impl->dynamic_admitted(nullptr)){
-                    auto out=impl->probe_dynamic(input,nullptr,variable,true,true);
-                    const bool complete=out.complete&&out.status!=l0_dynamic::Status::up_to;
-                    impl->account_dynamic(out,complete);
-                    if(complete){
-                        answer.status=dynamic_status(out.status);answer.steps=std::move(out.steps);return answer;
-                    }
-                }
-                return std::nullopt;
             }
-            auto result=impl->run_next(input,nullptr,variable,false);
-            answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+            return std::nullopt;
         }
         auto result=impl->run_phase(input,nullptr,variable,false);
         answer.certificate=impl->phase_plan->kind==1?ProofKind::total_flow:ProofKind::core_bounded;
@@ -3478,7 +3505,7 @@ std::string Program::export_state(ReaderSelector* selector)const{
 bool Program::valid_reader(const ReaderSelector& selector)const{
     const auto [stage,depth,kind]=selector;
     if(!stage||stage>next_stages||!depth||depth>3||!kind||kind>3)return false;
-    Program checked(impl->n,impl->original,impl->limits);
+    Program checked(impl->n,impl->original,impl->limits,impl->validation_ledger());
     return checked.prepare_next(static_cast<unsigned>(stage),static_cast<unsigned>(depth))==kind;
 }
 void Program::import_state(const std::string& data){
@@ -3501,6 +3528,8 @@ void Program::import_state(const std::string& data){
         for(auto entry=pending.proofs.begin();entry!=pending.proofs.end();){auto current=entry++;base->clocks.intern(current->second,base->forms);auto node=pending.proofs.extract(current);std::get<0>(node.key())=matrix_ids[std::get<0>(node.key())];auto installed=base->proofs.insert(std::move(node));base->proof_order.push_back(&*installed.position);}
         base->nodes=pending.nodes;base->bytes=pending.bytes;staged.impl->ledger=global;staged.impl->share_all();
     }
+    staged.impl->emission_date=std::move(impl->emission_date);
+    staged.impl->emission_date_checked=impl->emission_date_checked;
     impl.swap(staged.impl);
 }
 void Program::import_state_unchecked(const std::string& data){
@@ -3595,7 +3624,7 @@ void Program::import_state_unchecked(const std::string& data){
 }
 std::string Program::merge_state(const std::string& previous)const{return merge_state(previous,nullptr);}
 std::string Program::merge_state(const std::string& previous,ReaderSelector* selector)const{
-    Program old(impl->n,impl->original,impl->limits);old.import_state(previous);
+    Program old(impl->n,impl->original,impl->limits,impl->validation_ledger());old.import_state(previous);
     std::map<std::vector<unsigned char>,unsigned> choices;
     std::set<std::vector<unsigned char>> declines,prefixes;
     for(const auto*state:{old.impl.get(),impl.get()}){
@@ -3618,7 +3647,7 @@ std::string Program::merge_state(const std::string& previous,ReaderSelector* sel
     wire_tuple(out,choices.size());for(const auto&entry:choices){wire_tuple(out,entry.first.size());for(auto b:entry.first)wire_int(out,b);}
     wire_tuple(out,minimal.size());for(const auto&prefix:minimal){wire_tuple(out,prefix.size());for(auto b:prefix)wire_int(out,b);}
     wire_tuple(out,choices.size());for(const auto&entry:choices)wire_int(out,entry.second);
-    Program checked(impl->n,impl->original,impl->limits);checked.import_state(out);
+    Program checked(impl->n,impl->original,impl->limits,impl->validation_ledger());checked.import_state(out);
     checked.impl->proof=impl->proof.kind==ProofKind::none?old.impl->proof:impl->proof;
     checked.impl->proof_method=impl->proof.kind==ProofKind::none?old.impl->proof_method:impl->proof_method;
     checked.impl->proof_classified=impl->proof_classified||old.impl->proof_classified;

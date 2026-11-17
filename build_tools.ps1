@@ -197,37 +197,52 @@ function Invoke-NativeCompile([string]$Source, [string]$Object, [string[]]$Argum
 }
 
 function Invoke-NativeLink([string]$Name, [string[]]$Objects, [string[]]$Generations,
-                           [string[]]$Libraries, [hashtable]$Artifacts) {
-    $file = Join-Path $Artifacts.Directory "$Name.exe"
+                           [string[]]$Libraries, [hashtable]$Artifacts, [switch]$Dll) {
+    $fileName = if ($Dll) { "$Name.dll" } else { "$Name.exe" }
+    $file = Join-Path $Artifacts.Directory $fileName
+    $importLibrary = if ($Dll) { Join-Path $Artifacts.Objects "$Name.lib" }
     $pdb = Join-Path $Artifacts.Directory "$Name.pdb"
-    $stampPath = Join-Path $Artifacts.Objects "$Name.link.json"
+    $stampName = if ($Dll) { "$Name.dll.link.json" } else { "$Name.link.json" }
+    $stampPath = Join-Path $Artifacts.Objects $stampName
     $stamp = Get-NativeBuildStamp $stampPath
     $libraryKeys = foreach ($library in $Libraries) {
         $resolved = Get-NativeLibraryPath $library
         @($resolved, (Get-NativeBuildFileHash $resolved $Artifacts.Hashes))
     }
-    $key = Get-NativeBuildFingerprint @($Artifacts.LinkKey, $Libraries, @($libraryKeys), $Generations)
+    $key = Get-NativeBuildFingerprint @($Artifacts.LinkKey, $fileName, $Libraries, @($libraryKeys), $Generations)
     if (!$Artifacts.Rebuild -and $stamp -and $stamp.key -ceq $key -and
         [IO.File]::Exists($file) -and $stamp.executable -ceq (Get-NativeBuildFileHash $file $Artifacts.Hashes) -and
+        (!$Dll -or ([IO.File]::Exists($importLibrary) -and
+            $stamp.importLibrary -ceq (Get-NativeBuildFileHash $importLibrary $Artifacts.Hashes))) -and
         (!$Artifacts.Debug -or ([IO.File]::Exists($pdb) -and
             $stamp.symbols -ceq (Get-NativeBuildFileHash $pdb $Artifacts.Hashes)))) { return }
 
-    $temporary = Join-Path $Artifacts.Staging "$Name.exe"
+    $temporary = Join-Path $Artifacts.Staging $fileName
     $temporaryPdb = Join-Path $Artifacts.Staging "$Name.pdb"
-    $linker = $Artifacts.LinkArguments
-    $driver = $Artifacts.LinkDriver
+    $linker = @($Artifacts.LinkArguments)
+    $driver = @($Artifacts.LinkDriver)
+    if ($Dll) {
+        $temporaryLibrary = Join-Path $Artifacts.Staging "$Name.lib"
+        $driver += '/LD'
+        $linker += "/IMPLIB:$temporaryLibrary"
+    }
     $diagnostics = & $Artifacts.Executable /nologo /MD @driver @Objects @Libraries "/Fe:$temporary" `
         /link "/PDB:$temporaryPdb" "/PDBALTPATH:$pdb" @linker
     $exitCode = $LASTEXITCODE
     $diagnostics | ForEach-Object { Write-Host $_ }
     if ($exitCode -ne 0) { throw "Link failed for $Name (exit $exitCode)." }
     Publish-NativeBuildFile $temporary $file
+    if ($Dll -and $temporaryLibrary -ine $importLibrary) {
+        Publish-NativeBuildFile $temporaryLibrary $importLibrary
+    }
     if ([IO.File]::Exists($temporaryPdb)) { Publish-NativeBuildFile $temporaryPdb $pdb }
     $null = $Artifacts.Hashes.Remove($file)
     $null = $Artifacts.Hashes.Remove($pdb)
+    if ($Dll) { $null = $Artifacts.Hashes.Remove($importLibrary) }
     Write-NativeBuildStamp $Artifacts.Staging $stampPath ([ordered]@{
         key = $key; executable = Get-NativeBuildFileHash $file $Artifacts.Hashes
         symbols = if ($Artifacts.Debug) { Get-NativeBuildFileHash $pdb $Artifacts.Hashes } else { '' }
+        importLibrary = if ($Dll) { Get-NativeBuildFileHash $importLibrary $Artifacts.Hashes } else { '' }
     })
     ++$Artifacts.Linked
 }

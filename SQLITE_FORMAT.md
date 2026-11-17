@@ -86,7 +86,8 @@ pickles, punteros ni instrucciones de carga.
    una tupla de instrucciones `(sources, guards, targets)`. Cada papel es una
    tupla de índices de variable: `sources` contiene una variable y los otros
    dos papeles contienen de cero a dos. Los papeles de una instrucción son
-   disjuntos. `width` cubre todas sus variables. No admite deltas ni llamadas.
+   disjuntos. Las variables mencionadas ocupan exactamente los índices de 0 a
+   `width-1`. Al menos una instrucción tiene guarda. No admite deltas ni llamadas.
    Este objeto identifica el programa, no una matriz ni un soporte uniforme.
    Su conocimiento mutable reside en el slot80.
 
@@ -96,7 +97,8 @@ columna; filas = salidas y columnas = entradas.
 
 Los tipos positivos desconocidos, actualmente mayores que 17, quedan reservados
 para otras cachés. Sus objetos y entradas no se interpretan ni borran al
-guardar sobre el mismo archivo. No se garantiza copiarlos a un archivo nuevo:
+guardar sobre el mismo archivo. El lector usa el identificador y el tipo para
+validar las referencias propias. No se garantiza copiarlos a un archivo nuevo:
 sus referencias podrían usar un formato futuro desconocido. Una referencia
 de un objeto D0 conocido a un tipo incompatible sí se rechaza.
 
@@ -218,6 +220,8 @@ simbólica es una tupla de esas filas. Cada fila expresa una cantidad como
 combinación de los símbolos de la entrada al programa. En los estados se
 eliminan las columnas que sus hechos prueban cero. Las filas de un contexto
 de alias pueden ser las anteriores a esa limpieza.
+Python conserva los alias recibidos al volver a guardar. Los nuevos tramos
+simbólicos se guardan mediante sus estados canónicos y los enlaces del DAG.
 
 Los hechos describen exactamente una región de entradas:
 

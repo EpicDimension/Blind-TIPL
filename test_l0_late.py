@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from d0 import Pool
+from d0_small_power import numeric_budget
 from l0_generic import GenericPlan
 from l0_late import _Power, suffix
 from l0_words import Ledger
@@ -37,7 +38,8 @@ class LateCalendarTests(unittest.TestCase):
         power = 1 << 97
         values = (1, 2, 32*power, 2, 32*power, power, 73)
         at = power//2
-        with patch.object(_Power, 'sign', autospec=True, side_effect=_Power.sign) as sign:
+        with (numeric_budget(128),
+              patch.object(_Power, 'sign', autospec=True, side_effect=_Power.sign) as sign):
             for horizon, expected in ((at-1, ('UP_TO', at-1)), (at, ('FOUND', at)), (at+1, ('FOUND', at))):
                 got = plan.run_bounded(values, horizon, 5)
                 self.assertEqual((got.status, got.steps), expected)

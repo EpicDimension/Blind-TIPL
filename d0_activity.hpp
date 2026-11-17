@@ -22,7 +22,7 @@ struct SupplyEntry {d0::Z mask;std::size_t variable=0;Supply value;};
 struct Snapshot {std::vector<std::pair<d0::Z,d0::Z>> cycles;std::vector<SupplyEntry> supplies;};
 namespace detail {
 inline mp_bitcnt_t bit(std::size_t v){if(v>std::numeric_limits<mp_bitcnt_t>::max())throw std::length_error("activity bit index exceeds GMP");return static_cast<mp_bitcnt_t>(v);}
-inline std::string key(mpz_srcptr z){std::string out((mpz_sizeinbase(z,2)+7)/8,'\0');std::size_t count=0;mpz_export(&out[0],&count,-1,1,0,0,z);return out;}
+inline std::string key(mpz_srcptr z){if(!mpz_sgn(z))return {};std::string out((mpz_sizeinbase(z,2)+7)/8,'\0');std::size_t count=0;mpz_export(&out[0],&count,-1,1,0,0,z);return out;}
 inline d0::Z mask(const std::string& value){d0::Z out;mpz_import(out.v,value.size(),-1,1,0,0,value.data());return out;}
 struct Key {std::string mask;std::size_t variable;};
 inline bool operator==(const Key& a,const Key& b){return a.variable==b.variable&&a.mask==b.mask;}

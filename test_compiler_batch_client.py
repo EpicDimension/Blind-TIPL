@@ -78,7 +78,7 @@ def negotiate():
 
 
 @contextmanager
-def peer(script, *, unbounded=False):
+def peer(script, *, unbounded=False, timeout=None):
     popen = subprocess.Popen
 
     def replace_command(_argv, **kwargs):
@@ -86,11 +86,33 @@ def peer(script, *, unbounded=False):
 
     limits = {'max_bits': None, 'max_instructions': None} if unbounded else {}
     with patch('compiler.backends.subprocess.Popen', side_effect=replace_command) as started:
-        with GmpEvaluator('scripted-peer', **limits).session() as engine:
+        with GmpEvaluator('scripted-peer', timeout=timeout, **limits).session() as engine:
             yield engine, started
 
 
 class CompilerBatchClientTests(unittest.TestCase):
+    def test_optional_timeout_keeps_the_confirmed_prefix_without_replay(self):
+        script = r'''
+from time import sleep
+negotiate()
+assert read() == b'Tanalyze 7'
+send(b'J{"id":2,"width":2}')
+assert block(read(), 2, 2) == [(b'U', (1, 2)), (b'U', (3, 4)), (b'U', (5, 6))]
+send(compact(0, 3))
+output.write(struct.pack('<I', 17) + b'U')
+output.flush()
+sleep(30)
+'''
+        with peer(script, timeout=1) as (engine, started):
+            first, *lost = engine.apply_many((7, row) for row in ((1, 2), (3, 4), (5, 6)))
+            self.assertEqual(first, (0, 3))
+            self.assertEqual(len(lost), 2)
+            for error in lost:
+                self.assertIsInstance(error, WorkerExited)
+                self.assertIn('plazo de comunicación', str(error))
+            self.assertIsNone(engine._process)
+            started.assert_called_once()
+
     def test_lazy_handshake_with_compact_and_arbitrary_width_rows(self):
         script = r'''
 assert read() == b'Tanalyze 7'
@@ -228,6 +250,49 @@ assert not source.read()
             with closing(engine.apply_many((7, (1, i)) for i in range(3))) as results:
                 self.assertEqual(next(results), (0, 1))
             self.assertEqual(engine.apply(7, (3, 4)), (0, 7))
+
+    def test_fatal_recovery_reply_discards_unconfirmed_batch_suffix(self):
+        script = r'''
+negotiate()
+assert read() == b'Tanalyze 7'
+send(b'J{"id":0,"width":2}')
+assert block(read(), 0, 2) == [(b'U', (1, i)) for i in range(3)]
+send(compact(0, 1))
+send(b'J{"error":"recovery storage exhausted","error_kind":"recovery_journal_full"}')
+'''
+        with peer(script) as (engine, started):
+            first, *lost = engine.apply_many((7, (1, i)) for i in range(3))
+            self.assertEqual(first, (0, 1))
+            self.assertEqual(len(lost), 2)
+            for error in lost:
+                self.assertIsInstance(error, WorkerExited)
+                self.assertIn("recovery storage exhausted", str(error))
+            self.assertIsNone(engine._process)
+            started.assert_called_once()
+
+    def test_early_close_retires_a_peer_reporting_a_fatal_recovery_limit(self):
+        script = r'''
+negotiate()
+assert read() == b'Tanalyze 7'
+send(b'J{"id":0,"width":2}')
+assert block(read(), 0, 2) == [(b'U', (1, 0)), (b'U', (1, 1))]
+send(compact(0, 1))
+send(b'J{"error":"GMP recovery identifier limit exceeded"}')
+'''
+        with peer(script) as (engine, started):
+            with closing(engine.apply_many(((7, (1, 0)), (7, (1, 1))))) as results:
+                self.assertEqual(next(results), (0, 1))
+            self.assertIsNone(engine._process)
+            started.assert_called_once()
+
+    def test_legacy_text_recovery_errors_are_fatal(self):
+        for operation, reply in (
+                ("load", '{"error":"GMP recovery journal is full"}'),
+                ("load", '{"error":"limit was reached","error_kind":"recovery_identifier_limit"}'),
+                ("applymany", '{"error":"cannot prepare GMP batch: GMP recovery identifier limit exceeded"}'),
+                ("servicecheckpoint", '{"error":"GMP recovery journal is full; the SQLite save may have committed"}')):
+            with self.subTest(operation=operation), self.assertRaises(WorkerExited):
+                GmpEvaluator._decode_reply(reply, operation)
 
     def test_ambiguous_submission_preserves_prefix_without_replay(self):
         script = r'''

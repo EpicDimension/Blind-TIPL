@@ -73,7 +73,9 @@ void load_tracked_engine(const std::filesystem::path& directory){
     Engine measured;
     measured.track_console_cache(false);
     measured.load(path);
-    require(measured.console_retained_bytes()>measured.retained_bytes(),
+    Engine untracked;
+    untracked.load(path);
+    require(measured.retained_bytes()>untracked.retained_bytes(),
             "load discarded the memory-only tracker");
 
     RecoveryCache journal;
@@ -172,6 +174,30 @@ void prepared_console_checkpoints(const std::filesystem::path& directory){
     require(late.checkpoint_console(path,request)>0,"late tracker did not save new facts");
     require(late.console_cache_stats().full_checkpoints==1,"late tracker repeated its full save");
 }
+
+void independent_service_checkpoints(const std::filesystem::path& directory){
+    const ScratchDatabase service(directory,"service-checkpoint");
+    const ScratchDatabase console(directory,"service-console");
+    const d0::ProgramRequest first{Z(7ul),{}}, second{Z(11ul),{}}, third{Z(9ul),{}};
+    Engine engine;
+    engine.track_recovery_cache();
+    engine.analyze(first.pid.v);
+    require(engine.checkpoint_service(service.name()).full,"service base was not saved");
+    require(!engine.checkpoint_service(service.name()).written,"service repeated a direct checkpoint");
+    engine.analyze(second.pid.v);
+    require(engine.checkpoint_console(console.name(),second)>0,"console did not save its root");
+    const auto from_console=engine.checkpoint_service(service.name());
+    require(from_console.written&&!from_console.full&&from_console.bytes>0,
+            "service lost facts when the console cleared its pending changes");
+    engine.analyze(third.pid.v);
+    const auto direct=engine.checkpoint_service(service.name());
+    require(direct.written&&!direct.full&&direct.bytes>0,"service did not save live changes directly");
+    require(engine.checkpoint_console(console.name(),third)>0,"service cleared the console's pending changes");
+    require(!engine.checkpoint_service(service.name()).written,"console restaged confirmed service changes");
+    Engine restored;
+    require(restored.load_selected(service.name(),{first,second,third},true)==3,
+            "service restore lost confirmed program bindings");
+}
 }
 
 int main(int argc,char** argv){
@@ -250,6 +276,7 @@ int main(int argc,char** argv){
         std::filesystem::create_directories(scratch);
         load_tracked_engine(scratch);
         prepared_console_checkpoints(scratch);
+        independent_service_checkpoints(scratch);
         if(argc==2){
             const auto path=std::filesystem::u8path(argv[1]);
             const auto number=std::chrono::steady_clock::now().time_since_epoch().count();

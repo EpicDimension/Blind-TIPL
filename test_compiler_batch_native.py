@@ -12,7 +12,7 @@ from unittest.mock import patch
 from d0 import Pool
 from native_test_paths import BUILD, native_timeout
 from pid import encode
-from test_compiler_wire import HELLO, LENGTH, compact_state, frame, read_json
+from test_compiler_wire import HELLO, LENGTH, compact_state, frame, magnitudes_filling, read_json
 from test_request_budget import require_native
 
 
@@ -107,6 +107,20 @@ class CompilerBatchNative(unittest.TestCase):
         self.assertEqual(read_json(quota), {'error': 'input integer bit limit exceeded'})
         self.assertEqual(last, compact_row(0, 11))
         self.assertEqual(read_json(control), {'values': [0, 15]})
+
+    def test_binary_block_keeps_its_own_envelope_limit(self):
+        width = 2
+        pid, _ = encode(tuple(((i,), (), ()) for i in range(width)))
+        metadata = f'Tanalyze {pid}'.encode()
+        overhead = BATCH_HEADER.size + LENGTH.size + 1
+        row = b'L' + magnitudes_filling(BLOCK_BYTES-overhead, width)
+        options = ('--max-bits', str(1 << 23))
+        self.assertEqual(self.exchange(metadata, request(0, width, row), options=options)[1],
+                         compact_row(0, 0))
+        status, error, replies = self.raw(NEGOTIATE, metadata, request(0, width, row+b'\1'),
+                                          options=options)
+        self.assertEqual((status, len(replies)), (1, 2))
+        self.assertIn(b'compiler binary block byte limit exceeded', error)
 
     def test_invalid_envelope_cannot_publish_any_rows(self):
         row = compact_row(3, 4)

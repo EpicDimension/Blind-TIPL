@@ -29,7 +29,7 @@ struct OrderFive {
     constexpr unsigned period()const{return order-degree;}
 };
 
-struct Dyadic { Z num; unsigned long shift=0; };
+struct Dyadic { Z num; mp_bitcnt_t shift=0; };
 
 inline Dyadic blend(const Dyadic& left,const Dyadic& right,unsigned long fraction,unsigned long bits){
     const auto shift=std::max(left.shift,right.shift);

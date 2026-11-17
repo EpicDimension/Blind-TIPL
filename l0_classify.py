@@ -8,6 +8,7 @@ runtime accelerator.  The owner caches one report per Word/profile.
 from collections import Counter
 from dataclasses import dataclass
 from math import gcd
+from operator import neg
 
 from l0_clocks import Clock, dot, identity, matmul, rowmul
 from l0_words import validate
@@ -393,12 +394,46 @@ def _regions(program, width, work, initial=None):
     return current
 
 
+def _edge_row_index(regions, work):
+    if len(regions) < 4:
+        return None
+    width = len(regions[0].matrix)
+    forms = sum(len(region.cone.inequalities)+len(region.cone.equalities)
+                for region in regions)
+    limits = work.limits
+    transformed_bits = 2*limits.coefficient_bits+width.bit_length()
+    # Leave room for the ordinary transformed rows, the additional signed
+    # rows for a single left region, and an index borrowing existing tuples.
+    scratch = (forms*(256+width*(80+(limits.coefficient_bits+7)//8+
+                                  (transformed_bits+7)//8))+
+               (128+96*width)*len(regions)+256)
+    if work.retained_bytes+max(work.cache_bytes, limits.bytes//2)+scratch > limits.bytes:
+        return None
+    rows = {row: row for region in regions for row in region.matrix}
+    for region in regions:
+        rows.update((row, row) for row in region.cone.equalities)
+        rows.update((row, row) for row, _ in region.cone.inequalities)
+    return rows
+
+
+def _edge_forms(row, row_index=None):
+    if not row:
+        return (), (), ()
+    opposite = tuple(map(neg, row))
+    if row_index is not None:
+        row = row_index.get(row, row)
+        opposite = row_index.get(opposite, opposite)
+    canonical = row if next(filter(None, row)) > 0 else opposite
+    return row, opposite, canonical
+
+
 def _edges(regions, work, reject_nonflat=False):
     adjacency = []
     # The diagnostic classifier still closes the whole graph. The Flat
     # constructor can reject sooner: adding edges cannot make a branching SCC
     # simple again. Only keep proved feasible edges in this partial witness.
     witnessed = [] if reject_nonflat and len(regions) >= 16 else None
+    row_index = _edge_row_index(regions, work)
     for left in regions:
         transformed = {}
         mask = 0
@@ -410,8 +445,10 @@ def _edges(regions, work, reject_nonflat=False):
                 work.charge(len(row)*len(row))
                 work.space((len(transformed)+1)*len(row), len(regions))
                 known = normal(rowmul(row, left.matrix))
+                if row_index is not None:
+                    known = _edge_forms(known, row_index)
                 transformed[row] = known
-            return known
+            return _edge_forms(known) if row_index is None else known
 
         left_rows, left_equalities = dict(left.cone.inequalities), set(left.cone.equalities)
         for j, right in enumerate(regions):
@@ -419,14 +456,12 @@ def _edges(regions, work, reject_nonflat=False):
             inequalities, equalities = left_rows.copy(), left_equalities.copy()
             impossible = False
             for row, strict in right.cone.inequalities:
-                row = transform(row)
+                row, opposite, canonical = transform(row)
                 if not row:
                     if strict:
                         impossible = True
                         break
                     continue
-                opposite = tuple(-v for v in row)
-                canonical = row if next(v for v in row if v) > 0 else opposite
                 if canonical in equalities:
                     if strict:
                         impossible = True
@@ -442,13 +477,13 @@ def _edges(regions, work, reject_nonflat=False):
                     inequalities[row] = inequalities.get(row, False) or strict
             if not impossible:
                 for row in right.cone.equalities:
-                    row = transform(row)
+                    row, opposite, canonical = transform(row)
                     if not row:
                         continue
-                    canonical = row if next(v for v in row if v) > 0 else tuple(-v for v in row)
                     if canonical in equalities:
                         continue
-                    opposite = tuple(-v for v in canonical)
+                    if canonical is opposite:
+                        opposite = row
                     if inequalities.get(canonical, False) or inequalities.get(opposite, False):
                         impossible = True
                         break

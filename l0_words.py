@@ -11,6 +11,10 @@ from sys import getsizeof
 from l0_clocks import identity, matvec, dot, normalize, certify, Clock, rowmul
 
 
+_PROOF_FORM_BITS = 1 << 20
+_EMPTY_DICT_BYTES = getsizeof({})
+
+
 def validate(program, width):
     if type(width) is not int or width < 0:
         raise ValueError('invalid L0 width')
@@ -58,13 +62,15 @@ def _proof_records(data, prior_forms=None, *, order=None):
     lookup = None if prior_forms is None else prior_forms.get
 
     def row(values):
-        if (not isinstance(values, tuple) or
+        if (not isinstance(values, tuple) or len(values) > 16 or
                 any(type(v) is not int for v in values)):
             raise ValueError('invalid shared L0 clock row')
+        if any(v.bit_length() > _PROOF_FORM_BITS for v in values):
+            raise ValueError('L0 proof row exceeds bit profile')
         return rows.setdefault(values, values if lookup is None else lookup(values, values))
 
     def matrix(values):
-        if not isinstance(values, tuple):
+        if not isinstance(values, tuple) or len(values) > 16:
             raise ValueError('invalid shared L0 clock matrix')
         values = tuple(row(values) for values in values)
         if any(len(values) != len(r) for r in values):
@@ -109,7 +115,7 @@ def _proof_records(data, prior_forms=None, *, order=None):
 
         ms = []
         for indices in raw_matrices:
-            if not isinstance(indices, tuple):
+            if not isinstance(indices, tuple) or len(indices) > 16:
                 raise ValueError('invalid shared L0 matrix references')
             ms.append(matrix(tuple(ref(forms, i, used_rows) for i in indices)))
         ms = tuple(ms)
@@ -441,14 +447,24 @@ class ProofBase:
 class _RejectedClocks:
     """Exact, FIFO runtime misses. Durable proof records have their own budget."""
 
-    __slots__ = ('entries', 'bytes', 'limit')
+    __slots__ = ('entries', 'bytes', 'limit', '_owned')
 
     def __init__(self, positive_limit):
         self.entries = {}
-        self.bytes = 0
+        self.bytes = self._owned = 0
         self.limit = min(32 << 10, positive_limit//16)
 
-    def remember(self, key):
+    @property
+    def retained_bytes(self):
+        return self._owned+getsizeof(self.entries)-_EMPTY_DICT_BYTES
+
+    def stage(self, target):
+        target.entries = self.entries.copy()
+        target.bytes, target._owned = self.bytes, self._owned
+
+    def remember(self, key, *, owns_row=False):
+        if key in self.entries:
+            return 0
         matrix, row, _ = key
         # Charge the key, dict entry and all reachable forms conservatively,
         # even when a leaf or an intern table already owns some of them.
@@ -456,13 +472,20 @@ class _RejectedClocks:
                 sum(getsizeof(form)+sum(map(getsizeof, form)) for form in (*matrix, row)))
         if size > self.limit:
             return 0
-        before = self.bytes
+        before = self.retained_bytes
         while self.bytes+size > self.limit or len(self.entries) >= 32:
             oldest = next(iter(self.entries))
-            self.bytes -= self.entries.pop(oldest)
-        self.entries[key] = size
+            evicted, owned = self.entries.pop(oldest)
+            self.bytes -= evicted
+            self._owned -= owned
+        # Store already interns the matrix and predicate rows. A fresh unit
+        # row can be owned here, but its small integer entries are shared.
+        owned = getsizeof(key)+(getsizeof(row) if owns_row else 0)
+        owned += getsizeof((size, owned))+getsizeof(size)+getsizeof(owned)
+        self.entries[key] = size, owned
         self.bytes += size
-        return self.bytes-before
+        self._owned += owned
+        return self.retained_bytes-before
 
 
 class Ledger:
@@ -554,8 +577,12 @@ class Ledger:
         staged = Ledger(self.max_nodes, self.max_bytes)
         staged._staged = True
         staged.nodes, staged.bytes = self.nodes, self.bytes
+        staged.base = self.base
         staged.proofs = _ProofOverlay(self.proofs)
         staged._intern = _ProofOverlay(self._intern)
+        staged.date_cache_bytes = self.date_cache_bytes
+        if self.rejected_clocks.entries:
+            self.rejected_clocks.stage(staged.rejected_clocks)
         return staged
 
     def commit_stage(self, staged):
@@ -563,6 +590,17 @@ class Ledger:
         self._local_intern.update(staged._local_intern)
         self._new_proofs.extend(staged._new_proofs)
         self.nodes, self.bytes = staged.nodes, staged.bytes
+        delta = staged.date_cache_bytes-self.date_cache_bytes
+        delta += staged.rejected_clocks.retained_bytes-self.rejected_clocks.retained_bytes
+        self.date_cache_bytes = staged.date_cache_bytes
+        self.rejected_clocks = staged.rejected_clocks
+        return delta
+
+    def reserve_date(self, size):
+        if size > min(self.max_bytes, 128 << 10)-self.date_cache_bytes:
+            return False
+        self.date_cache_bytes += size
+        return True
 
     def admit_proof(self, key, proof):
         self.local_proofs[key] = proof
@@ -622,21 +660,27 @@ class Ledger:
             else:
                 h, q, factor, bases, drifts = encoded
                 row = reader
-                rows = [row]
-                for _ in range(h+2*q):
+                for _ in range(h):
                     row = rowmul(row, matrix)
-                    rows.append(row)
-                actual_bases = tuple(rows[h+r] for r in range(q))
-                actual_drifts = tuple(tuple(b-a for a, b in zip(rows[h+r], rows[h+r+q]))
-                                      for r in range(q))
-                if bases != actual_bases or drifts != actual_drifts:
+                if row != bases[0]:
                     raise ValueError('L0 clock does not match its matrix')
-                b = actual_drifts[0]
-                c = tuple(y-x for x, y in zip(rows[h+q], rows[h+2*q]))
-                if any(y != factor*x for x, y in zip(b, c)):
+                # Verify the two recorded sequences separately, as in GMP.
+                # A derived second-cycle base can be wider than a wire form.
+                for i in range(1, q):
+                    if rowmul(bases[i-1], matrix) != bases[i] or rowmul(drifts[i-1], matrix) != drifts[i]:
+                        raise ValueError('L0 clock does not match its matrix')
+                end = rowmul(bases[-1], matrix)
+                if tuple(a-b for a, b in zip(end, bases[0])) != drifts[0]:
+                    raise ValueError('L0 clock does not match its matrix')
+                last = rowmul(drifts[-1], matrix)
+                factor_bits = factor.bit_length()
+                if any((x and factor_bits > y.bit_length()) or y != factor*x
+                       for x, y in zip(drifts[0], last)):
                     raise ValueError('invalid structural L0 clock identity')
                 proof = shared_clocks.setdefault(encoded, Clock(h, q, factor, bases, drifts))
             size += proof_cost(proof, reader)
+            if size > limit:
+                raise ValueError('shared L0 proofs exceed memory budget')
             prepared[key] = proof
         if not self.reserve(0, size):
             raise ValueError('shared L0 proofs exceed memory budget')
@@ -901,7 +945,10 @@ class Store:
                 self.proof_calls += 1
                 proof = certify(leaf.matrix, row, max_bits=self.limits.coefficient_bits)
                 if proof is None:
-                    size = rejected.remember(key)
+                    shared = self._intern.get(row)
+                    if shared is not None:
+                        key = leaf.matrix, shared, self.limits.coefficient_bits
+                    size = rejected.remember(key, owns_row=shared is None)
                     if size and self.changed is not None:
                         self.changed(size, persisted=False)
             if proof is None:

@@ -88,6 +88,15 @@ class PrefixTests(unittest.TestCase):
         for bad in ((((0,0),(),()),),(((0,),(0,),()),),(((),(),()),),(((True,),(),()),)):
             with self.assertRaises((TypeError,ValueError)):coexistence.cook(bad)
 
+    def test_dense_word_keeps_the_canonical_certificate(self):
+        rng = random.Random(241)
+        for width in (8, 128, 129):
+            for rows in generated(rng, 6, 32):
+                rows = tuple(tuple(role[::-1] for role in row) for row in rows)
+                rows += tuple(((v,), (), ()) for v in range(width))
+                self.assertEqual(coexistence._recognize_word(rows, width),
+                                 coexistence.recognize(rows))
+
     def test_best_local_transfer_exhaustive_n4(self):
         # Every downward family over4 variables, independently specified by
         # maximal allowed supports, and every legal row.

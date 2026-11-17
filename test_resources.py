@@ -160,6 +160,28 @@ def periodic_resource(periods=(11, 13)):
 
 
 class ResourceTests(unittest.TestCase):
+    def test_resident_reserves_can_answer_a_bounded_date_from_capped_replay(self):
+        _, rows, initial = next(case for case in directed() if case[0] == 'shared_reserve')
+        plan, program, values, labels = prepared(rows, initial)
+        stop = labels[1]
+        plan.apply(values, 13)
+        date = plan.first_zero_until(values, 257, stop)
+        self.assertEqual((date.status, date.steps, date.certificate), ('FOUND', 5, 'specialized-prefix'))
+        self.assertTrue(literal(program, values, 4)[stop])
+        self.assertEqual(literal(program, values, date.steps)[stop], 0)
+
+    def test_functional_debit_only_applies_the_quota_to_materialized_totals(self):
+        from d0_small_power import numeric_budget
+        from resources import _Functional
+
+        functional = _Functional((0,), (0,))
+        rows = (((0, 1),),)
+        with numeric_budget(8):
+            self.assertEqual(functional.debit((3,), rows, 85), (255,))
+            with self.assertRaisesRegex(RuntimeError, 'limite numerico'):
+                functional.debit((3,), rows, 86)
+            self.assertEqual(functional.debit((3,), rows, 1 << 80, cap=17), (17,))
+
     def assert_literal(self, raw, initial):
         plan, program, values, labels = prepared(raw, initial)
         self.assertTrue(plan.complete, (raw, plan))

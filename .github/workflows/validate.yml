@@ -18,6 +18,9 @@ jobs:
     name: Windows / ${{ matrix.profile }}
     runs-on: windows-2022
     timeout-minutes: ${{ matrix.timeout }}
+    env:
+      PID_TEST_REQUIRE_MCP: "1"
+      PYTHONUTF8: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -46,46 +49,26 @@ jobs:
           python-version: ${{ matrix.python }}
           architecture: x64
       - name: Install Python and GMP dependencies
-        run: python -m pip install ".[dev,gmp]"
+        if: ${{ matrix.sqlite == 'normal' }}
+        run: python -m pip install ".[dev,gmp,mcp]"
+      - name: Install dependencies in a Windows virtual environment
+        if: ${{ matrix.sqlite == 'corrected' }}
+        run: |
+          python -m venv build/ci-venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./build/ci-venv/Scripts/python.exe -m pip install ".[dev,gmp,mcp]"
       - name: Check Python errors
         if: ${{ !matrix.sanitize && matrix.sqlite == 'normal' }}
         run: python -m ruff check .
       - name: Build and run the complete suite
         if: ${{ !matrix.sanitize && matrix.sqlite == 'normal' }}
-        run: ./check.ps1
+        run: ./check.ps1 -SqliteProfile normal
       - name: Build and run the complete suite with MSVC ASan
         if: ${{ matrix.sanitize }}
-        run: ./check.ps1 -Sanitize
-      - name: Build SQLite 3.54.1 and run the shared-runtime suite
+        run: ./check.ps1 -Sanitize -SqliteProfile normal
+      - name: Build and run the shared-runtime suite in the virtual environment
         if: ${{ matrix.sqlite == 'corrected' }}
-        run: |
-          $bundle = (New-Item -ItemType Directory -Path build/ci-sqlite -Force).FullName
-          $archive = Join-Path $bundle sqlite-amalgamation-3540100.zip
-          Invoke-WebRequest https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip -OutFile $archive
-          $sha256 = '0A9C8E34352DAD46006AA82836D5383BFF9DC6BC9CE5A60553C05AA30E6AD1F9'
-          if ((Get-FileHash -LiteralPath $archive).Hash -ne $sha256) {
-            throw 'Unexpected checksum for SQLite 3.54.1'
-          }
-          Expand-Archive -LiteralPath $archive -DestinationPath $bundle
-          $source = Join-Path $bundle sqlite-amalgamation-3540100
-          . ./build_tools.ps1
-          $locator = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $visualStudio = & $locator -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $setup = Get-NativeBuildEnvironment -VcVars (Join-Path $visualStudio 'VC/Auxiliary/Build/vcvars64.bat')
-          foreach ($name in $setup.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $setup[$name], 'Process')
-          }
-          Push-Location -LiteralPath $bundle
-          try {
-            & cl /nologo /TC /LD /O2 /MD '/DSQLITE_API=__declspec(dllexport)' /DSQLITE_THREADSAFE=1 `
-              /DSQLITE_DEFAULT_SYNCHRONOUS=2 /DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2 `
-              /DSQLITE_ENABLE_COLUMN_METADATA (Join-Path $source sqlite3.c) /Fe:sqlite3.dll
-            if ($LASTEXITCODE) { throw "SQLite compilation failed (exit $LASTEXITCODE)" }
-          } finally {
-            Pop-Location
-          }
-          ./check.ps1 -SqliteProfile corrected -SqliteInclude $source `
-            -SqliteLibrary (Join-Path $bundle sqlite3.lib) -SqliteRuntime (Join-Path $bundle sqlite3.dll)
+        run: ./check.ps1 -Python (Resolve-Path -LiteralPath build/ci-venv/Scripts/python.exe).Path
 
   linux:
     name: Linux / Clang ASan and UBSan
@@ -143,3 +126,88 @@ jobs:
             cat -- "${reports[@]}"
             exit 1
           fi
+
+  linux-corrected-sqlite:
+    name: Linux / corrected SQLite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PID_TEST_REQUIRE_MCP: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libgmp-dev libsqlite3-dev
+          python -m pip install ".[dev,gmp,mcp]"
+      - name: Build SQLite 3.54.1 and run the shared-runtime suite
+        run: |
+          bundle="$PWD/build/ci-sqlite"
+          mkdir -p "$bundle"
+          cp sqlite3.h "$bundle/"
+          clang -O2 -fPIC -shared -Wl,-soname,libsqlite3.so.0 \
+            -DSQLITE_THREADSAFE=1 -DSQLITE_DEFAULT_SYNCHRONOUS=2 \
+            -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2 -DSQLITE_ENABLE_COLUMN_METADATA \
+            sqlite3.c -pthread -ldl -lm -o "$bundle/libsqlite3.so.0"
+          ln -s libsqlite3.so.0 "$bundle/libsqlite3.so"
+          export LD_LIBRARY_PATH="$bundle${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          make -j2 check-d0 CC=clang CXX=clang++ PYTHON=python SQLITE_PROFILE=corrected \
+            SQLITE_CFLAGS="-I$bundle" SQLITE_LIBS="-L$bundle -lsqlite3"
+
+  wheel:
+    name: Installed wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Build and install the wheel outside the checkout
+        run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/pid-wheel" .
+          python -m venv "$RUNNER_TEMP/pid-wheel-env"
+          "$RUNNER_TEMP/pid-wheel-env/bin/python" -m pip install "$RUNNER_TEMP"/pid-wheel/*.whl
+      - name: Exercise the installed codec, compiler, console and service
+        working-directory: ${{ runner.temp }}
+        run: |
+          py="$RUNNER_TEMP/pid-wheel-env/bin/python"
+          "$py" -I -c 'from pid_system import decode, encode; assert encode(decode(507))[0] == 507'
+          printf '%s\n' 'program $move(x,y) {' '    0=[x,y]' '    (x||y)' '}' '$move(3,4)' > smoke.xd
+          test "$("$py" -I -m compiler smoke.xd)" = "0 7"
+          output=$(printf '7\n3 4\n0\n' | "$py" -I -m console)
+          grep -F '0 7' <<< "$output"
+          "$py" -I -m pid_service --help
+
+  web:
+    name: Web / Chromium
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install the native tools for building Wasm GMP
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential m4
+      - name: Build the standalone HTML console
+        run: python -B build_console.py
+      - name: Exercise the built console in Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pid-web" playwright@1.62.1
+          "$RUNNER_TEMP/pid-web/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/pid-web/node_modules" node test_console_web_smoke.cjs build/console.html

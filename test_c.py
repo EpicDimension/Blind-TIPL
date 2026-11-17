@@ -294,6 +294,27 @@ class CConformanceTests(unittest.TestCase):
         self.assertEqual(process.stdout, "null\n")
         self.assertEqual(process.stderr, "instruction limit exceeded\n")
 
+    def test_zero_instruction_limit_precedes_decoding_in_every_namespace(self):
+        large_pid = b"9" * 60000
+        cases = (
+            b"decode " + large_pid + b" - - 2 - --max-instructions 000",
+            b"decode " + large_pid + b" --max-instructions 0",
+            b"decode 0001 - - 1 - --max-instructions 0",
+            b"decode 0000 --max-instructions 0",
+            b"decode -1 --max-instructions 0",
+            b"decode 1 --max-instructions 0001",
+        )
+        process = subprocess.run(
+            [str(self.executable), "--batch"], input=b"\n".join(cases) + b"\n",
+            capture_output=True, timeout=10,
+        )
+        self.assertEqual(process.returncode, 1)
+        self.assertEqual([json.loads(line) for line in process.stdout.splitlines()],
+                         [None] * 5 + [tree_events(decode(1))])
+        self.assertEqual(process.stderr.splitlines(),
+                         [b"instruction limit exceeded"] * 3 +
+                         [b"invalid PID or limits", b"invalid command or limits"])
+
     def test_decode_across_staging_thresholds(self):
         # Each row and its separator take 16 bytes. Cross the first allocation,
         # subsequent growth steps and the spill boundary with the same row.

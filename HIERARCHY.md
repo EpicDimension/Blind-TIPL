@@ -65,6 +65,8 @@ en C++. [Recorrido Python](hierarchy.py) · [Motor GMP](d0.cpp) · [Métodos L0]
 | Recarga y reloj autónomo | El controlador calcula cuántas pasadas paga en el lugar de la llamada. El cuerpo se evalúa con el total y se ejecuta por separado la pasada de cruce si una guarda se agota durante el pago. |
 | Hermanos y relojes anidados | Los cuerpos independientes reciben sus propios totales. Los cuerpos idénticos pueden usar la suma de los pagos. Para cuerpos interactivos se conserva el orden de la secuencia certificada. En una cadena, las muestras se componen hasta la raíz. |
 | Realimentación | Las dependencias del temporizador y de la guarda determinan qué parte del estado debe observar el controlador. Una repetición certificada permite preparar la secuencia como L0. Otros casos admiten saltos afines o polinómicos si las guardas y los mínimos permanecen válidos en los cortes de instrucción. |
+| STOP jerárquico D0 por máscaras | Si el cuerpo estabiliza su soporte después de una pasada y su guarda sigue positiva, se conoce el soporte al pagar todo el temporizador. Una máscara repetida en la frontera de la raíz permite demostrar `NEVER`. Un pago parcial ambiguo cede al evaluador exacto. |
+| Calendario de pagos D0 | Al conservar los valores exactos que alimentan los temporizadores y el soporte del resto, un grupo con hijos planos puede demostrar que repite el mismo calendario. Compone las caras en orden, incluye el retorno de cada llamada y eleva el operador de un ciclo completo. |
 
 [Llamadas acotadas](hierarchy_lower.py) · [Relojes autónomos](hierarchy_clock.py) · [Composición entre hermanos](hierarchy_siblings.py) · [Realimentación](hierarchy_feedback.py)
 
@@ -76,6 +78,15 @@ condiciones que gobiernan la ejecución. Las proyecciones de pagos pueden
 usar sumas exactas en base binomial. Si la prueba solo abarca un prefijo,
 se conserva el estado de su última frontera y se continúa desde allí con
 el evaluador exacto. [Proyección de pagos](hierarchy_feedback_split.py) · [Certificados polinómicos](hierarchy_feedback_newton.py)
+
+El calendario observa STOP en las fronteras de la raíz. El operador
+numérico cubre solo las fases recorridas hasta esa fecha o hasta el horizonte.
+Una cota de masa por columna cubre los estados intermedios y permite
+comprobar la cuota antes de usar el operador. Los calendarios y operadores
+dependen de la entrada y se retienen en RAM con un presupuesto acotado.
+Una llamada exterior puede delegar en un cuerpo admitido. Su retorno
+descuenta solo las pasadas que el cuerpo completó, incluida la posibilidad
+de un pago parcial por su guarda.
 
 ## Preparación y persistencia
 

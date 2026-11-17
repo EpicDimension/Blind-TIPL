@@ -10,10 +10,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from compiler.backends import EvaluationError, GmpEvaluator, PythonEvaluator, WorkerMemoryError
+from compiler.backends import (EvaluationError, GmpEvaluator, PythonEvaluator,
+                               WorkerExited, WorkerMemoryError)
 from console import _BatchOutput, _ManagedSession, _can_read_ahead, _run
 from d0 import Pool
-from pid_worker import PythonWorker, WorkerStopped
+from pid_worker import PythonWorker, WorkerOutOfMemory, WorkerStopped
 from test_request_budget import require_native
 from test_repl import BUILD, METRIC
 
@@ -158,6 +159,25 @@ class PythonBatch(unittest.TestCase):
                 self.assertEqual(next(replies)[0], '0 7')
             self.assertIs(worker.process, first)
             self.assertEqual(worker.call('evaluate', 7, '5 6')[0], '0 11')
+
+    def test_python_memory_exit_is_distinct_from_transport_loss(self):
+        memory = WorkerOutOfMemory('El trabajador Python se quedó sin memoria.')
+        lost = WorkerStopped('lost frame')
+        with (PythonEvaluator(isolated=True).session() as engine,
+              patch.object(engine, '_get_worker') as get_worker):
+            worker = get_worker.return_value
+            worker.call.side_effect = (memory, lost)
+            with self.assertRaises(WorkerMemoryError) as scalar:
+                engine.apply(7, (1, 2))
+            self.assertIs(scalar.exception.__cause__, memory)
+            with self.assertRaises(WorkerExited):
+                engine.apply(7, (3, 4))
+
+            worker.request_many.return_value = (result for result in (memory, lost, (0, 11)))
+            failures = list(engine.apply_many(((7, (1, 2)), (7, (3, 4)), (7, (5, 6)))))
+            self.assertIsInstance(failures[0], WorkerMemoryError)
+            self.assertIsInstance(failures[1], WorkerExited)
+            self.assertEqual(failures[2], (0, 11))
 
     def test_python_apply_many_keeps_per_row_errors_and_varied_states(self):
         with PythonEvaluator(isolated=True).session() as engine:

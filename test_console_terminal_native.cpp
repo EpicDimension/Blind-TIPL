@@ -12,8 +12,17 @@ void observe_signal(int){
     errno=saved_errno;
 }
 }
+#endif
 
-int main() {
+int main(int argc,char** argv) {
+    if(argc>1&&std::string(argv[1])=="--frames"){
+        bool oversized=false,discard=false;
+        std::string line;
+        while(d0::console::read_framed_line(std::cin,line,oversized,discard,8))
+            std::cout<<(oversized?"rejected":line)<<std::endl;
+        return 0;
+    }
+#ifndef _WIN32
     struct sigaction action{};
     action.sa_handler=observe_signal;
     sigemptyset(&action.sa_mask);
@@ -28,6 +37,6 @@ int main() {
         if(sweep.stopped())return 3;
     }
     std::cout<<"line="<<*line<<", delivered="<<delivered<<'\n';
+#endif
     return 0;
 }
-#endif

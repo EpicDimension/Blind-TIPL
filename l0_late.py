@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from d0_small_power import CONSOLE_BITS, _INTEGER_BITS, numeric_budget
 from l0_affine_geometric import AffineGeometricClock
 from l0_clocks import Clock, certify, dot, identity, matmul, rowmul
 from l0_words import compile_leaf
@@ -294,6 +295,11 @@ class Calendar:
         raise Declined
 
     def dates(self, values, horizon, stop):
+        cap = _INTEGER_BITS.get() or CONSOLE_BITS
+        with numeric_budget(0):
+            return self._dates(values, horizon, stop, cap)
+
+    def _dates(self, values, horizon, stop, cap):
         from l0_generic import Zero, one_pass
         from l0_linear import _Cycle, _OutputBudget
 
@@ -347,7 +353,7 @@ class Calendar:
                             status, steps, used = self._symbolic_tail(*terms, left, stop, history)
                             literal += used
                             return result(status, at+steps)
-                        state = cycle.advance_core(state, valid, None if self.kind == 3 else 1 << 20)
+                        state = cycle.advance_core(state, valid, cap, strict=False)
                         at += valid*phases
                         node = plan._find(state)
                 x = list(state)

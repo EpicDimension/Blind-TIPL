@@ -218,6 +218,11 @@ puede recuperar esa caché. El intérprete conserva su política de detener el
 script cuando una expresión falla. La API mantiene la ejecución dentro del
 proceso con `PythonEvaluator(isolated=False)`. Usa `with evaluator.session()`
 o `evaluator.close()` para liberar los recursos de un adaptador Python.
+Los adaptadores permiten fijar un plazo de comunicación por trama con
+`timeout=segundos`. En GMP también se aplica a las líneas del protocolo
+anterior. Si el trabajador se bloquea, se cierra la sesión de transporte.
+Los resultados ya confirmados se entregan y la fila sin respuesta no se
+repite. En Python, fijar el plazo selecciona un trabajador aislado.
 
 Los dos adaptadores ofrecen `evaluator.apply_many(peticiones)` para entradas
 independientes. Recibe pares `(pid, valores)` y produce, en ese orden, un

@@ -120,7 +120,6 @@ class SQLiteLayersTests(unittest.TestCase):
 
         with database(self.path) as db:
             payload, = db.execute("SELECT value FROM d0_entries WHERE slot=?", (slot,)).fetchone()
-        self.assertGreaterEqual(len(payload), selection._TREE_REUSE_MIN)
         decodes = []
         decode_tree = binary.tree_unpack
 

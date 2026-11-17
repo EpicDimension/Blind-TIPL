@@ -235,6 +235,7 @@ class ReturnQuotients(unittest.TestCase):
         self.assertEqual(result.values, step(rows, self.initial+(9, 8)))
 
     def test_arms_after_generic_work_and_reuses_for_stop(self):
+        from components import _run_pending
         from l0_generic import GenericPlan
         from reductions import return_quotient
 
@@ -256,6 +257,8 @@ class ReturnQuotients(unittest.TestCase):
         self.assertEqual(plan.modes, {})
         with patch.object(GenericPlan, 'run', side_effect=AssertionError('generic fallback')):
             self.assertEqual(analysis.apply(values, steps), state)
+            self.assertEqual(_run_pending(word, values, steps, stop=0).status, 'NEVER')
+            self.assertEqual(_run_pending(word, values, steps).status, 'UP_TO')
             for variable, date in enumerate(dates):
                 result = analysis.evaluate(values, steps, stop_variable=variable)
                 actual = steps if date is None else date

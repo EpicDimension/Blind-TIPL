@@ -24,6 +24,7 @@ _TOKEN = re.compile(r'[^ \t\n\r\v\f]+')
 _FIELD = re.compile(r'([0-9]+)(?:-([0-9]+))?')
 _ZERO = '0.0000 KB, 0.0000 ms'
 _RESTART = object()
+_CANCELLED = object()
 _LINE_LIMIT = 4 << 20
 
 
@@ -293,8 +294,8 @@ def _report(size, elapsed, output=None):
 
 
 @contextmanager
-def _console_interrupt(stop, enabled):
-    if not enabled or os.name != 'nt' or not sys.stdin.isatty():
+def _console_interrupt(stop, enabled, *, redirected=False):
+    if not enabled or os.name != 'nt' or not (redirected or sys.stdin.isatty()):
         yield
         return
     from ctypes import POINTER, WINFUNCTYPE, WinDLL, byref, c_void_p
@@ -468,6 +469,7 @@ class _ConsoleWorker(_Session):
             self.write_images = _WriteImages()
         self.pending_bytes = self.pending_time = 0
         self.pending_pools = {}
+        self._disk_denied = False
 
     def _select(self, pid):
         if pid in self.resident:
@@ -515,20 +517,24 @@ class _ConsoleWorker(_Session):
         return result
 
     def _save(self, pid, fallback=True):
-        from d0_sqlite import _MEMORY_CACHE, checkpoint, save
+        from d0_sqlite import _MEMORY_CACHE, _sqlite_write_denied, checkpoint, save
 
         pool, journal = self.current_pool, self.current_pool._journal
         if self.path is None:
             self.memory.checkpoint(checkpoint, pool)
             return None
-        start = perf_counter_ns()
-        try:
-            if not fallback and self.connection is not None:
-                self.connection.retry_write()
-            saved = self.save(known_file=self.file_at_request)
-        except (OSError, ValueError, RuntimeError, sqlite3.Error):
-            if not fallback:
-                raise
+        saved = None
+        if not self._disk_denied or not fallback:
+            start = perf_counter_ns()
+            try:
+                if not fallback and self.connection is not None:
+                    self.connection.retry_write()
+                saved = self.save(known_file=self.file_at_request)
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+                if not fallback:
+                    raise
+                self._disk_denied = _sqlite_write_denied(error)
+        if saved is None:
             # Keep the file journal intact for retry. The separate RAM
             # transaction provides the recovery point while disk is unavailable.
             saved_file, runtime, proofs = journal.database, journal.runtime_saved, journal.proofs_saved
@@ -589,20 +595,32 @@ class _ConsoleWorker(_Session):
 
     def request(self, action, args):
         pid, *arguments = args
+        decimal_pid = action == 'select_decimal'
+        if decimal_pid:
+            pid = self._parse_decimal(pid)
         self.file_at_request = None
+        # A permission failure disables disk writes in this request only. A
+        # new request can observe repaired permissions or a replaced cache.
+        self._disk_denied = False
         start = perf_counter_ns()
         analysis = self._select(pid)
         if analysis is None:
             yield True, None, None
             return
-        if action == 'select':
+        if action == 'select' or decimal_pid:
             elapsed = perf_counter_ns()-start
-            size = self.selected_bytes()
-            yield True, (analysis.width, size, elapsed), self._save(pid)
+            metrics = analysis.width, self.selected_bytes(), elapsed
+            value = (pid, metrics) if decimal_pid else metrics
+            yield True, value, self._save(pid)
         elif action == 'leave':
             result, debt = self._leave(pid, *arguments)
             yield True, result, debt
         elif action == 'evaluate':
+            if (os.environ.get('PID_TEST_WORKER_BOUNDARY') == 'await_interrupt'
+                    and os.environ.get('PID_TEST_WORKER_REQUEST') == arguments[0]):
+                from threading import Event
+
+                Event().wait()
             values = _input(arguments[0], analysis.width, self._parse_decimal)
             if values is not None:
                 yield from self._evaluate(pid, analysis, values)
@@ -647,8 +665,46 @@ class _ManagedSession:
         from pid_worker import PythonWorker
 
         self.worker = PythonWorker('console', (None if path is None else str(path), batch))
+        self.path, self.batch = path, batch
         self.pid = self.metrics = None
         self.evaluating = self.interrupted = False
+        self.cancel_wake = None
+
+    @property
+    def cancelled(self):
+        return self.batch and self.interrupted
+
+    @contextmanager
+    def _watch_batch(self):
+        from threading import Event, Thread
+
+        finished, wake = Event(), Event()
+        self.cancel_wake = wake
+
+        def watch():
+            wake.wait()
+            while not finished.is_set():
+                # Cancellation may race subprocess startup. Once published,
+                # the Popen object keeps the process handle alive for kill.
+                process = self.worker.process
+                if process is not None:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    return
+                finished.wait(.01)
+
+        thread = Thread(target=watch)
+        thread.start()
+        try:
+            with _console_interrupt(self._stop_evaluation, True, redirected=True):
+                yield
+        finally:
+            self.cancel_wake = None
+            finished.set()
+            wake.set()
+            thread.join()
 
     @contextmanager
     def interrupts(self):
@@ -657,24 +713,36 @@ class _ManagedSession:
             return
 
         def interrupt(signum, frame):
-            if self.evaluating:
+            if self.batch or self.evaluating:
                 self._stop_evaluation(signum, frame)
             elif callable(previous):
                 previous(signum, frame)
 
         previous = signal.signal(signal.SIGINT, interrupt)
         try:
-            yield
+            if self.batch:
+                with self._watch_batch():
+                    yield
+            else:
+                yield
         finally:
             signal.signal(signal.SIGINT, previous)
 
     def _stop_evaluation(self, _signum, _frame):
+        if self.interrupted:
+            return
         self.interrupted = True
+        wake = self.cancel_wake
+        if wake is not None:
+            wake.set()
 
     def select(self, pid):
-        result = self.worker.call('select', pid)
+        decimal_pid = isinstance(pid, str)
+        result = self.worker.call('select_decimal' if decimal_pid else 'select', pid)
         if result is None:
             return None
+        if decimal_pid:
+            pid, result = result
         width, *self.metrics = result
         self.pid = pid
         return _Selected(pid, width)
@@ -697,20 +765,26 @@ class _ManagedSession:
         _report(size, elapsed, output)
         return True
 
-    def evaluate(self, _analysis, line, output):
+    def evaluate(self, _analysis, line, output, echo=lambda: None):
         from contextlib import closing
 
-        self.evaluating, self.interrupted = True, False
+        self.evaluating = True
+        if not self.batch:
+            self.interrupted = False
         try:
+            if self.cancelled:
+                return False
             if '-' not in line:
-                seen = self._write_evaluation(
-                    self.worker.call('evaluate', self.pid, line), output)
+                item = self.worker.call('evaluate', self.pid, line)
+                echo()
+                seen = self._write_evaluation(item, output)
             else:
                 seen = False
                 elapsed = 0
                 request = self.worker.request('evaluate', self.pid, line)
-                with closing(request), _console_interrupt(self._stop_evaluation, True):
+                with closing(request), _console_interrupt(self._stop_evaluation, not self.batch):
                     for item in request:
+                        echo()
                         if isinstance(item, str):
                             if output is None:
                                 print(item, flush=True)
@@ -726,7 +800,7 @@ class _ManagedSession:
                                 _report(size, elapsed, output)
                         if self.interrupted:
                             break
-                if self.interrupted and seen and not elapsed:
+                if self.interrupted and not self.batch and seen and not elapsed:
                     _report(0, 0, output)
         finally:
             self.evaluating = False
@@ -737,14 +811,16 @@ class _ManagedSession:
     def evaluate_many(self, rows, prompt, output):
         from contextlib import closing
 
-        self.evaluating, self.interrupted = True, False
+        self.evaluating = True
         try:
             requests = tuple((self.pid, line) for _, line in rows)
-            with (_console_interrupt(self._stop_evaluation, True),
-                  closing(self.worker.request_many('evaluate', requests)) as replies):
+            replies = self.worker.request_many('evaluate', requests, lambda: self.cancelled)
+            with closing(replies):
                 if self.interrupted:
                     return
                 for index, item in enumerate(replies):
+                    if self.interrupted and isinstance(item, Exception):
+                        break
                     raw, _ = rows[index]
                     output.write(prompt+raw)
                     if isinstance(item, Exception):
@@ -761,6 +837,16 @@ class _ManagedSession:
         finally:
             self.evaluating = False
             output.flush()
+
+    def finish_cancelled(self):
+        self.worker.drop()
+        if self.pid is not None and self.path is not None:
+            try:
+                self.leave(final=True)
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+                print(str(error), file=sys.stderr, flush=True)
+                return 1
+        return 130
 
     def leave(self, *, final=False):
         _report(*self.worker.call('leave', self.pid, final))
@@ -857,7 +943,10 @@ def _session_loop(session, terminal, batch, can_restart):
     try:
         if isinstance(session, _ManagedSession):
             with session.interrupts():
-                return _run_session_loop(session, terminal, batch, can_restart, output)
+                status = _run_session_loop(session, terminal, batch, can_restart, output)
+            if status is _CANCELLED or session.cancelled:
+                return session.finish_cancelled()
+            return status
         return _run_session_loop(session, terminal, batch, can_restart, output)
     finally:
         try:
@@ -904,6 +993,8 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
     buffered = no_line
     read_error = None
     while True:
+        if managed and session.cancelled:
+            return _CANCELLED
         if read_error is not None:
             # Match the sequential path: the _session_loop finally handler
             # flushes the accepted prefix and closes the worker.
@@ -921,6 +1012,9 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
             print(flush=True)
             continue
         line = '' if raw is None else raw.strip(_SPACE)
+        if managed and session.cancelled:
+            return _CANCELLED
+        delayed_echo = managed and batch is not None and active is not None and bool(line) and line != '0'
         if batch is not None:
             if group_input and active is not None and line and line != '0' and '-' not in line:
                 # The envelope is 23 bytes. Marshal writes the shared PID's
@@ -929,6 +1023,8 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
                 if size <= BLOCK_BYTES:
                     rows = [(raw, line)]
                     while len(rows) < BLOCK_ROWS:
+                        if session.cancelled:
+                            return _CANCELLED
                         try:
                             buffered = _read_batch_line(batch)
                         except (OSError, UnicodeError) as error:
@@ -946,7 +1042,8 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
                     if len(rows) > 1:
                         session.evaluate_many(rows, prompt, output)
                         continue
-            output.write(prompt+(raw or ''))
+            if not delayed_echo:
+                output.write(prompt+(raw or ''))
         if not line or line == '0':
             if output is not None:
                 output.flush()
@@ -964,6 +1061,8 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
                     return 1
                 continue
             except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+                if managed and session.cancelled:
+                    return _CANCELLED
                 print(f'SQLite: {error}', file=sys.stderr, flush=True)
                 if raw is None:
                     return 1
@@ -975,13 +1074,15 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
         if active is None:
             if _NUMBER.fullmatch(line) is None or not (pid_digits := line.lstrip('0')):
                 continue
-            selected = parse_decimal(pid_digits)
             if output is not None:
                 output.flush()
-            start = perf_counter_ns()
             try:
+                selected = pid_digits if managed else parse_decimal(pid_digits)
+                start = perf_counter_ns()
                 active = session.select(selected)
             except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+                if managed and session.cancelled:
+                    return _CANCELLED
                 print(str(error), file=sys.stderr, flush=True)
                 continue
             if active is None:
@@ -995,11 +1096,24 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
         parsed = line if managed else _input(line, active.width)
         if parsed is None:
             continue
+        def echo():
+            nonlocal delayed_echo
+            if delayed_echo:
+                output.write(prompt+raw)
+                delayed_echo = False
         try:
-            evaluate = session.evaluate if managed else _evaluate
-            if evaluate(active, parsed, output) and record_history:
+            if managed:
+                evaluated = session.evaluate(active, parsed, output, echo)
+                if not session.cancelled:
+                    echo()
+            else:
+                evaluated = _evaluate(active, parsed, output)
+            if evaluated and record_history:
                 _remember(entries, line)
         except (OSError, ValueError, RuntimeError) as error:
+            if managed and session.cancelled:
+                return _CANCELLED
+            echo()
             if output is not None:
                 output.flush()
             print(str(error), file=sys.stderr, flush=True)
@@ -1032,7 +1146,7 @@ def main(argv=None):
             parser.error(f'{option} requires one non-empty filename')
     db_argument = args.db[0] if args.db else None
     path = Path(db_argument) if db_argument is not None else None
-    managed = find_spec('gmpy2') is not None
+    managed = bool(args.batch) or find_spec('gmpy2') is not None
     if not managed:
         # Load the evaluator before measuring preparation or cache growth.
         import hierarchy  # noqa: F401

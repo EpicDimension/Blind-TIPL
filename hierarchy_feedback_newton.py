@@ -52,11 +52,12 @@ def exact_sample(body, state, zero):
 
 
 class _NewtonReplay:
-    __slots__ = ('values', 'last', 'budget', 'zero')
+    __slots__ = ('values', 'last', 'budget', 'zero', 'peak')
 
-    def __init__(self, values, last, budget):
+    def __init__(self, values, last, budget, peak=None):
         self.values, self.last, self.budget = list(values), last, budget
         self.zero = (0,)*len(values[0])
+        self.peak = peak
 
     def fence(self, c):
         """Keep c nonnegative through the last proposed input boundary."""
@@ -155,9 +156,13 @@ class _NewtonReplay:
         except _Declined:
             self.last = last
             return None
+        if self.peak is not None:
+            self.peak(state, self.last, len(call.body))
         for v, dx in enumerate(motion):
             if dx:
                 state[v] = tuple(c+dx*j for c, j in zip(state[v], paid))
+        if self.peak is not None:
+            self.peak(state, self.last, len(call.body))
         return paid
 
     def call(self, call):
@@ -192,15 +197,24 @@ class _NewtonReplay:
             self.values[counter] = _add(self.values[counter], paid)
         return paid
 
-    def run(self, body, payments=None):
+    def run(self, body, payments=None, requests=None):
         self.budget.spend(len(body)*len(self.zero))
+        peak = self.peak
+        if peak is not None:
+            peak(self.values, self.last)
         for operation in body:
             if type(operation) is tuple:
                 self.row(operation)
             else:
+                if requests is not None:
+                    quota = self.values[operation.timer]
                 paid = self.call(operation)
                 if payments is not None:
                     payments.append(_trim(paid))
+                if requests is not None:
+                    requests.append((quota, bool(paid[0])))
+            if peak is not None:
+                peak(self.values, self.last)
 
 
 @dataclass(frozen=True, slots=True)

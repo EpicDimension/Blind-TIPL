@@ -3,7 +3,9 @@
 from contextlib import closing, redirect_stdout
 from io import StringIO
 from pathlib import Path
+import os
 import sqlite3
+import stat
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -243,6 +245,74 @@ class CacheConnectionTests(unittest.TestCase):
             self.assertEqual(result[-1], (11,))
             self.assertEqual(worker.pending_disk, set())
         self.assertEqual({pid for pid, _ in Pool().load(self.path)._analyses}, {7, 11})
+
+    def test_readonly_write_pauses_for_one_sweep_and_keeps_recovery(self):
+        from console import _ConsoleWorker
+        from pid_worker import CacheWrites
+
+        seed = Pool()
+        seed.analyze(7)
+        seed.save(self.path)
+        with closing(sqlite3.connect(self.path.as_uri()+'?mode=ro', uri=True)) as readonly:
+            with self.assertRaises(sqlite3.OperationalError) as denied:
+                readonly.execute('PRAGMA user_version=1')
+        for batch in (False, True):
+            with self.subTest(batch=batch):
+                pid = 11 if batch else 19
+                memory = CacheWrites()
+                worker = _ConsoleWorker((str(self.path), batch), memory, set())
+                try:
+                    worker._select(pid)
+                    with patch.object(worker, 'save', side_effect=denied.exception) as attempted:
+                        responses = tuple(worker.request('evaluate', (pid, '1-40')))
+                        self.assertEqual(attempted.call_count, 1)
+                    self.assertEqual(len(responses), 41)
+                    self.assertTrue(all(not row[0] and row[-1] == pid for row in responses[:-1]))
+                    self.assertTrue(responses[-1][0])
+                    self.assertEqual(worker.pending_disk, {pid})
+                    self.assertIsNone(load_resident(self.path, (pid, Limits())))
+                    self.assertIsNotNone(load_resident(None, (pid, Limits()), _memory=memory))
+                    result, = worker.request('leave', (pid, True))
+                    self.assertEqual(result[-1], (pid,))
+                    self.assertEqual(worker.pending_disk, set())
+                    self.assertIsNotNone(load_resident(self.path, (pid, Limits())))
+                finally:
+                    worker.close()
+                    memory.close()
+
+    @unittest.skipUnless(os.name == 'nt', 'requires Windows file attributes')
+    def test_batch_reopens_readonly_writer_after_permission_repair(self):
+        from console import _ConsoleWorker
+        from pid_worker import CacheWrites
+
+        seed = Pool()
+        seed.analyze(7)
+        seed.save(self.path)
+        memory = CacheWrites()
+        worker = _ConsoleWorker((str(self.path), True), memory, set())
+        try:
+            self.path.chmod(stat.S_IREAD)
+            worker._select(11)
+            reader = worker.connection.acquire(self.path, write=False)
+            with patch.object(worker, 'save', wraps=worker.save) as attempted:
+                responses = tuple(worker.request('evaluate', (11, '1-40')))
+                self.assertEqual(attempted.call_count, 1)
+            self.assertEqual(len(responses), 41)
+            self.assertTrue(all(row[-1] == 11 for row in responses[:-1]))
+            self.assertEqual(worker.pending_disk, {11})
+            self.assertIsNone(worker.connection._connection)
+            self.assertIs(worker.connection.acquire(self.path, write=False), reader)
+            self.assertIsNone(load_resident(self.path, (11, Limits())))
+            self.assertIsNotNone(load_resident(None, (11, Limits()), _memory=memory))
+            self.path.chmod(stat.S_IREAD | stat.S_IWRITE)
+            result, = worker.request('leave', (11, True))
+            self.assertEqual(result[-1], (11,))
+            self.assertFalse(worker.pending_disk)
+            self.assertIsNotNone(load_resident(self.path, (11, Limits())))
+        finally:
+            worker.close()
+            memory.close()
+            self.path.chmod(stat.S_IREAD | stat.S_IWRITE)
 
     def test_existing_wal_keeps_independent_handles_on_affected_sqlite(self):
         pool = Pool()
