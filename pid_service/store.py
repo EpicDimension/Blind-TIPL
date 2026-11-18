@@ -5,10 +5,12 @@ import json
 import math
 from pathlib import Path
 import sqlite3
+from threading import Condition, Thread
 import time
 from uuid import uuid4
 
-from .result_pages import INDEX_THRESHOLD, decode_result_page, encode_indexed_result, slice_result
+from .result_pages import (decode_result_page, decode_result_ranges, encode_indexed_result,
+                           index_existing_result, slice_result)
 from .result_pages import json_object as _json_object
 from .trace import TRACE, perf_counter_ns
 
@@ -26,6 +28,10 @@ _FIELDS = ('id, project, state, payload, attempt, result, '
 _STATUS_FIELDS = 'id, project, state, lease_until, created_at, updated_at'
 _RESULT_FIELDS = _STATUS_FIELDS + ', result'
 _ACTIVE = "state IN ('queued', 'running')"
+_HTTP_RESULT_FIELDS = 'id, project, state, ' + ', '.join(
+    f'CASE WHEN {_ACTIVE} THEN {name} END AS {name}'
+    for name in ('lease_until', 'created_at', 'updated_at')
+) + ', result'
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS pid_service_requests (
@@ -117,6 +123,80 @@ def _deadline(now, seconds):
     return expires
 
 
+class _Readers:
+    """Reuse at most a few idle readers even with short-lived HTTP threads."""
+
+    def __init__(self, path, connect, max_idle=8, idle_seconds=10):
+        self._path = path
+        self._connect = connect
+        self._max_idle = max_idle
+        self._lock = Condition()
+        self._idle = []
+        self._identity = None
+        self._closed = False
+        self._idle_seconds = idle_seconds
+        self._reaper = Thread(target=self._expire, name='pid-sqlite-readers', daemon=True)
+        self._reaper.start()
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            idle, self._idle = self._idle, []
+            self._lock.notify_all()
+        for db, _ in idle:
+            db.close()
+        self._reaper.join()
+
+    def _expire(self):
+        with self._lock:
+            while not self._closed:
+                now = time.monotonic()
+                expired = [(db, deadline) for db, deadline in self._idle if deadline <= now]
+                self._idle = [(db, deadline) for db, deadline in self._idle if deadline > now]
+                for db, _ in expired:
+                    db.close()
+                timeout = min((deadline - now for _, deadline in self._idle), default=None)
+                self._lock.wait(timeout)
+
+    @contextmanager
+    def borrow(self):
+        identity = self._file_identity()
+        with self._lock:
+            obsolete = []
+            if identity != self._identity:
+                obsolete, self._idle = self._idle, []
+                self._identity = identity
+            db = self._idle.pop()[0] if self._idle else None
+        for stale, _ in obsolete:
+            stale.close()
+        if db is None:
+            db = self._connect(pooled=True)
+            if identity != self._file_identity():
+                identity = None
+        try:
+            yield db
+            if db.in_transaction:
+                db.rollback()
+        except BaseException:
+            db.close()
+            raise
+        else:
+            with self._lock:
+                if (not self._closed and identity is not None and identity == self._identity
+                        and len(self._idle) < self._max_idle):
+                    self._idle.append((db, time.monotonic() + self._idle_seconds))
+                    self._lock.notify()
+                    return
+            db.close()
+
+    def _file_identity(self):
+        try:
+            info = self._path.stat()
+        except OSError:
+            return None
+        return (info.st_dev, info.st_ino) if info.st_ino else None
+
+
 class SQLiteStore:
     """File-backed request store. Separate processes can open the same path.
 
@@ -133,6 +213,7 @@ class SQLiteStore:
         self._timeout = timeout
         self._clock = clock
         self._writer = None
+        self._readers = None
         if wal:
             with self._connection() as db:
                 self._check_queue(db)
@@ -167,6 +248,25 @@ class SQLiteStore:
                 yield
         finally:
             self._writer = None
+
+    def close(self):
+        """Release owned idle readers and finish any queued writes."""
+        if self._readers is not None:
+            self._readers.close()
+        if self._writer is not None:
+            self._writer.close()
+
+    @contextmanager
+    def readers(self):
+        """Share a bounded pool of readers while the service owns this queue."""
+        if self._readers is not None:
+            raise RuntimeError('the PID queue readers are already active')
+        with closing(_Readers(self.path, self._open_reader)) as pool:
+            self._readers = pool
+            try:
+                yield
+            finally:
+                self._readers = None
 
     @contextmanager
     def _connection(self, *, timeout=None):
@@ -256,7 +356,7 @@ class SQLiteStore:
         start = perf_counter_ns() if TRACE is not None else None
         result = None
         try:
-            with self._connection() as db:
+            with self._read_connection() as db:
                 result = self._get(db, project, id)
             return result
         finally:
@@ -269,12 +369,28 @@ class SQLiteStore:
     def get_result(self, project, id, *, request=None):
         return self._read_public(project, id, _RESULT_FIELDS, 'get_result', request)
 
-    @contextmanager
-    def _read_connection(self):
-        with closing(sqlite3.connect(self._read_uri, uri=True, timeout=self._timeout,
-                                     isolation_level=None)) as db:
+    def get_result_for_http(self, project, id, *, request=None):
+        # Terminal HTTP replies use just identity, state and result. SQLite
+        # would walk past the overflow pages to obtain the unused timestamps.
+        row = self._read_public(project, id, _HTTP_RESULT_FIELDS, 'get_result', request)
+        if row is not None and row['state'] in ('succeeded', 'failed', 'cancelled'):
+            return {key: row[key] for key in ('id', 'project', 'state', 'result')}
+        return row
+
+    def _open_reader(self, *, pooled=False):
+        db = sqlite3.connect(self._read_uri, uri=True, timeout=self._timeout, isolation_level=None,
+                             check_same_thread=not pooled)
+        try:
             db.row_factory = sqlite3.Row
-            yield db
+            db.execute('PRAGMA query_only=ON')
+        except BaseException:
+            db.close()
+            raise
+        return db
+
+    def _read_connection(self):
+        pool = self._readers
+        return closing(self._open_reader()) if pool is None else pool.borrow()
 
     def get_result_page(self, project, id, *, stdout_offset, stderr_offset, limit, request=None,
                         include_terminal_status=True):
@@ -308,10 +424,9 @@ class SQLiteStore:
                     return job
             if encoded is not None:
                 result = json.loads(encoded)
-                if len(encoded) >= INDEX_THRESHOLD:
-                    canonical, index = encode_indexed_result(result)
-                    if index is not None and canonical == encoded:
-                        self._remember_result_index(id, index)
+                index = index_existing_result(encoded, result)
+                if index is not None:
+                    self._remember_result_index(id, index)
                 job['result'] = slice_result(result, stdout_offset, stderr_offset, limit)
             return job
         finally:
@@ -330,13 +445,17 @@ class SQLiteStore:
 
                 return decode_result_page(index, read_range, stdout_offset, stderr_offset, limit)
 
-        def read_range(start, end):
-            raw, = db.execute('SELECT substr(CAST(result AS BLOB), ?, ?) '
-                              'FROM pid_service_requests WHERE seq=?',
-                              (start * width + 1, (end - start) * width, seq)).fetchone()
-            return raw.decode(encoding)
+        def read_ranges(ranges):
+            spans = [bounds for bounds in ranges if bounds is not None]
+            columns = ', '.join('substr(CAST(result AS BLOB), ?, ?)' for _ in spans)
+            parameters = tuple(value for start, end in spans
+                               for value in (start * width + 1, (end - start) * width))
+            fragments = iter(db.execute(f'SELECT {columns} FROM pid_service_requests WHERE seq=?',
+                                        (*parameters, seq)).fetchone())
+            return tuple(next(fragments).decode(encoding) if bounds is not None else None
+                         for bounds in ranges)
 
-        return decode_result_page(index, read_range, stdout_offset, stderr_offset, limit)
+        return decode_result_ranges(index, read_ranges, stdout_offset, stderr_offset, limit)
 
     def _remember_result_index(self, id, index):
         # Terminal results are immutable. Other readers can build the same index, and
@@ -396,7 +515,7 @@ class SQLiteStore:
             return self._waiting(limit)
 
     def _waiting(self, limit):
-        with self._connection() as db:
+        with self._read_connection() as db:
             return list(db.execute(f"SELECT id, project FROM pid_service_requests WHERE {_ACTIVE} "
                                    "AND (state='queued' OR lease_until<=?) ORDER BY seq LIMIT ?",
                                    (self._clock(), limit)))

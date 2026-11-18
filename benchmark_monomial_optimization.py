@@ -3,6 +3,8 @@
 Both executables use their own in-process clocks. Python supplies literal
 original-pass state checks and exact all-path first-zero expectations.
 """
+from native_test_paths import ensure_test_paths, project_file
+ensure_test_paths()
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -59,7 +61,7 @@ def main():
     parser.add_argument('--candidate', default='build/d0.exe')
     parser.add_argument('--samples', type=int, default=5)
     parser.add_argument('--max-repetitions', type=int, default=200)
-    parser.add_argument('--output', default='monomial_optimization_benchmarks.json')
+    parser.add_argument('--output', default='Information/monomial_optimization_benchmarks.json')
     args = parser.parse_args()
     raw_cases = [next(fixtures()), *long_delay_fixtures()]
     rows, n = monomial_word(17, 19, 1, 2)
@@ -91,7 +93,7 @@ def main():
     report = dict(status='PASS', created_utc=datetime.now(timezone.utc).isoformat(),
         baseline=baseline, candidate=candidate, ratios=gains,
         cases=[{k: v for k, v in c.items() if k != 'expected'} for c in cases],
-        source_sha256={name: hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in
+        source_sha256={name: hashlib.sha256(project_file(name).read_bytes()).hexdigest() for name in
                        ('finite_returns_monomial.py', 'finite_returns_monomial.hpp')},
         scope='Same admissions, snapshots and exact answers. Dense windows can certify NEVER; sparse/gcd/equal-growth windows retain the exact envelope fallback.',
         measurement='Worker in-process clocks only; adaptive 5 ms batches, bounded by --max-repetitions; no IPC averages.',

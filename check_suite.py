@@ -1,7 +1,9 @@
 """Run the canonical native self-tests and Python discovery with strict skips."""
 
 import argparse
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from contextlib import closing, contextmanager
 from importlib.util import find_spec
 import os
 from pathlib import Path
@@ -9,12 +11,13 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from time import perf_counter
 import unittest
 
-from native_test_paths import BUILD, native_executable
+from native_test_paths import BUILD, ROOT, UTESTS, ensure_test_paths, native_executable
 
 
-ROOT = BUILD.parent
+ensure_test_paths()
 DRIVERS = {
     'PID_C_EXE': 'pid',
     'D0_CPP_EXE': 'd0',
@@ -37,6 +40,8 @@ SELF_TESTS = (
     ('test_l0_orbit_lifetimes',),
     ('test_l0_orbit_restore',),
 )
+# These run entirely in their own address spaces and leave no files behind.
+PARALLEL_SELF_TESTS = ('test_l0_generic', 'test_l0_orbit_restore', 'test_l0_lower_reader')
 DISCOVERED_DRIVERS = (
     'census_l0', 'test_l0_topology_native', 'test_small_power_native',
     'test_finite_returns_monomial', 'test_finite_returns_native',
@@ -59,14 +64,84 @@ MCP_TESTS = {
 
 
 class SuiteResult(unittest.TextTestResult):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, timings=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.passed_mcp = set()
+        self.timings = timings
+
+    def startTest(self, test):
+        if self.timings is not None:
+            self.started = perf_counter()
+        super().startTest(test)
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        if self.timings is not None:
+            self.timings.append((test.id(), perf_counter() - self.started))
 
     def addSuccess(self, test):
         super().addSuccess(test)
         if (name := test.id()) in MCP_TESTS:
             self.passed_mcp.add(name)
+
+
+@contextmanager
+def record_time(timings, name):
+    started = perf_counter()
+    try:
+        yield
+    finally:
+        if timings is not None:
+            timings.append((name, perf_counter() - started))
+
+
+def run_parallel_self_tests(timings, jobs):
+    paths = [native_executable(name) for name in PARALLEL_SELF_TESTS]
+
+    def run(path):
+        started = perf_counter()
+        result = subprocess.run((path,), cwd=ROOT, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors='replace')
+        return result, perf_counter() - started
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        results = list(pool.map(run, paths))
+    for path, (result, elapsed) in zip(paths, results):
+        print(f'Native self-test {path.name}', flush=True)
+        if result.stdout:
+            print(result.stdout, end='', flush=True)
+        if timings is not None:
+            timings.append((path.name, elapsed))
+    for result, _ in results:
+        result.check_returncode()
+
+
+def run_self_tests(timings, jobs):
+    for name, *arguments in SELF_TESTS:
+        if jobs > 1 and name in PARALLEL_SELF_TESTS:
+            if name == PARALLEL_SELF_TESTS[0]:
+                run_parallel_self_tests(timings, jobs)
+            continue
+        path = native_executable(name)
+        print(f'Native self-test {path.name} {" ".join(arguments)}'.rstrip(), flush=True)
+        with record_time(timings, path.name):
+            subprocess.run((path, *arguments), cwd=ROOT, check=True)
+
+
+def report_timings(phases, executables, tests):
+    for kind, records in (('phase', phases), ('executable', executables), ('test', tests)):
+        for name, elapsed in records:
+            print(f'Timing {kind} {name} {elapsed:.6f}s')
+    if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(summary, 'a', encoding='utf-8') as output:
+            print('### Test timings\n\n| Phase | Seconds |\n| --- | ---: |', file=output)
+            for name, elapsed in phases:
+                print(f'| {name} | {elapsed:.3f} |', file=output)
+            for title, records in (('Native self-tests and SQLite probe', executables),
+                                   ('Slowest 15 unittest methods', tests)):
+                print(f'\n#### {title}\n\n| Test | Seconds |\n| --- | ---: |', file=output)
+                for name, elapsed in sorted(records, key=lambda record: -record[1])[:15]:
+                    print(f'| `{name}` | {elapsed:.3f} |', file=output)
 
 
 def allowed_skips(wal_available, *, require_mcp=False):
@@ -122,13 +197,38 @@ def allowed_skips(wal_available, *, require_mcp=False):
     return skips
 
 
+def check_sqlite_profile(parser, corrected, timings):
+    BUILD.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=BUILD, prefix='sqlite-profile-') as folder:
+        native = native_executable('test_sqlite_profile')
+        path = Path(folder) / 'wal.sqlite'
+        command = (native, 'corrected' if corrected else 'normal', str(path))
+        with record_time(timings, native.name):
+            probe = subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True)
+        print(f'Native SQLite {probe.stdout.strip()}', flush=True)
+        if corrected:
+            with closing(sqlite3.connect(path)) as db:
+                source = db.execute('SELECT sqlite_source_id()').fetchone()[0]
+                bindings = db.execute('SELECT count(*) FROM l0_programs').fetchone()[0]
+                integrity = db.execute('PRAGMA quick_check').fetchone()[0]
+            if probe.stdout.strip() != source:
+                parser.exit(1, 'Corrected profile requires matching native and Python SQLite sources.\n')
+            if (bindings, integrity) != (1, 'ok'):
+                parser.exit(1, 'Python could not read the native WAL FULL checkpoint.\n')
+
+
 def main():
+    started = perf_counter()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sqlite-profile', choices=('normal', 'corrected'), default='normal')
     parser.add_argument('--native-dir', type=Path,
                         default=os.environ.get('PID_TEST_NATIVE_DIR') or BUILD)
     parser.add_argument('--require-mcp', action='store_true',
                         default=os.environ.get('PID_TEST_REQUIRE_MCP') == '1')
+    parser.add_argument('--timings', action='store_true',
+                        help='report phases, native self-tests and every unittest method')
+    parser.add_argument('--native-jobs', type=int, choices=(1, 2), default=1,
+                        help='run independent native self-tests with up to two processes')
     args = parser.parse_args()
 
     from d0_sqlite import SqliteWindow
@@ -162,33 +262,28 @@ def main():
     for name in sorted(required):
         if not (path := native_executable(name)).is_file():
             parser.exit(1, f'Missing test binary {path}\n')
-    BUILD.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=BUILD, prefix='sqlite-profile-') as folder:
-        native = native_executable('test_sqlite_profile')
-        path = Path(folder) / 'wal.sqlite'
-        corrected = args.sqlite_profile == 'corrected'
-        probe = subprocess.run((native, args.sqlite_profile, str(path)), cwd=ROOT,
-                               check=True, stdout=subprocess.PIPE, text=True)
-        print(f'Native SQLite {probe.stdout.strip()}', flush=True)
-        if corrected:
-            with closing(sqlite3.connect(path)) as db:
-                source = db.execute('SELECT sqlite_source_id()').fetchone()[0]
-                bindings = db.execute('SELECT count(*) FROM l0_programs').fetchone()[0]
-                integrity = db.execute('PRAGMA quick_check').fetchone()[0]
-            if probe.stdout.strip() != source:
-                parser.exit(1, 'Corrected profile requires matching native and Python SQLite sources.\n')
-            if (bindings, integrity) != (1, 'ok'):
-                parser.exit(1, 'Python could not read the native WAL FULL checkpoint.\n')
-    for name, *arguments in SELF_TESTS:
-        path = native_executable(name)
-        print(f'Native self-test {path.name} {" ".join(arguments)}'.rstrip(), flush=True)
-        subprocess.run((path, *arguments), cwd=ROOT, check=True)
-
-    # The suite lives at the repository root. Local worktrees can contain
-    # packages and test copies of their own and must not enter this run.
-    tests = unittest.defaultTestLoader.loadTestsFromNames(
-        path.stem for path in sorted(ROOT.glob('test_*.py')) if path.is_file())
-    result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2, resultclass=SuiteResult).run(tests)
+    phases, executables, methods = ([], [], []) if args.timings else (None, None, None)
+    if phases is not None:
+        phases.append(('Runner setup', perf_counter() - started))
+    try:
+        with record_time(phases, 'SQLite profile'):
+            check_sqlite_profile(parser, args.sqlite_profile == 'corrected', executables)
+        with record_time(phases, 'Native self-tests (wall time)'):
+            run_self_tests(executables, args.native_jobs)
+        with record_time(phases, 'Unittest discovery'):
+            # Only UTests/ belongs to the suite, even when there are local worktrees.
+            tests = unittest.defaultTestLoader.loadTestsFromNames(
+                path.stem for path in sorted(UTESTS.glob('test_*.py')) if path.is_file())
+        with record_time(phases, 'Unittest (wall time)'):
+            result = unittest.TextTestRunner(
+                stream=sys.stdout, verbosity=2,
+                resultclass=partial(SuiteResult, timings=methods)).run(tests)
+        if phases is not None:
+            # Class/module fixtures sit outside startTest/stopTest, along with runner overhead.
+            phases.append(('Fixtures and runner overhead', phases[-1][1]-sum(t for _, t in methods)))
+    finally:
+        if phases is not None:
+            report_timings(phases, executables, methods)
     allowed = allowed_skips(python_wal, require_mcp=args.require_mcp)
     unexpected = [(test.id(), reason) for test, reason in result.skipped
                   if allowed.get(test.id()) != reason]

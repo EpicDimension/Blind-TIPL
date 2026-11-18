@@ -3,6 +3,8 @@
 Run after build.ps1 -D0. Native benchmark commands exclude pipe transport from
 warm measurements. All report files and temporary snapshots stay in this folder.
 """
+from native_test_paths import INFORMATION, ensure_test_paths, project_file
+ensure_test_paths()
 import argparse
 from datetime import datetime, timezone
 import gc
@@ -156,11 +158,11 @@ if __name__ == '__main__':
     args = parser.parse_args()
     result = measure(args.repetitions, args.samples)
     result['large_integer_cases'] = measure_large_integers(args.repetitions, args.samples)
-    result['source_sha256'] = {name: hashlib.sha256((HERE/name).read_bytes()).hexdigest()
+    result['source_sha256'] = {name: hashlib.sha256(project_file(name).read_bytes()).hexdigest()
         for name in ('resources.py', 'reductions.py', 'components.py', 'd0.py',
                      'd0_sqlite.py', 'd0.cpp', 'pid.py')}
     native_path = Path(os.environ.get('D0_CPP_EXE', str(HERE/'build/d0.exe'))).resolve()
     result['native_executable'] = str(native_path)
     result['native_executable_sha256'] = hashlib.sha256(native_path.read_bytes()).hexdigest()
-    (HERE/'resources_benchmarks.json').write_text(json.dumps(result, indent=2)+'\n')
+    (INFORMATION/'resources_benchmarks.json').write_text(json.dumps(result, indent=2)+'\n')
     print(json.dumps(dict(status=result['status'], cases=len(result['records']))))

@@ -9,6 +9,8 @@ from random import Random
 import sqlite3
 import subprocess
 
+from native_test_paths import project_file
+
 HERE = Path(__file__).resolve().parent
 OUT = HERE/'build/implementation_l0_20261021'
 EXE = HERE/'build/l0_memory_native/audit_l0_memory_native.exe'
@@ -71,7 +73,7 @@ def main():
     report = dict(format='L0-GMP-and-STL-requested-allocation-audit-v1', status='PASS',
                   created_utc=datetime.now(timezone.utc).isoformat(),
                   executable_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),
-                  source_sha256={name: hashlib.sha256((args.sources/name).read_bytes()).hexdigest() for name in files},
+                  source_sha256={name: hashlib.sha256((project_file(name) if args.sources.resolve() == HERE else args.sources/name).read_bytes()).hexdigest() for name in files},
                   corpus_sha256=hashlib.sha256(corpus.read_bytes()).hexdigest(),
                   component_ids=selected, flat_only=args.flat_only, profiles=profiles,
                   caveat='Allocation requests counted in the test executable, including STL and GMP limbs. '

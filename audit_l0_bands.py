@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import time
 
+from native_test_paths import project_file
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -28,7 +30,7 @@ def main():
     report = dict(format='L0-public-Engine-original-PC-band-regression-v2',
                   status='RUNNING', created_utc=datetime.now(timezone.utc).isoformat(),
                   executable=str(exe), executable_sha256=sha,
-                  driver_sha256=hashlib.sha256((HERE/'audit_l0_band_native.cpp').read_bytes()).hexdigest(),
+                  driver_sha256=hashlib.sha256(project_file('audit_l0_band_native.cpp').read_bytes()).hexdigest(),
                   chunk=args.chunk, batch=args.batch, horizon=args.horizon, records=[],
                   caveat='One deterministic varying input and STOP variable per PID; full state, STOP state and bounded first zero checked separately. '
                          '257-bit inputs every 4096 PID. Finite oracle validates NEVER only through T; structural global proofs have separate tests. '

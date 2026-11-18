@@ -18,10 +18,10 @@ try{
      [Environment]::SetEnvironmentVariable($name, $setup[$name], 'Process')
  }
  $exe=Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'
- $common=@('/nologo','/std:c++17','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmpLines[0])",'/external:W0')
+ $common=@('/nologo','/std:c++17','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmpLines[0])",'/external:W0') + @(Get-NativeIncludeArgs $PSScriptRoot)
  Push-Location -LiteralPath $out
  try{
-  & $exe @common (Join-Path $PSScriptRoot 'l0_control.cpp') (Join-Path $PSScriptRoot 'benchmark_l0_clocks_native.cpp') $gmpLines[1] "/Fe:$OutputName"
+  & $exe @common (Resolve-NativeSourcePath $PSScriptRoot 'l0_control.cpp') (Resolve-NativeSourcePath $PSScriptRoot 'benchmark_l0_clocks_native.cpp') $gmpLines[1] "/Fe:$OutputName"
   if($LASTEXITCODE -ne 0){throw 'Clock benchmark compile failed'}
   if(!(Test-Path -LiteralPath 'libgmp-10.dll')){Copy-Item -LiteralPath $gmpLines[2] -Destination 'libgmp-10.dll'}
  }finally{Pop-Location}

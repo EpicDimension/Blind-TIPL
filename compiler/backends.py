@@ -11,7 +11,7 @@ from threading import Thread
 from weakref import finalize
 
 from pid import DEFAULT_MAX_INSTRUCTIONS, instruction_budget
-from worker_lifetime import WorkerIOTimeout, ipc_deadline, ipc_timeout, reap_worker
+from lifetime import WorkerIOTimeout, ipc_deadline, ipc_timeout, reap_worker
 
 from .decimal_io import format_decimal, parse_decimal
 
@@ -107,22 +107,34 @@ def _budget(max_instructions, max_bits):
             raise ValueError("evaluation limits must be positive integers")
 
 
-def _state_fits(values, max_bits):
+def _state_fits(values, max_bits, *, zeros=0):
     # A larger explicit quota must permit at least one full-sized coordinate.
-    remaining = max(_DEFAULT_STATE_BITS, max_bits)
+    remaining = max(_DEFAULT_STATE_BITS, max_bits)-zeros
     for value in values:
         bits = value.bit_length() or 1
         if bits > max_bits or bits > remaining:
             return False
         remaining -= bits
-    return True
+    return remaining >= 0
+
+
+def _check_input_size(width, values, max_bits, *, pid=None, zeros=0):
+    if max_bits is not None and (width > _MAX_WIDTH
+                                 or (pid is not None
+                                     and pid.bit_length() > max(_DEFAULT_METADATA_BITS, max_bits))
+                                 or not _state_fits(values, max_bits, zeros=zeros)):
+        raise EvaluationError("La entrada supera el presupuesto del intérprete.")
 
 
 def _check_size(pid, values, max_bits):
-    if max_bits is not None and (len(values) > _MAX_WIDTH
-                                 or pid.bit_length() > max(_DEFAULT_METADATA_BITS, max_bits)
-                                 or not _state_fits(values, max_bits)):
-        raise EvaluationError("La entrada supera el presupuesto del intérprete.")
+    _check_input_size(len(values), values, max_bits, pid=pid)
+
+
+def _check_compiled_input(width, constants, max_bits, *, pid=None):
+    values = tuple(value for _, value in constants)
+    if not all(map(_natural, values)):
+        raise EvaluationError("Los valores iniciales deben ser enteros no negativos.")
+    _check_input_size(width, values, max_bits, pid=pid, zeros=width-len(values))
 
 
 def _check_result_size(values, max_bits):
@@ -301,6 +313,9 @@ class PythonEvaluator:
         finally:
             self.close()
             self._pool = None
+
+    def _check_compiled_input(self, width, constants, *, pid=None):
+        _check_compiled_input(width, constants, self.max_bits, pid=pid)
 
     def apply(self, pid: int, values: tuple[int, ...]) -> tuple[int, ...]:
         _check_input(pid, values)
@@ -745,6 +760,20 @@ class GmpEvaluator:
         _, diagnostic = self._close(failed=True)
         return WorkerExited(f"{error} {diagnostic}") if diagnostic else error
 
+    def _wide_scalar_packet(self, identifier, values):
+        # Above the default bit budget the JSON response can hit different
+        # transport limits. Keep that route for relaxed limits.
+        width = len(values)
+        if (width > _MAX_WIDTH or self._binary_batch is False or
+                self.max_bits is None or self.max_bits > _DEFAULT_BITS):
+            return None
+        from pid_worker import BLOCK_BYTES
+
+        plan = next(_binary_blocks((values,), width, min(BLOCK_BYTES, _BOUNDED_WIRE_BYTES), 1))
+        if plan[0][1] and self._supports_batch(binary=True) and self._binary_batch:
+            return _pack_binary_block(identifier, width, plan)
+        return None
+
     def _apply(self, pid, values, projection=None):
         try:
             width = len(values)
@@ -762,6 +791,10 @@ class GmpEvaluator:
                 max_bytes = _WIRE_MAX_BYTES if self.max_bits is None else _BOUNDED_WIRE_BYTES
                 self._send_bytes(process, _pack_apply(identifier, values, max_bytes), "applyl0")
                 state = self._read_binary_state(process, "applyl0", width)
+                _check_result_size(state, self.max_bits)
+            elif process._pid_compiler_wire and (packet := self._wide_scalar_packet(identifier, values)) is not None:
+                self._send_bytes(process, packet, "applyl0")
+                state = self._read_binary_batch_state(process, width, "applyl0")
                 _check_result_size(state, self.max_bits)
             else:
                 command = self._apply_command(identifier, values)
@@ -1002,6 +1035,9 @@ class GmpEvaluator:
         else:
             with self.session():
                 yield from self._apply_groups(requests)
+
+    def _check_compiled_input(self, width, constants, *, pid=None):
+        _check_compiled_input(width, constants, self.max_bits, pid=pid)
 
     def apply(self, pid: int, values: tuple[int, ...]) -> tuple[int, ...]:
         _check_input(pid, values)

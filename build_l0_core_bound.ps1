@@ -21,11 +21,11 @@ try {
  }
  $compilerExe=if($Compiler -eq 'clang'){Join-Path $env:VCINSTALLDIR 'Tools/Llvm/x64/bin/clang-cl.exe'}else{Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'}
  $out=Join-Path $PSScriptRoot 'build/l0_core_bound';New-Item -ItemType Directory -Force -Path $out|Out-Null
- $common=@('/nologo','/std:c++17','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmp.include)",'/external:W0')
+ $common=@('/nologo','/std:c++17','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmp.include)",'/external:W0') + @(Get-NativeIncludeArgs $PSScriptRoot)
  if($Sanitize){$common+=@('/fsanitize=address')}
  Push-Location -LiteralPath $out
  try{
-  & $compilerExe @common /c (Join-Path $PSScriptRoot 'test_l0_core_bound.cpp') '/Fo:test_l0_core_bound.obj'
+  & $compilerExe @common /c (Resolve-NativeSourcePath $PSScriptRoot 'test_l0_core_bound.cpp') '/Fo:test_l0_core_bound.obj'
   if($LASTEXITCODE -ne 0){throw 'Compile failed'}
   & $compilerExe /nologo /MD $(if($Sanitize){'/fsanitize=address'}) test_l0_core_bound.obj $gmp.library "/Fe:$OutputName"
   if($LASTEXITCODE -ne 0){throw 'Link failed'}

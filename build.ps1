@@ -197,7 +197,15 @@ try {
     }
     # Vcvars can replace INCLUDE. Listing the actual search roots also detects
     # a newly introduced higher-priority header that no old report could list.
-    $includeRoots = @($projectDir, $Include, $SqliteInclude) + @($env:INCLUDE -split ';')
+    $codeppDir = Join-Path $projectDir 'Codepp'
+    if ([IO.Directory]::Exists($codeppDir)) {
+        $codeppTestingDir = Join-Path $codeppDir 'Testing'
+    } else {
+        $codeppDir = $projectDir
+        $codeppTestingDir = $projectDir
+    }
+    $localIncludeArgs = Get-NativeIncludeArgs $projectDir
+    $includeRoots = @($codeppDir, $codeppTestingDir, $Include, $SqliteInclude) + @($env:INCLUDE -split ';')
     if ($Compiler -eq 'clang') {
         $compilerExe = Join-Path $env:VCINSTALLDIR 'Tools\Llvm\x64\bin\clang-cl.exe'
     } else {
@@ -282,7 +290,7 @@ try {
         if ($D0 -and !$NoSqlite) {
             $sqliteArgs += '/DD0_SQLITE'
             if ($externalSqlite) {
-                $sqliteArgs += "/external:I$SqliteInclude"
+                $sqliteArgs += @("/I$SqliteInclude", "/external:I$SqliteInclude")
                 $sqliteLibraries = @($SqliteLibrary)
             } elseif ($vendoredSqlite) {
                 # The same DLL is loaded by the native suite and the private Python
@@ -296,13 +304,13 @@ try {
                     '/DSQLITE_DEFAULT_SYNCHRONOUS=2', '/DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2',
                     '/DSQLITE_ENABLE_COLUMN_METADATA')
                 $sqliteObject = Join-Path $objectDir 'sqlite3.obj'
-                $sqliteSource = Join-Path $projectDir 'sqlite3.c'
+                $sqliteSource = Resolve-NativeSourcePath $projectDir 'sqlite3.c'
                 $generation = Invoke-NativeCompile $sqliteSource $sqliteObject $sqliteOptions $sqliteArtifacts
                 Invoke-NativeLink sqlite3 @($sqliteObject) @($generation) @() $sqliteArtifacts -Dll
                 $artifacts.Compiled = $sqliteArtifacts.Compiled
                 $artifacts.Linked = $sqliteArtifacts.Linked
                 $SqliteRuntime = Join-Path $buildDir 'sqlite3.dll'
-                $sqliteArgs += "/external:I$projectDir"
+                $sqliteArgs += "/external:I$codeppDir"
                 $sqliteLibraries = @(Join-Path $objectDir 'sqlite3.lib')
             } else {
                 $sqliteArgs += '/DD0_WINSQLITE'
@@ -354,11 +362,11 @@ try {
                 $c = $stem -in @('pid', 'main', 'test_api')
                 $sourceName = if ($stem -eq 'console_main') { 'd0_main.cpp' } elseif ($c) { "$stem.c" }
                               else { "$stem.cpp" }
-                $source = Join-Path $projectDir $sourceName
-                if (![IO.File]::Exists($source)) { throw "Missing source: $source" }
+                $source = Resolve-NativeSourcePath $projectDir $sourceName
                 $options = if ($c) { @('/std:c11', '/TC') } else { @('/std:c++17', '/EHsc', '/TP') }
                 $options = @($options) + $commonArgs
                 if ($stem -in @('d0','test_sqlite_profile')) { $options += $sqliteArgs }
+                $options += $localIncludeArgs
                 if ($stem -eq 'd0' -and $Compiler -eq 'cl') { $options += '/bigobj' }
                 if ($stem -eq 'console_main') { $options += '/DD0_INTERACTIVE_DEFAULT' }
                 $options += if ($OptimizeSize) { '/O1', '/Gy', '/Gw' } elseif ($c) { '/O1' } else { '/O2' }

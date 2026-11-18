@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from native_test_paths import INFORMATION
+
 from benchmark_components_regression import Isolated, baseline_sources, source_files
 from benchmark_calendar_python import fixtures
 from benchmark_runtime_optimizations import python_case
@@ -58,7 +60,7 @@ def main():
         if source_files() != current:
             raise RuntimeError('sources changed during comparison')
         report['status'] = 'PASS'
-        (HERE/'resources_regression_benchmarks.json').write_text(json.dumps(report, indent=2)+'\n')
+        (INFORMATION/'resources_regression_benchmarks.json').write_text(json.dumps(report, indent=2)+'\n')
     finally:
         for context in contexts:
             context.close()

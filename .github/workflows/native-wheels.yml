@@ -1,0 +1,102 @@
+name: Native wheels
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Build Windows x64 and universal wheels
+        shell: pwsh
+        run: |
+          python -m pip install --only-binary=:all: gmpy2==2.3.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheelhouse = Join-Path $env:RUNNER_TEMP wheels
+          python -m pip wheel --no-deps --wheel-dir $wheelhouse .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:BLIND_TIPL_NATIVE_DIR = ./build_native_windows.ps1
+          $env:BLIND_TIPL_WHEEL_PLATFORM = 'win_amd64'
+          python -m pip wheel --no-deps --wheel-dir $wheelhouse .
+      - name: Select and exercise the native wheel
+        working-directory: ${{ runner.temp }}
+        shell: pwsh
+        run: |
+          $venv = Join-Path $env:RUNNER_TEMP 'Blind instalación'
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $venv 'Scripts/python.exe'
+          & $python -m pip install --only-binary=:all: 'numpy>=1.26.4,<3'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip install --no-index --find-links wheels blind_tipl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -I (Join-Path $env:GITHUB_WORKSPACE 'UTests/check_installed_native_wheel.py') win_amd64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: blind-tipl-windows-x64
+          path: |
+            ${{ runner.temp }}/wheels/*.whl
+            build/native-wheel/windows/dependencies.json
+          if-no-files-found: error
+
+  linux:
+    name: Linux ${{ matrix.platform }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: manylinux_2_28_x86_64
+            runtime: python:3.11-slim-bookworm
+          - platform: musllinux_1_2_x86_64
+            runtime: python:3.12-alpine
+    env:
+      WHEEL_PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Build the universal and Linux wheels
+        run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+          docker run --rm --entrypoint /bin/sh -e WHEEL_PLATFORM \
+            -v "$GITHUB_WORKSPACE:/src" -v "$RUNNER_TEMP/wheels:/wheels" -w /src \
+            "quay.io/pypa/$WHEEL_PLATFORM" -ec '
+              export PYTHON=/opt/python/cp311-cp311/bin/python
+              "$PYTHON" -m pip install "setuptools>=65.5" "wheel>=0.41"
+              sh build_native_linux.sh /wheels "$WHEEL_PLATFORM"
+            '
+      - name: Select and exercise the native wheel in a runtime image
+        run: |
+          docker run --rm --entrypoint /bin/sh -e WHEEL_PLATFORM \
+            -v "$RUNNER_TEMP/wheels:/wheels:ro" -v "$GITHUB_WORKSPACE/UTests:/checks:ro" \
+            '${{ matrix.runtime }}' -ec '
+              mkdir -p "/tmp/Blind instalación"
+              cd "/tmp/Blind instalación"
+              python -m venv env
+              env/bin/python -m pip install --only-binary=:all: "numpy>=1.26.4,<3"
+              env/bin/python -m pip install --no-index --find-links /wheels blind_tipl
+              env/bin/python -m pip check
+              env/bin/python -I /checks/check_installed_native_wheel.py "$WHEEL_PLATFORM"
+            '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: blind-tipl-${{ matrix.platform }}
+          path: ${{ runner.temp }}/wheels/*.whl
+          if-no-files-found: error

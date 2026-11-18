@@ -1,4 +1,6 @@
 """Ordered public solver queries with separately timed SQLite reopen."""
+from native_test_paths import ensure_test_paths
+ensure_test_paths()
 
 from argparse import ArgumentParser
 from collections import Counter

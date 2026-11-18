@@ -104,5 +104,6 @@ def run_mcp(url, token):
         """Request cancellation of a job in this project and return its status."""
         return await request(client.cancel, checked_id(job_id, "job ID"))
 
-    server.run(transport="stdio")
+    with client.read_session():
+        server.run(transport="stdio")
     return 0

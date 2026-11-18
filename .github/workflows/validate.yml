@@ -62,13 +62,13 @@ jobs:
         run: python -m ruff check .
       - name: Build and run the complete suite
         if: ${{ !matrix.sanitize && matrix.sqlite == 'normal' }}
-        run: ./check.ps1 -SqliteProfile normal
+        run: ./check.ps1 -SqliteProfile normal -Timings
       - name: Build and run the complete suite with MSVC ASan
         if: ${{ matrix.sanitize }}
-        run: ./check.ps1 -Sanitize -SqliteProfile normal
+        run: ./check.ps1 -Sanitize -SqliteProfile normal -Timings -NativeJobs 2
       - name: Build and run the shared-runtime suite in the virtual environment
         if: ${{ matrix.sqlite == 'corrected' }}
-        run: ./check.ps1 -Python (Resolve-Path -LiteralPath build/ci-venv/Scripts/python.exe).Path
+        run: ./check.ps1 -Timings -Python (Resolve-Path -LiteralPath build/ci-venv/Scripts/python.exe).Path
 
   linux:
     name: Linux / Clang ASan and UBSan
@@ -92,31 +92,33 @@ jobs:
           python -m pip install ".[dev,gmp]"
       - name: Check Python errors
         run: python -m ruff check .
-      - name: Build and run the complete suite with sanitizers
+      - name: Build the native suite with sanitizers
         env:
           SANITIZERS: -fsanitize=address,undefined -fno-sanitize-recover=all
         run: |
           mkdir -p build
-          make -j2 check-d0 CC=clang CXX=clang++ PYTHON=python \
+          make -j2 check-d0-build CC=clang CXX=clang++ \
             CFLAGS="-std=c99 -O1 -gline-tables-only -fno-omit-frame-pointer $SANITIZERS" \
             CXXFLAGS="-std=c++17 -O1 -gline-tables-only -fno-omit-frame-pointer $SANITIZERS" \
             LDFLAGS="$SANITIZERS"
+      - name: Run the complete suite with sanitizers
+        run: python -B check_suite.py --timings
       - name: Run the long differential profile
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.long_differential }}
         env:
           PID_C_EXE: build/pid
           D0_CPP_EXE: build/d0
-        run: python -B test_pid_differential.py --mode long --require-native
+        run: python -B UTests/test_pid_differential.py --mode long --require-native
       - name: Run the long protocol profile
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.long_differential }}
         env:
           D0_CPP_EXE: build/d0
-        run: python -B test_d0_protocol.py --mode long --require-native
+        run: python -B UTests/test_d0_protocol.py --mode long --require-native
       - name: Run the long compiler profile
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.long_differential }}
         env:
           D0_CPP_EXE: build/d0
-        run: python -B test_compiler_differential.py --mode long --require-native
+        run: python -B UTests/test_compiler_differential.py --mode long --require-native
       - name: Report sanitizer failures from captured subprocesses
         if: always()
         run: |
@@ -145,24 +147,38 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang libgmp-dev libsqlite3-dev
           python -m pip install ".[dev,gmp,mcp]"
-      - name: Build SQLite 3.54.1 and run the shared-runtime suite
+      - name: Build SQLite 3.54.1 and the native suite
         run: |
           bundle="$PWD/build/ci-sqlite"
           mkdir -p "$bundle"
-          cp sqlite3.h "$bundle/"
+          cp Codepp/sqlite3.h "$bundle/"
           clang -O2 -fPIC -shared -Wl,-soname,libsqlite3.so.0 \
             -DSQLITE_THREADSAFE=1 -DSQLITE_DEFAULT_SYNCHRONOUS=2 \
             -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2 -DSQLITE_ENABLE_COLUMN_METADATA \
-            sqlite3.c -pthread -ldl -lm -o "$bundle/libsqlite3.so.0"
+            Codepp/sqlite3.c -pthread -ldl -lm -o "$bundle/libsqlite3.so.0"
           ln -s libsqlite3.so.0 "$bundle/libsqlite3.so"
           export LD_LIBRARY_PATH="$bundle${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          make -j2 check-d0 CC=clang CXX=clang++ PYTHON=python SQLITE_PROFILE=corrected \
+          make -j2 check-d0-build CC=clang CXX=clang++ SQLITE_PROFILE=corrected \
             SQLITE_CFLAGS="-I$bundle" SQLITE_LIBS="-L$bundle -lsqlite3"
+      - name: Run the shared-runtime suite
+        run: |
+          export LD_LIBRARY_PATH="$PWD/build/ci-sqlite${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python -B check_suite.py --sqlite-profile corrected --timings
 
   wheel:
-    name: Installed wheel
-    runs-on: ubuntu-24.04
+    name: Installed wheel / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            venv_python: bin/python
+          - os: windows-2022
+            venv_python: Scripts/python.exe
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v6
         with:
@@ -172,19 +188,21 @@ jobs:
           python-version: "3.11"
       - name: Build and install the wheel outside the checkout
         run: |
-          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/pid-wheel" .
-          python -m venv "$RUNNER_TEMP/pid-wheel-env"
-          "$RUNNER_TEMP/pid-wheel-env/bin/python" -m pip install "$RUNNER_TEMP"/pid-wheel/*.whl
-      - name: Exercise the installed codec, compiler, console and service
+          $wheelDir = Join-Path $env:RUNNER_TEMP 'pid-wheel'
+          $venvDir = Join-Path $env:RUNNER_TEMP 'pid-wheel-env'
+          python -m pip wheel --no-deps --wheel-dir $wheelDir .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m venv $venvDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheels = @(Get-ChildItem -LiteralPath $wheelDir -Filter '*.whl' -File)
+          if ($wheels.Count -ne 1) { throw 'Expected exactly one project wheel' }
+          & (Join-Path $venvDir '${{ matrix.venv_python }}') -m pip install $wheels[0].FullName
+      - name: Exercise the installed codec, evaluator, compiler, console and service
         working-directory: ${{ runner.temp }}
         run: |
-          py="$RUNNER_TEMP/pid-wheel-env/bin/python"
-          "$py" -I -c 'from pid_system import decode, encode; assert encode(decode(507))[0] == 507'
-          printf '%s\n' 'program $move(x,y) {' '    0=[x,y]' '    (x||y)' '}' '$move(3,4)' > smoke.xd
-          test "$("$py" -I -m compiler smoke.xd)" = "0 7"
-          output=$(printf '7\n3 4\n0\n' | "$py" -I -m console)
-          grep -F '0 7' <<< "$output"
-          "$py" -I -m pid_service --help
+          $venvDir = Join-Path $env:RUNNER_TEMP 'pid-wheel-env'
+          $smoke = Join-Path $env:GITHUB_WORKSPACE 'UTests/check_installed_wheel.py'
+          & (Join-Path $venvDir '${{ matrix.venv_python }}') -I $smoke
 
   web:
     name: Web / Chromium
@@ -204,10 +222,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential m4
+      - name: Cache the Wasm build dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            build/console-html/gmp-*-wasm32
+            build/console-html/emscripten-cache
+          key: wasm-deps-v1-ubuntu-24.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build_console.py', 'build_console_emsdk.py', 'build_console_gmp.py', 'gmp-*.tar.xz') }}
       - name: Build the standalone HTML console
         run: python -B build_console.py
       - name: Exercise the built console in Chromium
         run: |
           npm install --prefix "$RUNNER_TEMP/pid-web" playwright@1.62.1
           "$RUNNER_TEMP/pid-web/node_modules/.bin/playwright" install --with-deps chromium
-          NODE_PATH="$RUNNER_TEMP/pid-web/node_modules" node test_console_web_smoke.cjs build/console.html
+          NODE_PATH="$RUNNER_TEMP/pid-web/node_modules" node UTests/test_console_web_smoke.cjs build/console.html

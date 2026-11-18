@@ -28,7 +28,8 @@ try{
  $compiler=Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'
  Push-Location -LiteralPath (Join-Path $root 'build')
  try{
-  & $compiler /nologo /std:c++17 /EHsc /O2 /MD /W4 /D_CRT_SECURE_NO_WARNINGS "/external:I$($gmp[0])" /external:W0 /c (Join-Path $root 'census_l0_u64_classify.cpp') /Fo:census_l0_u64_classify.obj
+  $includeArgs = Get-NativeIncludeArgs $root
+  & $compiler /nologo /std:c++17 /EHsc /O2 /MD /W4 /D_CRT_SECURE_NO_WARNINGS @includeArgs "/external:I$($gmp[0])" /external:W0 /c (Resolve-NativeSourcePath $root 'census_l0_u64_classify.cpp') /Fo:census_l0_u64_classify.obj
   if($LASTEXITCODE -ne 0){throw 'Classification compilation failed'}
   & $compiler /nologo /MD census_l0_u64_classify.obj @objects $gmp[1] winsqlite3.lib /Fe:census_l0_u64_classify.exe
   if($LASTEXITCODE -ne 0){throw 'Classification link failed'}

@@ -4,6 +4,8 @@ Small cases use an independent finite-state interpreter, while large cases
 use scalar sums. Alternating measurements separate cooking from hot queries.
 All generated reports stay in the repository; no benchmark imports old projects.
 """
+from native_test_paths import ensure_test_paths, project_file
+ensure_test_paths()
 import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -256,7 +258,7 @@ def main():
     if args.pin_native and executables:
         args.affinity, args.pin = runtime.affinity_policy()
     runtime.first_zero_literal = lambda program, values, variable: oracle(program, tuple(values))[variable]
-    native_sources = {name: hashlib.sha256((HERE/name).read_bytes()).hexdigest()
+    native_sources = {name: hashlib.sha256(project_file(name).read_bytes()).hexdigest()
                       for name in ('d0.cpp', 'd0.hpp', 'd0_main.cpp', 'pid.c', 'pid.h')}
     report = dict(format='pid-resource-optimizations-v1', status='RUNNING',
         baseline_commit=commit, utc=datetime.now(timezone.utc).isoformat(),

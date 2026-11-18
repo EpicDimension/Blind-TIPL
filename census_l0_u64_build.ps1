@@ -29,7 +29,8 @@ try{
  $compiler=Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'
  Push-Location -LiteralPath (Join-Path $root 'build')
  try{
-  & $compiler /nologo /std:c++17 /EHsc /O2 /MD /W4 /D_CRT_SECURE_NO_WARNINGS "/external:I$($gmp[0])" /external:W0 /c (Join-Path $root ($Driver+'.cpp')) "/Fo:$Driver.obj"
+  $includeArgs = Get-NativeIncludeArgs $root
+  & $compiler /nologo /std:c++17 /EHsc /O2 /MD /W4 /D_CRT_SECURE_NO_WARNINGS @includeArgs "/external:I$($gmp[0])" /external:W0 /c (Resolve-NativeSourcePath $root ($Driver+'.cpp')) "/Fo:$Driver.obj"
   if($LASTEXITCODE -ne 0){throw 'Census compilation failed'}
   & $compiler /nologo /MD "$Driver.obj" @objects $gmp[1] winsqlite3.lib "/Fe:$Driver.exe"
   if($LASTEXITCODE -ne 0){throw 'Census link failed'}

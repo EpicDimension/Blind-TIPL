@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import time
 
+from native_test_paths import project_file
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -28,7 +30,7 @@ def main():
     report = dict(format='L0-D0-global-first-zero-Boolean-orbit-audit-v1',
                   status='RUNNING', created_utc=datetime.now(timezone.utc).isoformat(),
                   executable=str(exe), executable_sha256=sha,
-                  driver_sha256=hashlib.sha256((HERE/'audit_d0_zero_native.cpp').read_bytes()).hexdigest(),
+                  driver_sha256=hashlib.sha256(project_file('audit_d0_zero_native.cpp').read_bytes()).hexdigest(),
                   chunk=args.chunk, batch=args.batch, all_mask_width=args.all_mask_width, records=[],
                   caveat='PID numbering is L0 D0, distinct from the all-delta L0 census numbering. '
                          'All input masks are checked through width all_mask_width; larger widths use all singleton/complement masks plus four deterministic mixed masks and0/full. '

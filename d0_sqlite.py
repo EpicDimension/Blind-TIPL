@@ -897,6 +897,18 @@ def _sqlite_write_denied(error):
     return (code & 0xff) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM, sqlite3.SQLITE_AUTH)
 
 
+def _sqlite_checkpoint_blocked(error):
+    if not isinstance(error, sqlite3.Error):
+        return False
+    code = getattr(error, 'sqlite_errorcode', None)
+    if code is None:
+        # Python 3.10 exposes the exception class, but a trigger's ABORT
+        # message is chosen by the trigger. Retry at the next request.
+        return isinstance(error, sqlite3.IntegrityError) or str(error) in (
+            'database or disk is full', 'query aborted', 'abort due to ROLLBACK')
+    return (code & 0xff) in (sqlite3.SQLITE_FULL, sqlite3.SQLITE_ABORT) or code == sqlite3.SQLITE_CONSTRAINT_TRIGGER
+
+
 class _SqliteRetryPending(sqlite3.OperationalError):
     """A previous SQLite lock still has an active retry interval."""
 

@@ -225,7 +225,7 @@ def main():
     parser.add_argument('--ref', default=BASELINE)
     parser.add_argument('--samples', type=int, default=7)
     parser.add_argument('--loops', type=int, default=1000)
-    parser.add_argument('--output', default='components_uniform_regression.json')
+    parser.add_argument('--output', default='Information/components_uniform_regression.json')
     args = parser.parse_args()
     output = (HERE/args.output).resolve()
     if args.samples < 1 or args.loops < 1:

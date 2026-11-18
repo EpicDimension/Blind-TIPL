@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 from benchmark_resource_optimizations import small_workloads, large_workloads, HERE
+from native_test_paths import CODEPP, project_file
 
 FILES = ('d0.cpp', 'd0.hpp', 'pid.c', 'pid.h', 'build.ps1')
 
@@ -35,9 +36,14 @@ def main():
         if not args.skip_build:
             for name in FILES:
                 data = (subprocess.check_output(['git', 'show', commit+':'+name], cwd=HERE)
-                        if version == 'baseline' else (HERE/name).read_bytes())
+                        if version == 'baseline' else project_file(name).read_bytes())
                 (folder/name).write_bytes(data)
-            shutil.copyfile(HERE/'benchmark_resource_memory.cpp', folder/'d0_main.cpp')
+            if version == 'current':
+                shutil.copyfile(project_file('build_tools.ps1'), folder/'build_tools.ps1')
+                for header in CODEPP.iterdir():
+                    if header.is_file() and header.suffix in ('.h', '.hpp', '.inc') and not (folder/header.name).exists():
+                        shutil.copyfile(header, folder/header.name)
+            shutil.copyfile(project_file('benchmark_resource_memory.cpp'), folder/'d0_main.cpp')
             subprocess.run(['pwsh', '-NoProfile', '-File', str(folder/'build.ps1'),
                             '-D0', '-OutputName', 'resmem.exe'], cwd=HERE, check=True)
         binary = folder/'build/resmem.exe'

@@ -3,6 +3,8 @@
 Independent module graphs, alternating paired samples, literal output checks,
 and separate tracemalloc builds. Generated reports stay in ignored build/.
 """
+from native_test_paths import ensure_test_paths
+ensure_test_paths()
 import argparse
 from datetime import datetime, timezone
 import hashlib

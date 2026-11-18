@@ -52,11 +52,6 @@ class Result:
         return self.first_zero is not None
 
 
-class _FlatReady(Exception):
-    def __init__(self, plan, state, steps, stats):
-        self.plan, self.state, self.steps, self.stats = plan, state, steps, stats
-
-
 def _probe_stats(stats, *, calendar=False):
     """Report a discarded trajectory without crediting accepted passes."""
     found = {key: value for key, value in stats.items()
@@ -464,7 +459,8 @@ class GenericPlan:
                  '_linear', '_linear_tried', '_phase', '_phase_tried',
                  '_quadratic', '_geometric', '_extended_tried', '_next', '_next_tried', '_phase_seen', '_ray_hint',
                  '_word', '_guards', '_runtime_only', '_face', '_four', '_late',
-                 '_long_state', '_date_sampled', '_date_prefer', '_emission_date', '_stop_prefix')
+                 '_long_state', '_date_sampled', '_date_prefer', '_emission_date', '_stop_prefix',
+                 '_prepared_sizes')
 
     def __init__(self, program, width, *, pool=None, ledger=None, limits=None):
         self._init(validate(program, width), width, pool, ledger, limits)
@@ -483,6 +479,7 @@ class GenericPlan:
         self._store = None
         self._ledger, self._calendar = ledger, None
         self._flat = self._linear = None
+        self._prepared_sizes = None
         self._linear_tried = 0
         self._phase = self._quadratic = self._geometric = None
         self._phase_tried = self._extended_tried = 0
@@ -527,6 +524,42 @@ class GenericPlan:
     def _record(self, size=0, *, persisted=True):
         if self._word is not None and (journal := self.pool._journal) is not None:
             journal.generic(self._word, size, persisted=persisted and not self._runtime_only)
+
+    def _remember_prepared_size(self, slot, value, size):
+        # These calendars finish cooking before admission and query methods
+        # retain no new nodes. Mutable FlatPlan/date caches use the graph walk.
+        try:
+            if self._prepared_sizes is None:
+                self._prepared_sizes = {slot: (value, size)}
+            else:
+                self._prepared_sizes[slot] = value, size
+        except MemoryError:
+            # The proof is already admitted. Keep its persistence record and
+            # measure the graph on demand if this optional cache cannot grow.
+            if self._prepared_sizes is not None:
+                self._prepared_sizes.pop(slot, None)
+
+    def _prepared_size(self, slot, value):
+        sizes = self._prepared_sizes
+        known = None if sizes is None else sizes.get(slot)
+        if known is not None:
+            if known[0] is value:
+                return known[1]
+            # A replacement outside the cooking path has no accounting proof.
+            del sizes[slot]
+        return _retained_size(value, (self.program,))
+
+    def _prepared_accounting_bytes(self):
+        sizes = self._prepared_sizes
+        if sizes is None:
+            return 0
+        for slot in tuple(sizes):
+            if getattr(self, slot) is not sizes[slot][0]:
+                del sizes[slot]
+        # Calendar graphs are already counted in cache_bytes. Charge only
+        # this bounded dictionary, its keys, records and measured integers.
+        return getsizeof(sizes) + sum(getsizeof(slot) + getsizeof(record) + getsizeof(record[1])
+                                      for slot, record in sizes.items())
 
     def _guard_branch(self, values, cook=True):
         known = self._guards
@@ -687,6 +720,7 @@ class GenericPlan:
         if not self._reserve_prepared(nodes, size):
             return 0
         self._late = prepared
+        self._remember_prepared_size('_late', prepared, size)
         self._record(size, persisted=False)
         return prepared.kind
 
@@ -785,6 +819,7 @@ class GenericPlan:
         if not self._reserve_prepared(prepared.node_count, size):
             return False
         self._linear = prepared
+        self._remember_prepared_size('_linear', prepared, size)
         self._record(size)
         return True
 
@@ -846,6 +881,7 @@ class GenericPlan:
         if not self._reserve_prepared(int(self._phase is None), size):
             return False
         self._phase = proof
+        self._remember_prepared_size('_phase', proof, size)
         self._record(size)
         return True
 
@@ -885,8 +921,10 @@ class GenericPlan:
             return False
         if plan.kind == 2:
             self._quadratic = plan
+            self._remember_prepared_size('_quadratic', plan, size)
         else:
             self._geometric = plan
+            self._remember_prepared_size('_geometric', plan, size)
         self._record(size)
         return True
 
@@ -928,6 +966,7 @@ class GenericPlan:
             if not self._reserve_prepared(plan.node_count, size):
                 continue
             self._next = plan
+            self._remember_prepared_size('_next', plan, size)
             self._record(size)
             return plan.kind
         return 0
@@ -1040,15 +1079,17 @@ class GenericPlan:
                     late_kind=late.kind if late else 0,
                     program_bytes=getsizeof(self)+_retained_size((self.program, self.consumed, self.outside, self._flags,
                                                                 self._certificate, self.limits, self._classified,
-                                                                self._slice, self._stop_prefix)),
+                                                                self._slice, self._stop_prefix)) +
+                                  self._prepared_accounting_bytes(),
                     nodes=0 if store is None else len(store.nodes), leaves=0 if store is None else len(store.leaves),
                     cache_bytes=(0 if store is None else store.bytes)+(0 if self._calendar is None else self._calendar.bytes)+
                     (0 if not self._emission_date else _retained_size(self._emission_date))+
                     (0 if not self._flat else _retained_size(self._flat, (self.program, self._certificate,
                                                                           self.limits, self._ledger)))+
-                    (0 if not linear else _retained_size(linear, (self.program,)))+
-                    sum(_retained_size(plan, (self.program,)) for plan in
-                        (self._phase, self._quadratic, self._geometric, upcoming, late) if plan),
+                    (0 if not linear else self._prepared_size('_linear', linear))+
+                    sum(self._prepared_size(slot, plan) for slot, plan in (
+                        ('_phase', self._phase), ('_quadratic', self._quadratic),
+                        ('_geometric', self._geometric), ('_next', upcoming), ('_late', late)) if plan),
                     calendar_records=0 if self._calendar is None else len(self._calendar.records),
                     blocked=0 if store is None else len(store.blocked))
 
@@ -1413,7 +1454,9 @@ class GenericPlan:
             if result is not None:
                 return result
         if self._flat and horizon >= 64:
-            return self._accelerated_run(self._flat, values, horizon, stop, _termination_only)
+            result = self._accelerated_run(self._flat, values, horizon, stop, _termination_only)
+            if result is not None:
+                return result
         extended = self._quadratic or (self._geometric if _termination_only else None)
         if extended and horizon >= 64:
             result = self._accelerated_run(extended, values, horizon, stop, _termination_only)
@@ -1499,16 +1542,8 @@ class GenericPlan:
                     cycle = self._probe_cycle(values, horizon, stats)
                     if cycle is not None:
                         return cycle
-                try:
-                    answer, abstract, replay = self._run_abstract(values, horizon, stop, cert, details=True,
-                                                                  warm=warm)
-                except _FlatReady as ready:
-                    offset = ready.steps if ready.state is not None else 0
-                    origin = values if ready.state is None else ready.state
-                    result = self._accelerated_run(ready.plan, origin, horizon-offset, stop, _termination_only)
-                    date = None if result.first_zero is None else offset+result.first_zero
-                    return Result(result.values, offset+result.steps, date, result.status,
-                                  _merge_stats(result.stats, _merge_stats(ready.stats, stats), retain_zeros=True))
+                answer, abstract, replay = self._run_abstract(values, horizon, stop, cert, details=True,
+                                                              warm=warm)
                 if None not in abstract:
                     if long_state and not self._long_state and answer.stats.get('literal_passes', 0) >= 128:
                         self._long_state = 1
@@ -2215,9 +2250,10 @@ class GenericPlan:
                 if plan is not None:
                     suffix_origin, tail, offset = suffix_input()
                     if details:
-                        raise _FlatReady(plan, abstract if BIG not in abstract else None, at,
-                                         prefix_stats(replay=offset != at))
-                    if (answer := self._prepared_date(plan, suffix_origin, tail, stop)) is not None:
+                        result = plan.run(suffix_origin, tail, stop)
+                        if result is not None:
+                            return finish_tail(result, offset, result.values)
+                    elif (answer := self._prepared_date(plan, suffix_origin, tail, stop)) is not None:
                         return finish_tail(answer, offset, proof=answer.certificate)
             if try_next and stats['literal_passes'] >= 32 and remaining >= _LINEAR_MIN_REMAINING:
                 try_next = False
@@ -2611,7 +2647,7 @@ def _replay_live(initial, abstract, recipes, threshold, *, cap=None):
     last = len(slices)-1
     for stage, ((matrix, count, outputs), (desired, missing, columns)) in enumerate(
             zip(recipes, reversed(slices))):
-        stage_cap = cap if stage == last or cap is not None else limit or None
+        stage_cap = cap if cap is not None else limit or None
         following = [0]*len(matrix)
         if count == 1:
             for i in desired:

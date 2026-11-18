@@ -8,6 +8,7 @@ from bisect import bisect_left
 from collections import deque
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import repeat
 from sys import getsizeof
 from threading import local as thread_local
 from time import perf_counter_ns
@@ -16,7 +17,12 @@ from d0 import _natural, _vector, Evaluation
 from d0_small_power import _AGGREGATE_BITS, _INTEGER_BITS, LIMIT_ERROR, check_state_bits, numeric_budget
 from l0_projection import bounded_date, closed_mask, mask_code
 from pid import Limits, _decode_flat, _flat, _integer, _materialized_events
-from reductions import learn_return_quotient, recognize_mode, return_quotient
+from reductions import inactive_entry, learn_return_quotient, recognize_mode, return_quotient
+
+
+_FUSED_MEMO_BYTES = getsizeof((0, 0, 0, 0))
+_FUSED_CACHE_BYTES = 64*1024
+_FUSED_EXTRA_SLOTS = 6
 
 
 class Pending(ValueError):
@@ -765,13 +771,12 @@ class _IdentityRoutes:
 class Recipe:
     __slots__ = ('width', 'parts', '_routes', 'parameters', 'complete', 'indices',
                  'known_indices', 'd0_complete', 'has_calls', '_identity', '_known_identity',
-                 '_execution', '_repeated', '_flat_execution', '_additive', '_fused_d0')
+                 '_execution', '_repeated', '_flat_execution', '_additive')
 
     def __init__(self, width, parts, *, additive=()):
         self.width, self.parts = _natural(width, 'width'), tuple(parts)
         self._additive = additive
         self._flat_execution = False if additive else None
-        self._fused_d0 = None
         if len(self.parts) == 1:
             part = self.parts[0]
             word, mapping = part.word, part.local_to_global
@@ -910,27 +915,89 @@ class Recipe:
         mask = sum(1 << v for v, value in enumerate(values) if value and v not in self._additive)
         memo = self._fused_d0
         if memo is None or memo[0] != steps or memo[1] != mask:
-            self._remember_fused((steps, mask, 1))
-            return None
+            previous = self._fused_d0_previous
+            if previous is None or previous[0] != steps or previous[1] != mask:
+                memo = self._find_fused(steps, mask)
+                if memo is None:
+                    self._remember_fused(steps, mask, 1, insert=True)
+                    return None
+            else:
+                self._fused_d0, self._fused_d0_previous = previous, memo
+                memo = previous
         rows = memo[2]
         if type(rows) is int:
             if rows < 4:
-                self._remember_fused((steps, mask, rows+1))
+                self._remember_fused(steps, mask, rows+1)
                 return None
             rows = self._fuse_d0(mask, steps) if mask.bit_count() <= 32 else None
-            self._remember_fused((steps, mask, rows))
+            self._remember_fused(steps, mask, rows)
+            rows = self._fused_d0[2]
         if rows is None:
             return None
         from d0_hot import row_dot
 
-        return tuple(row_dot(row, values) for row in rows)
+        return tuple(map(row_dot, rows, repeat(values)))
 
-    def _remember_fused(self, memo):
-        if (journal := self.parts[0].word.pool._journal) is not None:
+    def _find_fused(self, steps, mask):
+        extra = self._fused_d0_extra
+        if extra is not None:
+            for index, memo in enumerate(extra):
+                if memo[0] == steps and memo[1] == mask:
+                    for at in range(index, 0, -1):
+                        extra[at] = extra[at-1]
+                    extra[0] = self._fused_d0_previous
+                    self._fused_d0, self._fused_d0_previous = memo, self._fused_d0
+                    return memo
+        return None
+
+    def _fused_bytes(self):
+        size = self._fused_d0[3] if self._fused_d0 is not None else 0
+        if self._fused_d0_previous is not None:
+            size += self._fused_d0_previous[3]
+        if (extra := self._fused_d0_extra) is not None:
+            size += getsizeof(extra) + sum(memo[3] for memo in extra)
+        return size
+
+    def _remember_fused(self, steps, mask, rows, *, insert=False):
+        size = _FUSED_MEMO_BYTES
+        if steps > 256:
+            size += getsizeof(steps)
+        if mask > 256:
+            size += getsizeof(mask)
+        if type(rows) is tuple:
             from d0_journal import runtime_bytes
 
-            journal.retained += runtime_bytes(memo)-runtime_bytes(self._fused_d0)
-        self._fused_d0 = memo
+            row_bytes = runtime_bytes(rows)
+            if size+row_bytes+getsizeof(size+row_bytes) <= _FUSED_CACHE_BYTES:
+                size += row_bytes
+            else:
+                rows = None
+        size += getsizeof(size) if size > 256 else 0
+        journal = self.parts[0].word.pool._journal
+        before = self._fused_bytes() if journal is not None else 0
+        extra = self._fused_d0_extra
+        if insert:
+            prior = self._fused_d0_previous
+            if prior is not None:
+                if extra is None:
+                    self._fused_d0_extra = extra = [prior]
+                else:
+                    if len(extra) == _FUSED_EXTRA_SLOTS:
+                        extra.pop()
+                    extra.insert(0, prior)
+            self._fused_d0_previous = self._fused_d0
+        self._fused_d0 = (steps, mask, rows, size)
+        retained = self._fused_bytes()
+        while extra and retained > _FUSED_CACHE_BYTES:
+            extra.pop()
+            if not extra:
+                self._fused_d0_extra = None
+            retained = self._fused_bytes()
+        if retained > _FUSED_CACHE_BYTES and self._fused_d0_previous is not None:
+            retained -= self._fused_d0_previous[3]
+            self._fused_d0_previous = None
+        if journal is not None:
+            journal.retained += retained-before
 
     def _fuse_d0(self, mask, steps):
         # With fixed entry support, every lane is one linear operator. A
@@ -1046,6 +1113,15 @@ class Recipe:
                 _record_work(costs, inputs[index][0], elapsed)
                 _scatter(self.parts[index], result, output)
         return check_state_bits(tuple(output))
+
+
+class _AdditiveRecipe(Recipe):
+    # Only recipes with shared sinks can learn these transient operators.
+    __slots__ = ('_fused_d0', '_fused_d0_previous', '_fused_d0_extra')
+
+    def __init__(self, width, parts, *, additive):
+        super().__init__(width, parts, additive=additive)
+        self._fused_d0 = self._fused_d0_previous = self._fused_d0_extra = None
 
 
 def _scatter(part, result, output):
@@ -1404,11 +1480,14 @@ class Analysis:
                         Zero('NEVER', 0, 'hierarchical-mass', {}))
             return None
         projected = recipe._gather(values, part.local_to_global)
-        if (quotient := return_quotient(part.word)) is not None and recognize_mode(quotient, projected) is not None:
-            date = quotient._first_zero(projected, local)
-            if date is None:
-                return Zero('NEVER', 0, 'return-quotient', {})
-            return Zero('FOUND', date, 'return-quotient', {})
+        if (quotient := return_quotient(part.word)) is not None:
+            if recognize_mode(quotient, projected) is not None:
+                date = quotient._first_zero(projected, local)
+                if date is None:
+                    return Zero('NEVER', 0, 'return-quotient', {})
+                return Zero('FOUND', date, 'return-quotient', {})
+            if inactive_entry(part.word.program, projected):
+                return Zero('NEVER', 0, 'inactive-return-entry', {})
         return part.word.generic().first_zero_global(projected, local)
 
     def first_zero_until(self, values, steps, variable):
@@ -1477,14 +1556,16 @@ class Analysis:
                 if proof < 0:
                     return Zero('NEVER', steps, 'specialized-prefix', {})
                 return Zero('FOUND', proof, 'specialized-prefix', {})
-        if (not part.supported and steps >= 256 and (quotient := return_quotient(word)) is not None
-                and recognize_mode(quotient, projected) is not None):
-            date = quotient._first_zero(projected, local)
-            if date is None:
-                return Zero('NEVER', 0, 'return-quotient', {})
-            if date <= steps:
-                return Zero('FOUND', date, 'return-quotient', {})
-            return Zero('UP_TO', steps, 'return-quotient', {})
+        if not part.supported and steps >= 256 and (quotient := return_quotient(word)) is not None:
+            if recognize_mode(quotient, projected) is not None:
+                date = quotient._first_zero(projected, local)
+                if date is None:
+                    return Zero('NEVER', 0, 'return-quotient', {})
+                if date <= steps:
+                    return Zero('FOUND', date, 'return-quotient', {})
+                return Zero('UP_TO', steps, 'return-quotient', {})
+            if inactive_entry(word.program, projected):
+                return Zero('NEVER', 0, 'inactive-return-entry', {})
         if 8 <= word.width <= 64 and len(word.program) <= 256 and 64 <= steps <= 2048:
             return bounded_date(word, projected, steps, local)
         return word.generic().run_bounded(projected, steps, local)
@@ -2016,7 +2097,7 @@ def _additive_recipe(recipe):
     if not shared:
         return None
     parts.sort(key=lambda part: min(v for v in part.owned if v not in shared))
-    return Recipe(recipe.width, parts, additive=frozenset(shared))
+    return _AdditiveRecipe(recipe.width, parts, additive=frozenset(shared))
 
 
 def _split_flat(pool, rows, width, *, decoded=False):

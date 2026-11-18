@@ -10,7 +10,7 @@ import struct
 import subprocess
 import sys
 
-from worker_lifetime import WorkerIOTimeout, ipc_deadline, ipc_timeout, reap_worker, start_worker, watch_parent
+from lifetime import WorkerIOTimeout, ipc_deadline, ipc_timeout, reap_worker, start_worker, watch_parent
 
 
 _SIZE = struct.Struct('<I')
@@ -738,7 +738,7 @@ class PythonWorker:
         self.cache.close()
 
 
-def _run_request(service, handler, memory, output, action, args):
+def _run_request(service, handler, memory, output, action, args, *, continuation=False):
     try:
         if action is _COMPACT_APPLY:
             value = handler.apply(*args)
@@ -751,7 +751,9 @@ def _run_request(service, handler, memory, output, action, args):
             else:
                 _write_packet(output, packet)
             return
-        for final, value, debt in handler.request(action, args):
+        replies = (handler.request(action, args, continuation=True) if continuation
+                   else handler.request(action, args))
+        for final, value, debt in replies:
             _send(output, (final, value, memory.take(), debt, None))
             if service == 'console' and isinstance(debt, tuple):
                 handler.confirm_recovery_debt()
@@ -762,8 +764,9 @@ def _run_request(service, handler, memory, output, action, args):
 
 
 def _run_block(service, handler, memory, output, action, rows):
-    for row in rows:
-        _run_request(service, handler, memory, output, action, row)
+    for index, row in enumerate(rows):
+        _run_request(service, handler, memory, output, action, row,
+                     continuation=service == 'console' and index > 0)
 
 
 def _serve(service, handler, memory, source, output):

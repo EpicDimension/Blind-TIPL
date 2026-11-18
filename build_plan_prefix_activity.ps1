@@ -20,7 +20,8 @@ foreach ($name in $setup.Keys) {
 $compiler=Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\cl.exe'
 $out=Join-Path $PSScriptRoot 'build/plan_prefix_activity'
 New-Item -ItemType Directory -Force -Path $out|Out-Null
-& $compiler /nologo /std:c++17 /EHsc /O2 /MD /W4 "/external:I$($gmpPaths.include)" /external:W0 (Join-Path $PSScriptRoot ($Stem+'.cpp')) "/Fo$(Join-Path $out ($Stem+'.obj'))" "/Fe$(Join-Path $out ($Stem+'.exe'))" $gmpPaths.library
+$includeArgs = Get-NativeIncludeArgs $PSScriptRoot
+& $compiler /nologo /std:c++17 /EHsc /O2 /MD /W4 @includeArgs "/external:I$($gmpPaths.include)" /external:W0 (Resolve-NativeSourcePath $PSScriptRoot ($Stem+'.cpp')) "/Fo$(Join-Path $out ($Stem+'.obj'))" "/Fe$(Join-Path $out ($Stem+'.exe'))" $gmpPaths.library
 if($LASTEXITCODE -ne 0){throw 'Standalone module compilation failed'}
 $runtime=Join-Path $out 'libgmp-10.dll'
 if(!(Test-Path -LiteralPath $runtime)){Copy-Item -LiteralPath $gmpPaths.runtime -Destination $runtime}

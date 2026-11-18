@@ -3,6 +3,8 @@
 The instrumented Engine is an isolated source copy. Allocator headers, C/SQLite
 mallocs and process working set are excluded from requested-payload figures.
 """
+from native_test_paths import CODEPP, ensure_test_paths, project_file
+ensure_test_paths()
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -30,10 +32,10 @@ def main():
     OUT.mkdir(exist_ok=True)
     source=OUT/'memory_source';source.mkdir(exist_ok=True)
     if not args.skip_build:
-        names={'d0.cpp','pid.c','build.ps1'}
-        names.update(p.name for pattern in ('*.h','*.hpp','*.inc') for p in HERE.glob(pattern))
-        for name in names:shutil.copyfile(HERE/name,source/name)
-        shutil.copyfile(HERE/'benchmark_finite_returns_memory.cpp',source/'d0_main.cpp')
+        names={'d0.cpp','pid.c','build.ps1','build_tools.ps1'}
+        names.update(p.name for pattern in ('*.h','*.hpp','*.inc') for p in CODEPP.glob(pattern))
+        for name in names:shutil.copyfile(project_file(name),source/name)
+        shutil.copyfile(project_file('benchmark_finite_returns_memory.cpp'),source/'d0_main.cpp')
         subprocess.run(['pwsh','-NoProfile','-File',str(source/'build.ps1'),'-D0','-OutputName','returns-memory.exe'],check=True,cwd=HERE)
     examples=list(fixtures())
     for p,q in ((7,11),(17,19)):

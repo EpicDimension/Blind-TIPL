@@ -1,4 +1,6 @@
 """Long paired repetitions of the existing NR/chain/uniform workloads."""
+from native_test_paths import INFORMATION, ensure_test_paths
+ensure_test_paths()
 
 import argparse
 import ctypes
@@ -110,7 +112,7 @@ def prefix_probe(samples, loops):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline-native", type=Path, default=HERE/"build"/"finite_d0_baseline"/"d0.exe")
-    parser.add_argument("--output", type=Path, default=HERE/"finite_d0_focus_benchmarks.json")
+    parser.add_argument("--output", type=Path, default=INFORMATION/"finite_d0_focus_benchmarks.json")
     parser.add_argument("--pin-native", action="store_true",
                         help="pin every new native child to the same allowed logical CPU")
     args = parser.parse_args()

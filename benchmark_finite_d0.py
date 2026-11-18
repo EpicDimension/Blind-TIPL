@@ -1,4 +1,6 @@
 """Paired finite-D0 speed/memory checks, existing NR regressions and full recovery."""
+from native_test_paths import INFORMATION, ensure_test_paths, project_file
+ensure_test_paths()
 
 import argparse
 from datetime import datetime, timezone
@@ -38,7 +40,7 @@ def source_hashes():
     names = ("d0.py", "components.py", "finite_d0.py", "nonrenewable.py", "d0_guarded.py",
              "d0_sqlite.py", "d0.cpp", "d0.hpp", "d0_main.cpp", "benchmark_finite_d0.py",
              "test_finite_d0.py", "test_finite_d0_sqlite.py")
-    return {name: hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in names}
+    return {name: hashlib.sha256(project_file(name).read_bytes()).hexdigest() for name in names}
 
 
 def fixtures():
@@ -302,7 +304,7 @@ def main():
     parser.add_argument("--loops", type=int, default=1000)
     parser.add_argument("--ref", default=BASELINE)
     parser.add_argument("--baseline-native", type=Path)
-    parser.add_argument("--output", type=Path, default=HERE/"finite_d0_benchmarks.json")
+    parser.add_argument("--output", type=Path, default=INFORMATION/"finite_d0_benchmarks.json")
     parser.add_argument("--worker", choices=("rebuild", "recover"))
     parser.add_argument("--path", type=Path)
     args = parser.parse_args()

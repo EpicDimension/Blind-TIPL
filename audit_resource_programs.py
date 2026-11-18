@@ -21,6 +21,8 @@ import sqlite3
 import subprocess
 import sys
 
+from native_test_paths import CODEPP, project_file
+
 
 HERE = Path(__file__).resolve().parent
 SOURCES = ('d0.cpp', 'd0.hpp', 'pid.c', 'pid.h', 'build.ps1',
@@ -64,12 +66,18 @@ def capture(folder, build=True):
     folder.mkdir(parents=True, exist_ok=True)
     manifest = folder/'captured_sha256.json'
     if build:
-        hashes = {name: sha(HERE/name) for name in SOURCES}
+        hashes = {name: sha(project_file(name)) for name in SOURCES}
         for name in SOURCES:
             target = 'd0_main.cpp' if name == 'audit_resource_programs.cpp' else name
-            shutil.copyfile(HERE/name, folder/target)
-        if hashes != {name: sha(HERE/name) for name in SOURCES}:
+            shutil.copyfile(project_file(name), folder/target)
+        if hashes != {name: sha(project_file(name)) for name in SOURCES}:
             raise RuntimeError('production sources changed during capture; retry after freezing')
+        shutil.copyfile(project_file('build_tools.ps1'), folder/'build_tools.ps1')
+        for header in CODEPP.iterdir():
+            if header.is_file() and header.suffix in ('.h', '.hpp', '.inc'):
+                target = folder/header.name
+                if not target.exists():
+                    shutil.copyfile(header, target)
         manifest.write_text(json.dumps(hashes, indent=2)+'\n')
         if os.name == 'nt':
             subprocess.run(['pwsh', '-NoProfile', '-File', str(folder/'build.ps1'),

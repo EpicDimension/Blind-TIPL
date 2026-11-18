@@ -469,7 +469,7 @@ class _ConsoleWorker(_Session):
             self.write_images = _WriteImages()
         self.pending_bytes = self.pending_time = 0
         self.pending_pools = {}
-        self._disk_denied = False
+        self._skip_disk_checkpoint = False
 
     def _select(self, pid):
         if pid in self.resident:
@@ -517,14 +517,14 @@ class _ConsoleWorker(_Session):
         return result
 
     def _save(self, pid, fallback=True):
-        from d0_sqlite import _MEMORY_CACHE, _sqlite_write_denied, checkpoint, save
+        from d0_sqlite import _MEMORY_CACHE, _sqlite_checkpoint_blocked, _sqlite_write_denied, checkpoint, save
 
         pool, journal = self.current_pool, self.current_pool._journal
         if self.path is None:
             self.memory.checkpoint(checkpoint, pool)
             return None
         saved = None
-        if not self._disk_denied or not fallback:
+        if not self._skip_disk_checkpoint or not fallback:
             start = perf_counter_ns()
             try:
                 if not fallback and self.connection is not None:
@@ -533,7 +533,7 @@ class _ConsoleWorker(_Session):
             except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
                 if not fallback:
                     raise
-                self._disk_denied = _sqlite_write_denied(error)
+                self._skip_disk_checkpoint = _sqlite_write_denied(error) or _sqlite_checkpoint_blocked(error)
         if saved is None:
             # Keep the file journal intact for retry. The separate RAM
             # transaction provides the recovery point while disk is unavailable.
@@ -593,15 +593,16 @@ class _ConsoleWorker(_Session):
         self.pending_bytes = self.pending_time = 0
         return metrics, debt
 
-    def request(self, action, args):
+    def request(self, action, args, *, continuation=False):
         pid, *arguments = args
         decimal_pid = action == 'select_decimal'
         if decimal_pid:
             pid = self._parse_decimal(pid)
         self.file_at_request = None
-        # A permission failure disables disk writes in this request only. A
-        # new request can observe repaired permissions or a replaced cache.
-        self._disk_denied = False
+        # A subsequent transport request can observe a repaired or replaced
+        # cache. Keep the in-memory recovery path for the rest of this block.
+        if not continuation:
+            self._skip_disk_checkpoint = False
         start = perf_counter_ns()
         analysis = self._select(pid)
         if analysis is None:

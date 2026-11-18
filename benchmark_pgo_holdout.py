@@ -1,4 +1,6 @@
 """Compare fresh MSVC plain and PGO engines on inputs held out from training."""
+from native_test_paths import ensure_test_paths
+ensure_test_paths()
 
 import argparse
 from collections import defaultdict

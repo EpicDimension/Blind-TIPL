@@ -8,6 +8,7 @@ remain separate from the old ``Analysis.complete`` census.
 from collections import Counter
 from dataclasses import dataclass
 
+from d0_small_power import NumericLimitExceeded
 from l0_bounds import check, classify
 from l0_calendar import (BIG, Action, Word, abstract_pass, calendar, compile_policies,
                          infer_clock, prepare, recover_finites)
@@ -313,7 +314,13 @@ class FlatPlan:
         state, previous = list(values), values
         limit = horizon if horizon <= 8 else min(8, max(1, 12//max(1, len(self.program))))
         for step in range(1, limit+1):
-            acted = one_pass(self.program, state)
+            try:
+                acted = one_pass(self.program, state)
+            except NumericLimitExceeded:
+                # A speculative prefix may grow a value the calendar can
+                # prove is dead at the requested exit. Hand it the last
+                # complete exact pass, before the failed instruction.
+                return previous, step-1, None
             following = tuple(state)
             if stop is not None and not state[stop]:
                 return following, step, 'FOUND'
@@ -680,7 +687,7 @@ class FlatPlan:
     first_zero_until = run_bounded
 
     def run(self, values, horizon, stop=None):
-        from l0_generic import Result, _replay_live
+        from l0_generic import Result, _replay_cap, _replay_live
         values, horizon, stop = self._input(values, horizon, stop)
         self.calls += 1
         if stop is not None and not values[stop]:
@@ -704,7 +711,9 @@ class FlatPlan:
         else:
             threshold = (0 if stats.get('direct_execution') else
                          self.certificate.initial(values, horizon, self.program))
-            result = _replay_live(values, tuple(full), recipes, threshold)
+            result = _replay_live(values, tuple(full), recipes, threshold, cap=_replay_cap())
+            if result is None:
+                return None
         date += prefix
         return Result(result, date, date if status == 'FOUND' else None,
                       status, dict(stats))

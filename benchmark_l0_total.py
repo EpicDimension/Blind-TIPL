@@ -4,6 +4,8 @@ The literal baseline is an independent full-pass interpreter.  Measured query
 orders are interleaved and all engines consume the same varying inputs.  A
 local observed jump never becomes a global acceleration coverage claim.
 """
+from native_test_paths import ensure_test_paths
+ensure_test_paths()
 import argparse
 from collections import Counter
 from dataclasses import replace

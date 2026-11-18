@@ -94,37 +94,74 @@ def _regular_file(path):
     return info.st_size
 
 
-def _checkpoint_corrupt(path):
+def _inspect_checkpoint(db):
+    db.execute('PRAGMA trusted_schema=OFF')
+    db.execute('PRAGMA busy_timeout=50')
+    integrity = db.execute('PRAGMA quick_check(1)').fetchall()
+    if integrity and integrity != [('ok',)]:
+        return 'replace'
+    tables = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'd0_meta' not in tables:
+        return 'replace'
     try:
-        size = _regular_file(path)
-        with _connect_readonly(path) as db:
-            db.execute('PRAGMA trusted_schema=OFF')
-            db.execute('PRAGMA busy_timeout=50')
-            # Inspect with any committed WAL pages. A pending rollback or
-            # other error needs its own confirmation before any file moves.
-            page_count, = db.execute('PRAGMA page_count').fetchone()
-            integrity = db.execute('PRAGMA quick_check(1)').fetchall()
-            return (size == 0 and page_count == 0) or bool(integrity and integrity != [('ok',)])
+        _cache_metadata(db)
+    except CacheArtifactError:
+        return 'preserve'
+    return 'ready'
+
+
+def _checkpoint_status(path):
+    try:
+        _regular_file(path)
+        with path.open('rb') as main:
+            header = main.read(len(_HEADER))
+        if header != _HEADER:
+            # Avoid opening clearly invalid images through SQLite, which may
+            # delete an invalid journal before the reversible quarantine.
+            recovery_sidecar = False
+            for suffix, signatures in (
+                    ('-journal', (bytes.fromhex('d9d505f920a163d7'),)),
+                    ('-wal', (bytes.fromhex('377f0682'), bytes.fromhex('377f0683')))):
+                sidecar = path.with_name(path.name+suffix)
+                if os.path.lexists(sidecar):
+                    with sidecar.open('rb') as image:
+                        prefix = image.read(8)
+                    recovery_sidecar |= any(prefix.startswith(signature) for signature in signatures)
+            if not recovery_sidecar:
+                return 'replace'
+        try:
+            with _connect_readonly(path) as db:
+                return _inspect_checkpoint(db)
+        except sqlite3.OperationalError as error:
+            code = getattr(error, 'sqlite_errorcode', None)
+            needs_write = ((code & 0xff) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN)
+                           if code is not None else str(error) in (
+                               'attempt to write a readonly database', 'unable to open database file'))
+            if not needs_write:
+                raise
+            # Let SQLite recover a hot rollback journal only when inspection
+            # needs a writable connection. Invalid files retain their sidecars.
+            with _connect_live(path) as db:
+                return _inspect_checkpoint(db)
     except sqlite3.DatabaseError as error:
         code = getattr(error, 'sqlite_errorcode', None)
         if code is None:
-            return str(error) in ('database disk image is malformed', 'file is not a database')
-        return (code & 0xff) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+            corrupt = str(error) in ('database disk image is malformed', 'file is not a database')
+        else:
+            corrupt = (code & 0xff) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+        return 'replace' if corrupt else 'preserve'
     except (OSError, CacheArtifactError):
-        return False
+        return 'preserve'
 
 
-def quarantine_corrupt_checkpoint(path):
-    """Keep a corrupt checkpoint and its sidecars under the slot ownership lock."""
-    if not _checkpoint_corrupt(path):
-        return None
+def _quarantine_checkpoint(path, files):
     directory = Path(mkdtemp(prefix=path.name+'.corrupt-', dir=path.parent))
     moved = []
     try:
-        # Move the main file last so usual slot startup sees it until the
-        # sidecars have all been taken out of circulation.
-        for original in (*_sidecars(path), path):
-            if original == path or os.path.lexists(original):
+        # Move the main file last. A failed move restores every earlier entry.
+        for original in files:
+            if os.path.lexists(original):
                 target = directory/original.name
                 original.rename(target)
                 moved.append((original, target))
@@ -134,6 +171,30 @@ def quarantine_corrupt_checkpoint(path):
         directory.rmdir()
         raise
     return directory
+
+
+def quarantine_corrupt_checkpoint(path):
+    """Preserve a confirmed invalid private checkpoint under its ownership lock."""
+    if _checkpoint_status(path) != 'replace':
+        return None
+    return _quarantine_checkpoint(path, (*_sidecars(path), path))
+
+
+def recover_private_checkpoint(path):
+    """Recover or isolate a private slot image before retrying native startup."""
+    state = _checkpoint_status(path)
+    if state == 'replace':
+        directory = _quarantine_checkpoint(path, (*_sidecars(path), path))
+        return True, directory
+    return state == 'ready', None
+
+
+def quarantine_orphan_sidecars(path):
+    """Preserve private sidecars whose main file is absent, under the slot lock."""
+    if os.path.lexists(path):
+        return None
+    files = tuple(sidecar for sidecar in _sidecars(path) if os.path.lexists(sidecar))
+    return _quarantine_checkpoint(path, files) if files else None
 
 
 def _cache_metadata(db):

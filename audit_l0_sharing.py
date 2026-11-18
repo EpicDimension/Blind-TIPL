@@ -9,6 +9,8 @@ from random import Random
 import sqlite3
 import subprocess
 
+from native_test_paths import project_file
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -65,7 +67,7 @@ def main():
     report = dict(format='L0-retained-value-sharing-audit-v1', status='PASS',
         created_utc=datetime.now(timezone.utc).isoformat(),
         exe_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
-        source_sha256={name: hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in files},
+        source_sha256={name: hashlib.sha256(project_file(name).read_bytes()).hexdigest() for name in files},
         corpus_sha256=hashlib.sha256(corpus.read_bytes()).hexdigest(),
         component_ids=selected, flat_only=args.flat_only, measured=measured,
         caveat='Only retained Matrix/reader/trie/Clock vectors are scanned, once per address. '

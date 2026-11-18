@@ -12,6 +12,8 @@ param(
     [ValidateSet('normal','corrected')][string]$SqliteProfile = 'corrected',
     [ValidateSet('cl','clang')][string]$Compiler = 'cl',
     [switch]$Sanitize,
+    [switch]$Timings,
+    [ValidateSet(1,2)][int]$NativeJobs = 1,
     [switch]$Rebuild,
     [string]$Python = 'python',
     [string]$Include,
@@ -39,7 +41,15 @@ $savedSanitized = $env:PID_TEST_SANITIZED
 $sanitizerLogs = $null
 $build = $null
 try {
+    $buildTime = [Diagnostics.Stopwatch]::StartNew()
     $build = & (Join-Path $PSScriptRoot 'build.ps1') -TestSuite -PassThru -KeepLock @options
+    if ($Timings) {
+        $elapsed = $buildTime.Elapsed.TotalSeconds.ToString('F3', [Globalization.CultureInfo]::InvariantCulture)
+        Write-Host "Timing phase Native build ${elapsed}s"
+        if ($env:GITHUB_STEP_SUMMARY) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value "Native build: **${elapsed} s**`n"
+        }
+    }
     $nativeDir = $build.Directory
     if ($SqliteProfile -eq 'corrected') {
         $private = Join-Path $nativeDir 'python-sqlite'
@@ -55,7 +65,9 @@ try {
     } else {
         $env:PID_TEST_SANITIZED = $null
     }
-    & $Python -B (Join-Path $PSScriptRoot 'check_suite.py') --sqlite-profile $SqliteProfile --native-dir $nativeDir
+    $suiteArgs = @('--sqlite-profile', $SqliteProfile, '--native-dir', $nativeDir, '--native-jobs', $NativeJobs)
+    if ($Timings) { $suiteArgs += '--timings' }
+    & $Python -B (Join-Path $PSScriptRoot 'check_suite.py') @suiteArgs
     if ($LASTEXITCODE -ne 0) { throw "Test suite failed (exit $LASTEXITCODE)." }
 } finally {
     $env:PYTHONPATH = $savedPythonPath

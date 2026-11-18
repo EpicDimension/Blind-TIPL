@@ -14,6 +14,7 @@ from build_console_gmp import ensure_gmp
 
 
 ROOT = Path(__file__).resolve().parent
+CODEPP = ROOT / "Codepp"
 BUILD = ROOT / "build" / "console-html"
 TOOLCHAIN = ROOT / "toolchain"
 EXPORTS = [
@@ -47,21 +48,21 @@ def build(args, stage):
     gmp_prefix = args.gmp or ensure_gmp(BUILD, emsdk, args.jobs, downloads=toolchain / "downloads")
     gmp = require(gmp_prefix / "lib" / "libgmp.a")
     gmp_header = require(gmp_prefix / "include" / "gmp.h")
-    require(ROOT / "sqlite3.h")
-    sqlite = require(ROOT / "sqlite3.c")
+    require(CODEPP / "sqlite3.h")
+    sqlite = require(CODEPP / "sqlite3.c")
 
     cpp_flags = ["-std=c++17", "-fwasm-exceptions"]
     console_flags = cpp_flags + ([f"-DPID_CONSOLE_{args.mode}"] if args.mode else [])
     build_inputs = [
-        (ROOT / "pid.c", cc, ["-std=c99"]),
-        (ROOT / "console_opfs.c", cc, ["-std=c99"]),
+        (CODEPP / "pid.c", cc, ["-std=c99"]),
+        (CODEPP / "console_opfs.c", cc, ["-std=c99"]),
         (sqlite, cc, ["-DSQLITE_THREADSAFE=0", "-DSQLITE_TEMP_STORE=3",
                       "-DSQLITE_OMIT_LOAD_EXTENSION"]),
-        *((ROOT / f"{name}.cpp", cxx, cpp_flags)
+        *((CODEPP / f"{name}.cpp", cxx, cpp_flags)
           for name in ("d0", "l0_control", "l0_topology", "l0_generic")),
-        (ROOT / "console_web.cpp", cxx, console_flags),
+        (CODEPP / "console_web.cpp", cxx, console_flags),
     ]
-    common = ["-O2", "-DD0_SQLITE", "-DD0_WEB", "-I", str(ROOT),
+    common = ["-O2", "-DD0_SQLITE", "-DD0_WEB", "-I", str(CODEPP),
               "-I", str(gmp_header.parent)]
 
     def compile_source(task):

@@ -5,6 +5,8 @@ Current additional certificates are counted by census_feedback_plan.py.
 The persistent map uses two bits per PID and one SQLite row per interval.
 It is census metadata, separate from the evaluator's knowledge snapshot.
 """
+from native_test_paths import INFORMATION, ensure_test_paths, project_file
+ensure_test_paths()
 import argparse
 from collections import Counter
 from contextlib import closing
@@ -294,7 +296,7 @@ def validate(executable, count=10000):
             "pending disjoint partition", "finite reserve counts",
             "numeric self-feedback and upstream cycles", "expanded 100000 census", "historical certificates remain sufficient in both production frontends; exact new complement is in census_feedback_plan.py"],
         current_100k=smoke)
-    (HERE/"census_l0_validation.json").write_text(json.dumps(report, indent=2)+"\n")
+    (INFORMATION/"census_l0_validation.json").write_text(json.dumps(report, indent=2)+"\n")
     print(json.dumps({key: value for key, value in report.items() if key != "current_100k"}))
     return report
 
@@ -398,7 +400,7 @@ def run(executable, database):
     result = dict(format="pid-l0-census-two-intervals-v1",
         created_utc=datetime.now(timezone.utc).isoformat(),
         coverage_certificate="D0 / strict NR / original finite delta closure / each delta at least one finitely supplied source / original-cut dead rows then synchronized-pair quotient followed by that same certificate",
-        source_sha256=hashlib.sha256((HERE/"census_l0.cpp").read_bytes()).hexdigest(),
+        source_sha256=hashlib.sha256(project_file("census_l0.cpp").read_bytes()).hexdigest(),
         total=sum(report["total"] for report in reports),
         intervals=reports, additional_boundary_pid_2pow24=boundary,
         first_positive_2pow24_count=1 << 24,
@@ -419,7 +421,7 @@ def run(executable, database):
             "Remaining pending-family labels are diagnostic; they do not assert infinite activity",
             "Finite closure is sufficient and conservative; finite activity can exist outside it",
             "Per-component counts and per-program counts have different denominators"])
-    (HERE/"census_l0_32m.json").write_text(json.dumps(result, indent=2)+"\n")
+    (INFORMATION/"census_l0_32m.json").write_text(json.dumps(result, indent=2)+"\n")
     print(json.dumps({"total": result["total"], "intervals": [
         {key: report[key] for key in ("interval", "complete", "not_complete", "seconds", "pending_component_groups", "pending_component_flags", "not_complete_programs_becoming_complete_with_RF", "not_complete_programs_becoming_complete_with_RF_and_pairs")} for report in reports]}))
 

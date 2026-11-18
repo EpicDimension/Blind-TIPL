@@ -10,6 +10,8 @@ import sqlite3
 import subprocess
 from time import perf_counter
 
+from native_test_paths import project_file, source_directories
+
 HERE = Path(__file__).resolve().parent
 BASE = (1 << 64)-(1 << 25)
 SPAN = 1 << 25
@@ -29,9 +31,12 @@ def source_names(root, manifest=None):
         names = set(json.loads(Path(manifest).read_text(encoding='utf-8'))['source_sha256'])
     else:
         suffixes = {'.c', '.cpp', '.h', '.hpp', '.inc', '.py', '.ps1'}
-        names = {path.name for path in Path(root).iterdir()
+        roots = source_directories() if Path(root).resolve() == HERE else (Path(root),)
+        names = {path.name for folder in roots for path in folder.iterdir()
                  if path.is_file() and (path.suffix in suffixes or path.name == 'Makefile')}
-    if any(Path(name).name != name or '\\' in name or not (Path(root)/name).is_file() for name in names):
+    if any(Path(name).name != name or '\\' in name or not (
+            project_file(name) if Path(root).resolve() == HERE else Path(root)/name).is_file()
+           for name in names):
         raise ValueError('source manifest must name existing project files without subpaths')
     return names
 
@@ -85,7 +90,7 @@ def main(argv=None):
     names.update(('census_l0_u64.cpp', 'census_l0_u64_build.ps1',
                   'census_l0_u64_classify.cpp', 'census_l0_u64_classify_build.ps1',
                   'validate_census_l0_u64.py', 'run_census_l0_u64.py'))
-    source = {name: sha(HERE/name) for name in sorted(names)}
+    source = {name: sha(project_file(name)) for name in sorted(names)}
     binary_names = ('census_l0_u64.exe', 'census_l0_u64_classify.exe', 'libgmp-10.dll')
     binary = {name: sha(HERE/'build'/name) for name in binary_names}
     prefixes = ('d0-nosqlite-final-', 'census64-build-base-', 'census64-classify-base-', 'census_l0_u64')
@@ -103,7 +108,7 @@ def main(argv=None):
             raise ValueError('source/binary/profile changed; use a new output directory')
     else:
         for name in names:
-            shutil.copy2(HERE/name, frozen/name)
+            shutil.copy2(project_file(name), frozen/name)
         for name in binary_names:
             shutil.copy2(HERE/'build'/name, frozen/name)
         write_json(manifest_path, dict(identity=identity, created_utc=datetime.now(timezone.utc).isoformat(), **identity_data))
@@ -129,7 +134,7 @@ def main(argv=None):
         domains = dict(db.execute('SELECT proof_kind,COUNT(*) FROM word_domains GROUP BY proof_kind')) if phase2 else {}
         if phase2:
             assert sum(domains.values()) == words
-        stable = source == {name: sha(HERE/name) for name in source}
+        stable = source == {name: sha(project_file(name)) for name in source}
         report = dict(status='PASS' if stable else 'SOURCE_CHANGED', created_utc=datetime.now(timezone.utc).isoformat(),
                       identity=identity, start_inclusive=str(BASE+args.offset), stop_exclusive=str(BASE+args.offset+args.count),
                       exact_full_tail=args.offset == 0 and args.count == SPAN,

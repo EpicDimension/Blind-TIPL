@@ -23,11 +23,11 @@ try{
  }
  $exe=if($Compiler -eq 'clang'){Join-Path $env:VCINSTALLDIR 'Tools/Llvm/x64/bin/clang-cl.exe'}else{Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'}
  $out=Join-Path $PSScriptRoot 'build/support_cycles_native';New-Item -ItemType Directory -Force -Path $out|Out-Null
- $common=@('/nologo','/std:c++17','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmpLines[0])",'/external:W0')
+ $common=@('/nologo','/std:c++17','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmpLines[0])",'/external:W0') + @(Get-NativeIncludeArgs $PSScriptRoot)
  if($Sanitize){$common+=@('/fsanitize=address')}
  Push-Location -LiteralPath $out
  try{
-  foreach($stem in @('l0_control','l0_generic','benchmark_support_cycles_native')){& $exe @common /c (Join-Path $PSScriptRoot ($stem+'.cpp')) "/Fo:$stem.obj";if($LASTEXITCODE -ne 0){throw "Compile failed: $stem"}}
+  foreach($stem in @('l0_control','l0_generic','benchmark_support_cycles_native')){& $exe @common /c (Resolve-NativeSourcePath $PSScriptRoot ($stem+'.cpp')) "/Fo:$stem.obj";if($LASTEXITCODE -ne 0){throw "Compile failed: $stem"}}
   $link=@('/nologo','/MD','l0_control.obj','l0_generic.obj','benchmark_support_cycles_native.obj',$gmpLines[1],'/Fe:benchmark_support_cycles_native.exe')
   if($Sanitize){$link+=@('/fsanitize=address')}
   & $exe @link;if($LASTEXITCODE -ne 0){throw 'Link failed'}

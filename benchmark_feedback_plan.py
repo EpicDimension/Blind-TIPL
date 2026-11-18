@@ -4,6 +4,8 @@ Native measurements use the worker's in-process bench commands; transport time
 is never reported as arithmetic time. Results describe these fixtures and do
 not claim universal optimality.
 """
+from native_test_paths import ensure_test_paths, project_file
+ensure_test_paths()
 import argparse
 from datetime import datetime, timezone
 import gc
@@ -279,7 +281,7 @@ def measure(repetitions=100, samples=5, cpp=False, long_delays=True):
         native_executable=os.environ.get('D0_CPP_EXE') if cpp else None,
         native_binary=(dict(path=str(executable), sha256_before=binary_sha,
                             sha256_after=hashlib.sha256(executable.read_bytes()).hexdigest()) if cpp else None),
-        source_sha256={name: hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in
+        source_sha256={name: hashlib.sha256(project_file(name).read_bytes()).hexdigest() for name in
             ('finite_returns.py', 'finite_returns_monomial.py', 'finite_returns_monomial.hpp',
              'finite_returns_plan.hpp', 'finite_returns_recognize.hpp', 'components.py')},
         limitations=['Measurements concern these deterministic fixtures, not universal optimality.',
@@ -294,7 +296,7 @@ if __name__ == '__main__':
     parser.add_argument('--samples', type=int, default=5)
     parser.add_argument('--cpp', action='store_true')
     parser.add_argument('--no-long-delays', action='store_true')
-    parser.add_argument('--output', default='feedback_plan_benchmarks.json')
+    parser.add_argument('--output', default='Information/feedback_plan_benchmarks.json')
     args = parser.parse_args()
     report = measure(args.repetitions, args.samples, args.cpp, not args.no_long_delays)
     (HERE/args.output).write_text(json.dumps(report, indent=2)+'\n')

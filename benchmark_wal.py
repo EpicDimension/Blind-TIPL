@@ -1,4 +1,6 @@
 """Measure mixed Python/GMP console batches on the same WAL/FULL file."""
+from native_test_paths import ensure_test_paths
+ensure_test_paths()
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext

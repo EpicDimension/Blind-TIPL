@@ -1,4 +1,6 @@
 """Pair public state, combined STOP and bounded date on a shared literal corpus."""
+from native_test_paths import ensure_test_paths
+ensure_test_paths()
 
 from argparse import ArgumentParser
 from dataclasses import asdict, dataclass

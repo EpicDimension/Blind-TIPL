@@ -36,6 +36,9 @@ class SQLiteWriter:
         return self
 
     def __exit__(self, *_):
+        self.close()
+
+    def close(self):
         with self.available:
             self.closed = True
             self.available.notify_all()

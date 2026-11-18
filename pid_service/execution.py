@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager, nullcontext
+from dataclasses import fields, is_dataclass, replace
 import json
 import logging
 import os
@@ -13,8 +14,9 @@ from tempfile import TemporaryDirectory
 
 from compiler.backends import EvaluationError, GmpEvaluator, PythonEvaluator, WorkerExited, WorkerMemoryError
 from compiler.decimal_io import format_decimal
-from compiler.script import run_script
-from worker_lifetime import watch_parent
+from compiler.script import _execute, _validate, run_script
+from lifetime import watch_parent
+from pid import _INSTRUCTION_BUDGET
 
 from .protocol import OUTPUT_BYTES, REQUEST_BYTES, bundle_path, encode, validate_bundle
 from .trace import JOB_OVERHEAD, TRACE, trace_identifier
@@ -39,9 +41,15 @@ class CachedGmpEvaluator(GmpEvaluator):
         self._may_checkpoint = True
 
     def _restore_seed(self):
-        if self._seed and not self.checkpoint.exists():
-            from .cache import CacheCatalog
+        if self.checkpoint is None:
+            return
+        from .cache import CacheCatalog, quarantine_orphan_sidecars
 
+        # The slot's ownership lock covers the absent file and its sidecars.
+        quarantine = quarantine_orphan_sidecars(self.checkpoint)
+        if quarantine is not None:
+            logging.warning("quarantined orphan slot sidecars at %s", quarantine)
+        if self._seed and not self.checkpoint.exists():
             try:
                 CacheCatalog(self._cache_catalog, max_bytes=1 << 30).materialize(self._seed, self.checkpoint)
             except (OSError, ValueError):
@@ -77,13 +85,14 @@ class CachedGmpEvaluator(GmpEvaluator):
                 self._close(failed=True)
                 if attempt or type(error) is not EvaluationError:
                     raise
-                from .cache import quarantine_corrupt_checkpoint
+                from .cache import recover_private_checkpoint
 
-                quarantine = quarantine_corrupt_checkpoint(self.checkpoint)
-                if quarantine is None:
+                retry, quarantine = recover_private_checkpoint(self.checkpoint)
+                if not retry:
                     raise
-                logging.warning("quarantined corrupt slot checkpoint at %s", quarantine)
-                self._restore_seed()
+                if quarantine is not None:
+                    logging.warning("quarantined invalid slot checkpoint at %s", quarantine)
+                    self._restore_seed()
 
     def save(self):
         if self.checkpoint is None or self._process is None or not self._may_checkpoint:
@@ -145,7 +154,56 @@ def own_checkpoint(path):
         yield
 
 
-def run_bundle(payload, evaluator, *, work_dir=None):
+_BUNDLE_PARSE_BYTES = 1 << 20
+
+
+class _BundleParseCache:
+    """Own one validated expression graph for an exact, freshly staged bundle."""
+
+    __slots__ = ("key", "expressions")
+
+    def __init__(self):
+        self.key = self.expressions = None
+
+    def _fits(self, value):
+        pending, seen, size = [value], set(), sys.getsizeof(self)
+        while pending:
+            item = pending.pop()
+            identity = id(item)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            size += sys.getsizeof(item)
+            if size > _BUNDLE_PARSE_BYTES:
+                return False
+            if isinstance(item, tuple):
+                pending.extend(item)
+            elif is_dataclass(item):
+                pending.extend(getattr(item, field.name) for field in fields(item))
+        return True
+
+    def run(self, bundle, evaluator, root, entry, source):
+        if _INSTRUCTION_BUDGET.get() is not None:
+            return run_script(source, evaluator, path=entry, optimize=bundle["optimize"])
+        key = bundle["entry"], bundle["optimize"], tuple(sorted(bundle["files"].items()))
+        if key != self.key:
+            # Evict before parsing the replacement. Syntax/import failures and
+            # allocation failures cannot publish a partial validation.
+            self.key = self.expressions = None
+            expressions = _validate(source, entry)
+            relative = tuple(replace(expression, start=replace(
+                expression.start, source_name=Path(expression.start.source_name).relative_to(root).as_posix()))
+                for expression in expressions)
+            if not self._fits((key, relative)):
+                return _execute(expressions, evaluator, bundle["optimize"])
+            self.key, self.expressions = key, relative
+        expressions = tuple(replace(expression, start=replace(
+            expression.start, source_name=str(root / expression.start.source_name)))
+            for expression in self.expressions)
+        return _execute(expressions, evaluator, bundle["optimize"])
+
+
+def run_bundle(payload, evaluator, *, work_dir=None, _parse_cache=None):
     """Use the CLI compiler, import resolver and decimal conversion."""
     output = []
     try:
@@ -159,8 +217,10 @@ def run_bundle(payload, evaluator, *, work_dir=None):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(source.encode("utf-8"))
                 entry = root / bundle_path(bundle["entry"])
-                for values in run_script(entry.read_text(encoding="utf-8-sig"), evaluator,
-                                         path=entry, optimize=bundle["optimize"]):
+                source = entry.read_text(encoding="utf-8-sig")
+                results = (run_script(source, evaluator, path=entry, optimize=bundle["optimize"])
+                           if _parse_cache is None else _parse_cache.run(bundle, evaluator, root, entry, source))
+                for values in results:
                     line = []
                     for value in values:
                         remaining -= 1
@@ -191,6 +251,7 @@ def run_bundle(payload, evaluator, *, work_dir=None):
 
 
 def _serve_slot(evaluator, args):
+    parsed = _BundleParseCache()
     dirty = 0
     job = None
 
@@ -233,7 +294,7 @@ def _serve_slot(evaluator, args):
                     if isinstance(evaluator, TracedGmpEvaluator):
                         evaluator.trace_job = job
                 with TRACE.span("slot.run_bundle", job=job) if TRACE else nullcontext():
-                    answer = run_bundle(payload, evaluator, work_dir=args.work_dir)
+                    answer = run_bundle(payload, evaluator, work_dir=args.work_dir, _parse_cache=parsed)
                 if answer.get("reason") == "worker_lost":
                     dirty = 0
                 else:

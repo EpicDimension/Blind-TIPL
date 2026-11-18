@@ -5,6 +5,8 @@ includes SQLite, decoding, interning, profiles and graph/view reconstruction.
 The diagnostic profile is a separate run; its overhead never enters timings.
 Restarting a process does not imply a cold operating-system file cache.
 """
+from native_test_paths import INFORMATION, ensure_test_paths, project_file
+ensure_test_paths()
 
 import argparse
 import cProfile
@@ -381,11 +383,11 @@ def main():
     BUILD.mkdir(exist_ok=True)
     for source, target in (("d0_benchmarks.json", "d0_before_guard_benchmarks.json"),
                            ("cache_d0_benchmarks.json", "cache_d0_before_guard_benchmarks.json")):
-        if (HERE/source).exists() and not (BUILD/target).exists():
-            shutil.copyfile(HERE/source, BUILD/target)
+        if (INFORMATION/source).exists() and not (BUILD/target).exists():
+            shutil.copyfile(INFORMATION/source, BUILD/target)
     prepared = queries()
     report = dict(python=sys.version, numpy=np.__version__, platform=platform.platform(),
-                  source_sha256={name: hashlib.sha256((HERE/name).read_bytes()).hexdigest()
+                  source_sha256={name: hashlib.sha256(project_file(name).read_bytes()).hexdigest()
                                  for name in ("d0.py", "d0_guarded.py", "d0_sqlite.py",
                                               "d0_binary.py", "d0.cpp", "d0.hpp",
                                               "d0_main.cpp", Path(__file__).name)},

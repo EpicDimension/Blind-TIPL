@@ -21,11 +21,11 @@ try {
  }
  $compilerExe=if($Compiler -eq 'clang'){Join-Path $env:VCINSTALLDIR 'Tools/Llvm/x64/bin/clang-cl.exe'}else{Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'}
  $out=Join-Path $PSScriptRoot 'build/l0_orbit_restore';New-Item -ItemType Directory -Force -Path $out|Out-Null
- $common=@('/nologo','/std:c++17','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmp.include)",'/external:W0')
+ $common=@('/nologo','/std:c++17','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmp.include)",'/external:W0') + @(Get-NativeIncludeArgs $PSScriptRoot)
  if($Sanitize){$common+=@('/fsanitize=address')}
  Push-Location -LiteralPath $out
  try{
-  foreach($stem in @('l0_control','test_l0_orbit_restore')){& $compilerExe @common /c (Join-Path $PSScriptRoot ($stem+'.cpp')) "/Fo:$stem.obj";if($LASTEXITCODE -ne 0){throw "Compile failed: $stem"}}
+  foreach($stem in @('l0_control','test_l0_orbit_restore')){& $compilerExe @common /c (Resolve-NativeSourcePath $PSScriptRoot ($stem+'.cpp')) "/Fo:$stem.obj";if($LASTEXITCODE -ne 0){throw "Compile failed: $stem"}}
   & $compilerExe /nologo /MD $(if($Sanitize){'/fsanitize=address'}) l0_control.obj test_l0_orbit_restore.obj $gmp.library "/Fe:$OutputName"
   if($LASTEXITCODE -ne 0){throw 'Link failed'}
   $runtime=Join-Path $out 'libgmp-10.dll';if(!(Test-Path -LiteralPath $runtime)){Copy-Item -LiteralPath $gmp.runtime -Destination $runtime}

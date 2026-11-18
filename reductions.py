@@ -25,6 +25,16 @@ def inactive(program):
     return tuple(dead)
 
 
+def inactive_entry(program, values):
+    """Prove a fixed point when no original row can act at this entry."""
+    for sources, guards, _ in program:
+        if not values[sources[0]] or (len(sources) == 2 and not values[sources[1]]):
+            continue
+        if not guards or (values[guards[0]] and (len(guards) == 1 or values[guards[1]])):
+            return False
+    return True
+
+
 def synchronized(program, width):
     """Disjoint consumed pairs with identical nonempty source/target incidence."""
     consumers, producers = [[] for _ in range(width)], [[] for _ in range(width)]

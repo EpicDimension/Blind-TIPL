@@ -28,7 +28,7 @@ from time import monotonic, perf_counter_ns, sleep
 from urllib.parse import quote, urlsplit
 
 from pid_service.protocol import RESULT_BYTES
-from worker_lifetime import start_worker
+from lifetime import start_worker
 
 
 ROOT = Path(__file__).resolve().parent

@@ -3,6 +3,8 @@
 The baseline database is opened read-only. Only its old partial/pending PIDs
 are decoded again; new maps are separate compact files under build/.
 """
+from native_test_paths import INFORMATION, ensure_test_paths, project_file
+ensure_test_paths()
 import argparse
 from collections import Counter
 from datetime import datetime, timezone
@@ -85,11 +87,11 @@ def pending_record(number, analysis):
 
 def run(baseline, output, batch=256, limit=None):
     baseline, output = Path(baseline).resolve(), Path(output).resolve()
-    if output.parent != HERE:
+    if output.parent not in (HERE, INFORMATION):
         raise ValueError('report must stay directly in the repository')
     baseline_digest = sha(baseline)
-    sources = {name: sha(HERE/name) for name in SOURCES}
-    runtime_sources = {name: sha(HERE/name) for name in RUNTIME_SOURCES}
+    sources = {name: sha(project_file(name)) for name in SOURCES}
+    runtime_sources = {name: sha(project_file(name)) for name in RUNTIME_SOURCES}
     report = dict(format='pid-feedback-production-delta-v1',
         created_utc=datetime.now(timezone.utc).isoformat(),
         baseline=dict(path=str(baseline), sha256=baseline_digest), source_sha256=sources,
@@ -155,10 +157,10 @@ def run(baseline, output, batch=256, limit=None):
     report['complete'] = sum(r['complete'] for r in report['intervals'])
     report['not_complete'] = sum(r['not_complete'] for r in report['intervals'])
     report['seconds'] = perf_counter()-begin
-    report['source_changed_during_run'] = {name: sha(HERE/name) for name in SOURCES
-                                            if sha(HERE/name) != sources[name]}
+    report['source_changed_during_run'] = {name: sha(project_file(name)) for name in SOURCES
+                                            if sha(project_file(name)) != sources[name]}
     report['runtime_sha256_before'] = runtime_sources
-    report['runtime_sha256_after'] = {name: sha(HERE/name) for name in RUNTIME_SOURCES}
+    report['runtime_sha256_after'] = {name: sha(project_file(name)) for name in RUNTIME_SOURCES}
     report['runtime_changed_during_run'] = [name for name in RUNTIME_SOURCES
         if runtime_sources[name] != report['runtime_sha256_after'][name]]
     report['baseline_unchanged'] = sha(baseline) == baseline_digest
@@ -249,7 +251,7 @@ def validate_native(report_path, samples=10000, batch=1000):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--baseline', default='build/census_l0.sqlite3')
-    parser.add_argument('--output', default='census_feedback_plan.json')
+    parser.add_argument('--output', default='Information/census_feedback_plan.json')
     parser.add_argument('--batch', type=int, default=256)
     parser.add_argument('--limit', type=int)
     parser.add_argument('--validate-native', action='store_true')

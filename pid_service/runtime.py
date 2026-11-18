@@ -7,13 +7,14 @@ import logging
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Condition, Event, Thread
 from time import monotonic, perf_counter_ns
 
-from worker_lifetime import reap_worker, start_worker
+from lifetime import reap_worker, start_worker
 
 from .protocol import RESULT_BYTES, affinity_key, encode
 from .trace import ENV as TRACE_ENV, TRACE, trace_identifier
@@ -58,11 +59,45 @@ class Slot:
         self.project = None
         self.completed = 0
         self.shapes = {}
+        self.checkpoints = {}
+
+    def _checkpoint_path(self, project):
+        if self.options.gmp and self.options.cache_dir:
+            digest = sha256(encode([self.identity, project])).hexdigest()
+            return self.options.cache_dir / (digest + ".sqlite")
+        return None
+
+    @staticmethod
+    def _checkpoint_identity(path):
+        try:
+            info = path.lstat()
+        except OSError:
+            return None
+        if stat.S_ISREG(info.st_mode) and info.st_size:
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+        return None
+
+    def _remember_checkpoint(self, project):
+        path = self._checkpoint_path(project)
+        if path is not None and (identity := self._checkpoint_identity(path)) is not None:
+            self.checkpoints.pop(project, None)
+            self.checkpoints[project] = path, identity
+            if len(self.checkpoints) > 16:
+                del self.checkpoints[next(iter(self.checkpoints))]
 
     def preference(self, project, shape):
-        if self.project == project and self.completed < self.options.max_jobs:
-            return 0 if shape in self.shapes else 1
-        return 2 if self.process is None else 3
+        if self.project == project:
+            if self.completed < self.options.max_jobs:
+                return 0 if shape in self.shapes else 1
+            path = self._checkpoint_path(project)
+            if path is not None and self._checkpoint_identity(path) is not None:
+                return 2
+        if project in self.checkpoints:
+            path, identity = self.checkpoints[project]
+            if self._checkpoint_identity(path) == identity:
+                return 2
+            del self.checkpoints[project]
+        return 3 if self.process is None else 4
 
     def remember(self, shape):
         if shape is not None and self.process is not None:
@@ -79,9 +114,7 @@ class Slot:
             command.extend(("--memory-mb", str(options.memory_mb)))
         if options.gmp:
             command.extend(("--gmp", options.gmp))
-            if options.cache_dir:
-                digest = sha256(encode([self.identity, project])).hexdigest()
-                checkpoint = options.cache_dir / (digest + ".sqlite")
+            if (checkpoint := self._checkpoint_path(project)) is not None:
                 command.extend(("--checkpoint", str(checkpoint)))
                 if project in options.cache_seeds:
                     command.extend(("--cache-catalog", str(options.cache_catalog),
@@ -154,7 +187,9 @@ class Slot:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self._kill(process)
-        reap_worker(process)
+        status = reap_worker(process)
+        if not force and status == 0:
+            self._remember_checkpoint(self.project)
         if self.release is not None:
             self.release()
             self.release = None
@@ -381,13 +416,22 @@ class Workers:
             idle.intersection_update(self.free)
             candidates = candidates[:len(idle)]
             selected = {}
-            # Reserve exact matches within the FIFO batch before a cold job
-            # borrows a slot. The leases are still issued in FIFO order.
+            # Reserve learned slots before a cold job borrows one.
+            # The leases are still issued in FIFO order.
             for position, (row, shape) in enumerate(candidates):
-                exact = [i for i in idle if self.slots[i].preference(row["project"], shape) == 0]
+                exact = [i for i in idle if self.slots[i].project == row["project"]
+                         and self.slots[i].completed < self.options.max_jobs
+                         and shape in self.slots[i].shapes]
                 if exact:
                     selected[position] = index = min(exact)
                     idle.remove(index)
+            if self.options.gmp and self.options.cache_dir:
+                for position, (row, shape) in enumerate(candidates):
+                    if position not in selected:
+                        rank, index = min((self.slots[i].preference(row["project"], shape), i) for i in idle)
+                        if rank <= 2:
+                            selected[position] = index
+                            idle.remove(index)
             for position, (row, shape) in enumerate(candidates):
                 if position not in selected:
                     selected[position] = index = min(idle, key=lambda i: (

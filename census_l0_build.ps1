@@ -43,8 +43,9 @@ try {
     } else {
         Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\cl.exe'
     }
-    $source = Join-Path $PSScriptRoot 'census_l0.cpp'
-    & $compilerExe /nologo /std:c++17 /EHsc /O2 /W4 $source "/Fo$(Join-Path $buildDir 'census_l0.obj')" "/Fe$(Join-Path $buildDir 'census_l0.exe')"
+    $source = Resolve-NativeSourcePath $PSScriptRoot 'census_l0.cpp'
+    $includeArgs = Get-NativeIncludeArgs $PSScriptRoot
+    & $compilerExe /nologo /std:c++17 /EHsc /O2 /W4 @includeArgs $source "/Fo$(Join-Path $buildDir 'census_l0.obj')" "/Fe$(Join-Path $buildDir 'census_l0.exe')"
     if ($LASTEXITCODE -ne 0) { throw 'Census compilation failed.' }
 } finally {
     foreach ($key in $savedEnvironment.Keys) {

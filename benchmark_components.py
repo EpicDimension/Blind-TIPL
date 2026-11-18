@@ -5,6 +5,8 @@ must reach the same retained knowledge K, including explicit child links,
 partially explored guarded DAGs, powers and pending words.  Validation is timed
 separately.  A fresh process does not imply a cold operating-system file cache.
 """
+from native_test_paths import ensure_test_paths, project_file
+ensure_test_paths()
 
 import argparse
 import gc
@@ -340,7 +342,7 @@ def main():
     report = dict(python=sys.version, numpy=np.__version__, platform=platform.platform(),
         method="same K: full recipes, source namespaces, child links, pending words, visited faces, paths, powers and first-zero queries; PID encoding excluded",
         file_cache="fresh processes do not flush the operating-system file cache",
-        source_sha256={name: hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in (
+        source_sha256={name: hashlib.sha256(project_file(name).read_bytes()).hexdigest() for name in (
             "d0.py", "components.py", "d0_guarded.py", "d0_sqlite.py", "d0_binary.py", "pid.py",
             "d0.cpp", "d0.hpp", "d0_main.cpp", Path(__file__).name)},
         fixtures=[dict(name=s["name"], pid=str(s["pid"]), width=len(s["inputs"][0]),
@@ -378,7 +380,7 @@ def main():
             report["hot_native"] = native_hot(prepared, args.samples, args.loops)
             report["native_recovery"] = native_recovery(prepared, Path(folder)/"native knowledge.sqlite3", args.samples)
     report["source_sha256_end"] = {
-        name: hashlib.sha256((HERE/name).read_bytes()).hexdigest()
+        name: hashlib.sha256(project_file(name).read_bytes()).hexdigest()
         for name in report["source_sha256"]}
     report["sources_changed_during_measurement"] = [
         name for name, value in report["source_sha256"].items()

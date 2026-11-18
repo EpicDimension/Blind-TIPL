@@ -3,6 +3,8 @@
 Literal timings are an independent reference, not an older optimized solver:
 these components were deliberately pending at the baseline revision.
 """
+from native_test_paths import INFORMATION, ensure_test_paths, source_directories
+ensure_test_paths()
 import argparse
 from datetime import datetime, timezone
 import gc
@@ -30,8 +32,9 @@ L0 = Limits(max_depth=0)
 
 def hashes():
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+            for directory in source_directories()
             for pattern in ('*.py', '*.cpp', '*.hpp', '*.c', '*.h')
-            for p in HERE.glob(pattern)}
+            for p in directory.glob(pattern)}
 
 
 def literal(program, values, count):
@@ -336,7 +339,7 @@ def main():
     parser.add_argument('--native-loops', type=int, default=10000)
     parser.add_argument('--samples', type=int, default=7)
     parser.add_argument('--native', action='store_true')
-    parser.add_argument('--output', type=Path, default=HERE/'finite_delta_benchmarks.json')
+    parser.add_argument('--output', type=Path, default=INFORMATION/'finite_delta_benchmarks.json')
     args = parser.parse_args()
     if min(args.loops, args.native_loops, args.samples) < 1 or HERE not in args.output.resolve().parents:
         parser.error('positive counts and output inside the repository required')

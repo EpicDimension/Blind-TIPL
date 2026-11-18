@@ -51,4 +51,4 @@ compile_commands.json
 Thumbs.db
 Desktop.ini
 
-# Source files, documentation, tests and benchmark_results.json stay visible.
+# Source files, documentation, tests and Information/benchmark_results.json stay visible.

@@ -1,5 +1,6 @@
 """Size optimization for the selected results of a closed expression."""
 
+from functools import lru_cache
 from itertools import product
 
 from .codec import Call, encode, remap_tree
@@ -19,6 +20,35 @@ def _rows(tree):
             stack.append(iter(node.body))
         else:
             yield node
+
+
+@lru_cache(maxsize=128)
+def _small_encoding(tree):
+    pid, indices = encode(tree)
+    return pid, tuple(indices.items())
+
+
+def _encoding(tree):
+    # Large expanded trees stay transient. Limit each retained entry by both
+    # instruction count and label size, including nested call bodies.
+    if type(tree) is not tuple or len(tree) > 64:
+        return encode(tree)
+    operands = 0
+    for count, row in enumerate(_rows(tree), 1):
+        if count > 64 or type(row) is not tuple:
+            return encode(tree)
+        for role in row:
+            if type(role) is not tuple:
+                return encode(tree)
+            operands += len(role)
+            if operands > 512 or any(type(v) is not int or v.bit_length() > 32 for v in role):
+                return encode(tree)
+    try:
+        pid, indices = _small_encoding(tree)
+    except TypeError:
+        # Direct callers may supply a Call whose child sequence is a list.
+        return encode(tree)
+    return pid, dict(indices)
 
 
 def _footprint(tree):
@@ -169,7 +199,7 @@ def _alpha_minimum(tree, seeds, outputs, encoded):
         for (a, b), swap in zip(pairs, flags):
             labels[a], labels[b] = (b, a) if swap else (a, b)
         candidate = remap_tree(tree, labels)
-        rank = encode(candidate)
+        rank = _encoding(candidate)
         if rank[0] < encoded[0]:
             encoded = rank
             best = (candidate, {labels[v]: value for v, value in seeds.items()},
@@ -217,7 +247,7 @@ def minimize(tree, constants, outputs):
         if not _same_root(live, specialized):
             groups.append(specialized)
     best = tree, seeds, outputs
-    encoded = encode(tree)
+    encoded = _encoding(tree)
     ranked = [tree]
     for rows in groups:
         moved, result = _coalesce(rows, seeds, outputs)
@@ -235,12 +265,12 @@ def minimize(tree, constants, outputs):
                     break
             else:
                 ranked.append(rows_only)
-                rank = encode(rows_only)
+                rank = _encoding(rows_only)
                 if rank[0] < encoded[0]:
                     encoded, best = rank, candidate
     rows, values, result = best
     for variant in _swap_neighbors(rows):
-        rank = encode(variant)
+        rank = _encoding(variant)
         if rank[0] < encoded[0]:
             encoded, best = rank, (variant, values, result)
     (tree, seeds, outputs), encoded = _alpha_minimum(*best, encoded)

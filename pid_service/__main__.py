@@ -32,13 +32,18 @@ def tokens(path):
 
 
 def options(args):
-    persisted = bool(args.gmp and args.cache_dir)
+    executable = Path(args.gmp).resolve(strict=True) if args.gmp else None
+    if args.bundled_gmp:
+        from pid_system._gmp import bundled_gmp_executable
+
+        executable = bundled_gmp_executable()
+    persisted = bool(executable and args.cache_dir)
     if args.idle_seconds is not None and not persisted:
         raise ValueError("--idle-seconds requires a persistent GMP cache")
     seeds = {}
     if args.cache_seeds:
-        if not (args.gmp and args.cache_dir and args.cache_catalog):
-            raise ValueError("cache seeds require --gmp, --cache-dir and --cache-catalog")
+        if not (persisted and args.cache_catalog):
+            raise ValueError("cache seeds require GMP, --cache-dir and --cache-catalog")
         seeds = json.loads(Path(args.cache_seeds).read_text(encoding="utf-8-sig"))
         if not isinstance(seeds, dict):
             raise ValueError("cache seeds must map project names to SHA-256 digests")
@@ -46,7 +51,7 @@ def options(args):
             identifier(project)
             if not isinstance(digest, str) or len(digest) != 64 or set(digest) - set("0123456789abcdef"):
                 raise ValueError("cache seeds must map project names to SHA-256 digests")
-    return WorkerOptions(gmp=str(Path(args.gmp).resolve(strict=True)) if args.gmp else None,
+    return WorkerOptions(gmp=str(executable) if executable is not None else None,
                          cache_dir=Path(args.cache_dir).resolve() if args.cache_dir else None,
                          cache_catalog=Path(args.cache_catalog).resolve() if args.cache_catalog else None,
                          cache_seeds=seeds,
@@ -95,6 +100,8 @@ def serve(args):
     tls = tls_context(args.tls_cert, args.tls_key)
     validate_address(args.host, args.port, tls)
     writer = nullcontext()
+    readers = nullcontext()
+    read_result = None
     if args.mariadb_config:
         from .mariadb import MariaDBStore
 
@@ -108,13 +115,15 @@ def serve(args):
             raise ValueError("invalid MariaDB connection options in --mariadb-config") from error
     else:
         store = SQLiteStore(args.db)
+        readers = store.readers()
+        read_result = store.get_result_for_http
         if os.environ.get('PID_SERVICE_QUEUE_WRITER') != '0':
             writer = store.writer()
     node = Workers(store, args.slots, args.worker_id, options(args))
     result_grace = 0 if os.environ.get('PID_SERVICE_LOCAL_RESULT') == '0' else .05
-    with writer, Gateway((args.host, args.port), store, tokens(args.tokens), max_pending=args.max_pending,
+    with writer, readers, Gateway((args.host, args.port), store, tokens(args.tokens), max_pending=args.max_pending,
                          max_requests=args.max_requests, tls=tls, wake=node.wake,
-                         result_grace=result_grace) as gateway:
+                         result_grace=result_grace, read_result=read_result) as gateway:
         def drain():
             node.begin_drain()
             gateway.shutdown()
@@ -154,17 +163,18 @@ def command(args):
     if args.action == "run":
         job_id = job["id"]
         deadline = monotonic() + args.wait
-        while True:
-            remaining = deadline - monotonic()
-            if remaining <= 0 and not is_terminal(job["state"]):
-                raise RuntimeError(f"wait expired for job {job_id}")
-            wait_ms = 0 if is_terminal(job["state"]) else min(500, int(remaining * 1000))
-            job = client.result(job_id, wait_ms=wait_ms)
-            if is_terminal(job["state"]):
-                sys.stdout.write(job["stdout"])
-                sys.stderr.write(job["stderr"])
-                return job["returncode"]
-            sleep(0.025)
+        with client.read_session():
+            while True:
+                remaining = deadline - monotonic()
+                if remaining <= 0 and not is_terminal(job["state"]):
+                    raise RuntimeError(f"wait expired for job {job_id}")
+                wait_ms = 0 if is_terminal(job["state"]) else min(500, int(remaining * 1000))
+                job = client.result(job_id, wait_ms=wait_ms)
+                if is_terminal(job["state"]):
+                    sys.stdout.write(job["stdout"])
+                    sys.stderr.write(job["stderr"])
+                    return job["returncode"]
+                sleep(0.025)
     print(encode(job).decode("ascii"))
     return 0
 
@@ -199,7 +209,9 @@ def duration(value):
 
 
 def execution_options(parser):
-    parser.add_argument("--gmp")
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument("--gmp", metavar="EXE")
+    backend.add_argument("--bundled-gmp", action="store_true", help="use the GMP executable from this wheel")
     parser.add_argument("--slots", type=int, default=1)
     parser.add_argument("--cache-dir")
     parser.add_argument("--cache-catalog")

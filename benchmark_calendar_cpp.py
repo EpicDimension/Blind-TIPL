@@ -18,6 +18,7 @@ import subprocess
 
 from benchmark_runtime_optimizations import process_memory
 from benchmark_finite_d0_focus import affinity_policy
+from native_test_paths import project_file
 from pid import Limits, encode
 
 HERE = Path(__file__).resolve().parent
@@ -71,7 +72,7 @@ def main():
     args = parser.parse_args()
     executables = [args.baseline.resolve(), args.current.resolve()]
     report = {"baseline_commit": "605401a", "utc": datetime.now(timezone.utc).isoformat(),
-              "source_sha256": {name: hashlib.sha256((HERE/name).read_bytes()).hexdigest()
+              "source_sha256": {name: hashlib.sha256(project_file(name).read_bytes()).hexdigest()
                                 for name in ("d0.cpp", "d0.hpp", "benchmark_calendar_cpp.py")},
               "executables": [{"path": str(p), "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
                                for p in executables], "parameters": vars(args).copy(), "cases": []}

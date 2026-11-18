@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from itertools import chain
 from operator import index
 from math import gcd
+from sys import modules
 from types import MappingProxyType
 
 import numpy as np
@@ -52,13 +53,13 @@ def _dtype(maximum):
     return object
 
 
-def _large_matmul(left, right):
+def _large_matmul(left, right, minimum_bits=1024):
     # Conversion pays when large integers participate throughout the product.
     # In particular, a single large coefficient must not trigger it.
     global _MPZ_ARRAY
     if (_MPZ_ARRAY is not False and
-            sum(v.bit_length() >= 1024 for v in left.flat)*2 >= left.size and
-            sum(v.bit_length() >= 1024 for v in right.flat)*2 >= right.size):
+            sum(v.bit_length() >= minimum_bits for v in left.flat)*2 >= left.size and
+            sum(v.bit_length() >= minimum_bits for v in right.flat)*2 >= right.size):
         if _MPZ_ARRAY is None:
             mpz = _optional_mpz()
             _MPZ_ARRAY = np.frompyfunc(mpz, 1, 1) if mpz else False
@@ -929,9 +930,12 @@ class _Matrix:
             if rows is None:
                 left = self.array.astype(dtype, copy=False)
                 right = other.array.astype(dtype, copy=False)
-                if (dtype is object and n <= 64 and self.maximum.bit_length() >= 1024 and
-                        other.maximum.bit_length() >= 1024):
-                    output = _large_matmul(left, right)
+                # A loaded GMP backend pays off earlier for dense products.
+                # Keep the higher threshold when it would cause a cold import.
+                minimum_bits = 384 if n >= 24 and modules.get("gmpy2") is not None else 1024
+                if (dtype is object and n <= 64 and self.maximum.bit_length() >= minimum_bits and
+                        other.maximum.bit_length() >= minimum_bits):
+                    output = _large_matmul(left, right, minimum_bits)
                 else:
                     output = left @ right
                 rows = tuple(tuple(int(v) for v in row) for row in output)

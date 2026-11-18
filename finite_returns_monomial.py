@@ -5,6 +5,7 @@ coefficients and one positive common denominator; root searches never perform
 rational arithmetic. No input-dependent object is retained by the descriptor.
 """
 from math import gcd
+from sys import getsizeof
 from d0_hot import row_dot
 from d0_guarded import _add
 from d0_small_power import check_state_bits
@@ -33,10 +34,28 @@ def _ceil_log(base, value):
     return lo
 
 
-def _affine(a, cost, value, count):
+class _Powers:
+    """Bounded scratch space for powers shared by a query's lag readers."""
+    __slots__ = ('base', 'values', 'remaining')
+
+    def __init__(self, base):
+        self.base, self.values, self.remaining = base, {}, 32 * 1024
+
+    def __call__(self, exponent):
+        value = self.values.get(exponent)
+        if value is None:
+            value = pow(self.base, exponent)
+            size = 64 + getsizeof(value) + getsizeof(exponent)
+            if len(self.values) < 128 and size <= self.remaining:
+                self.values[exponent] = value
+                self.remaining -= size
+        return value
+
+
+def _affine(a, cost, value, count, powers=None):
     if a == 1:
         return value+count*cost
-    power = pow(a, count)
+    power = pow(a, count) if powers is None else powers(count)
     return power*value+cost*((power-1)//(a-1))
 
 
@@ -304,7 +323,7 @@ class _Model:
             num, den = dn*(self.R-1), (a-1)*cn*(self.Z-self.R)
         return _ceil_log(b, _ceildiv(num, den)) if den else -1
 
-    def cost(self, n, x, threshold=None):
+    def cost(self, n, x, threshold=None, powers=(None, None)):
         if n < 0 or n % self.g:
             return None
         p, q, a, b, A, B = self.p, self.q, self.a, self.b, self.A, self.B
@@ -322,9 +341,10 @@ class _Model:
                 j += max(0, _ceildiv(threshold-j, self.pp))*self.pp
                 j = min(j, maximum)
         i = (n-j*q)//p
+        pa, pb = powers
         if self.outer:
-            return _affine(a, A, _affine(b, B, x, j), i)
-        return _affine(b, B, _affine(a, A, x, i), j)
+            return _affine(a, A, _affine(b, B, x, j, pb), i, pa)
+        return _affine(b, B, _affine(a, A, x, i, pa), j, pb)
 
 
 class _Cumulant:
@@ -338,87 +358,89 @@ class _Cumulant:
             for s in range(self.H-delay+1, self.H+1):
                 value = cost+gain*(prefix[s] if s >= 0 else 0)
                 seeds.append((s+delay, value, model.threshold(value)))
-        self.seeds, self.profiles = tuple(seeds), None
+        self.seeds, self.profiles = tuple(seeds), {}
 
-    def at(self, t):
+    def at(self, t, powers=(None, None)):
         if t <= self.H:
             return self.prefix[t] if t >= 0 else 0
         model = self.model
         if not model.A or not model.B:
             return 0
-        if self.profiles is not None:
+        if self.profiles:
             m, r = divmod(t, self.period)
-            c = self.piece(r, m)
-            num = _value(c, m, model.R, model.Z)
-            if num % c[4]:
-                raise ArithmeticError('nonintegral cumulative reader')
-            return num//c[4]
+            if r in self.profiles:
+                c = self.piece(r, m)
+                num = _value(c, m, model.R, model.Z)
+                if num % c[4]:
+                    raise ArithmeticError('nonintegral cumulative reader')
+                return num//c[4]
         best = None
         for offset, value, threshold in self.seeds:
-            candidate = model.cost(t-offset, value, threshold)
+            candidate = model.cost(t-offset, value, threshold, powers)
             if candidate is not None and (best is None or candidate < best):
                 best = candidate
         if best is None:
             raise ArithmeticError('missing causal cumulative seed')
         return best
 
-    def compile(self):
-        if self.profiles is not None:
-            return
+    def compile(self, phase):
+        if phase in self.profiles:
+            return self.profiles[phase]
         model = self.model
         p, q, a, b, A, B = model.p, model.q, model.a, model.b, model.A, model.B
         pp, qq, R, Z = model.pp, model.qq, model.R, model.Z
-        profiles = []
+        start = max(0, _ceildiv(self.H+1-phase, self.period))
         if not A or not B:
-            self.profiles = tuple(((max(0, _ceildiv(self.H+1-r, self.period)), None, _ZERO),)
-                                  for r in range(self.period))
-            return
-        for r in range(self.period):
-            candidates = []
-            for offset, x, threshold in self.seeds:
-                n0 = r-offset
-                if n0 % model.g:
-                    continue
-                jr = n0//model.g*model.inv % pp if pp > 1 else 0
-                i0 = (n0-jr*q)//p
-                c, ir = divmod(i0, qq)
-                available = max(0, -c)
-                if a == b == 1:
-                    curve = _curve((0, 0, qq*A, x+jr*B+i0*A))
-                    candidates.append(((available, None, curve),))
-                    continue
-                if not model.outer or R == Z:
-                    if model.outer:
-                        C = _pf(a, i0)*(_affine(b, B, x, jr)+_Q(A, a-1))
-                        D = _Q(-A, a-1)
-                    else:
-                        C = pow(b, jr)*_pf(a, i0)*(x+_Q(A, a-1))
-                        D = _Q(B*(pow(b, jr)-1), b-1)-_Q(pow(b, jr)*A, a-1)
-                    candidates.append(((available, None, _curve((C, 0, 0, D))),))
-                    continue
-                kcap = max(0, _ceildiv(threshold-jr, pp))
-                jcap, switch = jr+pp*kcap, kcap-c
-                parts = []
-                if available < switch:
-                    jbase = jr+pp*c
-                    if a == 1:
-                        C = _pf(b, jbase)*(x+_Q(B, b-1))
-                        D = _Q(ir*A)-_Q(B, b-1)
-                    else:
-                        C = pow(a, ir)*_pf(b, jbase)*(x+_Q(B, b-1))
-                        D = pow(a, ir)*(_Q(A, a-1)-_Q(B, b-1))-_Q(A, a-1)
-                    parts.append((available, switch, _curve((0, C, 0, D))))
-                lo, ibase = max(available, switch), i0-qq*kcap
-                gx = _affine(b, B, x, jcap)
-                if a == 1:
-                    tail = _curve((0, 0, qq*A, gx+ibase*A))
+            profile = ((start, None, _ZERO),)
+            self.profiles[phase] = profile
+            return profile
+        candidates = []
+        for offset, x, threshold in self.seeds:
+            n0 = phase-offset
+            if n0 % model.g:
+                continue
+            jr = n0//model.g*model.inv % pp if pp > 1 else 0
+            i0 = (n0-jr*q)//p
+            c, ir = divmod(i0, qq)
+            available = max(0, -c)
+            if a == b == 1:
+                curve = _curve((0, 0, qq*A, x+jr*B+i0*A))
+                candidates.append(((available, None, curve),))
+                continue
+            if not model.outer or R == Z:
+                if model.outer:
+                    C = _pf(a, i0)*(_affine(b, B, x, jr)+_Q(A, a-1))
+                    D = _Q(-A, a-1)
                 else:
-                    tail = _curve((_pf(a, ibase)*(gx+_Q(A, a-1)), 0, 0, _Q(-A, a-1)))
-                parts.append((lo, None, tail))
-                candidates.append(tuple(parts))
-            start = max(0, _ceildiv(self.H+1-r, self.period))
-            profiles.append(_envelope(candidates, start, R, Z))
-        self.profiles = tuple(profiles)
+                    bj = pow(b, jr)
+                    C = bj*_pf(a, i0)*(x+_Q(A, a-1))
+                    D = _Q(B*(bj-1), b-1)-_Q(bj*A, a-1)
+                candidates.append(((available, None, _curve((C, 0, 0, D))),))
+                continue
+            kcap = max(0, _ceildiv(threshold-jr, pp))
+            jcap, switch = jr+pp*kcap, kcap-c
+            parts = []
+            if available < switch:
+                jbase = jr+pp*c
+                if a == 1:
+                    C = _pf(b, jbase)*(x+_Q(B, b-1))
+                    D = _Q(ir*A)-_Q(B, b-1)
+                else:
+                    ai = pow(a, ir)
+                    C = ai*_pf(b, jbase)*(x+_Q(B, b-1))
+                    D = ai*(_Q(A, a-1)-_Q(B, b-1))-_Q(A, a-1)
+                parts.append((available, switch, _curve((0, C, 0, D))))
+            lo, ibase = max(available, switch), i0-qq*kcap
+            gx = _affine(b, B, x, jcap)
+            if a == 1:
+                tail = _curve((0, 0, qq*A, gx+ibase*A))
+            else:
+                tail = _curve((_pf(a, ibase)*(gx+_Q(A, a-1)), 0, 0, _Q(-A, a-1)))
+            parts.append((lo, None, tail))
+            candidates.append(tuple(parts))
+        profile = _envelope(candidates, start, R, Z)
+        self.profiles[phase] = profile
+        return profile
 
     def piece(self, phase, m):
         return next(c for lo, hi, c in self.profiles[phase] if lo <= m and (hi is None or m < hi))
@@ -569,10 +591,15 @@ class Descriptor:
             return state
         cumulative, constant = self._query(initial)
         values = list(constant)
+        model = cumulative.model
+        powers = (None, None)
+        if len(cumulative.seeds) >= 12 and steps >= 128*max(model.p, model.q):
+            powers = (_Powers(model.a) if model.a != 1 else None,
+                      _Powers(model.b) if model.b != 1 else None)
         for j, reader in enumerate(self._W):
             if not reader:
                 continue
-            q = cumulative.at(steps-j)
+            q = cumulative.at(steps-j, powers)
             if q:
                 for i, c in reader:
                     values[i] += q if c == 1 else c*q
@@ -649,18 +676,33 @@ class Descriptor:
                 if probe & 31 == 31 and max(state).bit_length() > 4096:
                     break
         cumulative, constant = self._query(initial)
-        cumulative.compile()
         model, period = cumulative.model, cumulative.period
         R, Z = model.R, model.Z
+        taps = [(*divmod(age, period), weight) for age, weight in taps]
+        adjacent_powers = [None, None]
         answer = None
-        for phase in range(period):
-            start = max(0, _ceildiv(elapsed+1-phase, period))
+        # Each residue's first eligible date bounds its earliest possible zero.
+        for first in range(elapsed+1, elapsed+period+1):
+            if answer is not None and first >= answer:
+                break
+            start, phase = divmod(first, period)
             events, shifts = {start}, []
-            for j, weight in taps:
-                r = (phase-j) % period
-                off = (j-phase+r)//period
-                shifts.append((r, off, weight))
-                for lo, hi, c in cumulative.profiles[r]:
+            for periods, lag, weight in taps:
+                r = phase-lag
+                off = periods
+                if r < 0:
+                    r += period
+                    off += 1
+                factors = None
+                if off < len(adjacent_powers):
+                    factors = adjacent_powers[off]
+                    if factors is None:
+                        factors = adjacent_powers[off] = (_pf(R, -off), _pf(Z, -off))
+                shifts.append((r, off, weight, factors))
+                profile = cumulative.profiles.get(r)
+                if profile is None:
+                    profile = cumulative.compile(r)
+                for lo, hi, c in profile:
                     if lo+off >= start:
                         events.add(lo+off)
                     if hi is not None and hi+off >= start:
@@ -671,13 +713,19 @@ class Descriptor:
                 if answer is not None and phase+period*lo >= answer:
                     break
                 coeff = [_Q(0), _Q(0), _Q(0), _Q(constant[variable])]
-                for r, off, weight in shifts:
+                for r, off, weight, factors in shifts:
                     c = cumulative.piece(r, lo-off)
-                    shifted = (_Q(c[0], c[4])*_pf(R, -off),
-                               _Q(c[1], c[4])*_pf(Z, -off),
-                               _Q(c[2], c[4]), _Q(c[3]-c[2]*off, c[4]))
-                    for k, v in enumerate(shifted):
-                        coeff[k] += weight*v
+                    if factors is None and (c[0] or c[1]):
+                        factors = (_pf(R, -off), _pf(Z, -off))
+                    if c[0]:
+                        coeff[0] += weight*_Q(c[0], c[4])*factors[0]
+                    if c[1]:
+                        coeff[1] += weight*_Q(c[1], c[4])*factors[1]
+                    if c[2]:
+                        coeff[2] += weight*_Q(c[2], c[4])
+                    shift_constant = c[3]-c[2]*off
+                    if shift_constant:
+                        coeff[3] += weight*_Q(shift_constant, c[4])
                 curve = _curve(coeff)
                 root = _first_root(curve, lo, hi, R, Z)
                 if root is not None:

@@ -1,4 +1,6 @@
 """Cold/hot nonrenewable execution, durable RAM and equal-knowledge recovery."""
+from native_test_paths import INFORMATION, ensure_test_paths, project_file
+ensure_test_paths()
 
 import argparse
 import gc
@@ -36,7 +38,7 @@ SOURCES = ("pid.py", "d0.py", "components.py", "nonrenewable.py", "d0_guarded.py
 
 
 def hashes():
-    return {name: hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in SOURCES}
+    return {name: hashlib.sha256(project_file(name).read_bytes()).hexdigest() for name in SOURCES}
 
 
 def workloads():
@@ -292,7 +294,7 @@ def native_direct_regression(baseline, samples, loops):
                 rows.append(dict(case=name,values=values,baseline_ns=medians[0],current_ns=medians[1],
                                  ratio_current_over_baseline=medians[1]/medians[0],samples_ns=observations))
     baseline_hash = hashlib.sha256(baseline.read_bytes()).hexdigest()
-    historical = json.loads((HERE/"components_validation.json").read_text())
+    historical = json.loads((INFORMATION/"components_validation.json").read_text())
     expected = next(record["sha256"] for record in historical["native_validation"]["binaries"]
                     if Path(record["path"]).name == "d0.exe")
     return dict(method="paired alternating native in-process bench loops; 8 exact matrices, 17 positive input vectors each, T=101; parsing/IPC excluded",
@@ -310,7 +312,7 @@ def main():
     parser.add_argument("--loops", type=int, default=1000)
     parser.add_argument("--native", action="store_true")
     parser.add_argument("--baseline-native", type=Path)
-    parser.add_argument("--output", type=Path, default=HERE/"nonrenewable_benchmarks.json")
+    parser.add_argument("--output", type=Path, default=INFORMATION/"nonrenewable_benchmarks.json")
     parser.add_argument("--worker", choices=("rebuild", "recover", "memory", "first"))
     parser.add_argument("--path", type=Path)
     args = parser.parse_args()

@@ -118,12 +118,34 @@ function Get-NativeBuildDependencies([string]$Path, [string]$Compiler) {
     }
 }
 
+function Resolve-NativeSourcePath([string]$Root, [string]$FileName) {
+    foreach ($dir in @((Join-Path $Root 'Codepp'), (Join-Path $Root 'Codepp\Testing'), $Root)) {
+        $candidate = Join-Path $dir $FileName
+        if ([IO.File]::Exists($candidate)) { return $candidate }
+    }
+    throw "Missing source: $(Join-Path $Root $FileName)"
+}
+
+function Get-NativeIncludeArgs([string]$Root) {
+    $includeArgs = @()
+    $codepp = Join-Path $Root 'Codepp'
+    $testing = Join-Path $codepp 'Testing'
+    if ([IO.Directory]::Exists($codepp)) { $includeArgs += "/I$codepp" }
+    if ([IO.Directory]::Exists($testing)) { $includeArgs += "/I$testing" }
+    if (!$includeArgs.Count) { $includeArgs += "/I$Root" }
+    return $includeArgs
+}
+
 function Get-NativeIncludeNames([string]$Project, [string[]]$Directories) {
     $extensions = @('.h', '.hh', '.hpp', '.hxx', '.inc', '.inl', '.c', '.cc', '.cpp', '.cxx')
+    $projectFull = [IO.Path]::GetFullPath($Project).TrimEnd('\', '/')
+    $projectPrefix = $projectFull + [IO.Path]::DirectorySeparatorChar
     $listing = foreach ($directory in $Directories | Select-Object -Unique) {
         if (![IO.Directory]::Exists($directory)) { continue }
+        $dirFull = [IO.Path]::GetFullPath($directory).TrimEnd('\', '/')
+        $isProject = ($dirFull -ieq $projectFull) -or $dirFull.StartsWith($projectPrefix, [StringComparison]::OrdinalIgnoreCase)
         $names = @([IO.Directory]::EnumerateFiles($directory) | ForEach-Object {
-            if ($directory -ine $Project -or [IO.Path]::GetExtension($_) -in $extensions) {
+            if (!$isProject -or [IO.Path]::GetExtension($_) -in $extensions) {
                 [IO.Path]::GetFileName($_)
             }
         })

@@ -14,6 +14,7 @@ import statistics
 import sys
 import time
 
+from native_test_paths import INFORMATION
 from pid import decode
 
 
@@ -64,7 +65,7 @@ def main():
     if args.output:
         destination = (args.output if args.output.is_absolute()
                        else Path(__file__).resolve().parent / args.output).resolve()
-        if destination.parent != Path(__file__).resolve().parent:
+        if destination.parent not in (Path(__file__).resolve().parent, INFORMATION):
             parser.error("output must be inside the repository")
         destination.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))

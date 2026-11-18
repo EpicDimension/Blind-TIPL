@@ -1,4 +1,6 @@
 """Immediate-stage comparison: compile, structure, first masks and hot queries."""
+from native_test_paths import INFORMATION, ensure_test_paths, project_file
+ensure_test_paths()
 
 import argparse
 from datetime import datetime, timezone
@@ -33,8 +35,8 @@ SOURCES = ("pid.py", "d0.py", "d0_guarded.py", "d0_hot.py", "finite_d0.py", "com
 
 
 def hashes():
-    return {name: hashlib.sha256((HERE/name).read_bytes()).hexdigest()
-            for name in SOURCES if (HERE/name).is_file()}
+    return {name: hashlib.sha256(project_file(name).read_bytes()).hexdigest()
+            for name in SOURCES if project_file(name).is_file()}
 
 
 def workloads():
@@ -236,7 +238,7 @@ def main():
     parser.add_argument("--loops", type=int, default=1000)
     parser.add_argument("--native-loops", type=int, default=10000)
     parser.add_argument("--native", action="store_true")
-    parser.add_argument("--output", type=Path, default=HERE/"hot_d0_benchmarks.json")
+    parser.add_argument("--output", type=Path, default=INFORMATION/"hot_d0_benchmarks.json")
     args = parser.parse_args()
     args.baseline, args.output = args.baseline.resolve(), args.output.resolve()
     if min(args.samples, args.loops, args.native_loops) < 1 or HERE not in args.output.parents:

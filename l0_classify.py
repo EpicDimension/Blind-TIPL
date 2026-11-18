@@ -121,7 +121,7 @@ class _Work:
         if estimate > self.limits.bytes:
             raise _Deferred('CONTROL_TEMP_BYTE_BUDGET')
 
-    def feasible(self, cone):
+    def feasible(self, cone, *, primitive=False):
         known = self.cache.get(cone, _MISSING)
         if known is not _MISSING:
             self.counts['cone_hits'] += 1
@@ -129,7 +129,7 @@ class _Work:
         self.counts['queries'] += 1
         if self.counts['queries'] > self.limits.queries:
             raise _Deferred('CONTROL_QUERY_BUDGET')
-        result = _feasible(cone, self)
+        result = _feasible(cone, self, primitive=primitive)
         self.counts['infeasible' if result is False else
                     'feasible' if result is True else 'unknown_conservative'] += 1
         cache_cost = 128+sum(80+len(row)*(40+(self.limits.coefficient_bits+7)//8)
@@ -143,12 +143,16 @@ class _Work:
         return result
 
 
-def _feasible(cone, work):
-    """Homogeneous exact FM; None retains the branch, including on overflow."""
+def _feasible(cone, work, *, primitive=False):
+    """Exact FM; primitive=True requires rows from normalized internal builders.
+
+    None retains the branch, including on overflow.
+    """
     limits, rows, equalities = work.limits, {}, list(cone.equalities)
 
-    def add(destination, row, strict):
-        row = normal(row)
+    def add(destination, row, strict, primitive=False):
+        if not primitive:
+            row = normal(row)
         if not row:
             return not strict
         opposite = tuple(-v for v in row)
@@ -158,7 +162,7 @@ def _feasible(cone, work):
         return True
 
     for row, strict in cone.inequalities:
-        if not add(rows, row, strict):
+        if not add(rows, row, strict, primitive):
             return False
     n = len(next(iter(rows))) if rows else len(equalities[0]) if equalities else 0
     columns = list(range(n))
@@ -170,7 +174,9 @@ def _feasible(cone, work):
     while equalities:
         work.charge()
         equalities.sort(key=lambda row: sum(bool(v) for v in row))
-        equality = normal(equalities.pop(0))
+        equality = equalities.pop(0)
+        if not primitive:
+            equality = normal(equality)
         if not equality:
             continue
         pivot = next(i for i, v in enumerate(equality) if v)
@@ -185,7 +191,9 @@ def _feasible(cone, work):
                            if row[pivot] else row)
             if not fits(transformed):
                 return None
-            if not add(fresh, transformed, strict):
+            # The initial insert and every generated row are normalized.
+            # A row without this pivot coefficient retains that exact form.
+            if not add(fresh, transformed, strict, not row[pivot]):
                 return False
         rows = fresh
         equalities = [normal(tuple(factor*a-sign*row[pivot]*b
@@ -385,7 +393,7 @@ def _regions(program, width, work, initial=None):
             unique[key] = unique.get(key, frozenset()) | region.postwrite
         current = tuple(Region(matrix, cone, readers, choices)
                         for (matrix, cone, choices), readers in unique.items()
-                        if work.feasible(cone) is not False)
+                        if work.feasible(cone, primitive=True) is not False)
         work.counts['peak_leaves'] = max(work.counts['peak_leaves'], len(current))
         if len(current) > work.limits.leaves:
             raise _Deferred('CONTROL_LEAF_BUDGET')
@@ -494,7 +502,7 @@ def _edges(regions, work, reject_nonflat=False):
                 work.counts['direct_edge_contradictions'] += 1
                 continue
             cone = Cone(tuple(sorted(inequalities.items())), tuple(sorted(equalities)))
-            feasible = work.feasible(cone)
+            feasible = work.feasible(cone, primitive=True)
             if feasible is not False:
                 mask |= 1 << j
                 if witnessed is not None and feasible is True:

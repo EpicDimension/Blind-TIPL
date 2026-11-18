@@ -10,6 +10,9 @@ SQLITE_CFLAGS ?=
 SQLITE_LIBS ?= -lsqlite3
 SQLITE_PROFILE ?= normal
 DEPFLAGS = -MMD -MP
+LOCAL_INCLUDES = -iquote Codepp -iquote Codepp/Testing
+vpath %.c Codepp Codepp/Testing
+vpath %.cpp Codepp Codepp/Testing
 D0_OBJECTS = build/pid_codec.o build/l0_control.o build/l0_topology.o build/l0_generic.o
 STANDALONE_TESTS = census_l0 test_cubic_convolution_native test_jordan3_native \
 	test_l0_core_bound test_small_power_native test_finite_returns_monomial \
@@ -43,21 +46,21 @@ build/pid build/test_api:
 	$(CC) $^ $(LDFLAGS) $(LDLIBS) -o $@
 
 build/%.o: %.c Makefile | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(LOCAL_INCLUDES) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-build/pid_codec.o: pid.c Makefile | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
+build/pid_codec.o: Codepp/pid.c Makefile | build
+	$(CC) $(CPPFLAGS) $(LOCAL_INCLUDES) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 build/%.o: %.cpp Makefile | build
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(THREAD_FLAGS) $(DEPFLAGS) -c $< -o $@
+	$(CXX) $(CPPFLAGS) $(LOCAL_INCLUDES) $(CXXFLAGS) $(THREAD_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 build/d0-sqlite.o: D0_DEFINES = -DD0_SQLITE $(SQLITE_CFLAGS)
 build/test_sqlite_profile.o: private CPPFLAGS += $(SQLITE_CFLAGS)
-build/d0-sqlite.o build/d0-nosqlite.o: d0.cpp Makefile | build
-	$(CXX) $(CPPFLAGS) $(D0_DEFINES) $(CXXFLAGS) $(THREAD_FLAGS) $(DEPFLAGS) -c $< -o $@
+build/d0-sqlite.o build/d0-nosqlite.o: Codepp/d0.cpp Makefile | build
+	$(CXX) $(CPPFLAGS) $(D0_DEFINES) $(LOCAL_INCLUDES) $(CXXFLAGS) $(THREAD_FLAGS) $(DEPFLAGS) -c $< -o $@
 
-build/console_main.o: d0_main.cpp Makefile | build
-	$(CXX) $(CPPFLAGS) -DD0_INTERACTIVE_DEFAULT $(CXXFLAGS) $(THREAD_FLAGS) $(DEPFLAGS) -c $< -o $@
+build/console_main.o: Codepp/d0_main.cpp Makefile | build
+	$(CXX) $(CPPFLAGS) -DD0_INTERACTIVE_DEFAULT $(LOCAL_INCLUDES) $(CXXFLAGS) $(THREAD_FLAGS) $(DEPFLAGS) -c $< -o $@
 
 build/d0: $(D0_OBJECTS) build/d0-sqlite.o build/d0_main.o
 build/console: $(D0_OBJECTS) build/d0-sqlite.o build/console_main.o
@@ -97,17 +100,19 @@ build/test_matrix_intern: build/test_matrix_intern_native.o build/d0-nosqlite.o 
 
 check: build/pid build/test_api
 	./build/test_api
-	PID_C_EXE="$(abspath build/pid)" $(PYTHON) -B test_c.py
+	PID_C_EXE="$(abspath build/pid)" $(PYTHON) -B UTests/test_c.py
 
 ifeq ($(SQLITE),1)
-check-d0: all $(addprefix build/,$(NATIVE_TESTS))
+check-d0-build: all $(addprefix build/,$(NATIVE_TESTS))
+
+check-d0: check-d0-build
 	$(PYTHON) -B check_suite.py --sqlite-profile "$(SQLITE_PROFILE)" --native-dir build
 else
-check-d0:
+check-d0 check-d0-build:
 	@echo 'check-d0 requires SQLite. Use make all SQLITE=0 to build without persistence.' >&2
 	@exit 2
 endif
 
 -include $(wildcard build/*.d)
 
-.PHONY: all console check check-d0
+.PHONY: all console check check-d0 check-d0-build

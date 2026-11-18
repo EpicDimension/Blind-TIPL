@@ -4,6 +4,8 @@ Example: python -B benchmark_l0_progress.py BEFORE AFTER OLD_EXE NEW_EXE OUTPUT
 The default cohort is the stratified sample retained by the tail-64 study.
 Timings exclude process startup, parsing, the literal oracle and tracing.
 """
+from native_test_paths import ensure_test_paths
+ensure_test_paths()
 import argparse
 import hashlib
 import json

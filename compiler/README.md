@@ -2,13 +2,13 @@
 
 Desde la raíz del repositorio, ejecuta `python -m compiler`. Para usarlo
 desde otro directorio, instala el paquete desde la raíz con
-`python -m pip install .`. El compilador forma parte de `pid-system` y usa
+`python -m pip install .`. El compilador forma parte de `blind_tipl` y usa
 el códec canónico ilimitado `pid-tree-v1`.
 
 De forma predeterminada, el intérprete usa el motor Python. Para ejecutar
-con GMP, compila el motor nativo con `./build.ps1 -D0` en Windows o
-`make build/d0` en Linux y pasa su ruta a `--gmp`. La instalación Python
-incluye el adaptador GMP y el ejecutable se compila por separado.
+con el GMP incluido en un wheel de plataforma, usa `--bundled-gmp`. También
+puedes compilar el motor con `./build.ps1 -D0` en Windows o `make build/d0` en
+Linux y pasar la ruta del ejecutable con `--gmp EXE`.
 
 ## Árboles
 

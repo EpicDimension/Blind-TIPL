@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 from uuid import uuid4
 
-from .result_pages import INDEX_THRESHOLD, decode_result_page, encode_indexed_result, slice_result
+from .result_pages import decode_result_ranges, encode_indexed_result, index_existing_result, slice_result
 from .store import (CapacityError, ConflictError, _ACTIVE, _FIELDS, _RESULT_FIELDS, _STATUS_FIELDS,
                     _claim_projects, _deadline, _job, _json_object, _lease_seconds, _pending_limit,
                     _public_job, _text)
@@ -193,12 +193,19 @@ class MariaDBStore:
         if project is None:
             return None
         with self._connection() as (_, cursor):
-            cursor.execute(f"SELECT {_STATUS_FIELDS}, pages.page_index, "
-                           "CASE WHEN pages.page_index IS NULL THEN requests.result END AS result "
-                           "FROM pid_service_requests AS requests LEFT JOIN pid_service_result_pages AS pages "
-                           "ON pages.job_id=requests.id WHERE requests.id=? AND requests.project=?",
-                           (id, project))
-            job = cursor.fetchone()
+            def read(fields):
+                cursor.execute(f"SELECT {fields}, pages.page_index, "
+                               "CASE WHEN pages.page_index IS NULL THEN requests.result END AS result "
+                               "FROM pid_service_requests AS requests LEFT JOIN pid_service_result_pages AS pages "
+                               "ON pages.job_id=requests.id WHERE requests.id=? AND requests.project=?",
+                               (id, project))
+                return cursor.fetchone()
+
+            job = read(_STATUS_FIELDS if include_terminal_status else 'id, project, state')
+            if job is not None and not include_terminal_status and job['state'] in ('queued', 'running'):
+                # Read the complete row together if this active job finishes
+                # between the compact lookup and its status projection.
+                job = read(_STATUS_FIELDS)
             if job is None:
                 return None
             if not include_terminal_status and job['state'] in ('succeeded', 'failed', 'cancelled'):
@@ -206,19 +213,27 @@ class MariaDBStore:
             index = job.pop("page_index")
             encoded = job["result"]
             if index is not None:
-                def read_range(start, end):
-                    cursor.execute("SELECT SUBSTRING(result, ?, ?) AS fragment FROM pid_service_requests "
-                                   "WHERE id=? AND project=?", (start + 1, end - start, id, project))
-                    return cursor.fetchone()["fragment"].decode("ascii")
+                def read_ranges(ranges):
+                    columns = []
+                    parameters = []
+                    names = ('stdout', 'stderr')
+                    for name, bounds in zip(names, ranges, strict=True):
+                        if bounds is not None:
+                            start, end = bounds
+                            columns.append(f"SUBSTRING(result, ?, ?) AS {name}")
+                            parameters.extend((start + 1, end - start))
+                    cursor.execute(f"SELECT {', '.join(columns)} FROM pid_service_requests WHERE id=? AND project=?",
+                                   (*parameters, id, project))
+                    fragments = cursor.fetchone()
+                    return tuple(fragments[name].decode("ascii") if name in fragments else None for name in names)
 
-                job["result"] = decode_result_page(index, read_range, stdout_offset, stderr_offset, limit)
+                job["result"] = decode_result_ranges(index, read_ranges, stdout_offset, stderr_offset, limit)
                 return _public_identity(job)
         if encoded is not None:
             result = json.loads(encoded)
-            if len(encoded) >= INDEX_THRESHOLD:
-                rebuilt, index = encode_indexed_result(result)
-                if index is not None and rebuilt.encode("ascii") == encoded:
-                    self._index_legacy_result(project, id, index)
+            index = index_existing_result(encoded, result)
+            if index is not None:
+                self._index_legacy_result(project, id, index)
             job["result"] = slice_result(result, stdout_offset, stderr_offset, limit)
         return _public_identity(job)
 

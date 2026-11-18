@@ -4,8 +4,12 @@ Only first-delta observations and safe ordinary operators are mask keyed.
 The result of a delta pass always belongs to the numeric query.
 """
 from d0 import _natural, _vector
+from d0_journal import runtime_bytes
 from nonrenewable import (EventPlan, _Pieces, _advance, _intersection,
                          _mask, _next_positive, validate_background)
+
+
+_UNIFORM_LADDER_BYTES = 32 << 10
 
 
 def closure(program):
@@ -375,26 +379,52 @@ class FiniteDeltaPlan(EventPlan):
                         self._uniform = False
                         return None
                     rows.append(row)
-            known = self._uniform = _ordinary_rows(rows, self._qindex), 0, {}
+            known = self._uniform = ([_ordinary_rows(rows, self._qindex)],
+                                     _UNIFORM_LADDER_BYTES, False, 0, {})
         if known is False:
             return None
-        base, previous, cached = known
+        powers, room, stable, previous, cached = known
         # Finite producers are acyclic. Each consumed coordinate has zero
         # diagonal; unconsumed coordinates are absorbing. The power stabilizes
         # after at most |Q| passes, including for arbitrarily distant events.
         exponent = min(delay, count)
         if exponent == previous:
             return cached
-        power, result, remaining = base, {}, exponent
+        power, result, remaining, bit = powers[0], {}, exponent, 0
         while remaining:
             if remaining & 1:
                 _compose(result, power.items())
             remaining >>= 1
-            if remaining:
-                following = power.copy()
-                _compose(following, power.items())
-                power = following
-        self._uniform = base, exponent, result
+            if not remaining:
+                break
+            bit += 1
+            if bit < len(powers):
+                power = powers[bit]
+                continue
+            if stable:
+                result = power
+                break
+            following = power.copy()
+            _compose(following, power.items())
+            if following == power:
+                if bit == len(powers):
+                    stable = True
+                result = power
+                break
+            # Retain a contiguous ladder. Once a power does not fit, higher
+            # powers are temporary so a long event cannot grow the cache.
+            if room and previous:
+                owned = runtime_bytes(following)
+                if owned <= room:
+                    powers.append(following)
+                    room -= owned
+                    self._uniform = powers, room, stable, previous, cached
+                    if (journal := self.word.pool._journal) is not None:
+                        journal.retained += owned
+                else:
+                    room = 0
+            power = following
+        self._uniform = powers, room, stable, exponent, result
         return result
 
     def _projection(self, mask, delay):

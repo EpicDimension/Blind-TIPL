@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 
+from native_test_paths import CODEPP, INFORMATION, project_file
 from pid import Limits, encode
 
 
@@ -29,9 +30,14 @@ def main():
         folder.mkdir(parents=True, exist_ok=True)
         for name in FILES:
             data = (subprocess.check_output(["git", "show", commit+":"+name], cwd=HERE)
-                    if version == "baseline" else (HERE/name).read_bytes())
+                    if version == "baseline" else project_file(name).read_bytes())
             (folder/name).write_bytes(data)
-        shutil.copyfile(HERE/"benchmark_calendar_memory.cpp", folder/"d0_main.cpp")
+        if version == "current":
+            shutil.copyfile(project_file("build_tools.ps1"), folder/"build_tools.ps1")
+            for header in CODEPP.iterdir():
+                if header.is_file() and header.suffix in (".h", ".hpp", ".inc") and not (folder/header.name).exists():
+                    shutil.copyfile(header, folder/header.name)
+        shutil.copyfile(project_file("benchmark_calendar_memory.cpp"), folder/"d0_main.cpp")
         subprocess.run(["pwsh", "-NoProfile", "-File", str(folder/"build.ps1"),
                         "-D0", "-OutputName", "calmem.exe"], check=True, cwd=HERE)
     commands = []
@@ -50,7 +56,7 @@ def main():
                   scope="T=1 after analysis/input construction, followed by an identical warm query",
                   measurement="GMP allocator hooks and global operator new requested payloads; "
                               "excludes allocator headers and does not measure process RSS",
-                  harness_sha256=hashlib.sha256((HERE/"benchmark_calendar_memory.cpp").read_bytes()).hexdigest(),
+                  harness_sha256=hashlib.sha256(project_file("benchmark_calendar_memory.cpp").read_bytes()).hexdigest(),
                   cases={})
     for version in ("baseline", "current"):
         folder = WORK/version
@@ -65,7 +71,7 @@ def main():
         assert (old["name"], old["bits"], old["query"]) == (new["name"], new["bits"], new["query"])
         print(old["name"], old["bits"], old["query"], "GMP peak",
               old["gmp"]["peak_above_before"], new["gmp"]["peak_above_before"])
-    (HERE/"calendar_memory_benchmarks.json").write_text(json.dumps(report, indent=2)+"\n")
+    (INFORMATION/"calendar_memory_benchmarks.json").write_text(json.dumps(report, indent=2)+"\n")
 
 
 if __name__ == "__main__":

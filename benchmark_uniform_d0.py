@@ -125,7 +125,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rounds', type=int, default=21)
     parser.add_argument('--loops', type=int, default=3000)
-    parser.add_argument('--output', default='uniform_d0_regression.json')
+    parser.add_argument('--output', default='Information/uniform_d0_regression.json')
     args = parser.parse_args()
     if args.rounds < 1 or args.loops < 1:
         parser.error('positive --rounds and --loops required')

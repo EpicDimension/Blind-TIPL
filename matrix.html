@@ -1,0 +1,1920 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; worker-src blob:; connect-src 'none'; img-src data:; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
+<title>Matriz → PID</title>
+<style>
+:root{color-scheme:dark;--bg:#101414;--surface:#18201e;--in:#111816;--line:#35443c;--fg:#ebf2ec;--muted:#a8b7af;--mint:#acf0c1;--err:#ffc5b4;--mono:"IBM Plex Mono","Cascadia Mono",Consolas,monospace;font:15px/1.45 "Inter","Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+*{box-sizing:border-box}body{margin:0}main{width:min(100%,32rem);margin:0 auto;padding:clamp(16px,5vw,30px) clamp(12px,4vw,22px) 32px}
+header{display:flex;align-items:center;gap:12px;margin:8px 0 26px}.mark{width:32px;height:32px;display:grid;grid-template-columns:repeat(2,1fr);gap:3px;padding:4px;border:1px solid var(--mint);border-radius:5px;transform:rotate(-5deg)}.mark i{border-radius:1px;background:var(--mint)}.mark i:nth-child(2){opacity:.35}.mark i:nth-child(3){opacity:.65}
+h1,h2,p{margin:0}h1{font-size:clamp(25px,6vw,34px);letter-spacing:-.055em;line-height:1.1;font-weight:650}h1 span{color:var(--mint);font-weight:400} h2{font-size:17px;letter-spacing:-.025em}
+button,input,textarea{font:inherit}button{cursor:pointer;border:1px solid var(--line);border-radius:6px;background:#24302a;color:var(--fg);padding:.37rem .67rem;min-height:32px}button:hover:enabled{border-color:var(--mint);background:#28392e}button:disabled{opacity:.36;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+.panel{padding:clamp(12px,3vw,18px);background:var(--surface);border:1px solid var(--line);border-radius:10px;margin-bottom:12px}
+.line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.field{font-weight:600}.stepper{display:inline-flex;align-items:stretch;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--in)}.stepper button,.stepper input{border:0;background:transparent;border-radius:0}.stepper button{font:18px var(--mono);width:32px;padding:0}.stepper input{width:3.2em;color:var(--fg);font:15px var(--mono);text-align:center;appearance:textfield}.stepper input::-webkit-inner-spin-button{appearance:none}.stepper :focus-visible{outline-offset:-2px}
+#layers:not(:empty){margin:15px 0 0;display:grid;gap:4px}.layer-row{display:flex;gap:4px}.layer-pick{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.layer-pick[aria-pressed="true"]{border-color:#759f82;color:var(--mint)}.icon{width:32px;padding:.2rem;font-family:var(--mono)}
+.editor-head{margin-top:20px}.hint,.subtle{font-size:13px;color:var(--muted)}.hint{margin:5px 0 8px}#condition-block{margin:12px 0}.expression{width:100%;font:14px var(--mono);color:var(--fg);background:var(--in);border:1px solid var(--line);border-radius:5px;padding:8px 9px}
+.scroll{width:100%;overflow:auto;padding:2px}.matrix{border-spacing:5px;table-layout:fixed;min-width:100%;margin-left:-2px}.matrix th{font:12px var(--mono);color:var(--muted);text-align:center;height:21px}.matrix th:first-child{width:32px}.matrix td{padding:0}.cell{width:100%;min-width:37px;border:1px solid var(--line);border-radius:5px;background:var(--in);color:var(--fg);text-align:center;font:18px var(--mono);padding:8px 2px}.cell[data-zero="true"]{color:#8da397}.cell:focus{color:var(--mint);border-color:var(--mint)}.cell[aria-invalid="true"]{border-color:var(--err)}.axes{font-size:12px;color:var(--muted);margin-top:4px}.actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:16px}.flat{color:var(--muted);background:transparent}.pager{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:5px 0;font:12px var(--mono)}
+.output{border-top:2px solid #80b996}.output h2{font:600 16px var(--mono)}#pid{display:block;width:100%;resize:vertical;min-height:54px;height:60px;max-height:16rem;margin:10px 0;background:var(--in);padding:8px 10px;border:1px solid var(--line);border-radius:6px;line-height:1.35;font-family:var(--mono);font-size:18px;letter-spacing:.008em;color:var(--mint);overflow-wrap:anywhere}
+.copy{background:var(--mint);color:#17251b;border-color:var(--mint);font-size:13px;font-weight:650}.copy:hover:enabled{background:#c5fbd4;color:#17251b}.slots{display:flex;gap:5px;flex-wrap:wrap;margin:6px 0 11px}.slot{font:13px var(--mono);padding:2px 7px;background:var(--in);border:1px solid var(--line);border-radius:4px}.slot.timer{color:var(--mint);border-color:#709c7b}.slot.aux{color:var(--muted)}
+.status{font-size:12px;color:var(--muted)}.status.done{color:var(--mint)}#search{font-size:12px;padding:2px 6px;min-height:26px}.error{color:var(--err);font-size:13px;margin-top:6px}.error:empty{display:none}[hidden]{display:none!important}
+</style>
+</head>
+<body><main>
+<header><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><h1>Matriz <span>→</span> PID</h1></header>
+<section class="panel" aria-label="Editor de matrices">
+<div class="line"><label class="field" for="size">Variables</label><div class="stepper"><button id="minus" aria-label="Quitar una variable">−</button><input id="size" type="number" min="1" max="128" step="1" value="2" aria-describedby="dim-error"><button id="plus" aria-label="Añadir una variable">+</button></div></div><p id="dim-error" class="error" role="status"></p>
+<div id="layers" aria-label="Prioridad de las matrices"></div>
+<div class="editor-head"><h2 id="title">Matriz global</h2></div>
+<div id="condition-block" hidden>
+<input class="expression" id="expr" aria-label="Expresión de la condición" spellcheck="false" autocomplete="off" placeholder="x1 and (!x2 or x3)"></div>
+<div class="scroll"><table class="matrix" id="grid" aria-label="Coeficientes de la matriz"></table></div>
+<div id="pages" class="pager" hidden></div>
+<p class="axes">Filas de salida · columnas de entrada</p>
+<p class="hint" id="signed-note" hidden>Un total negativo en una fila da 0 en esa vuelta.</p>
+<div class="actions"><button id="add">+ Condición</button><button id="duplicate" class="flat">Duplicar matriz</button></div>
+</section>
+<section class="panel output" aria-label="Programa generado">
+<div class="line"><h2><label for="pid">PID</label></h2><button class="copy" id="copy" disabled>Copiar PID</button></div>
+<textarea id="pid" readonly spellcheck="false" aria-label="PID decimal canónico" placeholder="Calculando…"></textarea>
+<div class="subtle">Orden en la consola</div><div class="slots" id="slots" aria-label="Orden de las entradas"></div><p class="hint" id="auxnote" hidden>Introduce 0 en las posiciones auxiliares.</p>
+<div class="line"><span class="status" id="status" role="status">Calculando…</span><button id="search" class="flat" hidden>Pausar búsqueda</button></div>
+<div id="error" class="error" role="alert"></div></section>
+</main>
+<script id="matrix-engine" type="text/plain">"use strict";
+// The public PID uses the unlimited pid-tree-v1 alphabet at *both* levels.
+// [T ...] has opcode 18, an implicit EOF return, and an inaccessible timer.
+// Local column zero below is the first variable after T in the real PID.
+function encodeCounted(rows, names = [], roleBudget = 32) {
+  const seen = new Set();
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length !== 3 || row.some(group => !Array.isArray(group)) ||
+        row[0].length < 1 || row.some(group => group.length > 2)) {
+      throw new Error("Instrucción L0 inválida.");
+    }
+    const variables = row.flat();
+    if (variables.includes("T") || new Set(variables).size !== variables.length) {
+      throw new Error("Los operandos de una instrucción deben ser distintos y T está reservado.");
+    }
+    for (const name of variables) seen.add(name);
+  }
+  const table = [...new Set(names)];
+  if (table.includes("T")) throw new Error("T está reservado para el número de vueltas.");
+  const absent = table.filter(name => !seen.has(name));
+  // The console takes precisely the slots present in the PID. Keep inactive,
+  // unchanged table coordinates visible by adding zero from a private empty cell.
+  let pad = "$pad";
+  while (seen.has(pad) || table.includes(pad)) pad += "_";
+  const variants = [];
+  if (absent.length) {
+    const reserved = new Set([...seen, ...table, pad]);
+    const empty = [pad];
+    for (let i = 1; i < Math.ceil(absent.length / 2); i++) {
+      let name = pad + i;
+      while (reserved.has(name)) name += "_";
+      empty.push(name);
+      reserved.add(name);
+    }
+    for (const firstSingle of absent.length % 2 && absent.length > 1 ? [false, true] : [false]) {
+      const padding = [];
+      for (let at = 0; at < absent.length;) {
+        const group = absent.slice(at, at + (firstSingle && !at ? 1 : 2));
+        padding.push([[pad], [], group]);
+        at += group.length;
+      }
+      // Introducing another empty source has operand digit zero. Its extra
+      // slot can increase later radices, so compare both assignments.
+      for (const fresh of padding.length === 1 ? [false] : [false, true]) {
+        const block = fresh ? padding.map((row, i) => [[empty[i]], [], row[2]]) : padding;
+        variants.push(rows.concat(block));
+        if (rows.length) variants.push(block.concat(rows));
+      }
+    }
+  } else {
+    variants.push(rows.length ? rows : [[[pad], [], []]]);
+  }
+
+  let best;
+  for (const body of variants) {
+    const known = new Set();
+    const ties = [];
+    for (let i = 0; i < body.length; i++) {
+      body[i].forEach((role, k) => {
+        if (role.length === 2 && role.every(name => !known.has(name))) ties.push(3 * i + k);
+        for (const name of role) known.add(name);
+      });
+    }
+    // Two names first introduced in the same symmetric role can exchange slots.
+    // Small sets are exact. For a large body this search only improves the
+    // incumbent; the independent smaller-PID enumerator supplies certification.
+    const attempts = Math.max(1, Math.min(256, roleBudget, Math.floor(8000 / body.length)));
+    const exact = ties.length <= Math.floor(Math.log2(attempts));
+    const flipped = new Set();
+    function tryOrder() {
+      const candidate = encodeCountedOrder(body, flipped);
+      if (!best || candidate.pid < best.pid) best = candidate;
+      return candidate.pid;
+    }
+    if (exact) {
+      for (let mask = 0; mask < 2 ** ties.length; mask++) {
+        flipped.clear();
+        ties.forEach((id, i) => { if (mask & (1 << i)) flipped.add(id); });
+        tryOrder();
+      }
+    } else {
+      let local = tryOrder();
+      for (let i = 0; i < Math.min(attempts - 1, ties.length); i++) {
+        flipped.add(ties[i]);
+        const next = tryOrder();
+        if (next < local) local = next;
+        else flipped.delete(ties[i]);
+      }
+    }
+  }
+  return best;
+}
+
+function encodeCountedOrder(body, flipped) {
+  const labels = new Map();
+  const digits = [];
+  for (let i = 0; i < body.length; i++) {
+    const [sources, guards, targets] = body[i];
+    const opcode = sources.length - 1 + 2 * guards.length + 6 * targets.length;
+    let digit = BigInt(opcode + (i > 0 ? 1 : 0));
+    let radix = i === 0 ? 22n : 23n;
+    let available = labels.size;
+    const previous = [];
+    body[i].forEach((role, k) => {
+      const old = role.filter(name => labels.has(name)).map(name => labels.get(name)).sort((a, b) => a - b);
+      const fresh = role.filter(name => !labels.has(name));
+      let start = 0;
+      for (const id of old) {
+        const pos = id - previous.filter(taken => taken < id).length;
+        digit += radix * BigInt(pos - start + 1);
+        radix *= BigInt(available - start + 1);
+        start = pos + 1;
+      }
+      if (fresh.length) radix *= BigInt(available - start + 1);
+      if (flipped.has(3 * i + k)) fresh.reverse();
+      for (const name of fresh) labels.set(name, labels.size);
+      previous.push(...old);
+      available -= old.length;
+    });
+    digits.push([digit, radix]);
+  }
+  // Balance long products instead of multiplying the entire PID by a small
+  // radix once per instruction. Composition is (a,b) o (c,d) = (a+b*c,b*d).
+  while (digits.length > 1) {
+    let out = 0;
+    for (let i = 0; i < digits.length; i += 2) {
+      const [a, b] = digits[i];
+      if (i + 1 === digits.length) digits[out++] = digits[i];
+      else {
+        const [c, d] = digits[i + 1];
+        digits[out++] = [a + b * c, b * d];
+      }
+    }
+    digits.length = out;
+  }
+  return {pid: 19n + 22n * digits[0][0], slots: ["T", ...labels.keys()]};
+}
+
+// Only witnesses matter for these lower bounds. An unobserved guard or signed
+// face can make the bounds weaker, but cannot invalidate them.
+function countedSearchBounds(spec) {
+  const {n, basis, probes} = spec;
+  const positive = Array(n).fill(false), decreases = Array(n).fill(false);
+  let allPositive = false, mass = 1n, peak = 1n;
+  function observe(output, input, basisIndex) {
+    let all = true, total = 0n;
+    for (let j = 0; j < n; j++) {
+      const v = output[j];
+      if (v > 0n) positive[j] = true;
+      else all = false;
+      const initial = input ? input[j] : (j === basisIndex ? 1n : 0n);
+      if (v < initial) decreases[j] = true;
+      if (!input) {
+        total += v;
+        if (v > peak) peak = v;
+      }
+    }
+    allPositive ||= all;
+    if (total > mass) mass = total;
+  }
+  basis.forEach((output, i) => observe(output, null, i));
+  for (const [input, output] of probes) observe(output, input);
+  const splits = mass <= 1n ? 0 : (mass - 1n).toString(2).length;
+  // On a basis input, after k instructions total <= F(k+2), peak <= F(k+1).
+  // Fast doubling also keeps bounds inexpensive for very large coefficients.
+  function fib(k) {
+    if (k === 0) return [0n, 1n];
+    const [a, b] = fib(Math.floor(k / 2));
+    const c = a * (2n*b-a), d = a*a+b*b;
+    return k % 2 ? [d, c+d] : [c, d];
+  }
+  let low = splits, high = Math.max(1, 2 * mass.toString(2).length);
+  while (low < high) {
+    const k = Math.floor((low + high) / 2);
+    const [a,b] = fib(k);
+    if (a+b >= mass && b >= peak) high = k;
+    else low = k+1;
+  }
+  // The last transfer of a positive amount empties a source. If every slot
+  // starts positive the very first instruction necessarily makes such a transfer.
+  // Consequently at least one physical output is zero on *every* execution.
+  return {
+    semantic: true,
+    minWidth: n + Number(allPositive),
+    minRows: Math.max(1, low, Math.ceil(decreases.filter(Boolean).length / (spec.delta ? 2 : 1))),
+    activeOutputs: positive.filter(Boolean).length,
+    targetGrowth: {mass, peak, splits}
+  };
+}
+
+// Enumerate canonical trees [T row...] in [lowerInclusive, upperExclusive).
+// A live upper bound lets the caller discard whole subtrees as it finds cheaper
+// programs. Each prefix has value + weight * continuation, with continuation >= 0.
+// Results are in depth-first order. Individual rows are immutable to the caller.
+function* smallerCountedBodies(upperExclusive, {
+  delta = true, guards = true, lowerInclusive = 0n, minWidth = 0, minRows = 1, yieldEvery = 0,
+  semantic = false, activeOutputs = 0, targetGrowth = null, progress = null
+} = {}) {
+  const fixed = typeof upperExclusive !== "function";
+  const limit = fixed ? BigInt(upperExclusive) : 0n;
+  const bound = fixed ? () => limit : upperExclusive;
+  const lower = BigInt(lowerInclusive);
+  const shapeCapacity = (delta ? 2 : 1) + (guards ? 2 : 0) + 2;
+  const initialBits = bound().toString(2).length;
+  const shortTails = new Map();
+  // A unit mass can double only in a one-source, two-destination instruction.
+  // Keep the more detailed per-prefix Fibonacci bounds for significant growth.
+  // Capping these optional bounds merely defers some bodies to exact matching.
+  const trackGrowth = semantic && targetGrowth && (targetGrowth.peak >= 3n || targetGrowth.splits >= 2);
+  const splitsNeeded = trackGrowth ? targetGrowth.splits : 0;
+  const massGoal = trackGrowth ? Number(targetGrowth.mass > 65535n ? 65535n : targetGrowth.mass) : 1;
+  const peakGoal = trackGrowth ? Number(targetGrowth.peak > 65535n ? 65535n : targetGrowth.peak) : 1;
+  const growthCap = Math.max(massGoal, peakGoal);
+  const smallGrowth = growthCap <= 32 ? new Map() : null;
+  function furtherGrowth(sum, max) {
+    if (sum >= massGoal && max >= peakGoal) return 0;
+    const key = sum * (growthCap + 1) + max;
+    if (smallGrowth && smallGrowth.has(key)) return smallGrowth.get(key);
+    // Any next transfer, including a delta, gives peak' <= sum. Its total
+    // can grow only for a split, and then total' <= sum + max.
+    let steps = 0;
+    while (sum < massGoal || max < peakGoal) {
+      const next = Math.min(growthCap, sum + max);
+      max = sum;
+      sum = next;
+      steps++;
+    }
+    if (smallGrowth) smallGrowth.set(key, steps);
+    return steps;
+  }
+  let work = 0;
+  function canFinish(value, weight, maxWidth, depth, minimumWidth, needed) {
+    const remaining = Math.max(needed, minRows - depth, Math.ceil((minWidth - maxWidth) / shapeCapacity));
+    if (remaining <= 0) return true;
+    const ceiling = bound();
+    if (remaining === 1) return value + weight < ceiling;
+    // Each continuation pays at least 1 for its opcode and its weight
+    // multiplies by at least 23 * (old slots + 1) for the mandatory source.
+    const base = 23 * (1 + minimumWidth);
+    if ((remaining - 1) * Math.floor(Math.log2(base)) >= initialBits) return false;
+    const radix = BigInt(base);
+    let tail;
+    if (minimumWidth <= 32 && remaining <= 64) {
+      let costs = shortTails.get(base);
+      if (!costs) shortTails.set(base, costs = [0n, 1n]);
+      while (costs.length <= remaining) costs.push(1n + radix * costs.at(-1));
+      tail = costs[remaining];
+    } else {
+      tail = (radix ** BigInt(remaining) - 1n) / (radix - 1n);
+    }
+    return value + weight * tail < ceiling;
+  }
+  const shapes = [];
+  for (let targets = 0; targets <= 2; targets++) {
+    for (let conditions = 0; conditions <= (guards ? 2 : 0); conditions++) {
+      for (let sources = 1; sources <= (delta ? 2 : 1); sources++) {
+        shapes.push([sources, conditions, targets]);
+      }
+    }
+  }
+
+  function* extend(prefix, weight, width, depth, empty, splits, sum, max) {
+    const first = depth === 1;
+    for (const shape of shapes) {
+      if (yieldEvery && ++work >= yieldEvery) {
+        if (progress) progress.branches += work;
+        work = 0;
+        yield null;
+      }
+      const opcode = shape[0] - 1 + 2 * shape[1] + 6 * shape[2];
+      const value = prefix + weight * BigInt(opcode + (first ? 0 : 1));
+      if (value >= bound()) return;
+      const nextWeight = weight * (first ? 22n : 23n);
+      const split = trackGrowth && shape[0] === 1 && shape[2] === 2;
+      const nextSplits = splits + Number(Boolean(split));
+      const nextSum = split ? Math.min(growthCap, sum+max) : sum;
+      const nextMax = shape[2] ? sum : max;
+      const needed = trackGrowth ? Math.max(splitsNeeded-nextSplits, furtherGrowth(nextSum,nextMax)) : 0;
+      if (!canFinish(value, nextWeight, width + shape[0] + shape[1] + shape[2], depth, width, needed)) continue;
+      const row = [[], [], []];
+      // All old variables in this instruction come from its original pool.
+      // Choosing the zero digit assigns every remaining operand in a role
+      // to fresh consecutive slots. Selecting old operands uses increasing ranks.
+      function* role(k, base, place, next, removed) {
+        if (yieldEvery && ++work >= yieldEvery) {
+          if (progress) progress.branches += work;
+          work = 0;
+          yield null;
+        }
+        if (base >= bound()) return;
+        if (k === 3) {
+          if (canFinish(base, place, next, depth, next, needed)) {
+            let nextEmpty = empty, enoughOutputs = true;
+            if (semantic && next <= 30) {
+              const [src, checks, targets] = row;
+              const disabled = src.some(s => empty & (1 << s)) || checks.some(s => empty & (1 << s));
+              // Removing this instruction preserves every slot and its label.
+              // If it introduces a name it can still serve as a cheap declaration.
+              if (disabled && next === width) return;
+              if (!disabled) {
+                if (src.length === 1 && !checks.length) nextEmpty |= 1 << src[0];
+                for (const t of targets) nextEmpty &= ~(1 << t);
+              }
+              // Slots only count as certainly empty if the proof holds on
+              // every input. Different witnesses can feed different outputs.
+              if (activeOutputs && nextEmpty) {
+                let possible = next;
+                for (let z = nextEmpty; z && possible >= activeOutputs; z &= z-1) possible--;
+                enoughOutputs = possible >= activeOutputs;
+              }
+            }
+            yield {row: row.map(group => group.slice()), value: base, weight: place, width: next,
+              empty: nextEmpty, splits: nextSplits, sum: nextSum, max: nextMax,
+              eligible: !needed && enoughOutputs};
+          }
+          return;
+        }
+        const available = width - removed.length;
+        function* operand(start, left, current, step, old) {
+          if (current >= bound()) return;
+          if (!left) {
+            row[k] = old;
+            yield* role(k + 1, current, step, next, removed.concat(old).sort((a, b) => a - b));
+            return;
+          }
+          const newStep = step * BigInt(available - start + 1);
+          row[k] = old.concat(Array.from({length: left}, (_, j) => next + j));
+          yield* role(k + 1, current, newStep, next + left, removed.concat(old).sort((a, b) => a - b));
+          for (let pos = start; pos < available; pos++) {
+            const oldValue = current + step * BigInt(pos - start + 1);
+            if (oldValue >= bound()) break;
+            let id = pos;
+            for (const gap of removed) {
+              if (gap > id) break;
+              id++;
+            }
+            yield* operand(pos + 1, left - 1, oldValue, newStep, old.concat(id));
+          }
+        }
+        yield* operand(0, shape[k], base, place, []);
+      }
+      yield* role(0, value, nextWeight, width, []);
+    }
+  }
+
+  const path = [];
+  const stack = [extend(19n, 22n, 0, 1, 0, 0, 1, 1)];
+  while (stack.length) {
+    const item = stack[stack.length - 1].next();
+    if (item.done) {
+      stack.pop();
+      if (stack.length) path.pop();
+      continue;
+    }
+    if (item.value === null) {
+      // Even when every complete candidate gets pruned, the worker can return
+      // control to its message loop to process pause or cancellation.
+      yield null;
+      continue;
+    }
+    const {row, value, weight, width, empty, splits, sum, max, eligible} = item.value;
+    path.push(row);
+    if (eligible && value >= lower && value < bound() && width >= minWidth && path.length >= minRows) {
+      yield {pid: value, rows: path.slice(), width};
+    }
+    if (value + weight < bound()) stack.push(extend(value, weight, width, path.length + 1, empty, splits, sum, max));
+    else path.pop();
+  }
+  if (progress) progress.branches += work;
+}
+
+/* Each row reads the same input vector. A signed output is max(0, A[i] · x).
+   A PID delta consumes min(p, n) from two distinct registers; after it, p is
+   exactly max(0, p - n). Scratch registers are zero on entry and exit. */
+function matrixCandidates(matrix) {
+    const a = matrix.map(row => row.map(BigInt));
+    const n = a.length;
+    if (!n || a.some(row => row.length !== n)) throw new Error("La matriz debe ser cuadrada.");
+    for (const row of a) if (!row.some(v => v > 0n)) row.fill(0n);
+    const x = Array.from({length:n}, (_, i) => "x" + (i + 1));
+    const indices = Array.from({length:n}, (_, i) => i);
+    const candidates = new Map();
+
+    function keep(rows) {
+        const key = JSON.stringify(rows);
+        if (!candidates.has(key)) candidates.set(key, rows);
+    }
+
+    // A move into an empty register can be represented by exchanging register
+    // names. Restore the external bindings once, resolving cycles through a zero.
+    function coalesce(rows) {
+        const live = new Set(x), places = new Map(), result = [];
+        const place = name => places.get(name) ?? name;
+        for (const [sources,,targets] of rows) {
+            if (sources.some(v => !live.has(v))) continue;
+            const from = sources.map(place), to = targets.map(place);
+            if (sources.length === 1 && targets.length === 1 && !live.has(targets[0])) {
+                places.set(sources[0], to[0]);
+                places.set(targets[0], from[0]);
+            } else result.push([from, [], to]);
+            if (sources.length === 1) live.delete(sources[0]);
+            for (const t of targets) live.add(t);
+        }
+        const occupied = new Set(), moves = new Map(), used = new Set(x);
+        for (const row of result) for (const group of row) for (const name of group) used.add(name);
+        for (const name of x) {
+            if (!live.has(name)) continue;
+            const current = place(name);
+            occupied.add(current);
+            used.add(current);
+            if (current !== name) moves.set(name, current);
+        }
+        let temp;
+        while (moves.size) {
+            let advanced = false;
+            for (const [dest, src] of moves) {
+                if (occupied.has(dest)) continue;
+                result.push([[src], [], [dest]]);
+                occupied.delete(src);
+                occupied.add(dest);
+                moves.delete(dest);
+                advanced = true;
+            }
+            if (advanced) continue;
+            if (!temp) {
+                temp = [...used].find(v => !x.includes(v) && !occupied.has(v));
+                if (!temp) {
+                    let index = 0;
+                    while (used.has("$m" + index)) index++;
+                    temp = "$m" + index;
+                }
+            }
+            const [dest, src] = moves.entries().next().value;
+            result.push([[src], [], [temp]]);
+            occupied.delete(src);
+            occupied.add(temp);
+            moves.set(dest, temp);
+        }
+        return result;
+    }
+
+    function construct(order, mergeColumns, mergeRows) {
+        const rows = [], pool = [], work = new Set();
+        let next = 0;
+        const take = () => pool.pop() ?? "$m" + next++;
+        function takeWork() {
+            const name = take();
+            work.add(name);
+            return name;
+        }
+        function emit(src, dst) {
+            rows.push([src, [], dst]);
+            for (const v of src) if (work.delete(v)) pool.push(v);
+        }
+        // Distribute one value, including repeated destinations. Keep two
+        // different final destinations when possible, saving the last copy.
+        function distribute(src, destinations) {
+            if (destinations.length < 2) { emit([src], destinations); return; }
+            const last = destinations.length - 1;
+            const other = destinations.findIndex(name => name !== destinations[last]);
+            if (other >= 0) {
+                [destinations[other], destinations[last-1]] = [destinations[last-1], destinations[other]];
+            }
+            let j = 0;
+            while (j < last-1 || (j === last-1 && destinations[j] === destinations[last])) {
+                const carry = takeWork();
+                emit([src], [destinations[j++], carry]);
+                src = carry;
+            }
+            emit([src], destinations.slice(j));
+        }
+        // Doubling with two destinations takes two transfers. For each bit
+        // compare this with direct fanout, so small multipliers use short words.
+        function scaled(src, terms) {
+            if (!terms.length) { emit([src], []); return; }
+            let sum = terms.reduce((acc, [,v]) => acc+v, 0n);
+            const levels = [];
+            let weights = terms;
+            while (weights.length) {
+                const direct = sum - (weights.length > 1 ? 1n : 0n);
+                const odds = weights.filter(([,v]) => v & 1n).map(([dest]) => dest);
+                levels.push({direct, odds});
+                sum = (sum - BigInt(odds.length)) >> 1n;
+                if (!sum) break;
+                weights = weights.map(([dest,v]) => [dest, v >> 1n]).filter(([,v]) => v);
+            }
+            let best = levels[levels.length - 1].direct;
+            for (let k = levels.length-2; k >= 0; k--) {
+                const fork = BigInt(levels[k].odds.length + 2) + best;
+                levels[k].double = fork < levels[k].direct;
+                best = levels[k].double ? fork : levels[k].direct;
+            }
+            for (let k = 0; k < levels.length; k++) {
+                if (!levels[k].double) {
+                    const list = [];
+                    for (const [dest,v] of terms) {
+                        const amount = Number(v >> BigInt(k));
+                        for (let i = 0; i < amount; i++) list.push(dest);
+                    }
+                    distribute(src, list);
+                    return;
+                }
+                const left = takeWork(), right = takeWork();
+                distribute(src, levels[k].odds.concat([left, right]));
+                emit([left], [right]);
+                src = right;
+            }
+        }
+        const m = a.map(row => row.slice());
+        const equal = [];
+        if (mergeRows) {
+            const representatives = new Map();
+            for (const i of order) {
+                if (!m[i].some(Boolean)) continue;
+                const key = m[i].join(",");
+                if (representatives.has(key)) {
+                    const rep = representatives.get(key);
+                    (equal[rep] ??= []).push(i);
+                    m[i].fill(0n);
+                } else representatives.set(key, i);
+            }
+        }
+        if (mergeColumns) {
+            const representatives = new Map();
+            for (const j of order) {
+                const column = m.map(row => row[j]);
+                if (!column.some(Boolean)) continue;
+                const key = column.join(",");
+                if (representatives.has(key)) {
+                    const rep = representatives.get(key);
+                    emit([x[j]], [x[rep]]);
+                    for (const row of m) row[j] = 0n;
+                } else representatives.set(key, j);
+            }
+        }
+
+        // Opposite mixed rows share a single delta. Each output receives its
+        // positive part; one subtraction leaves both desired residuals.
+        const mate = Array(n).fill(-1);
+        const byRow = new Map();
+        for (const i of order) {
+            if (!m[i].some(v => v < 0n) || !m[i].some(v => v > 0n)) continue;
+            const opposite = m[i].map(v => -v).join(",");
+            const list = byRow.get(opposite);
+            if (list && list.length) {
+                const j = list.pop();
+                mate[i] = j; mate[j] = i;
+            } else {
+                const key = m[i].join(",");
+                if (!byRow.has(key)) byRow.set(key, []);
+                byRow.get(key).push(i);
+            }
+        }
+        const ready = new Set(), pending = [], negative = [];
+        for (const j of order) {
+            const terms = [];
+            for (const i of order) {
+                const v = m[i][j];
+                if (v > 0n) {
+                    const dst = ready.has(i) ? x[i] : (pending[i] ??= take());
+                    terms.push([dst, v]);
+                } else if (v < 0n && mate[i] < 0) {
+                    terms.push([negative[i] ??= take(), -v]);
+                }
+            }
+            if (terms.length === 1 && m[j][j] === 1n && terms[0][0] === pending[j]) {
+                // Keep the diagonal value in place and merge earlier inputs.
+            } else scaled(x[j], terms);
+            ready.add(j);
+            if (pending[j]) {
+                emit([pending[j]], [x[j]]);
+                pool.push(pending[j]);
+            }
+        }
+        for (const i of order) {
+            if (mate[i] > i) emit([x[i], x[mate[i]]], []);
+            if (negative[i]) {
+                emit([x[i], negative[i]], []);
+                emit([negative[i]], []);
+                pool.push(negative[i]);
+            }
+        }
+        for (const i of order) {
+            if (!equal[i]) continue;
+            const last = take();
+            distribute(x[i], [...equal[i].map(j => x[j]), last]);
+            emit([last], [x[i]]);
+            pool.push(last);
+        }
+        return rows;
+    }
+
+    const seenOrders = new Set(), orders = [];
+    function addOrder(order) {
+        const key = order.join(",");
+        if (!seenOrders.has(key)) { seenOrders.add(key); orders.push(order); }
+    }
+    addOrder(indices);
+    addOrder([...indices].reverse());
+    const active = new Set();
+    for (let i=0; i<n; i++) for (let j=0; j<n; j++) {
+        if (a[i][j] !== (i === j ? 1n : 0n)) { active.add(i); if (a[i][j]) active.add(j); }
+    }
+    const block = [...active].sort((i,j) => i-j);
+    if (block.length <= 3) {
+        const rest = indices.filter(i => !active.has(i));
+        function permute(part, left) {
+            if (!left.length) { addOrder(part.concat(rest)); return; }
+            for (const i of left) permute([...part,i], left.filter(j => j !== i));
+        }
+        permute([], block);
+    } else {
+        // Prefer processing a destination before inputs that feed it.
+        const waiting = new Set(indices), ordered = [];
+        while (waiting.size) {
+            let best, value = -Infinity;
+            for (const i of waiting) {
+                let score = 0;
+                for (const j of waiting) if (j !== i) score += Number(!!a[i][j])-Number(!!a[j][i]);
+                if (score > value) { best = i; value = score; }
+            }
+            waiting.delete(best); ordered.push(best);
+        }
+        addOrder(ordered);
+    }
+    const hasDuplicate = vectors => new Set(vectors).size < vectors.length;
+    const duplicateRows = hasDuplicate(a.filter(row => row.some(Boolean)).map(row => row.join(",")));
+    const duplicateCols = hasDuplicate(indices.map(j=>a.map(row=>row[j])).filter(col => col.some(Boolean)).map(col=>col.join(",")));
+    for (const order of orders) for (const foldCols of (duplicateCols ? [false,true] : [false])) {
+        for (const foldRows of (duplicateRows ? [false,true] : [false])) {
+            const raw = construct(order, foldCols, foldRows);
+            keep(coalesce(raw)); keep(raw);
+        }
+    }
+    // Direct symbolic search for short natural words. Packed coefficients use
+    // radix 16: in three D0 instructions no coefficient can exceed eight.
+    if (block.length && block.length <= 4 && block.every(i => block.every(j =>
+            a[i][j] >= 0n && a[i][j] <= 8n))) {
+        const k = block.length, count = k + (k <= 2 ? 2 : 1);
+        const names = [...block.map(i => x[i]), ...Array.from({length:count-k}, (_,j)=>"$m"+j)];
+        const initial = names.map((_,i) => i < k ? 16**i : 0);
+        const wanted = names.map((_,i) => i < k ? block.reduce((s,j,p)=>s+Number(a[block[i]][j])*16**p,0) : 0);
+        const path = [], state = initial.slice();
+        let matches = 0;
+        function walk(left) {
+            if (left === 0) {
+                if (state.every((v,i) => v === wanted[i])) { keep(path.slice()); matches++; }
+                return;
+            }
+            for (let s = 0; s < count && matches < 32; s++) {
+                const val = state[s];
+                if (!val) continue;
+                state[s] = 0;
+                function visit(dest) {
+                    for (const d of dest) state[d] += val;
+                    path.push([[names[s]], [], dest.map(d => names[d])]);
+                    walk(left-1);
+                    path.pop();
+                    for (const d of dest) state[d] -= val;
+                }
+                visit([]);
+                for (let d = 0; d < count && matches < 32; d++) if (d !== s) {
+                    visit([d]);
+                    for (let e = d+1; e < count && matches < 32; e++) if (e !== s) visit([d,e]);
+                }
+                state[s] = val;
+            }
+        }
+        for (let depth = 1; depth <= (k < 4 ? 3 : 2) && !matches; depth++) walk(depth);
+    }
+    return [...candidates.values()].sort((u,v)=>u.length-v.length);
+}
+
+// A variable in a condition means that its entry value at this iteration is positive.
+// Interning allows repeated conditions and exact complements to be folded cheaply.
+function conditionNodes() {
+    const nodes = new Map();
+    function intern(key, value) {
+        let old = nodes.get(key);
+        if (!old) {
+            old = {id: nodes.size, ...value};
+            nodes.set(key, old);
+        }
+        return old;
+    }
+    const yes = intern("true", {kind: "const", value: true});
+    const no = intern("false", {kind: "const", value: false});
+    function variable(i) { return intern("x" + i, {kind: "var", index: i}); }
+    function negate(a) {
+        if (a.kind === "const") return a.value ? no : yes;
+        if (a.kind === "not") return a.a;
+        return intern("!" + a.id, {kind: "not", a});
+    }
+    function join(kind, a, b) {
+        if (a === b) return a;
+        const absorbing = kind === "and" ? no : yes;
+        if (a === absorbing || b === absorbing) return absorbing;
+        if (a.kind === "const") return b;
+        if (b.kind === "const") return a;
+        if ((a.kind === "not" && a.a === b) || (b.kind === "not" && b.a === a)) return absorbing;
+        const low = Math.min(a.id, b.id), high = Math.max(a.id, b.id);
+        return intern(kind + low + "," + high, {kind, a, b});
+    }
+    return {yes, no, variable, negate, join};
+}
+
+function parseCondition(text, n, nodes = conditionNodes()) {
+    const pattern = /\s+|&&|\|\||[!()]|[A-Za-z][A-Za-z0-9_]*|[0-9]+/gy;
+    const operators = [], values = [];
+    const priority = {"or": 1, "and": 2, "not": 3};
+    function fail(message) { throw new Error(message + "."); }
+    function reduce() {
+        const op = operators.pop();
+        const rhs = values.pop();
+        values.push(op === "not" ? nodes.negate(rhs) : nodes.join(op, values.pop(), rhs));
+    }
+    let at = 0, needsValue = true;
+    while (at < text.length) {
+        const token = pattern.exec(text);
+        if (!token) fail("Símbolo desconocido");
+        at = pattern.lastIndex;
+        const word = token[0].toLowerCase();
+        if (/^\s/.test(word)) continue;
+        if (word === "not" || word === "!" || word === "(") {
+            if (!needsValue) fail("Falta un operador");
+            operators.push(word === "(" ? "(" : "not");
+        } else if (word === ")") {
+            if (needsValue) fail("Falta una variable o una expresión");
+            while (operators.length && operators.at(-1) !== "(") reduce();
+            if (!operators.length) fail("Paréntesis de cierre sin apertura");
+            operators.pop();
+        } else if (["and", "&&", "or", "||"].includes(word)) {
+            if (needsValue) fail("Falta el operando izquierdo");
+            const op = word === "and" || word === "&&" ? "and" : "or";
+            while (operators.length && priority[operators.at(-1)] >= priority[op]) reduce();
+            operators.push(op);
+            needsValue = true;
+        } else {
+            if (!needsValue) fail("Falta un operador");
+            if (word === "true" || word === "false") values.push(word === "true" ? nodes.yes : nodes.no);
+            else {
+                if (!/^x?[0-9]+$/.test(word)) fail("Variable u operador desconocido");
+                const index = Number(word.replace(/^x/, ""));
+                if (!Number.isSafeInteger(index) || index < 1 || index > n)
+                    fail("La variable debe estar entre x1 y x" + n);
+                values.push(nodes.variable(index - 1));
+            }
+            needsValue = false;
+        }
+    }
+    if (needsValue) fail("Falta una variable o una expresión");
+    while (operators.length) {
+        if (operators.at(-1) === "(") fail("Falta el paréntesis de cierre");
+        reduce();
+    }
+    return values[0];
+}
+
+// Short-circuit reads also keep the equivalence proof from splitting an input
+// cone on a variable that cannot change this branch's answer.
+function conditionHolds(root, positive) {
+    const parents = [];
+    let node = root;
+    for (;;) {
+        if (node.a) { parents.push(node); node = node.a; continue; }
+        let result = node.kind === "const" ? node.value : Boolean(positive(node.index));
+        for (;;) {
+            if (!parents.length) return result;
+            const parent = parents.pop();
+            if (parent.kind === "not") result = !result;
+            else if (parent.kind === "and" ? result : !result) { node = parent.b; break; }
+        }
+    }
+}
+
+// Plans use x1..xn and start/end with every auxiliary zero. The current timer
+// belongs to the enclosing call and never appears in this compiler.
+function conditionalBodies(levels, bodies, active, width) {
+    const x = i => "x" + (i + 1);
+    const branches = [...new Set(levels.map(layer => layer.key))];
+    const selected = key => bodies.get(key);
+    const sameRow = (a, b) => a.every((part, i) => part.length === b[i].length &&
+        part.every((v, j) => v === b[i][j]));
+    function directGuards(node) {
+        const todo = [node], vars = new Set();
+        while (todo.length) {
+            const a = todo.pop();
+            if (a.kind === "var") vars.add(x(a.index));
+            else if (a.kind === "and") todo.push(a.b, a.a);
+            else return null;
+        }
+        return [...vars];
+    }
+    // A positive literal already follows from a source with nonzero transfer.
+    // A guard used on later rows must retain its entry value until its last read.
+    function guardDirectly(rows, vars) {
+        if (!vars) return null;
+        const written = new Set(), result = [];
+        for (const [sources, guards, dests] of rows) {
+            if (vars.some(v => written.has(v))) return null;
+            const required = [...new Set([...guards, ...vars.filter(v => !sources.includes(v))])];
+            if (required.length > 2 || required.some(v => dests.includes(v))) return null;
+            result.push([sources, required, dests]);
+            for (const v of [...sources, ...dests]) written.add(v);
+        }
+        return result;
+    }
+    function routeProgram(prefix, suffix, seed) {
+        const rows = [];
+        let serial = 0;
+        const fresh = () => "$c:" + ++serial;
+        const pending = fresh(), scratch = fresh(), flags = new Map();
+        function move(source, guard, destination) {
+            if (source !== destination) rows.push([[source], guard ? [guard] : [], destination ? [destination] : []]);
+        }
+        // Build a positive routing weight even when the selected expression consists
+        // entirely of negations. Its magnitude is immaterial and is discarded later.
+        for (const i of seed) {
+            rows.push([[x(i)], [], [pending, scratch]]);
+            move(scratch, null, x(i));
+        }
+        for (const key of branches) {
+            if (selected(key).length > prefix + suffix) flags.set(key, fresh());
+        }
+        function route(test, input, yes, no) {
+            const todo = [[test, input, yes, no]];
+            while (todo.length) {
+                const [node, token, good, bad] = todo.pop();
+                if (good === bad || node.kind === "const") move(token, null, good === bad || node.value ? good : bad);
+                else if (node.kind === "not") todo.push([node.a, token, bad, good]);
+                else if (node.kind === "var") {
+                    const guard = x(node.index);
+                    if (good === token) {
+                        move(token, guard, scratch);
+                        move(token, null, bad);
+                        move(scratch, null, good);
+                    } else {
+                        move(token, guard, good);
+                        move(token, null, bad);
+                    }
+                } else {
+                    const midway = fresh();
+                    todo.push([node.b, midway, good, bad]);
+                    todo.push(node.kind === "and" ? [node.a, token, midway, bad] : [node.a, token, good, midway]);
+                }
+            }
+        }
+        for (const layer of levels) {
+            route(layer.test, pending, flags.get(layer.key), layer === levels.at(-1) ? undefined : pending);
+        }
+        const first = selected(branches[0]);
+        for (let i = 0; i < prefix; ++i) rows.push(first[i]);
+        for (const key of branches) {
+            if (!flags.has(key)) continue;
+            const body = selected(key), flag = flags.get(key);
+            for (let i = prefix; i < body.length - suffix; ++i) {
+                const [sources, guards, dests] = body[i];
+                rows.push([sources, [...guards, flag], dests]);
+            }
+            move(flag, null, null);
+        }
+        for (let i = first.length - suffix; i < first.length; ++i) rows.push(first[i]);
+        return rows;
+    }
+    return (function* () {
+        if (branches.length === 1) { yield selected(branches[0]); return; }
+        if (levels.length === 2) {
+            const [top, base] = levels;
+            let condition = top.test, rows = selected(top.key);
+            if (!rows.length && condition.kind === "not") {
+                condition = condition.a;
+                rows = selected(base.key);
+            } else if (selected(base.key).length) rows = null;
+            if (rows) {
+                const result = guardDirectly(rows, directGuards(condition));
+                if (result) yield result;
+            }
+        }
+        yield routeProgram(0, 0, active);
+        let prefix = 0, suffix = 0;
+        const all = branches.map(selected), first = all[0];
+        const shortest = all.reduce((length, body) => Math.min(length, body.length), first.length);
+        while (prefix < shortest && all.every(body => sameRow(body[prefix], first[prefix]))) ++prefix;
+        while (suffix < shortest - prefix && all.every(body => sameRow(body.at(-1 - suffix), first.at(-1 - suffix)))) ++suffix;
+        // Hoisted code runs even without a flag. Seed from every input here so an
+        // absent flag implies that the entire state was zero and thus stays zero.
+        if (prefix || suffix) yield routeProgram(prefix, suffix, Array.from({length: width}, (_, i) => i));
+    })();
+}
+
+function priorityLevels(choices, nodes) {
+    const seenConditions = new Set(), levels = [];
+    for (const {key, test} of choices) {
+        if (test === nodes.no || seenConditions.has(test)) continue;
+        const last = levels.at(-1);
+        if (last && last.key === key) last.test = nodes.join("or", last.test, test);
+        else levels.push({key, test});
+        if (levels.at(-1).test === nodes.yes) break;
+        seenConditions.add(test);
+    }
+    return levels;
+}
+
+// Two matrices that agree on all columns outside D give exactly the same result
+// whenever every variable in D is zero. On that subspace the chosen layer is
+// immaterial, even with signed coefficients and positive-part outputs.
+function simplifyMatrixConditions(levels, matrices, width, nodes) {
+    if (levels.length < 2) return levels;
+    const keys = [...new Set(levels.map(layer => layer.key))];
+    const first = matrices.get(keys[0]), different = new Set();
+    for (const key of keys.slice(1)) {
+        const matrix = matrices.get(key);
+        for (let i = 0; i < width; ++i) for (let j = 0; j < width; ++j) {
+            if (matrix[i][j] !== first[i][j]) different.add(j);
+        }
+    }
+    const simplified = new Map();
+    function substitute(node) {
+        const work = [node];
+        while (work.length) {
+            const a = work.at(-1);
+            if (simplified.has(a)) { work.pop(); continue; }
+            if (a.a && !simplified.has(a.a)) { work.push(a.a); continue; }
+            if (a.b && !simplified.has(a.b)) { work.push(a.b); continue; }
+            let result = a;
+            if (a.kind === "var" && different.has(a.index)) result = nodes.yes;
+            else if (a.kind === "not") result = nodes.negate(simplified.get(a.a));
+            else if (a.b) result = nodes.join(a.kind, simplified.get(a.a), simplified.get(a.b));
+            simplified.set(a, result);
+            work.pop();
+        }
+        return simplified.get(node);
+    }
+    // List variables whose positivity alone implies the requested truth value.
+    // Stop at conjuncts requiring additional knowledge. This test is sufficient.
+    function impliedForEveryColumn(test, truth) {
+        const todo = [[test, truth]], found = new Set();
+        while (todo.length) {
+            const [a, want] = todo.pop();
+            if (a.kind === "const" && a.value === want) return true;
+            if (a.kind === "var" && want && different.has(a.index)) {
+                found.add(a.index);
+                if (found.size === different.size) return true;
+            }
+            if (a.kind === "not") todo.push([a.a, !want]);
+            else if (a.kind === (want ? "or" : "and")) todo.push([a.a, want], [a.b, want]);
+        }
+        return false;
+    }
+    const choices = levels.map(({key, test}) => {
+        if (different.size === 1) test = substitute(test);
+        else if (impliedForEveryColumn(test, true)) test = nodes.yes;
+        else if (impliedForEveryColumn(test, false)) test = nodes.no;
+        return {key, test};
+    });
+    return priorityLevels(choices, nodes);
+}
+
+function* layerCandidates(layers) {
+    if (!layers.length) throw new Error("Falta la matriz base.");
+    const width = layers[0].matrix.length, nodes = conditionNodes(), matrices = new Map();
+    const choices = layers.map((layer, index) => {
+        if (layer.matrix.length !== width || layer.matrix.some(row => row.length !== width))
+            throw new Error("Las matrices deben tener la misma dimensión.");
+        const matrix = layer.matrix.map(row => row.some(value => value > 0n) ? row : Array(width).fill(0n));
+        const key = matrix.map(row => row.join(",")).join(";");
+        matrices.set(key, matrix);
+        let test = nodes.yes;
+        if (index + 1 !== layers.length) {
+            try { test = parseCondition(layer.condition, width, nodes); }
+            catch (error) { throw new Error("Condición " + (index + 1) + ". " + error.message); }
+        }
+        return {key, test};
+    });
+    const levels = simplifyMatrixConditions(priorityLevels(choices, nodes), matrices, width, nodes);
+    const keys = [...new Set(levels.map(item => item.key))];
+    if (keys.length === 1) { yield* matrixCandidates(matrices.get(keys[0])); return; }
+    const active = [];
+    for (let j = 0; j < width; ++j) {
+        if (keys.some(key => matrices.get(key).some((row, i) => row[j] !== (i === j ? 1n : 0n)))) active.push(j);
+    }
+    // If the active columns all have zero input, every possible matrix is the
+    // identity on this state. The generic guarded code can skip the whole step.
+    const candidates = keys.map(key => matrixCandidates(matrices.get(key))[Symbol.iterator]());
+    const alternatives = candidates.map(it => [it.next().value]);
+    const used = new Set(), indexes = keys.map(() => 0);
+    function* emit(selection) {
+        const tag = selection.join(",");
+        if (used.has(tag)) return;
+        used.add(tag);
+        const bodies = new Map(keys.map((key, i) => [key, alternatives[i][selection[i]]]));
+        yield* conditionalBodies(levels, bodies, active, width);
+    }
+    yield* emit(indexes);
+    // Supply a candidate immediately. For many matrices, varying one body at a
+    // time avoids an exponential delay before each branch's alternatives are tried.
+    const open = new Set(keys.keys());
+    while (open.size) {
+        const together = indexes.slice();
+        for (const i of open) {
+            const next = candidates[i].next();
+            if (next.done) { open.delete(i); continue; }
+            const which = alternatives[i].push(next.value) - 1;
+            together[i] = which;
+            const single = indexes.slice();
+            single[i] = which;
+            yield* emit(single);
+        }
+        yield* emit(together);
+    }
+    if (alternatives.reduce((count, group) => count * group.length, 1) <= 96) {
+        for (;;) {
+            yield* emit(indexes);
+            let i = 0;
+            while (i < indexes.length && ++indexes[i] === alternatives[i].length) indexes[i++] = 0;
+            if (i === indexes.length) break;
+        }
+    }
+}
+
+// basis[i][j] is the required output j for unit input i. This checker accepts
+// ordinary, unguarded single-source rows only. Other bodies need scalar probes.
+function makeNaturalVerifier(basis) {
+    const totals = basis.map(column => column.reduce((sum, value) => sum + value, 0n));
+    const largest = totals.reduce((a, b) => a > b ? a : b, 0n);
+    const small = largest < BigInt(Number.MAX_SAFE_INTEGER);
+    const required = small ? totals.map(Number) : totals;
+    const diagonal = basis.map((column, i) => small ? Number(column[i]) : column[i]);
+    const zero = small ? 0 : 0n, one = small ? 1 : 1n;
+    const limit = small ? Number(largest) + 1 : largest + 1n;
+    const group = new Map(), multiplicity = [];
+    for (const mass of required) {
+        if (!group.has(mass)) {
+            group.set(mass, multiplicity.length);
+            multiplicity.push(0);
+        }
+        multiplicity[group.get(mass)]++;
+    }
+    // For a D0 row, min(limit, x+y) gives exactly min(limit, exactSum)
+    // using the clipped inputs. Zeroing and moving commute with clipping too.
+    // On the Number path any sum within the limit is an exact safe integer.
+    function add(a, b) {
+        const sum = a + b;
+        return sum > limit ? limit : sum;
+    }
+    function columns(rows, width, allowed) {
+        if (width < required.length) return;
+        // Pull the total output mass (an all-ones row vector) back through
+        // the program. Unselected physical inputs may be auxiliary registers.
+        const mass = Array(width).fill(one);
+        for (let k = rows.length - 1; k >= 0; --k) {
+            const [sources,,targets] = rows[k];
+            let weight = zero;
+            if (targets.length) weight = mass[targets[0]];
+            if (targets.length === 2) weight = add(weight, mass[targets[1]]);
+            mass[sources[0]] = weight;
+        }
+        const counts = Array(multiplicity.length).fill(0);
+        for (const value of mass) {
+            const g = group.get(value);
+            if (g !== undefined) counts[g]++;
+        }
+        for (let g = 0; g < counts.length; ++g)
+            if (counts[g] < multiplicity[g]) return;
+
+        const cache = [];
+        function entry(source, output) {
+            if (mass[source] === zero) return zero;
+            let column = cache[source];
+            if (!column) {
+                column = Array(width).fill(zero);
+                column[source] = one;
+                for (const [sources,,targets] of rows) {
+                    const from = sources[0], moved = column[from];
+                    if (moved === zero) continue;
+                    column[from] = zero;
+                    for (const to of targets) column[to] = add(column[to], moved);
+                }
+                cache[source] = column;
+            }
+            return column[output];
+        }
+        const choices = [];
+        for (let i = 0; i < required.length; ++i) {
+            const options = [];
+            for (let s = 0; s < width; ++s) {
+                if (mass[s] === required[i] && (!allowed || allowed(i, s)) &&
+                    entry(s, s) === diagonal[i]) options.push(s);
+            }
+            if (!options.length) return;
+            choices.push(options);
+        }
+        // Compare this coefficient only to a requested basis entry (<= largest).
+        // Each result owns its buffers, including during interleaved searches.
+        return {choices, value: (source, output) => BigInt(entry(source, output))};
+    }
+    return {columns};
+}
+
+// State belongs to one matrix specification. Every fast rejection is necessary
+// for equivalence or is a failing execution on a concrete natural input.
+function makeGuardVerifier(spec, layers, tests) {
+    const up = Array(spec.n).fill(false), down = up.slice();
+    let loss = false, minGains = 0;
+    function mass(before, after) {
+        if (after < before) loss = true;
+        // A single-source/two-target row can at most double the total. Capping
+        // this lower bound avoids building huge integers for a cheap filter.
+        while (minGains < 64 && after > (before << BigInt(minGains))) ++minGains;
+    }
+    for (let j = 0; j < spec.n; ++j) {
+        const output = spec.basis[j];
+        let sum = 0n;
+        for (let i = 0; i < spec.n; ++i) {
+            const input = i === j ? 1n : 0n;
+            up[i] ||= output[i] > input;
+            down[i] ||= output[i] < input;
+            sum += output[i];
+        }
+        mass(1n, sum);
+    }
+    for (const [x, y] of spec.probes) {
+        let before = 0n, after = 0n;
+        for (let i = 0; i < spec.n; ++i) {
+            up[i] ||= y[i] > x[i]; down[i] ||= y[i] < x[i];
+            before += x[i]; after += y[i];
+        }
+        if (before) mass(before, after);
+    }
+    // Bound the integer widths and number of saved inputs independently of
+    // the actual arithmetic implemented by the PID (which stays unbounded).
+    const capped = 1n << 1024n;
+    let max = 0n, small = spec.n <= 16;
+    if (small) for (const {matrix} of layers) for (const row of matrix) for (const a of row) {
+        if (a >= capped || a <= -capped) small = false;
+        if (a > max) max = a;
+    }
+    let conditionBits = 0;
+    if (small && spec.n <= 8) {
+        if (!tests && spec.guards) conditionBits = (1 << spec.n) - 1;
+        const pending = tests ? tests.filter(Boolean) : [], seen = new Set();
+        while (pending.length) {
+            const node = pending.pop();
+            if (seen.has(node)) continue;
+            seen.add(node);
+            if (node.kind === "var") conditionBits |= 1 << node.index;
+            if (node.a) pending.push(node.a);
+            if (node.b) pending.push(node.b);
+        }
+    }
+    return {up, down, loss, minGains,
+        small, conditionBits, bits:small ? max.toString(2).length : 0,
+        bank:null, mixedFace:false, witnesses:[], trial:0, misses:0, delay:0};
+}
+
+// Return null on a proven contradiction, otherwise return properties collected
+// in the same scan; allows(table coordinate, physical slot) filters assignments.
+function directionForBody(v, body) {
+    const w = body.width, wide = w > 30 ? new Uint8Array(w) : null;
+    let sources = 0, destinations = 0, hasLoss = false, gains = 0;
+    let noDelta = true, unguarded = true;
+    for (const [s, g, d] of body.rows) {
+        noDelta &&= s.length === 1;
+        unguarded &&= !g.length;
+        if (s.length > d.length) hasLoss = true;
+        if (s.length < d.length) ++gains;
+        if (wide) {
+            for (const i of s) wide[i] |= 1;
+            for (const i of d) wide[i] |= 2;
+        } else {
+            for (const i of s) sources |= 1 << i;
+            for (const i of d) destinations |= 1 << i;
+        }
+    }
+    if ((v.loss && !hasLoss) || v.minGains > gains || (v.mixedFace && noDelta)) return null;
+    const allows = wide ?
+        (i, s) => (!v.down[i] || (wide[s] & 1)) && (!v.up[i] || (wide[s] & 2)) :
+        (i, s) => (!v.down[i] || (sources & (1 << s))) && (!v.up[i] || (destinations & (1 << s)));
+    return {allows, noDelta, pureNatural:noDelta && unguarded};
+}
+
+// Keep a checkpoint inside long simulations; short words use the ordinary
+// interpreter without copying their instruction list.
+function* guardProbeMatches(body, slots, probe, cadence) {
+    const [input, output] = probe;
+    const state = Array(body.width).fill(0n), wanted = state.slice();
+    for (let i = 0; i < slots.length; ++i) {
+        state[slots[i]] = input[i]; wanted[slots[i]] = output[i];
+    }
+    if (cadence && body.rows.length > cadence) {
+        for (let j = 0; j < body.rows.length; j += cadence) {
+            runScalarRows(body.rows.slice(j, j + cadence), state);
+            if (j + cadence < body.rows.length) yield null;
+        }
+    } else runScalarRows(body.rows, state);
+    return state.every((a, i) => a === wanted[i]);
+}
+
+// A branch of a D0 word is linear on each input support. All its coefficients
+// are nonnegative and <= 2^k after k instructions. For B larger than this and
+// every target coefficient, a single input (B^j on the support, zero elsewhere)
+// reads every coefficient at once without carries. A target row with positive
+// AND negative coefficients on this support has a kink in its interior, so
+// no D0 word can implement its positive part there.
+function guardMaskBank(v, spec, length) {
+    if (!v.small || spec.n > 8 || length >= 1024) return null;
+    const needed = Math.max(length + 1, v.bits);
+    let stride = 8;
+    while (stride < needed) stride *= 2;
+    if (v.bank && v.bank.stride === stride) return v.bank;
+    const bytes = 256 + 2 * spec.n * (48 + Math.ceil((spec.n + 1) * stride / 8));
+    const limit = Math.min(1 << spec.n, Math.floor(196608 / bytes));
+    const powers = Array.from({length:spec.n}, (_, j) => 1n << BigInt(stride*j));
+    v.bank = {stride, limit, entries:new Map(), powers};
+    return v.bank;
+}
+
+function guardMaskProbe(v, spec, bank, mask) {
+    const cached = bank.entries.get(mask);
+    if (cached) return cached;
+    const positive = i => Boolean(mask & (1 << i));
+    const matrix = spec.face(positive), input = bank.powers.map((p, i) => positive(i) ? p : 0n);
+    const output = [];
+    for (const row of matrix) {
+        let plus = false, minus = false, packed = 0n;
+        for (let i = 0; i < input.length; ++i) if (input[i]) {
+            const a = row[i];
+            if (a > 0n) { plus = true; packed += a * input[i]; }
+            else if (a < 0n) minus = true;
+        }
+        if (plus && minus) { v.mixedFace = true; return null; }
+        output.push(packed);
+    }
+    const pair = [input, output];
+    if (bank.entries.size < bank.limit) bank.entries.set(mask, pair);
+    return pair;
+}
+
+// Only the entry variables that can influence a guard need separate masks.
+// Under each such mask the program is linear even on the boundary where other
+// inputs vanish. Conditional transfers leave their source *potentially* live.
+function* verifyGuardMasks(body, spec, slots, cadence, bank) {
+    const v = spec.verifier, all = (1 << spec.n) - 1;
+    let required = v.conditionBits, work = 0;
+    if (required !== all) {
+        const deps = new Uint8Array(body.width);
+        slots.forEach((s, i) => { deps[s] = 1 << i; });
+        for (const [s, g, d] of body.rows) {
+            const from = deps[s[0]];
+            if (from) {
+                for (const j of g) required |= deps[j];
+                if (required === all) break;
+                if (!g.length) deps[s[0]] = 0;
+                for (const j of d) deps[j] |= from;
+            }
+            if (cadence && ++work >= cadence) { work = 0; yield null; }
+        }
+    }
+    for (let on = required;; on = (on - 1) & required) {
+        const mask = (all ^ required) | on;
+        if (mask) {
+            const pair = guardMaskProbe(v, spec, bank, mask);
+            if (!pair || !(yield* guardProbeMatches(body, slots, pair, cadence))) return false;
+        }
+        if (!on) return true; // The all-zero input stays zero for every word.
+        work += body.rows.length + spec.n * spec.n;
+        if (cadence && work >= cadence) { work = 0; yield null; }
+    }
+}
+
+// Probe a few small ratios after a failed proof. Save only a pair that actually
+// disagrees on this word and assignment. Back off when no novel witness is found.
+function* learnGuardWitness(body, spec, slots, cadence) {
+    const v = spec.verifier, n = spec.n;
+    if (!v.small || n < 2) return;
+    if (v.delay) { --v.delay; return; }
+    const ratios = [3n, 7n, 8n, 2n, 16n, 33n];
+    const count = n * (ratios.length * 2 + n - 1);
+    for (let j = 0; j < Math.min(count, 12); ++j) {
+        const trial = v.trial;
+        v.trial = (v.trial + 1) % count;
+        const pos = trial % n, shape = Math.floor(trial / n);
+        const input = Array(n);
+        if (shape < ratios.length * 2) {
+            input.fill(shape < ratios.length ? 1n : 2n);
+            input[pos] = ratios[shape % ratios.length];
+        } else {
+            input.fill(0n); input[pos] = 1n;
+            input[(pos + 1 + shape - ratios.length * 2) % n] = 1n;
+        }
+        const probe = [input, spec.apply(input)];
+        if (!(yield* guardProbeMatches(body, slots, probe, cadence))) {
+            v.witnesses.unshift(probe);
+            if (v.witnesses.length > 6) v.witnesses.pop();
+            v.misses = v.delay = 0;
+            return;
+        }
+        if (cadence && (j+1) * (n*n + body.rows.length) >= cadence) yield null;
+    }
+    v.misses = Math.min(v.misses + 1, 6);
+    v.delay = (1 << v.misses) - 1;
+}
+
+// The caller already checked unit inputs and its standard probes. Only the
+// exact proof or the D0 mask certificate can return true here.
+function* verifyWithGuards(body, spec, slots, cadence, route) {
+    const v = spec.verifier;
+    if (route.noDelta && v.mixedFace) return false;
+    for (const pair of v.witnesses) {
+        if (!(yield* guardProbeMatches(body, slots, pair, cadence))) return false;
+    }
+    if (route.noDelta) {
+        const bank = guardMaskBank(v, spec, body.rows.length);
+        if (bank) return yield* verifyGuardMasks(body, spec, slots, cadence, bank);
+    }
+    if (yield* mappingRegions(body, spec, slots, cadence)) return true;
+    yield* learnGuardWitness(body, spec, slots, cadence);
+    return false;
+}
+
+// A body is compared for one step on every natural input, including restoration
+// of all auxiliary slots to zero. This invariant composes for every finite T.
+function makeSpecification(layers) {
+    const n = layers[0].matrix.length;
+    const tests = layers.map((layer, i) => i + 1 === layers.length ? null : parseCondition(layer.condition, n));
+    function face(positive) {
+        for (let i = 0; i < tests.length - 1; ++i)
+            if (conditionHolds(tests[i], positive)) return layers[i].matrix;
+        return layers.at(-1).matrix;
+    }
+    function apply(x) {
+        return face(i => x[i] > 0n).map(row => {
+            const y = row.reduce((sum, a, j) => sum + a * x[j], 0n);
+            return y > 0n ? y : 0n;
+        });
+    }
+    const basis = Array.from({length:n}, (_, i) =>
+        face(j => j === i).map(row => row[i] > 0n ? row[i] : 0n));
+    const delta = layers.some(layer => layer.matrix.some(row => row.some(a => a < 0n)));
+    const guards = layers.length > 1;
+    const probes = [];
+    for (let k = 0; k < 5; ++k) {
+        const x = Array.from({length:n}, (_, i) => [1n, BigInt(1+i), BigInt(n-i),
+            i%2 ? 0n : BigInt(i+2), i%2 ? BigInt(i+3) : 0n][k]);
+        probes.push([x, apply(x)]);
+    }
+    return {n, basis, probes, delta, guards, face, apply, layers, tests};
+}
+
+function runScalarRows(rows, state) {
+    for (const [sources, guards, targets] of rows) {
+        if (guards.some(i => state[i] === 0n)) continue;
+        let value = state[sources[0]];
+        if (sources.length === 2 && state[sources[1]] < value) value = state[sources[1]];
+        for (const i of sources) state[i] -= value;
+        for (const i of targets) state[i] += value;
+    }
+    return state;
+}
+
+function difference(a, b) { return a.map((v, i) => v - b[i]); }
+function opposite(a) { return a.map(v => -v); }
+
+// Each inequality is linear and homogeneous: c.x >= 0 or c.x > 0.
+// Fourier–Motzkin projection preserves rational feasibility, including strict
+// inequalities. A rational witness scales to a natural one in the input cone.
+function* feasibleRegions(input, cadence) {
+    let constraints = input, work = 0;
+    for (;;) {
+        const distinct = new Map();
+        for (const [c, strict] of constraints) {
+            if (cadence && ++work % cadence === 0) yield null;
+            let g = 0n;
+            for (let a of c) {
+                if (a < 0n) a = -a;
+                while (a) [g, a] = [a, g % a];
+                if (g === 1n) break;
+            }
+            if (!g) {
+                if (strict) return false;
+                continue;
+            }
+            const row = g === 1n ? c : c.map(v => v/g);
+            const key = row.join(',');
+            const previous = distinct.get(key);
+            if (!previous || strict) distinct.set(key, [row, strict]);
+        }
+        constraints = [...distinct.values()];
+        if (!constraints.length) return true;
+        const n = constraints[0][0].length;
+        let column = 0, cost = Infinity;
+        for (let j = 0; j < n; ++j) {
+            let up = 0, down = 0;
+            for (const [r] of constraints) {
+                if (r[j] > 0n) ++up;
+                if (r[j] < 0n) ++down;
+            }
+            if (up * down < cost) { column = j; cost = up * down; }
+            if (cost === 0) break;
+        }
+        const positive = [], negative = [], next = [];
+        for (const [r, strict] of constraints) {
+            const a = r[column];
+            const rest = r.filter((_, i) => i !== column);
+            if (!a) next.push([rest, strict]);
+            else (a > 0n ? positive : negative).push([rest, strict, a]);
+        }
+        for (const [p, ps, pa] of positive)
+            for (const [q, qs, qa] of negative) {
+                if (cadence && ++work % cadence === 0) yield null;
+                next.push([p.map((v, j) => pa*q[j] - qa*v), ps || qs]);
+            }
+        constraints = next;
+    }
+}
+
+function* mappingRegions(body, spec, slots, cadence) {
+    const n = spec.n, w = body.width;
+    const zero = Array(n).fill(0n);
+    const unit = Array.from({length:n}, (_, i) => zero.map((_, j) => i === j ? 1n : 0n));
+    const initial = Array(w).fill(zero);
+    const label = Array(w).fill(-1);
+    slots.forEach((s, i) => { initial[s] = unit[i]; label[s] = i; });
+    const pending = [{given: new Map(), cone: unit.map(r => [r, false])}];
+    let work = 0;
+    function* stateMatches(state, matrix, cone) {
+        for (let s = 0; s < w; ++s) {
+            const a = state[s], g = label[s] < 0 ? zero : matrix[label[s]];
+            const d = difference(g, a);
+            if (d.every(v => v === 0n)) continue;
+            // All actual coordinates are nonnegative. Violation of a=max(0,g)
+            // means g>a, or both a>0 and a>g.
+            if ((yield* feasibleRegions([...cone, [d, true]], cadence)) ||
+                (yield* feasibleRegions([...cone, [a, true], [opposite(d), true]], cadence))) return false;
+        }
+        return true;
+    }
+    while (pending.length) {
+        const {given, cone} = pending.pop();
+        let matrix;
+        const missing = {};
+        try {
+            matrix = spec.face(i => {
+                if (!given.has(i)) { missing.i = i; throw missing; }
+                return given.get(i);
+            });
+        } catch (err) {
+            if (err !== missing) throw err;
+            const i = missing.i;
+            for (const positive of [true, false]) {
+                const next = [...cone, [positive ? unit[i] : opposite(unit[i]), positive]];
+                if (yield* feasibleRegions(next, cadence))
+                    pending.push({given: new Map(given).set(i, positive), cone:next});
+            }
+            continue;
+        }
+        const paths = [{pc:0, state:initial, cone}];
+        while (paths.length) {
+            if (cadence && ++work % cadence === 0) yield null;
+            const item = paths.pop();
+            if (item.pc === body.rows.length) {
+                if (!(yield* stateMatches(item.state, matrix, item.cone))) return false;
+                continue;
+            }
+            const [sources, guards, targets] = body.rows[item.pc];
+            const state = item.state;
+            const pc = item.pc + 1;
+            let live = item.cone;
+            for (const i of guards) {
+                const absent = [...live, [opposite(state[i]), false]];
+                if (yield* feasibleRegions(absent, cadence)) paths.push({pc, state, cone:absent});
+                live = [...live, [state[i], true]];
+                if (!(yield* feasibleRegions(live, cadence))) { live = null; break; }
+            }
+            if (!live) continue;
+            const advance = (amount, region) => {
+                const next = state.slice();
+                for (const i of sources) next[i] = difference(state[i], amount);
+                for (const i of targets) next[i] = state[i].map((v, j) => v + amount[j]);
+                paths.push({pc, state:next, cone:region});
+            };
+            const a = state[sources[0]];
+            if (sources.length === 1) { advance(a, live); continue; }
+            const b = state[sources[1]], d = difference(a,b);
+            const first = [...live, [opposite(d), false]], second = [...live, [d, true]];
+            if (yield* feasibleRegions(first, cadence)) advance(a, first);
+            if (yield* feasibleRegions(second, cadence)) advance(b, second);
+        }
+    }
+    return true;
+}
+
+function scalarColumns(body, spec, allowed) {
+    const {basis} = spec, w = body.width;
+    const total = r => r.reduce((s,v) => s+v, 0n);
+    const basisSums = spec.basisSums ??= basis.map(total);
+    const got = Array.from({length:w}, (_, i) => {
+        const x = Array(w).fill(0n); x[i] = 1n;
+        return runScalarRows(body.rows, x);
+    });
+    const sums = got.map(total);
+    const choices = basis.map((r, i) => {
+        const list = [];
+        for (let j = 0; j < w; ++j)
+            if (r[i] === got[j][j] && basisSums[i] === sums[j] && allowed(i,j)) list.push(j);
+        return list;
+    });
+    if (choices.every(c => c.length)) return {choices, value:(source, output) => got[source][output]};
+}
+
+// The enumerator obeys spec.delta and spec.guards. Unit inputs prove equality
+// for an unguarded natural matrix. All other targets require a regional proof.
+function* equivalentSlots(body, spec, cadence = 0) {
+    const {n, basis, probes} = spec, w = body.width;
+    if (w < n) return;
+    let route;
+    if (spec.delta || spec.guards) {
+        spec.verifier ??= makeGuardVerifier(spec, spec.layers, spec.tests);
+        route = directionForBody(spec.verifier, body);
+        if (!route) return;
+    }
+    let columns;
+    if (!route || route.pureNatural) {
+        spec.natural ??= makeNaturalVerifier(basis);
+        columns = spec.natural.columns(body.rows, w, route?.allows);
+    } else {
+        columns = scalarColumns(body, spec, route.allows);
+    }
+    if (!columns) return;
+    const {choices, value} = columns, used = new Set(), slots = [];
+    let visited = 0;
+    function* assign(i) {
+        if (cadence && ++visited % cadence === 0) yield null;
+        if (i === n) {
+            if (route) {
+                for (const probe of probes)
+                    if (!(yield* guardProbeMatches(body, slots, probe, cadence))) return;
+                if (!(yield* verifyWithGuards(body, spec, slots, cadence, route))) return;
+            }
+            const names = Array.from({length:w}, (_,j) => '$' + (j+1));
+            slots.forEach((s,j) => { names[s] = 'x' + (j+1); });
+            yield ['T', ...names];
+            return;
+        }
+        for (const s of choices[i]) {
+            if (used.has(s)) continue;
+            if (slots.some((old,j) => value(old,s) !== basis[j][i] || value(s,old) !== basis[i][j])) continue;
+            slots.push(s); used.add(s);
+            yield* assign(i+1);
+            used.delete(s); slots.pop();
+        }
+    }
+    yield* assign(0);
+}
+
+function minimumSearch(spec, getBest, progress) {
+    return (function* () {
+        // Grow by intervals so that cheap PIDs are examined first. The last
+        // interval always ends at the current incumbent.
+        const bounds = countedSearchBounds(spec);
+        // Minimum digit of a non-first row is one; the first position has
+        // weight 22*22 and all subsequent radices are at least 23.
+        let lower = 19n + 484n * ((23n ** BigInt(bounds.minRows-1) - 1n) / 22n);
+        let ceiling = lower > 4096n ? lower * 2n : 4096n;
+        while (lower < getBest().pid) {
+            const end = () => getBest().pid < ceiling ? getBest().pid : ceiling;
+            for (const body of smallerCountedBodies(end, {...bounds, delta:spec.delta, guards:spec.guards,
+                    lowerInclusive:lower, yieldEvery:256, progress})) {
+                if (!body) { yield undefined; continue; }
+                let slots;
+                for (const match of equivalentSlots(body, spec, 256)) {
+                    if (match) { slots = match; break; }
+                    if (progress) progress.verifying = true;
+                    yield undefined;
+                    if (progress) progress.verifying = false;
+                }
+                yield slots ? {pid:body.pid, slots} : null;
+            }
+            lower = ceiling;
+            ceiling *= 32n;
+            yield undefined;
+        }
+    })();
+}
+
+function runGeneratorWorker() {
+    let best, alternatives, search, spec, timer, paused, proved, tried, names;
+    const progress = {branches:0, verifying:false};
+    function publish() {
+        postMessage({type:'result', pid:best.pid.toString(), slots:best.slots, tried, ...progress, proved, paused});
+    }
+    function accept(candidate) {
+        if (!best || candidate.pid < best.pid) { best = candidate; publish(); }
+    }
+    function schedule() {
+        clearTimeout(timer);
+        if (!paused && !proved) timer = setTimeout(tick, 0);
+    }
+    let lastStatus = 0;
+    function tick() {
+        try {
+            const until = performance.now() + 28;
+            if (alternatives) {
+                // Alternate constructive improvements with the exact search.
+                const budget = performance.now() + 10;
+                do {
+                    const next = alternatives.next();
+                    if (next.done) { alternatives = null; break; }
+                    accept(encodeCounted(next.value, names));
+                } while (performance.now() < budget);
+            }
+            if (!best) throw Error('No se ha podido construir el programa.');
+            if (!search) search = minimumSearch(spec, () => best, progress);
+            do {
+                const next = search.next();
+                if (next.done) {
+                    proved = true;
+                    publish();
+                    return;
+                }
+                if (next.value !== undefined) ++tried;
+                if (next.value) accept(next.value);
+            } while (performance.now() < until);
+            if (performance.now() - lastStatus > 500) {
+                postMessage({type:'progress', tried, ...progress, paused});
+                lastStatus = performance.now();
+            }
+            schedule();
+        } catch (error) {
+            clearTimeout(timer);
+            postMessage({type:'error', message:error.message || String(error)});
+        }
+    }
+    self.onmessage = ({data}) => {
+        if (data.type === 'pause') {
+            paused = data.value;
+            if (best) publish();
+            schedule();
+            return;
+        }
+        try {
+            // Report every invalid condition, including layers shadowed by a higher priority.
+            const errors = [];
+            for (let i=0; i<data.layers.length-1; ++i) {
+                try { parseCondition(data.layers[i].condition, data.layers[0].matrix.length); }
+                catch (err) { errors.push('Condición ' + (i+1) + ': ' + err.message); }
+            }
+            if (errors.length) {
+                postMessage({type:'error', errors});
+                return;
+            }
+            const layers = data.layers.map((layer, i) => ({
+                condition:layer.condition,
+                matrix:layer.matrix.map((row, r) => row.map((v, c) => {
+                    if (!/^[+-]?\d+$/.test(v))
+                        throw Error('Capa ' + (i+1) + ', fila ' + (r+1) + ', columna ' + (c+1) + ': introduce un entero.');
+                    return BigInt(v);
+                }))
+            }));
+            spec = makeSpecification(layers);
+            names = Array.from({length:spec.n}, (_,i) => 'x' + (i+1));
+            alternatives = layerCandidates(layers)[Symbol.iterator]();
+            tried = 0; paused = false; proved = false;
+            tick();
+        } catch (error) {
+            postMessage({type:'error', message:error.message || String(error)});
+        }
+    };
+}
+runGeneratorWorker();</script>
+<script>"use strict";
+const el = id => document.getElementById(id);
+const make = (tag, text) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; return node; };
+let n = 2, nextId = 1, selected = 0, rowStart = 0, colStart = 0;
+const layers = [{id:0, values:new Map(), condition:''}];
+const viewSize = 5;
+let worker, debounce, revision = 0, paused = false, lastPid = '';
+const workerUrl = URL.createObjectURL(new Blob([el('matrix-engine').textContent], {type:'text/javascript'}));
+function active() { return layers.find(l => l.id === selected); }
+function button(text, label, click, className) {
+    const b = make('button', text); b.type = 'button'; b.title = label; b.setAttribute('aria-label', label);
+    b.className = className; b.addEventListener('click', click); return b;
+}
+function reorder(layer, distance) {
+    const at = layers.indexOf(layer), to = at+distance;
+    if (to < 0 || to >= layers.length-1) return;
+    layers.splice(at,1); layers.splice(to,0,layer); draw(); invalidate();
+}
+function showLayers() {
+    const list = el('layers'); list.replaceChildren();
+    if (layers.length === 1) return;
+    layers.forEach((layer,i) => {
+        const row = make('div'); row.className = 'layer-row';
+        const label = layer.id === 0 ? 'Matriz global' : (i+1) + ' · ' + (layer.condition || 'Sin expresión');
+        const pick = button(label, 'Editar ' + label, () => { selected=layer.id; draw(); }, 'layer-pick');
+        pick.setAttribute('aria-pressed', String(selected === layer.id)); row.append(pick);
+        if (layer.id) {
+            const up = button('↑','Subir prioridad',() => reorder(layer,-1),'icon');
+            const down = button('↓','Bajar prioridad',() => reorder(layer,1),'icon');
+            up.disabled = i === 0; down.disabled = i === layers.length-2;
+            const remove = button('×','Eliminar condición',() => {
+                layers.splice(i,1);
+                if (selected === layer.id) selected=layers[Math.min(i,layers.length-1)].id;
+                draw(); invalidate();
+            },'icon');
+            row.append(up,down,remove);
+        }
+        list.append(row);
+    });
+}
+function drawGrid() {
+    const grid = el('grid'), layer = active(), head = make('tr');
+    head.append(make('th'));
+    for (let j=colStart; j<Math.min(colStart+viewSize,n); ++j) {
+        const th=make('th','x'+(j+1)); th.scope='col'; head.append(th);
+    }
+    const thead=make('thead'), tbody=make('tbody'); thead.append(head);
+    for (let i=rowStart; i<Math.min(rowStart+viewSize,n); ++i) {
+        const row=make('tr'), th=make('th','x'+(i+1)); th.scope='row'; row.append(th);
+        for (let j=colStart; j<Math.min(colStart+viewSize,n); ++j) {
+            const key = i+','+j, field = make('input');
+            field.className='cell'; field.inputMode='text'; field.spellcheck=false; field.autocomplete='off';
+            field.dataset.row=i; field.dataset.col=j;
+            field.setAttribute('aria-label','Salida x'+(i+1)+', entrada x'+(j+1));
+            field.value=layer.values.get(key) ?? '0';
+            const paint = () => {
+                const v=field.value.trim();
+                field.dataset.zero=String(!v || /^[+-]?0+$/.test(v));
+                field.setAttribute('aria-invalid',String(v !== '' && !/^[+-]?\d+$/.test(v)));
+            };
+            paint();
+            field.addEventListener('focus', () => field.select());
+            field.addEventListener('input', () => {
+                const v=field.value.trim();
+                if (!v || v==='0') layer.values.delete(key); else layer.values.set(key,v);
+                paint(); invalidate();
+            });
+            field.addEventListener('blur', () => { if (!field.value.trim()) field.value='0'; paint(); });
+            field.addEventListener('keydown', e => {
+                const d={ArrowUp:[-1,0],ArrowDown:[1,0],Enter:[1,0]}[e.key];
+                if (!d || i+d[0]<0 || i+d[0]>=n) return;
+                e.preventDefault(); const target=i+d[0];
+                if (target<rowStart || target>=rowStart+viewSize) { rowStart=Math.floor(target/viewSize)*viewSize; drawGrid(); }
+                grid.querySelector('[data-row="'+target+'"][data-col="'+j+'"]').focus();
+            });
+            const cell=make('td'); cell.append(field); row.append(cell);
+        }
+        tbody.append(row);
+    }
+    grid.replaceChildren(thead,tbody);
+    const pages=el('pages'); pages.hidden=n<=viewSize; pages.replaceChildren();
+    if (!pages.hidden) {
+        for (const axis of ['Filas','Columnas']) {
+            const start=axis==='Filas'?rowStart:colStart;
+            const group=make('span',axis+' '+(start+1)+'–'+Math.min(start+viewSize,n));
+            const shift = d => { if(axis==='Filas') rowStart+=d; else colStart+=d; drawGrid(); };
+            const prev=button('‹',axis+' anteriores',()=>shift(-viewSize),'icon');
+            const next=button('›',axis+' siguientes',()=>shift(viewSize),'icon');
+            prev.disabled=start===0; next.disabled=start+viewSize>=n;
+            pages.append(group,prev,next);
+        }
+    }
+}
+function draw() {
+    const layer=active(), base=layer.id===0;
+    el('title').textContent=base?'Matriz global':'Matriz de la condición '+(layers.indexOf(layer)+1);
+    el('condition-block').hidden=base; el('expr').value=layer.condition;
+    el('minus').disabled=n<=1; el('plus').disabled=n>=Number(el('size').max);
+    showLayers(); drawGrid();
+}
+function setSize(value) {
+    const max=Number(el('size').max);
+    if (!Number.isSafeInteger(value) || value<1 || value>max) {
+        el('dim-error').textContent='Introduce entre 1 y '+max+' variables.';
+        invalidate(false); return;
+    }
+    el('dim-error').textContent=''; n=value; el('size').value=n;
+    rowStart=Math.min(rowStart,Math.floor((n-1)/viewSize)*viewSize);
+    colStart=Math.min(colStart,Math.floor((n-1)/viewSize)*viewSize);
+    draw(); invalidate();
+}
+function insertLayer(copy) {
+    const old=active(), layer={id:nextId++, values:copy?new Map(old.values):new Map(), condition:copy?old.condition:''};
+    layers.splice(layers.indexOf(old),0,layer); selected=layer.id; draw(); invalidate(); el('expr').focus();
+}
+el('size').addEventListener('input',e=>setSize(e.target.valueAsNumber));
+el('minus').onclick=()=>setSize(n-1); el('plus').onclick=()=>setSize(n+1);
+el('add').onclick=()=>insertLayer(false); el('duplicate').onclick=()=>insertLayer(true);
+el('expr').addEventListener('input',e=>{ active().condition=e.target.value; showLayers(); invalidate(); });
+function stopWorker() { if(worker){worker.terminate(); worker=null;} }
+function clearAnswer() {
+    lastPid=''; el('pid').value=''; el('slots').replaceChildren(); el('copy').disabled=true;
+    el('copy').textContent='Copiar PID'; el('auxnote').hidden=true; el('search').hidden=true;
+    el('status').className='status';
+}
+function reportError(messages) {
+    clearAnswer();
+    const error=el('error');
+    if (Array.isArray(messages) && messages.length>1) {
+        const list=make('ul');
+        for (const message of messages) list.append(make('li',message));
+        error.replaceChildren(list);
+    } else error.textContent=Array.isArray(messages)?messages[0]:messages;
+    el('status').textContent='Pendiente de edición';
+    el('pid').placeholder='—'; stopWorker();
+}
+function invalidate(generate=true) {
+    ++revision; clearTimeout(debounce); stopWorker(); clearAnswer();
+    el('signed-note').hidden=!layers.some(layer=>[...layer.values].some(([key,v])=>{
+        const [r,c]=key.split(',').map(Number);
+        return r<n && c<n && /^-0*[1-9]\d*$/.test(v);
+    }));
+    el('error').textContent=''; el('pid').placeholder=generate?'Calculando…':'—';
+    el('status').textContent=generate?'Calculando…':'Pendiente de edición';
+    if (!generate || el('dim-error').textContent) return;
+    const current=revision;
+    debounce=setTimeout(()=>start(current),120);
+}
+function paintStatus(data) {
+    paused=data.paused;
+    el('status').className='status'+(data.proved?' done':'');
+    const parts = [paused ? 'Búsqueda en pausa' : 'PID provisional'];
+    if (data.branches) parts.push(data.branches.toLocaleString('es-ES')+
+        (data.branches===1?' rama explorada':' ramas exploradas'));
+    if (data.tried) parts.push(data.tried.toLocaleString('es-ES')+
+        (data.tried===1?' candidato comprobado':' candidatos comprobados'));
+    if (!paused && data.verifying) parts.push('Verificando un candidato');
+    else if (parts.length===1 && !paused) parts.push('Buscando el mínimo');
+    el('status').textContent=data.proved?'Mínimo verificado':parts.join(' · ');
+    el('search').hidden=!!data.proved;
+    el('search').textContent=paused?'Continuar búsqueda':'Pausar búsqueda';
+}
+function start(current) {
+    try {
+        worker=new Worker(workerUrl);
+        worker.onerror=e=>{ if (current===revision) reportError(e.message || 'Error al ejecutar el generador.'); };
+        worker.onmessage=({data})=>{
+            if(current!==revision) return;
+            if(data.type==='error'){reportError(data.errors ?? data.message); return;}
+            if(data.type==='progress'){paintStatus(data);return;}
+            if(data.pid!==lastPid) {
+                lastPid=data.pid; el('pid').value=data.pid; el('copy').disabled=false; el('copy').textContent='Copiar PID';
+                const slots=data.slots.map(name=>{
+                    const aux=name.startsWith('$'), chip=make('span',aux?'0':name);
+                    chip.className='slot'+(aux?' aux':name==='T'?' timer':'');
+                    chip.title=aux?'Auxiliar inicializado a cero':name==='T'?'Número de vueltas':'Variable '+name.slice(1);
+                    return chip;
+                });
+                el('slots').replaceChildren(...slots); el('auxnote').hidden=!data.slots.some(s=>s.startsWith('$'));
+            }
+            paintStatus(data);
+            if(data.proved) stopWorker();
+        };
+        worker.postMessage({type:'generate', layers:layers.map(l=>({condition:l.condition,
+            matrix:Array.from({length:n},(_,i)=>Array.from({length:n},(_,j)=>l.values.get(i+','+j)??'0'))}))});
+    } catch(error){reportError(error.message);}
+}
+el('search').onclick=()=>{ if(worker) {paused=!paused; worker.postMessage({type:'pause',value:paused});} };
+el('copy').onclick=async()=>{
+    const value=lastPid; if(!value)return;
+    try {
+        if(!navigator.clipboard) throw Error();
+        await navigator.clipboard.writeText(value);
+    } catch {
+        const pid=el('pid'); if(pid.value!==value)return;
+        pid.focus(); pid.select(); if(!document.execCommand('copy')){el('copy').textContent='Seleccionado';return;}
+    }
+    if(lastPid===value) el('copy').textContent='Copiado';
+};
+window.addEventListener('pagehide', stopWorker);
+window.addEventListener('pageshow', e=>{if(e.persisted)invalidate();});
+draw(); invalidate();
+</script>
+</body></html>

@@ -21,11 +21,11 @@ try {
  }
  $compilerExe=if($Compiler -eq 'clang'){Join-Path $env:VCINSTALLDIR 'Tools/Llvm/x64/bin/clang-cl.exe'}else{Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'}
  $out=Join-Path $PSScriptRoot 'build/small_power_native';New-Item -ItemType Directory -Force -Path $out|Out-Null
- $common=@('/nologo','/std:c++17','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmpLines[0])",'/external:W0')
+ $common=@('/nologo','/std:c++17','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmpLines[0])",'/external:W0') + @(Get-NativeIncludeArgs $PSScriptRoot)
  if($Sanitize){$common+='/fsanitize=address'}
  Push-Location -LiteralPath $out
  try {
-  & $compilerExe @common (Join-Path $PSScriptRoot ($Driver+'.cpp')) $gmpLines[1] "/Fe:$OutputName"
+  & $compilerExe @common (Resolve-NativeSourcePath $PSScriptRoot ($Driver+'.cpp')) $gmpLines[1] "/Fe:$OutputName"
   if($LASTEXITCODE -ne 0){throw 'Small-power compile failed'}
   if(!(Test-Path -LiteralPath 'libgmp-10.dll')){Copy-Item -LiteralPath $gmpLines[2] -Destination 'libgmp-10.dll'}
   if($Sanitize){$resource=& $compilerExe /clang:-print-resource-dir;Copy-Item -LiteralPath (Join-Path $resource 'lib/windows/clang_rt.asan_dynamic-x86_64.dll') -Destination $out -Force}

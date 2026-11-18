@@ -18,6 +18,8 @@ import sys
 import time
 from unittest.mock import patch
 
+from native_test_paths import CODEPP, INFORMATION, project_file
+
 sys.dont_write_bytecode = True
 if hasattr(sys, "set_int_max_str_digits"):
     sys.set_int_max_str_digits(0)
@@ -40,26 +42,31 @@ def prepare(variant, baseline):
     target.mkdir(parents=True, exist_ok=True)
     hashes = {}
     for name in CORE:
-        original = source/name
+        original = project_file(name) if variant == "current" else source/name
         hashes[name] = digest(original)
         shutil.copyfile(original, target/("production_d0_main.cpp" if name == "d0_main.cpp" else name))
+    if variant == "current":
+        shutil.copyfile(project_file("build_tools.ps1"), target/"build_tools.ps1")
+        for header in CODEPP.iterdir():
+            if header.is_file() and header.suffix in (".h", ".hpp", ".inc") and not (target/header.name).exists():
+                shutil.copyfile(header, target/header.name)
     for module in MODULES:
-        original = source/(module+".py")
+        original = project_file(module+".py") if variant == "current" else source/(module+".py")
         if original.is_file():
             hashes[original.name] = digest(original)
             shutil.copyfile(original, target/original.name)
     # Codec sources did not change in the immediate baseline snapshot.  Check
     # this fact against Git before using current copies for either harness.
     for name in ("pid.c", "pid.h"):
-        original = HERE/name
-        committed = subprocess.check_output(["git", "show", "HEAD:"+name], cwd=HERE)
+        original = project_file(name)
+        committed = subprocess.check_output(["git", "show", "HEAD:Codepp/"+name], cwd=HERE)
         if original.read_bytes() != committed:
             raise ValueError("codec differs from HEAD: "+name)
         hashes[name] = digest(original)
         shutil.copyfile(original, target/name)
-    shutil.copyfile(HERE/"benchmark_hot_cook.cpp", target/"d0_main.cpp")
+    shutil.copyfile(project_file("benchmark_hot_cook.cpp"), target/"d0_main.cpp")
     manifest = dict(variant=variant, source_directory=str(source.resolve()),
-        source_sha256=hashes, harness_sha256=digest(HERE/"benchmark_hot_cook.cpp"),
+        source_sha256=hashes, harness_sha256=digest(project_file("benchmark_hot_cook.cpp")),
         script_sha256=digest(Path(__file__)), decoder_checked_identical_to_git_HEAD=True,
         prepared_utc=datetime.now(timezone.utc).isoformat(), compiled=False)
     if variant == "base":
@@ -232,13 +239,13 @@ def run(args):
         if manifest["script_sha256"] != digest(Path(__file__)):
             raise ValueError("benchmark script changed after preparation")
     for name, expected in manifests[1]["source_sha256"].items():
-        if digest(HERE/name) != expected:
+        if digest(project_file(name)) != expected:
             raise ValueError("production source changed after final snapshot: "+name)
     cases = fixtures()
     report = dict(status="RUNNING", date_utc=datetime.now(timezone.utc).isoformat(),
         platform=platform.platform(), python=sys.version, samples=args.samples,
         source_snapshots=manifests, benchmark_script_sha256=digest(Path(__file__)),
-        harness_sha256=digest(HERE/"benchmark_hot_cook.cpp"),
+        harness_sha256=digest(project_file("benchmark_hot_cook.cpp")),
         executable_sha256={str(path.relative_to(HERE)):digest(path) for path in executables},
         method="in-process native steady_clock; PID parse and Engine constructor/destructor excluded from cold cook; cached cook includes Prepared API copy; alternating paired variants; one warm-up sample discarded; IPC excluded", affinity=policy, native_cases=[])
     for case in cases:
@@ -280,7 +287,7 @@ def run(args):
             raise RuntimeError(f"Python worker returned {process.returncode}: {stderr}")
         report["python_cook"] = json.loads(stdout)
     for name, expected in manifests[1]["source_sha256"].items():
-        if digest(HERE/name) != expected:
+        if digest(project_file(name)) != expected:
             raise ValueError("production source changed during benchmark: "+name)
     report["status"] = "PASS"
     args.output.write_text(json.dumps(report, indent=2)+"\n")
@@ -297,7 +304,7 @@ def main():
     parser.add_argument("--baseline-dir", type=Path, default=HERE/"build"/"d0_hot_baseline")
     parser.add_argument("--samples", type=int, default=7)
     parser.add_argument("--native-only", action="store_true")
-    parser.add_argument("--output", type=Path, default=HERE/"hot_d0_cook_benchmarks.json")
+    parser.add_argument("--output", type=Path, default=INFORMATION/"hot_d0_cook_benchmarks.json")
     args = parser.parse_args()
     if args.prepare_base:
         prepare("base", args.baseline_dir)

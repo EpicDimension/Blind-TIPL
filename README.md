@@ -1,20 +1,79 @@
-# PID_system
+# Blind
+
+The Integer Programming Language
 
 El codec y el traductor Python funcionan con la biblioteca estándar. El
 evaluador Python usa NumPy y la versión nativa usa GMP. La sintaxis y su
-enumeración están definidas en [FORMAT.md](FORMAT.md). El [índice de evidencias](EVIDENCIAS.md)
+enumeración están definidas en [FORMAT.md](Documents/FORMAT.md). El [índice de evidencias](Information/EVIDENCIAS.md)
 enlaza las pruebas reproducibles y los informes históricos.
 
-La distribución Python se instala como `pid-system` y el códec se importa con
-`from pid_system import decode, encode, translate`.
+## Biblioteca Python
+
+Instala `blind_tipl` desde la raíz del proyecto con `python -m pip install .`.
+El códec está disponible en `pid_system` y el evaluador en `pid_system.engine`.
+Si ya instalaste la distribución anterior `pid-system` en ese entorno,
+desinstálala con `python -m pip uninstall pid-system` antes de instalar `blind_tipl`.
+
+```python
+from pid_system import decode, encode
+from pid_system.engine import Pool
+
+pid = encode(decode(7))[0]
+pool = Pool()
+program = pool.analyze(pid)
+result = program.evaluate((3, 4), steps=2, stop_variable=0)
+
+assert result.values == (0, 7)
+assert result.steps == result.first_zero == 1
+assert result.terminated
+
+pool.save("cache.sqlite")
+restored = Pool().load("cache.sqlite", programs=[pid])
+assert restored.analyze(pid).evaluate((3, 4), steps=2, stop_variable=0) == result
+```
+
+Reutiliza el mismo `Pool` para compartir los programas preparados y lo aprendido
+de las entradas. `steps` es el máximo de pasadas de la raíz. `stop_variable` es
+un índice desde cero y se comprueba en la entrada y al final de cada pasada.
+`first_zero` contiene la fecha si el motor la conoce, incluso si es posterior a
+`steps`. `terminated` indica si se alcanzó STOP dentro del horizonte. `apply`
+devuelve solo el estado y `first_zero_until` consulta solo la fecha de STOP.
 
 ## Intérprete
 
 `python -m compiler ARCHIVO` ejecuta un script de texto con el motor Python.
 El intérprete está disponible desde la raíz del repositorio y al instalar
-`pid-system` con `python -m pip install .`. Para usar GMP, pasa
+`blind_tipl` con `python -m pip install .`. Para usar GMP, pasa
 `--gmp build/d0.exe` en Windows o `--gmp build/d0` en Linux al ejecutar un
 script. Consulta la [guía del intérprete](compiler/README.md).
+
+### Wheels con GMP
+
+Los wheels de Windows x64, Linux x86-64 con glibc y Alpine Linux x86-64 con
+musl incluyen `d0`, GMP y SQLite. Con NumPy ya instalado y los archivos en
+`wheels`, `python -m pip install --no-index --find-links wheels blind_tipl`
+permite que pip elija el compatible. Para reemplazar una instalación local
+de la misma versión, añade `--force-reinstall --no-deps`. El wheel
+`py3-none-any` contiene el motor Python y el extra `[gmp]` sigue instalando
+`gmpy2` para ese motor.
+
+```text
+python -m compiler programa.xd --bundled-gmp
+python -m pid_service serve --db jobs.sqlite --bundled-gmp --cache-dir caches
+```
+
+Ambos comandos siguen admitiendo un ejecutable externo con `--gmp EXE`.
+`pid_system.engine.bundled_gmp_executable()` devuelve la ruta que puede usar
+un programa Python para iniciar el supervisor incluido. La SQLite nativa
+viene en el wheel. Python sigue usando la SQLite de su intérprete.
+
+El workflow manual [Native wheels](.github/workflows/native-wheels.yml)
+construye, instala y prueba los paquetes. Para construir a mano, prepara el
+directorio nativo con `./build_native_windows.ps1` en Windows y pásalo a
+`pip wheel .` mediante `BLIND_TIPL_NATIVE_DIR` y `BLIND_TIPL_WHEEL_PLATFORM=win_amd64`.
+En Linux, ejecuta `sh build_native_linux.sh OUTPUT WHEEL_POLICY` en
+la imagen PyPA de la plataforma elegida. El script genera el wheel reparado
+por `auditwheel` en `OUTPUT`.
 
 ## Servicio de scripts
 
@@ -33,7 +92,7 @@ asíncrona. La API HTTP `/v1/jobs` admite varios proyectos autenticados.
 de la base de peticiones y por proyecto y puesto de ejecución. `--mariadb-config`
 selecciona MariaDB para la cola con el extra de instalación `.[mariadb]`.
 El comando `cache` publica e importa instantáneas verificadas de la caché
-del motor. Consulta [la guía de operación](PID_SERVICE_OPERATIONS.md) para
+del motor. Consulta [la guía de operación](Documents/PID_SERVICE_OPERATIONS.md) para
 conectar clientes por HTTPS, guardar la cola y recuperar la caché.
 
 ## Consola
@@ -133,7 +192,7 @@ python build_console.py -L0  # build/console-l0.html   (sin hijos)
 El script instala Emscripten 4.0.23 en `toolchain/` cuando falta. Usa el tarball
 oficial `gmp-6.3.0.tar.xz` del repositorio para generar `gmp.h` y `libgmp.a`
 en `build/console-html/` y los reutiliza en los siguientes builds. SQLite
-3.54.1 se compila desde `sqlite3.c` y `sqlite3.h` del repositorio.
+3.54.1 se compila desde `Codepp/sqlite3.c` y `Codepp/sqlite3.h` del repositorio.
 
 Para compilar GMP se necesitan Bash, GNU Make, M4 y un compilador C anfitrión.
 En Windows se usa Bash de Git for Windows y el entorno C/C++ de Visual Studio.
@@ -190,7 +249,7 @@ sistema operativo.
 Los scripts que mantienen un diálogo en directo también pueden usar `stdin` y
 `stdout` sin `--batch`. En ese caso los prompts se envían de inmediato y las
 entradas redirigidas carecen de eco. Una línea vacía o `0` en `0>` termina la
-sesión. El [protocolo JSON del motor](D0.md) pertenece a `d0.exe`.
+sesión. El [protocolo JSON del motor](Documents/D0.md) pertenece a `d0.exe`.
 
 `benchmark_console_session.py` mide el mismo PID caliente y el aprendizaje
 de una máscara nueva mientras aumenta el número de PID residentes. Acepta
@@ -218,12 +277,12 @@ pérdida de un `NEVER` de referencia.
 
 ## Motor de evaluación
 
-El [motor para todos los L0 D0](D0.md) añade evaluación exacta en Python/NumPy
+El [motor para todos los L0 D0](Documents/D0.md) añade evaluación exacta en Python/NumPy
 y C++/GMP: matrices y soportes compartidos, caras condicionales compiladas
 perezosamente, trayectorias, primeros ceros y productos ordenados. Admite hasta
 dos guardas por instrucción y cualquier número de instrucciones condicionadas.
 Los preparados y el conocimiento aprendido, incluido el DAG parcial, se guardan
-en un [archivo SQLite](SQLITE_FORMAT.md), intercambiable entre Python y C++.
+en un [archivo SQLite](Documents/SQLITE_FORMAT.md), intercambiable entre Python y C++.
 Las evaluaciones trabajan en RAM. `Pool.analyze` separa escrituras independientes
 en L0 y alrededor de llamadas, reutilizando sus componentes D0. También resuelve
 cualquier número de deltas cuyas dos fuentes nunca reciben sumas: busca sus
@@ -233,17 +292,17 @@ estructuralmente finito, aunque la otra se realimente por ciclos D0. El cierre
 se calcula sobre el programa original. Contrae parejas consumidas y producidas
 siempre juntas y elimina instrucciones demostradas inactivas en sus cortes;
 vuelve a clasificar el resultado sin alterar el PID ni sus coordenadas públicas.
-La [explicación de estas familias](RESOURCES_METHODS.md) detalla el certificado,
+La [explicación de estas familias](Documents/RESOURCES_METHODS.md) detalla el certificado,
 los ejemplos 1771/1879/2402/2420, las parejas y los casos que siguen pendientes.
-Para las demás deltas, el [motor total L0](L0_TOTAL.md) aporta calendarios planos
+Para las demás deltas, el [motor total L0](Documents/L0_TOTAL.md) aporta calendarios planos
 certificados y evaluación general exacta hasta cualquier horizonte finito.
 
-La [preparación compacta de D0](D0.md#preparación-y-memoria-de-las-consultas)
+La [preparación compacta de D0](Documents/D0.md#preparación-y-memoria-de-las-consultas)
 comparte selecciones de caras por sus entradas relevantes, cierres alcanzables
 y pruebas estructurales de positividad. Las permutaciones anchas usan sus ciclos
 para calcular estados, máscaras y fechas. Python aprovecha opcionalmente GMP
 para cantidades grandes. Las comprobaciones y medidas de esta optimización
-se recogen en [optimization_validation_20261111.json](optimization_validation_20261111.json).
+se recogen en [optimization_validation_20261111.json](Information/optimization_validation_20261111.json).
 
 Los saltos de fase por consulta aprovechan las recurrencias de la entrada
 concreta y continúan desde una frontera exacta al agotar su presupuesto.
@@ -254,7 +313,7 @@ prueba global de que nunca ocurre.
 
 En un programa jerárquico, `analysis.apply(values, T)` y
 `analysis.evaluate(values, T, stop_variable=v)` ejecutan pasadas de la raíz.
-Los [métodos jerárquicos](HIERARCHY.md) detallan las pruebas y sus fronteras.
+Los [métodos jerárquicos](Documents/HIERARCHY.md) detallan las pruebas y sus fronteras.
 `STOP` observa el estado de entrada y el final de cada pasada de la raíz.
 Los grupos independientes avanzan hasta esa misma frontera de parada.
 Dentro de cada grupo se alternan tramos ordinarios preparados y llamadas.
@@ -330,7 +389,7 @@ mínimo en los cortes originales. Los coeficientes dependen de la entrada y
 se descartan al terminar la consulta. Las recetas y los cuerpos que ya
 persiste la caché conservan su formato SQLite.
 
-El mapa total y los límites de las pruebas están en [L0_TOTAL.md](L0_TOTAL.md).
+El mapa total y los límites de las pruebas están en [L0_TOTAL.md](Documents/L0_TOTAL.md).
 En las dos franjas censadas hay 33.554.431 PID: 33.239.758 conservan certificados
 históricos completos, 176.564 añaden un calendario plano válido para todas las
 entradas y 138.109 usan el complemento general. La disponibilidad finita cubre
@@ -352,7 +411,7 @@ matriz. Reconocen consumo constante, geométrico, binomial y periódico; el rest
 usa búsqueda por potencias acumuladas. Si las reservas están vacías, reutilizan
 el calendario D0 para esperar una recarga; cuando el potencial llega a cero,
 continúan con una cola D0 ordinaria. Las dos recetas son opcionales en SQLite.
-Los informes `resource_optimizations_*.json` separan cocción, consultas calientes,
+Los informes `Information/resource_optimizations_*.json` separan cocción, consultas calientes,
 memoria instrumentada y comprobación contra intérpretes independientes.
 
 Los D0 con suministro finito separan las transferencias transitorias de un
@@ -398,7 +457,7 @@ sin construir ese índice. Los caminos numéricos también evitan operaciones co
 fuentes cero. No cambia la cobertura ni el formato SQLite; el índice de lectores
 se deriva de las instrucciones cuando hace falta.
 
-[calendar_python_benchmarks.json](calendar_python_benchmarks.json) compara 35
+[calendar_python_benchmarks.json](Information/calendar_python_benchmarks.json) compara 35
 casos con `605401a`, separando cocción, primer uso, consultas calientes y memoria.
 Los irreponibles pequeños tardan entre el 85 y el 91 % del tiempo anterior al
 aplicar; los casos dispersos de 64–128 instrucciones, entre el 39 y el 44 %.
@@ -406,26 +465,26 @@ Los deltas con reposiciones finitas dispersos tardan entre el 70 y el 88 %.
 El índice añade memoria: 780–4.604 bytes en los casos Python medidos. El primer
 uso de una cadena hacia adelante puede costar hasta un 6,1 % más; el camino
 caliente mejora. La repetición de cocción con lotes nuevos está en
-[calendar_python_cook_repeat.json](calendar_python_cook_repeat.json).
+[calendar_python_cook_repeat.json](Information/calendar_python_cook_repeat.json).
 Los controles nativos están en
-[calendar_cpp_benchmarks.json](calendar_cpp_benchmarks.json), y la comprobación
-integrada en [calendar_optimizations_validation.json](calendar_optimizations_validation.json).
+[calendar_cpp_benchmarks.json](Information/calendar_cpp_benchmarks.json), y la comprobación
+integrada en [calendar_optimizations_validation.json](Information/calendar_optimizations_validation.json).
 En esos doce casos nativos, con afinidad fijada y tiempos internos sin IPC, la
 aplicación tarda entre el 38 y el 69 % del tiempo anterior. Los primeros ceros
 nativos quedan cerca del control y muestran variaciones entre -6,6 y +6,3 %;
 no se atribuye a todas las consultas una mejora universal.
 
 La ruta C++ mueve el vector local al ejecutor y reserva su tamaño exacto, evitando
-una segunda copia. [calendar_memory_benchmarks.json](calendar_memory_benchmarks.json)
+una segunda copia. [calendar_memory_benchmarks.json](Information/calendar_memory_benchmarks.json)
 usa contadores de asignación separados para GMP y C++: el pico **adicional** GMP
 de una consulta cae aproximadamente a la mitad con entradas grandes, hasta
 262.144 bits. En el caso de 128 deltas, las asignaciones C++ calientes bajan de
 19 a 4. Son cargas pedidas a los asignadores, no memoria residente del proceso.
 Se reproduce con `python -B benchmark_calendar_memory.py` en Windows.
 
-El [mapa de cobertura](COVERAGE_MAP.md) precisa qué significa suministro finito,
+El [mapa de cobertura](Documents/COVERAGE_MAP.md) precisa qué significa suministro finito,
 distingue ciclos externos y realimentación, y delimita los certificados del
-evaluador. El [censo histórico de esta etapa](census_l0_32m.json) recorre
+evaluador. El [censo histórico de esta etapa](Information/census_l0_32m.json) recorre
 `[1,2^24)` y `[2^32-2^24,2^32)`: 33.554.431 PID L0 válidos, de los que
 32.916.378 se resuelven completos (**98,098454 %**, 3.387.683 más que `dc54a83`).
 En esa versión quedaban 195.127 parciales y 442.926 sin componentes resueltos;
@@ -443,9 +502,9 @@ ejecuta completa, de modo que una recarga posterior no produce un falso cero.
 [reductions.py](reductions.py) prepara sólo los signos de parejas que se llegan
 a consultar; no construye anticipadamente sus `3**k` combinaciones.
 
-[resources_validation.json](resources_validation.json) conserva las comprobaciones
-de compiladores; [resources_differential_validation.json](resources_differential_validation.json)
-las comparaciones independientes y [resources_benchmarks.json](resources_benchmarks.json)
+[resources_validation.json](Information/resources_validation.json) conserva las comprobaciones
+de compiladores; [resources_differential_validation.json](Information/resources_differential_validation.json)
+las comparaciones independientes y [resources_benchmarks.json](Information/resources_benchmarks.json)
 la cocción, memoria retenida y evaluación en caliente. Los informes históricos
 que siguen describen sus respectivas revisiones y coberturas anteriores.
 
@@ -454,19 +513,19 @@ Python y 1,05–5,05 µs en C++. La caché Python retiene 8.434–13.791 bytes m
 por `tracemalloc`, sin contar los buffers nativos de NumPy ni los heaps GMP.
 Con combustible de 5.000 bits y un horizonte de 6.001 bits, la división tarda
 4,66 µs en C++ y el primer cero de su reserva, 2,74 µs. Son medidas locales.
-[resources_regression_benchmarks.json](resources_regression_benchmarks.json)
+[resources_regression_benchmarks.json](Information/resources_regression_benchmarks.json)
 compara nueve controles anteriores con `dc54a83`, alternando siete muestras y
 16 entradas de igual máscara: las aplicaciones varían entre −1,5 y +2,9 % en
 Python y entre −5,8 y +2,2 % en C++; el primer cero nativo llega a +6,2 % en un
 control pequeño. La ampliación no promete una mejora universal de latencia.
 
-[resources_cook_benchmarks.json](resources_cook_benchmarks.json) separa análisis,
+[resources_cook_benchmarks.json](Information/resources_cook_benchmarks.json) separa análisis,
 construcción del solver y primer aprendizaje en siete motores nuevos por caso:
 hasta la primera aplicación completa, Python tarda 192,7–396,2 µs. Cambiar las
 cantidades con la misma máscara conserva los solvers; las rondas calientes no
 añaden objetos estructurales después de aprender las entradas consultadas.
 
-[resources_native_memory.json](resources_native_memory.json) mide 22 casos con
+[resources_native_memory.json](Information/resources_native_memory.json) mide 22 casos con
 los asignadores de C++ y GMP: no quedan cargas pendientes al destruir el motor,
 ni crece la memoria retenida durante 32 pares de consultas calientes. Los casos
 pequeños retienen 12–24 KB de C++ y 0,2–1,4 KB de GMP. El mayor caso medido, dos
@@ -481,12 +540,12 @@ python -B census_l0.py --query 2420
 ```
 
 El censo nativo tarda unos doce segundos en esta máquina y no cocina matrices.
-[census_l0_validation.json](census_l0_validation.json) conserva los controles
+[census_l0_validation.json](Information/census_l0_validation.json) conserva los controles
 independientes. Las consultas de estado usan lectura incremental del BLOB;
-[census_l0_lookup_benchmarks.json](census_l0_lookup_benchmarks.json) compara ese
+[census_l0_lookup_benchmarks.json](Information/census_l0_lookup_benchmarks.json) compara ese
 camino con `substr`, abriendo una conexión por consulta en ambos casos.
 
-`test_runtime_optimizations.py` y `test_scatter_d0.py` comprueban estas rutas,
+`UTests/test_runtime_optimizations.py` y `UTests/test_scatter_d0.py` comprueban estas rutas,
 sus fronteras y el intercambio de instantáneas con C++. Para comparar Python
 con la revisión `935a671`, separando cocción, primer uso, memoria y consultas
 calientes:
@@ -497,7 +556,7 @@ python -B benchmark_runtime_optimizations.py --skip-native --output build/runtim
 
 La comparación nativa admite `--native-baseline` y `--native-current` con los
 binarios compilados de ambas revisiones; sus medidas calientes excluyen IPC.
-[runtime_optimizations_benchmarks.json](runtime_optimizations_benchmarks.json)
+[runtime_optimizations_benchmarks.json](Information/runtime_optimizations_benchmarks.json)
 conserva las 26 familias, siete rondas, 16 entradas de igual máscara y cantidades
 distintas, cocción separada y memoria, además de las repeticiones largas de los
 controles pequeños. El constructor de 1.000 instrucciones baja de 482 a 309 µs
@@ -505,7 +564,7 @@ y su pico temporal de 513.048 a 259.988 bytes; esta medida excluye el análisis
 del Word y la construcción numérica. La cadena delta de 64 variables con T=31
 baja de 193 a 35 µs en Python y de 171 a 28 µs en C++.
 
-[runtime_optimizations_validation.json](runtime_optimizations_validation.json)
+[runtime_optimizations_validation.json](Information/runtime_optimizations_validation.json)
 recoge 310 pruebas aprobadas con MSVC y Clang, 111 sin SQLite, y el mismo censo
 de 95.060 L0 completos y 4.940 pendientes en los primeros 100.000 PID L0.
 ASAN aprueba 298 pruebas seleccionadas: se excluyen explícitamente doce métodos
@@ -513,31 +572,31 @@ con excepciones porque el fallo de su manejador se reproduce también compilando
 la revisión original exacta. Las pruebas completas de carga corrupta y rollback
 pasan con MSVC y Clang sin sanitizador.
 
-[D0_REVIEW.md](D0_REVIEW.md) recoge el estudio de Final, legacy y nuevo;
-[finite_d0_benchmarks.json](finite_d0_benchmarks.json) mide consultas,
+[D0_REVIEW.md](Information/D0_REVIEW.md) recoge el estudio de Final, legacy y nuevo;
+[finite_d0_benchmarks.json](Information/finite_d0_benchmarks.json) mide consultas,
 memoria y recuperación frente a reconstruir el mismo conocimiento.
-[finite_delta_validation.json](finite_delta_validation.json) recoge la
+[finite_delta_validation.json](Information/finite_delta_validation.json) recoge la
 comprobación de la fase de deltas finitos en Python y cuatro variantes nativas;
-[finite_delta_audit.json](finite_delta_audit.json) contrasta 616 programas
-con intérpretes independientes. [finite_delta_benchmarks.json](finite_delta_benchmarks.json)
+[finite_delta_audit.json](Information/finite_delta_audit.json) contrasta 616 programas
+con intérpretes independientes. [finite_delta_benchmarks.json](Information/finite_delta_benchmarks.json)
 separa cocción, aprendizaje y consultas calientes en once familias nuevas,
 y compara D0 e irreponibles estrictos con la revisión anterior.
-[finite_delta_cook_benchmarks.json](finite_delta_cook_benchmarks.json) comprueba
+[finite_delta_cook_benchmarks.json](Information/finite_delta_cook_benchmarks.json) comprueba
 la cocción con lotes de motores nuevos y que la clasificación no se repita
-al cambiar de entrada; [finite_delta_cook_candidate.json](finite_delta_cook_candidate.json)
+al cambiar de entrada; [finite_delta_cook_candidate.json](Information/finite_delta_cook_candidate.json)
 conserva el estudio de memoria y variabilidad de esa preparación.
-[finite_delta_large_coefficients.json](finite_delta_large_coefficients.json)
+[finite_delta_large_coefficients.json](Information/finite_delta_large_coefficients.json)
 comprueba operadores dispersos con coeficientes de 73 bits y sus cruces SQLite.
-[hot_d0_validation.json](hot_d0_validation.json) y
-[hot_d0_audit.json](hot_d0_audit.json) conservan la comprobación de la fase anterior.
-[hot_d0_benchmarks.json](hot_d0_benchmarks.json) compara sus consultas calientes;
-[hot_d0_cook_benchmarks.json](hot_d0_cook_benchmarks.json) separa la cocción del
+[hot_d0_validation.json](Information/hot_d0_validation.json) y
+[hot_d0_audit.json](Information/hot_d0_audit.json) conservan la comprobación de la fase anterior.
+[hot_d0_benchmarks.json](Information/hot_d0_benchmarks.json) compara sus consultas calientes;
+[hot_d0_cook_benchmarks.json](Information/hot_d0_cook_benchmarks.json) separa la cocción del
 aprendizaje por máscara. Los informes anteriores conservan su alcance histórico. Se conserva
 toda la instantánea, sin purgas ni carga selectiva.
 
-También está implementado el [decoder y traductor en C/GMP](C.md), con la misma
-numeración y pruebas diferenciales contra Python. El núcleo está en `pid.c`,
-la API en `pid.h` y la CLI en `main.c`. Véase [c_validation.json](c_validation.json)
+También está implementado el [decoder y traductor en C/GMP](Documents/C.md), con la misma
+numeración y pruebas diferenciales contra Python. El núcleo está en `Codepp/pid.c`,
+la API en `Codepp/pid.h` y la CLI en `Codepp/main.c`. Véase [c_validation.json](Information/c_validation.json)
 para las fuentes, compiladores y resultados comprobados.
 
 Desde esta carpeta:
@@ -608,9 +667,13 @@ registradas. Cualquier omisión fuera de la lista de métodos esperados hace
 fallar el comando. La lista contempla las dos pruebas con
 pseudoterminal POSIX, las dos comparaciones con fuentes históricas externas
 y, si Python usa una SQLite anterior a la corrección de WAL, cuatro pruebas
-de esa función. Sin el SDK opcional de MCP se admiten las tres omisiones
+de esa función. Sin el SDK opcional de MCP se admiten las cuatro omisiones
 de aceptación MCP. Con Python 3.11 o posterior, instala `".[dev,gmp,mcp]"`
-y define `PID_TEST_REQUIRE_MCP=1` para exigir que las tres pasen.
+y define `PID_TEST_REQUIRE_MCP=1` para exigir que las cuatro pasen.
+
+`python check_suite.py --timings` añade el tiempo de cada prueba Python y
+de cada ejecutable nativo a la salida de la suite.
+
 `make check` se limita al codec C y `make all SQLITE=0`
 permite compilar los binarios sin persistencia.
 
@@ -652,10 +715,10 @@ make -j2 check-d0 CC=clang CXX=clang++ \
 
 El comprobador matemático de la numeración usa un modelo independiente
 con alfabeto reducido. Puedes ejecutarlo con
-`python -B check_enumeration.py --count 100000`. Para comparativas
+`python -B UTests/check_enumeration.py --count 100000`. Para comparativas
 históricas con el codec de Final y otros bancos, consulta el
-[índice de evidencias](EVIDENCIAS.md). El banco diferencial largo, Ruff y
-los sanitizadores se describen en [Validación](VALIDATION.md).
+[índice de evidencias](Information/EVIDENCIAS.md). El banco diferencial largo, Ruff y
+los sanitizadores se describen en [Validación](Documents/VALIDATION.md).
 
 ## Resultados del codec
 
@@ -680,5 +743,5 @@ Medianas de nueve rondas alternadas, 512 PID distintos por tamaño:
 
 Se materializa el mismo resultado completo en ambos brazos; no se reutilizan
 resultados decodificados. Son medidas locales, no garantías para otros equipos
-o distribuciones de programas. [benchmark_results.json](benchmark_results.json)
+o distribuciones de programas. [benchmark_results.json](Information/benchmark_results.json)
 conserva muestras, semillas, entorno y hashes de ambos codecs.

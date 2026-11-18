@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedReader, RawIOBase
 import json
 import logging
+import socket
 from itertools import count
 from threading import BoundedSemaphore, Event, Lock, local
 from time import monotonic, perf_counter_ns
@@ -22,6 +23,9 @@ from .trace import TRACE
 _HEADER_TIMEOUT = 5
 _BODY_TIMEOUT = 10
 _WRITE_TIMEOUT = 5
+_KEEP_IDLE = .25
+_KEEP_AGE = 3
+_KEEP_REQUESTS = 32
 
 
 def _remaining(deadline):
@@ -149,15 +153,17 @@ class Gateway(ThreadingHTTPServer):
     request_queue_size = 64
 
     def __init__(self, address, store, tokens, *, max_pending=256,
-                 max_requests=64, tls=None, wake=None, result_grace=.05):
+                 max_requests=64, tls=None, wake=None, result_grace=.05, read_result=None):
         validate_address(*address, tls)
         self.store = store
+        self.read_result = read_result
         self.tokens = [(secret_digest(token), identifier(project)) for project, token in tokens.items()]
         digests = [token for token, _ in self.tokens]
         if len(set(digests)) != len(digests):
             raise ValueError("project tokens must be distinct")
         self.max_pending = max_pending
         self.requests = BoundedSemaphore(max_requests)
+        self.keep_alive = BoundedSemaphore(max_requests // 4)
         self.results = ResultWaits(max_requests // 2, track_local=bool(result_grace))
         self.result_grace = result_grace
         self.result_grace_lock = Lock()
@@ -225,6 +231,23 @@ class Handler(BaseHTTPRequestHandler):
         # One readline() or read() can refill the buffer several times.
         # Apply the remaining phase budget to each refill.
         self.rfile = BufferedReader(_RequestReader(self.connection, self.server.request_thread.deadline))
+        self.kept = False
+        self.cutoff = self.rfile.raw.deadline - _HEADER_TIMEOUT + _KEEP_AGE
+        self.request_count = 0
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            if self.kept:
+                self.server.keep_alive.release()
+
+    def handle_one_request(self):
+        if self.kept:
+            self.rfile.raw.deadline = min(monotonic() + _KEEP_IDLE, self.cutoff)
+        # Errors in parsing, routing, or writing always close a reused connection.
+        self.protocol_version = "HTTP/1.0"
+        super().handle_one_request()
 
     def parse_request(self):
         parsed = super().parse_request()
@@ -235,7 +258,26 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         logging.debug("HTTP %s", format % args)
 
+    def _reuse(self, code):
+        if (self.server.tls is None or self.command != "GET" or self.request_version != "HTTP/1.1"
+                or self.headers.get_all("Connection") != ["keep-alive"]
+                or self.headers.get("Transfer-Encoding") is not None
+                or self.headers.get("Expect") is not None
+                or self.headers.get_all("Content-Length", []) not in ([], ["0"])
+                or not self.authenticated or code not in (200, 202) or self.request_count >= _KEEP_REQUESTS
+                or monotonic() >= self.cutoff):
+            return False
+        if not self.kept and self.server.keep_alive.acquire(blocking=False):
+            self.kept = True
+            # The TLS headers and JSON are separate writes. Send both promptly.
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return self.kept
+
     def _json(self, code, value):
+        self.request_count += 1
+        self.close_connection = not self._reuse(code)
+        if not self.close_connection:
+            self.protocol_version = "HTTP/1.1"
         self.connection.settimeout(_WRITE_TIMEOUT)
         started = perf_counter_ns() if TRACE is not None else None
         data = encode(value)
@@ -244,6 +286,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        if not self.close_connection:
+            self.send_header("Connection", "keep-alive")
         self.end_headers()
         self.wfile.write(data)
         if TRACE is not None:
@@ -294,7 +338,8 @@ class Handler(BaseHTTPRequestHandler):
         if query.keys() - allowed:
             raise ValueError("unknown result page parameter" if paged else "unknown result parameter")
         milliseconds = _query_number(query, "wait_ms", 0, 1000)
-        read = self.server.store.get_result
+        store = self.server.store
+        read = self.server.read_result or store.get_result
         page = {}
         options = {"request": self.trace_request if TRACE is not None else None}
         if paged:
@@ -346,6 +391,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _job(self, path, query):
         project = self._authenticate()
+        self.authenticated = True
         store = self.server.store
         if len(path) == 2:
             if self.command != "POST":
@@ -400,6 +446,7 @@ class Handler(BaseHTTPRequestHandler):
         raise HttpError(404, "unknown route")
 
     def _handle(self):
+        self.authenticated = False
         if TRACE is not None:
             started = perf_counter_ns()
             self.trace_job = None
@@ -409,6 +456,8 @@ class Handler(BaseHTTPRequestHandler):
         code = None
         try:
             try:
+                if self.kept and self.command != "GET":
+                    raise HttpError(405, "reused connections accept only reads")
                 code, body = self._route()
             except HttpError as error:
                 code, body = error.status, {"error": str(error)}
@@ -425,7 +474,7 @@ class Handler(BaseHTTPRequestHandler):
                 code, body = 503, {"error": "gateway unavailable"}
             self._json(code, body)
         except OSError:
-            pass
+            self.close_connection = True
         finally:
             if TRACE is not None:
                 TRACE.event('http.response', start_ns=started, conn=self.trace_conn,

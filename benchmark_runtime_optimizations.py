@@ -5,6 +5,8 @@ revisions execute in independent module graphs; timings alternate revisions.
 Native warm timings execute inside C++, excluding command transport.  Cold
 native timings explicitly include IPC and are kept separate.
 """
+from native_test_paths import ensure_test_paths, project_file
+ensure_test_paths()
 
 import argparse
 from contextlib import ExitStack
@@ -401,7 +403,7 @@ def main():
         report["native_binary_sha256"] = {
             label: hashlib.sha256(path.read_bytes()).hexdigest() for label, path in
             (("baseline", args.native_baseline), ("current", args.native_current))}
-        report["native_source_sha256"] = {name: hashlib.sha256((HERE/name).read_bytes()).hexdigest()
+        report["native_source_sha256"] = {name: hashlib.sha256(project_file(name).read_bytes()).hexdigest()
             for name in ("d0.cpp", "d0.hpp", "d0_main.cpp", "pid.c", "pid.h")}
     selected = tuple(case for case in workloads() if not args.only or case["name"] in args.only)
     try:
@@ -421,7 +423,7 @@ def main():
         if current_sources != source_files():
             raise RuntimeError("runtime sources changed while benchmarking")
         if not args.skip_native and report["native_source_sha256"] != {
-            name: hashlib.sha256((HERE/name).read_bytes()).hexdigest()
+            name: hashlib.sha256(project_file(name).read_bytes()).hexdigest()
             for name in report["native_source_sha256"]}:
             raise RuntimeError("native sources changed while benchmarking")
         report["status"] = "PASS"

@@ -54,12 +54,12 @@ def _bounded_term(a, b, cap, strict):
 
 
 def _affine_quotient(a, b, c, factor, count, divisor, cap, powers, strict=True):
-    if cap and not c:
+    if cap is not None and not c:
         numerator = a+_bounded_term(b, count, _quotient_limit(a, divisor, cap), strict)
     else:
         numerator = a+b*count
     if c:
-        limit = _quotient_limit(numerator, divisor, cap) if cap else 0
+        limit = _quotient_limit(numerator, divisor, cap) if cap is not None else 0
         bits = limit-c.bit_length()+1 if limit else 0
         if limit and bits < 1:
             _output_budget(strict)
@@ -71,7 +71,7 @@ def _affine_quotient(a, b, c, factor, count, divisor, cap, powers, strict=True):
             powers[factor] = power
         numerator += _bounded_term(c, power, limit, strict) if limit else c*power
     value = numerator//divisor
-    if cap and value.bit_length() > cap:
+    if cap is not None and value.bit_length() > cap:
         _output_budget(strict)
     return value
 
@@ -310,34 +310,39 @@ class _Cycle:
         if count <= self.warm:
             for _ in range(count):
                 state = matvec(self.matrix, state)
-            return state
-        count, phase = divmod(count-1-self.warm, self.period)
-        clock = self.stops[0][-1][1]
-        if isinstance(clock, AffineGeometricClock):
-            return self._advance_affine_geometric(state, count, phase, cap, clock.factor, strict=strict)
-        if not count:
-            return tuple(dot(readers[-1][1].bases[phase], state) for readers in self.stops)
-        if self.degree == 2:
-            pairs = count*(count-1)//2
-            return tuple(dot(clock.bases[phase], state)+count*dot(clock.drifts[phase], state)+
-                         pairs*dot(clock.seconds[phase], state)
-                         for _, clock in (readers[-1] for readers in self.stops))
-        if self.degree == 1:
-            return tuple(dot(clock.bases[phase], state) +
-                         (count if clock.factor else bool(count))*dot(clock.drifts[phase], state)
-                         for _, clock in (readers[-1] for readers in self.stops))
-        output, powers = [], {}
-        for readers in self.stops:
-            clock = readers[-1][1]
-            base = dot(clock.bases[phase], state)
-            drift = dot(clock.drifts[phase], state)
-            if drift and clock.factor > 1 and cap:
-                divisor = clock.factor-1
-                output.append(_affine_quotient(base*divisor-drift, 0, drift, clock.factor,
-                                               count, divisor, cap, powers, strict))
+            output = state
+        else:
+            count, phase = divmod(count-1-self.warm, self.period)
+            clock = self.stops[0][-1][1]
+            if isinstance(clock, AffineGeometricClock):
+                return self._advance_affine_geometric(state, count, phase, cap, clock.factor, strict=strict)
+            if not count:
+                output = tuple(dot(readers[-1][1].bases[phase], state) for readers in self.stops)
+            elif self.degree == 2:
+                pairs = count*(count-1)//2
+                output = tuple(dot(clock.bases[phase], state)+count*dot(clock.drifts[phase], state)+
+                               pairs*dot(clock.seconds[phase], state)
+                               for _, clock in (readers[-1] for readers in self.stops))
+            elif self.degree == 1:
+                output = tuple(dot(clock.bases[phase], state) +
+                               (count if clock.factor else bool(count))*dot(clock.drifts[phase], state)
+                               for _, clock in (readers[-1] for readers in self.stops))
             else:
-                output.append(base+drift*scalar_sum(clock.factor, count) if drift else base)
-        return tuple(output)
+                result, powers = [], {}
+                for readers in self.stops:
+                    clock = readers[-1][1]
+                    base = dot(clock.bases[phase], state)
+                    drift = dot(clock.drifts[phase], state)
+                    if drift and clock.factor > 1 and cap is not None:
+                        divisor = clock.factor-1
+                        result.append(_affine_quotient(base*divisor-drift, 0, drift, clock.factor,
+                                                       count, divisor, cap, powers, strict))
+                    else:
+                        result.append(base+drift*scalar_sum(clock.factor, count) if drift else base)
+                output = tuple(result)
+        if not strict and cap is not None and any(value.bit_length() > cap for value in output):
+            raise _OutputBudget
+        return output
 
     def _advance_affine_geometric(self, state, count, phase, cap, factor, *, strict=True):
         divisor = (factor-1)**2
@@ -474,21 +479,26 @@ class _Algebraic:
             cap = _materialization_cap(cap, strict)
         warm = len(self.matrix)
         if count < warm+2:
-            result = self._samples(state, count)[-1]
-            return check_state_bits(result) if strict else result
-        start = warm+(count-warm)%2
-        index = (count-start)//2
-        values = self._samples(state, start+4)
-        trace, product = self.parameters[:2]
-        divisor = 1-trace+product
-        output, powers = [], [(0, 1)]
-        for a, b, c in zip(values[start], values[start+2], values[start+4]):
-            constant = c-trace*b+product*a
-            u, v = divisor*a-constant, divisor*b-constant
-            if (u or v) and cap is not None and index*trace.bit_length() > cap:
-                raise _OutputBudget
-            output.append((algebra_power(index, u, v, trace, product, powers)+constant)//divisor)
-        return check_state_bits(tuple(output)) if strict else tuple(output)
+            output = self._samples(state, count)[-1]
+        else:
+            start = warm+(count-warm)%2
+            index = (count-start)//2
+            values = self._samples(state, start+4)
+            trace, product = self.parameters[:2]
+            divisor = 1-trace+product
+            result, powers = [], [(0, 1)]
+            for a, b, c in zip(values[start], values[start+2], values[start+4]):
+                constant = c-trace*b+product*a
+                u, v = divisor*a-constant, divisor*b-constant
+                if (u or v) and cap is not None and index*trace.bit_length() > cap:
+                    raise _OutputBudget
+                result.append((algebra_power(index, u, v, trace, product, powers)+constant)//divisor)
+            output = tuple(result)
+        if strict:
+            return check_state_bits(output)
+        if cap is not None and any(value.bit_length() > cap for value in output):
+            raise _OutputBudget
+        return output
 
     def polynomial_state(self, state):
         values = self._samples(state, self.warm+5)
@@ -1196,7 +1206,12 @@ class LinearFlatPlan:
                         elif project:
                             state = self._advance_full(cycle, state, count, stats)
                         else:
-                            state = cycle.advance_core(state, count, cap, strict=full)
+                            # Literal date passes can already hold an integer
+                            # wider than the quota. A jump may reuse that
+                            # width, while new growth must remain bounded.
+                            boundary_cap = (max(cap, max(map(int.bit_length, state), default=0))
+                                            if not full and cap is not None else cap)
+                            state = cycle.advance_core(state, count, boundary_cap, strict=full)
                             stats['jumped_passes'] += count*phases
                         at += count*phases
                         if at == horizon:

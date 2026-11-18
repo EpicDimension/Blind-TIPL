@@ -1,4 +1,6 @@
 """Reproducible cross-language tests and cold/hot/scratch measurements."""
+from native_test_paths import ensure_test_paths
+ensure_test_paths()
 from collections import Counter
 import gc
 import json

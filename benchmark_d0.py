@@ -20,6 +20,7 @@ import tracemalloc
 import numpy as np
 
 from d0 import Pool, _dtype
+from native_test_paths import INFORMATION, project_file
 
 
 CASES = {
@@ -76,7 +77,7 @@ def main():
     parser.add_argument("--number", type=int, default=10000)
     parser.add_argument("--repeat", type=int, default=5)
     parser.add_argument("--native", type=Path, default=Path("build/d0.exe"))
-    parser.add_argument("--output", type=Path, default=Path("d0_benchmarks.json"))
+    parser.add_argument("--output", type=Path, default=INFORMATION / "d0_benchmarks.json")
     args = parser.parse_args()
     if args.number < 1 or args.repeat < 1:
         parser.error("positive --number and --repeat required")
@@ -193,7 +194,7 @@ def main():
                     assert tuple(tuple(row) for row in measured["matrix"]) == expected
                     item["cpp_cold_power_ns"] = measured["ns_per_power"]
                 entry[str(horizon)] = item
-        report["source_sha256"] = {name: digest(base/name) for name in (
+        report["source_sha256"] = {name: digest(project_file(name)) for name in (
             "d0.py", "d0.cpp", "d0.hpp", "d0_main.cpp", "benchmark_d0.py")}
         size = 256
         chain = tuple(tuple(int(i == j+1) for j in range(size)) for i in range(size))

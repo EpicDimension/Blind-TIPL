@@ -22,15 +22,22 @@ def _json(value):
     print(json.dumps(value, separators=(",", ":")))
 
 
-def _evaluator(path, unbounded):
+def _evaluator(args):
     from .backends import GmpEvaluator, PythonEvaluator
 
-    options = {"max_instructions": None, "max_bits": None} if unbounded else {}
+    path = args.gmp
+    if args.bundled_gmp:
+        from pid_system._gmp import bundled_gmp_executable
+
+        path = bundled_gmp_executable()
+    options = {"max_instructions": None, "max_bits": None} if args.unbounded else {}
     return PythonEvaluator(**options) if path is None else GmpEvaluator(path, **options)
 
 
 def _evaluation_options(parser):
-    parser.add_argument("--gmp", metavar="EXE")
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument("--gmp", metavar="EXE")
+    backend.add_argument("--bundled-gmp", action="store_true", help="use the GMP executable from this wheel")
     parser.add_argument("--unbounded", action="store_true",
                         help="disable the execution budget for trusted scripts or programs")
 
@@ -43,7 +50,7 @@ def _optimization_option(parser):
 def _argument_parser():
     parser = argparse.ArgumentParser(
         prog="compiler",
-        epilog="To execute a script, use compiler FILE [--gmp EXE] [--no-optimize] [--unbounded].",
+        epilog="To execute a script, use compiler FILE [--gmp EXE | --bundled-gmp] [--no-optimize] [--unbounded].",
     )
     kinds = parser.add_subparsers(dest="kind", required=True)
 
@@ -88,7 +95,7 @@ def _run_script(args):
 
     path = None if args.file == "-" else Path(args.file).resolve()
     source = _read("-" if path is None else path)
-    evaluator = _evaluator(args.gmp, args.unbounded)
+    evaluator = _evaluator(args)
     results = run_script(source, evaluator, optimize=args.optimize, path=path)
     with evaluator.session():
         for values in results:
@@ -112,7 +119,7 @@ def _run(args):
         program = compile_expression(args.expression, programs, name=getattr(args, "name", "$result"),
                                      optimize=args.optimize)
         if args.action == "run":
-            with _evaluator(args.gmp, args.unbounded).session() as evaluator:
+            with _evaluator(args).session() as evaluator:
                 _json(list(map(format_decimal, program.evaluate(evaluator))))
         elif args.text:
             sys.stdout.write(format_program(program))
@@ -129,7 +136,7 @@ def _run(args):
     else:
         if args.name not in programs:
             raise ValueError(f"unknown program {args.name!r}")
-        with _evaluator(args.gmp, args.unbounded).session() as evaluator:
+        with _evaluator(args).session() as evaluator:
             _json(list(map(format_decimal, programs[args.name].evaluate(evaluator, args.values))))
 
 

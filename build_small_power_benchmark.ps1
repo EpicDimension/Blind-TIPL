@@ -25,13 +25,14 @@ try{
  }
  $exe=Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'
  New-Item -ItemType Directory -Force -Path $out|Out-Null
- $flags=@('/nologo','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmpLines[0])",'/external:W0',"/I$SourceRoot")
+ $includeArgs = @((Get-NativeIncludeArgs $SourceRoot) + (Get-NativeIncludeArgs $PSScriptRoot) | Select-Object -Unique)
+ $flags=@('/nologo','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmpLines[0])",'/external:W0') + $includeArgs
  $sqliteLibraries=@();if($Sqlite){$flags+=@('/DD0_SQLITE','/DD0_WINSQLITE');$sqliteLibraries=@('winsqlite3.lib')}
  Push-Location -LiteralPath $out
  try{
-  & $exe /nologo /O2 /MD /W4 /WX "/external:I$($gmpLines[0])" /external:W0 /c (Join-Path $SourceRoot 'pid.c') /Fo:pid.obj;if($LASTEXITCODE -ne 0){throw 'pid compile failed'}
-  foreach($stem in @('d0','l0_control','l0_topology','l0_generic')){& $exe @flags /std:c++17 /c (Join-Path $SourceRoot ($stem+'.cpp')) "/Fo:$stem.obj";if($LASTEXITCODE -ne 0){throw "Compile failed: $stem"}}
-  & $exe @flags /std:c++17 /c (Join-Path $PSScriptRoot ($Driver+'.cpp')) /Fo:driver.obj;if($LASTEXITCODE -ne 0){throw 'Driver compile failed'}
+  & $exe /nologo /O2 /MD /W4 /WX "/external:I$($gmpLines[0])" /external:W0 @includeArgs /c (Resolve-NativeSourcePath $SourceRoot 'pid.c') /Fo:pid.obj;if($LASTEXITCODE -ne 0){throw 'pid compile failed'}
+  foreach($stem in @('d0','l0_control','l0_topology','l0_generic')){& $exe @flags /std:c++17 /c (Resolve-NativeSourcePath $SourceRoot ($stem+'.cpp')) "/Fo:$stem.obj";if($LASTEXITCODE -ne 0){throw "Compile failed: $stem"}}
+  & $exe @flags /std:c++17 /c (Resolve-NativeSourcePath $PSScriptRoot ($Driver+'.cpp')) /Fo:driver.obj;if($LASTEXITCODE -ne 0){throw 'Driver compile failed'}
   & $exe /nologo /MD pid.obj d0.obj l0_control.obj l0_topology.obj l0_generic.obj driver.obj $gmpLines[1] @sqliteLibraries "/Fe:$Driver.exe";if($LASTEXITCODE -ne 0){throw 'Link failed'}
   Copy-Item -LiteralPath $gmpLines[2] -Destination (Join-Path $out 'libgmp-10.dll') -Force
  }finally{Pop-Location}

@@ -3,12 +3,15 @@ requires = ["setuptools>=65.5", "wheel>=0.41"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pid-system"
+name = "blind_tipl"
 version = "0.1.0"
-description = "PID codec and exact program evaluator"
+description = "The Integer Programming Language"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26.4,<3"]
+
+[project.urls]
+Repository = "https://github.com/bVidDa/Blind"
 
 [project.optional-dependencies]
 gmp = ["gmpy2>=2.2.1,<3"]
@@ -71,6 +74,7 @@ py-modules = [
     "l0_proof_tail",
     "l0_topology",
     "l0_words",
+    "lifetime",
     "nonrenewable",
     "pair_phases",
     "pid",
@@ -78,7 +82,6 @@ py-modules = [
     "positive_fir",
     "reductions",
     "resources",
-    "worker_lifetime",
 ]
 
 [tool.setuptools.package-data]
