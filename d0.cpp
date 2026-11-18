@@ -8,11 +8,13 @@
 #include "hierarchy_clock.hpp"
 #include "hierarchy_quota.hpp"
 #include "hierarchy_lower.hpp"
+#include "hierarchy_stop_dag.hpp"
 #include "hierarchy_feedback.hpp"
 #include "hierarchy_feedback_ray.hpp"
 #include "hierarchy_feedback_polynomial.hpp"
 #include "hierarchy_feedback_quadratic.hpp"
 #include "hierarchy_feedback_newton.hpp"
+#include "l0_control.hpp"
 #include "l0_generic.hpp"
 #include "l0_dynamic.hpp"
 #include "numeric_limit.hpp"
@@ -38,6 +40,10 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+#include <intrin.h>
+#endif
 #ifdef D0_SQLITE
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -108,9 +114,44 @@ static void clearbit(mpz_ptr z,std::size_t i) { mpz_clrbit(z,bit_index(i)); }
 static Matrix blank(std::size_t n) { if(n && n>std::numeric_limits<std::size_t>::max()/n) throw std::length_error("matrix dimension overflow");Matrix r;r.n=n;r.a=Vector(n*n);return r; }
 static Matrix identity(std::size_t n) { Matrix r=blank(n); for(std::size_t i=0;i<n;++i) mpz_set_ui(r.a[i*n+i].v,1); return r; }
 static bool identical(const Matrix& a,const Matrix& b) { if(a.n!=b.n)return false; for(std::size_t i=0;i<a.a.size();++i)if(mpz_cmp(a.a[i].v,b.a[i].v))return false;return true; }
+// The deleter belongs to the published const matrix. Each borrowed
+// coefficient refers straight to an owning, earlier coefficient.
+struct AliasedPowerDelete {
+    unsigned borrowed=0;
+
+    void operator()(Matrix* value)const noexcept{
+        for(std::size_t i=0;i<9;++i)if(borrowed&(1u<<i))mpz_init(value->a[i].v);
+        delete value;
+    }
+};
+static std::shared_ptr<const Matrix> aliased_power(Matrix matrix,const std::array<unsigned char,9>& sources){
+    std::unique_ptr<Matrix,AliasedPowerDelete> owner(new Matrix(std::move(matrix)));
+    for(std::size_t i=0;i<sources.size();++i)if(sources[i]!=i){
+        auto& destination=owner->a[i];
+        const auto& value=owner->a[sources[i]];
+        const auto size=static_cast<mp_size_t>(mpz_size(value.v));
+        mpz_clear(destination.v);
+        mpz_roinit_n(destination.v,mpz_limbs_read(value.v),mpz_sgn(value.v)<0?-size:size);
+        owner.get_deleter().borrowed|=1u<<i;
+    }
+    return std::shared_ptr<const Matrix>(std::move(owner));
+}
+
+static void mix_hash(std::size_t& hash,std::size_t value){
+    hash^=value+static_cast<std::size_t>(UINT64_C(0x9e3779b97f4a7c15))+(hash<<6)+(hash>>2);
+}
+static void hash_integer(std::size_t& hash,const Z& value){
+    const auto count=mpz_size(value.v);
+    mix_hash(hash,count);
+    for(std::size_t i=0;i<count;++i){
+        const auto limb=static_cast<std::uint64_t>(mpz_getlimbn(value.v,static_cast<mp_size_t>(i)));
+        mix_hash(hash,static_cast<std::size_t>(limb));
+        mix_hash(hash,static_cast<std::size_t>(limb>>32));
+    }
+}
 static std::size_t vector_hash(const Vector& values,std::size_t hash){
-    auto mix=[&](std::size_t value){hash^=value+static_cast<std::size_t>(UINT64_C(0x9e3779b97f4a7c15))+(hash<<6)+(hash>>2);};
-    for(const auto& value:values){const auto count=mpz_size(value.v);mix(count);for(std::size_t i=0;i<count;++i){const auto limb=static_cast<std::uint64_t>(mpz_getlimbn(value.v,static_cast<mp_size_t>(i)));mix(static_cast<std::size_t>(limb));mix(static_cast<std::size_t>(limb>>32));}}return hash;
+    for(const auto& value:values)hash_integer(hash,value);
+    return hash;
 }
 struct MatrixKey {const Matrix* matrix;std::size_t hash;};
 struct MatrixKeyHash {std::size_t operator()(const MatrixKey& key)const noexcept{return key.hash;}};
@@ -133,15 +174,35 @@ static bool fits64(const Z& x){
     else if constexpr(GMP_NUMB_BITS==32)return mpz_size(x.v)<=2;
     else return mpz_sizeinbase(x.v,2)<=64;
 }
-static std::uint64_t get64(const Z& x) {
-    if constexpr(GMP_NUMB_BITS==64)return mpz_getlimbn(x.v,0);
+static std::uint64_t get64(mpz_srcptr x) {
+    if constexpr(GMP_NUMB_BITS==64)return mpz_getlimbn(x,0);
     else if constexpr(GMP_NUMB_BITS==32)
-        return mpz_getlimbn(x.v,0)|(std::uint64_t(mpz_getlimbn(x.v,1))<<32);
+        return mpz_getlimbn(x,0)|(std::uint64_t(mpz_getlimbn(x,1))<<32);
     else{
         std::uint64_t result=0;std::size_t count=0;
-        mpz_export(&result,&count,-1,sizeof result,0,0,x.v);
+        mpz_export(&result,&count,-1,sizeof result,0,0,x);
         return result;
     }
+}
+static std::uint64_t get64(const Z& x) { return get64(x.v); }
+static unsigned low_bit_index(std::uint64_t bits) {
+#if defined(_MSC_VER) && defined(_M_X64)
+    unsigned long index;
+    _BitScanForward64(&index,bits);
+    return static_cast<unsigned>(index);
+#elif defined(_MSC_VER) && defined(_M_IX86)
+    unsigned long index;
+    const auto low=static_cast<unsigned long>(bits);
+    if(low){_BitScanForward(&index,low);return static_cast<unsigned>(index);}
+    _BitScanForward(&index,static_cast<unsigned long>(bits>>32));
+    return 32+static_cast<unsigned>(index);
+#elif defined(__GNUC__) || defined(__clang__)
+    return static_cast<unsigned>(__builtin_ctzll(bits));
+#else
+    unsigned index=0;
+    while(!(bits&1)){bits>>=1;++index;}
+    return index;
+#endif
 }
 static void set64(Z& x,std::uint64_t value) {
     if(!value&&!mpz_sgn(x.v))return;
@@ -327,8 +388,15 @@ struct RankRecipe {
 };
 using Cycle=SupportCycle;
 using Node=SupportNode;
+template<class Mask>using AncestorReaders=std::unordered_map<std::size_t,std::vector<Mask>>;
+struct WideAncestorReaders {
+    AncestorReaders<Z> readers;
+    bool allowed=false;
+};
+using AncestorCache=std::variant<AncestorReaders<std::uint64_t>,WideAncestorReaders>;
 struct Support:SupportGraph {
     std::size_t id=0,n=0;std::vector<Z> rows;
+    std::shared_ptr<AncestorCache> ancestors;
 };
 struct Core;
 struct Plan {std::vector<std::size_t> indices;std::weak_ptr<Core> core;};
@@ -342,7 +410,7 @@ struct Scatter {
     std::vector<std::vector<std::size_t>> squares;
     std::map<std::size_t,std::vector<std::size_t>> powers;
 };
-struct SmallPower {Vector modulus;std::vector<std::shared_ptr<Matrix>> basis;std::vector<Vector> ladder;SmallPower* scalar=nullptr;
+struct SmallPower {Vector modulus;std::vector<std::shared_ptr<const Matrix>> basis;std::vector<Vector> ladder;SmallPower* scalar=nullptr;
         std::vector<Vector>& scalar_ladder(){return scalar?scalar->ladder:ladder;}
         const std::vector<Vector>& scalar_ladder()const{return scalar?scalar->ladder:ladder;}
     };
@@ -364,7 +432,7 @@ struct Core {
     std::size_t id=0;Matrix matrix;
     std::vector<Z> rows,columns;
     std::vector<std::shared_ptr<Matrix>> squares;
-    using PowerCache=std::unordered_map<std::string,std::shared_ptr<Matrix>,PowerKeyHash>;
+    using PowerCache=std::unordered_map<std::string,std::shared_ptr<const Matrix>,PowerKeyHash>;
     using RankCache=std::unordered_map<std::string,Z,PowerKeyHash>;
     std::unique_ptr<PowerCache> powers;
     std::unique_ptr<ProjectionCache> projection;
@@ -416,7 +484,35 @@ static bool subset(const Z& a,const Z& b){Z t;mpz_and(t.v,a.v,b.v);return mpz_cm
 static bool intersects(mpz_srcptr a,mpz_srcptr b){Z t;mpz_and(t.v,a,b);return !zero(t);}
 static Z without(const Z& a,const Z& b){Z t;mpz_com(t.v,b.v);mpz_and(t.v,t.v,a.v);return t;}
 static bool zless(const Z& a,const Z& b){return mpz_cmp(a.v,b.v)<0;}
-static std::string facts_key(const Facts& f){std::string k=f.zeros.str()+":";for(const auto& p:f.positive)k+=p.str()+",";k+=':';for(const auto& p:f.negative)k+=p.first.str()+","+p.second.str()+";";return k;}
+static std::size_t facts_hash(const Facts& facts){
+    auto hash=vector_hash(facts.positive,facts.positive.size());
+    hash_integer(hash,facts.zeros);
+    mix_hash(hash,facts.negative.size());
+    for(const auto& pair:facts.negative){hash_integer(hash,pair.first);hash_integer(hash,pair.second);}
+    return hash;
+}
+static bool same_facts(const Facts& a,const Facts& b){
+    const auto equal=[](const Z& x,const Z& y){return mpz_cmp(x.v,y.v)==0;};
+    return equal(a.zeros,b.zeros)&&
+        std::equal(a.positive.begin(),a.positive.end(),b.positive.begin(),b.positive.end(),equal)&&
+        std::equal(a.negative.begin(),a.negative.end(),b.negative.begin(),b.negative.end(),
+            [&](const Pair& x,const Pair& y){return equal(x.first,y.first)&&equal(x.second,y.second);});
+}
+static std::size_t guard_rows_hash(const SparseRows& rows){
+    auto hash=rows.size();
+    for(const auto& row:rows){
+        mix_hash(hash,row->size());
+        for(const auto& term:*row){mix_hash(hash,term.first);hash_integer(hash,term.second);}
+    }
+    return hash;
+}
+static bool same_guard_rows(const SparseRows& a,const SparseRows& b){
+    return std::equal(a.begin(),a.end(),b.begin(),b.end(),[](const auto& x,const auto& y){
+        return x==y||std::equal(x->begin(),x->end(),y->begin(),y->end(),[](const auto& p,const auto& q){
+            return p.first==q.first&&mpz_cmp(p.second.v,q.second.v)==0;
+        });
+    });
+}
 static bool normalize(Facts& f){
     for(;;){Vector positive;for(const auto& p:f.positive){auto q=without(p,f.zeros);if(zero(q))return false;positive.push_back(std::move(q));}
         std::sort(positive.begin(),positive.end(),[](const Z& a,const Z& b){auto x=mpz_popcount(a.v),y=mpz_popcount(b.v);return x==y?zless(a,b):x<y;});f.positive.clear();
@@ -437,12 +533,31 @@ static bool facts_false(const Facts& f,Vector supports){for(auto& s:supports){s=
 #ifdef D0_SQLITE
 static bool facts_accept(const Facts& f,const Z& mask){if(intersects(mask.v,f.zeros.v))return false;for(const auto& p:f.positive)if(!intersects(mask.v,p.v))return false;for(const auto& p:f.negative)if(intersects(mask.v,p.first.v)&&intersects(mask.v,p.second.v))return false;return true;}
 #endif
-struct GuardState {std::size_t pc=0,rows=0,facts=0;std::array<std::size_t,2> children{pending,pending};std::shared_ptr<Core> matrix;int certificate=-1;};
+struct GuardStateKey {
+    std::size_t pc=0,rows=0,facts=0;
+    bool operator==(const GuardStateKey& other)const noexcept{
+        return pc==other.pc&&rows==other.rows&&facts==other.facts;
+    }
+};
+struct GuardStateHash {
+    std::size_t operator()(const GuardStateKey& key)const noexcept{
+        auto hash=key.pc;mix_hash(hash,key.rows);mix_hash(hash,key.facts);return hash;
+    }
+};
+struct GuardState : GuardStateKey {
+    std::array<std::size_t,2> children{pending,pending};
+    std::shared_ptr<Core> matrix;
+    std::int8_t certificate=-1;
+    // Zero means that the GMP row loop is preferable. The maximum is unprofiled.
+    std::uint16_t row_bound=std::numeric_limits<std::uint16_t>::max();
+};
 struct EventPlan;
 struct GuardFlow {
     std::size_t width=0,root=pending,word=pending;std::uint64_t consumed=0;std::vector<pid_row> program;
     std::vector<SparseRows> rows;std::vector<Facts> facts;std::vector<GuardState> states;
-    std::unordered_map<std::string,std::size_t> row_ids,fact_ids,state_ids,resolved,aliases;
+    std::unordered_multimap<std::size_t,std::size_t> row_ids,fact_ids,state_ids;
+    std::unordered_map<GuardStateKey,std::size_t,GuardStateHash> aliases;
+    std::unordered_map<std::string,std::size_t> resolved;
     Support graph;
     std::map<std::pair<std::string,std::string>,std::shared_ptr<Core>> products;
     std::shared_ptr<EventPlan> finite;
@@ -585,7 +700,10 @@ struct HierarchyPlan {
     std::unique_ptr<FeedbackSplit> feedback_split;
     std::shared_ptr<HierarchyPieces> pieces;
     bool pieces_checked=false,lowering_checked=false,autonomous_checked=false,ordered_checked=false,feedback_checked=false;
+    bool feedback_payload_pending=false;
     bool feedback_split_checked=false;
+    hierarchy_stop_dag::Bound date_bound;
+    bool date_bound_checked=false;
     std::size_t settled_after=pending;
     std::size_t console_bytes=0;
     bool console_memory_dirty=false;
@@ -596,6 +714,39 @@ struct ResourceInactive;
 struct ReductionPlan;
 struct ExtensionPlan;
 struct SpecialPlan {std::shared_ptr<ResourcePlan> resource;std::shared_ptr<ReductionPlan> reduction;std::shared_ptr<ExtensionPlan> extension;};
+struct EventRun {
+    std::size_t local, backing, count;
+};
+struct EventView {
+    std::shared_ptr<const std::vector<Event>> backing;
+    std::size_t first=0,count=0;
+    std::vector<EventRun> runs;
+
+    std::size_t coordinate(std::size_t local)const{
+        if(!count)return local;
+        for(const auto& run:runs)if(local-run.local<run.count)return run.backing+local-run.local;
+        throw std::logic_error("invalid hierarchy view coordinate");
+    }
+    Event at(std::size_t pc)const{
+        auto event=(*backing)[first+pc];
+        if(event.kind==2)return event;
+        for(unsigned role=0;role<3;++role){
+            auto* values=event.row.variable[role];
+            for(unsigned i=0;i<event.row.size[role];++i){
+                const auto v=values[i];
+                bool found=false;
+                for(const auto& run:runs)if(v-run.backing<run.count){
+                    values[i]=static_cast<unsigned long>(run.local+v-run.backing);
+                    found=true;
+                    break;
+                }
+                if(!found)throw std::logic_error("invalid hierarchy view row");
+            }
+            if(event.row.size[role]==2&&values[0]>values[1])std::swap(values[0],values[1]);
+        }
+        return event;
+    }
+};
 struct Word {
     std::size_t id=0,width=0,prepared_id=pending,deltas=0,calls=0;Family family=Family::uniform;
     std::vector<pid_row> program;std::vector<Event> events;std::shared_ptr<GuardFlow> guard;
@@ -605,17 +756,19 @@ struct Word {
     std::unique_ptr<HierarchyPlan> hierarchy;
     bool nonrenewable=false,finitely_replenished=false,finite_checked=false,compact_observer=false,phase_tried=false;
     bool packed_chain=false;
+    bool short_pass_used=false;
     std::shared_ptr<EventPlan> event_plan;
     std::unique_ptr<SpecialPlan> special;
+    std::unique_ptr<EventView> event_view;
     ResourcePlan* resource()const{return special?special->resource.get():nullptr;}
     ReductionPlan* reduction()const{return special?special->reduction.get():nullptr;}
     ExtensionPlan* extension()const{return special?special->extension.get():nullptr;}
     bool supported()const{return family==Family::uniform||family==Family::guarded||nonrenewable||finitely_replenished||resource()||reduction()||extension();}
     const std::vector<pid_row>& rows()const{return guard?guard->program:program;}
-    std::size_t event_count()const{return packed_chain?2*calls+1:events.size();}
+    std::size_t event_count()const{return packed_chain?2*calls+1:event_view&&event_view->count?event_view->count:events.size();}
     Event event_at(std::size_t)const;
     std::vector<Event> event_snapshot()const;
-    void ensure_events(){if(packed_chain&&events.empty())events=event_snapshot();}
+    void ensure_events(){if((packed_chain||event_view)&&events.empty())events=event_snapshot();}
 };
 
 struct ChainWord : Word {
@@ -624,13 +777,14 @@ struct ChainWord : Word {
 };
 
 Event Word::event_at(std::size_t pc)const{
-    if(!packed_chain||!events.empty())return events[pc];
+    if(!events.empty())return events[pc];
+    if(event_view&&event_view->count)return event_view->at(pc);
     const auto& compact=static_cast<const ChainWord&>(*this);
     return compact.chain->event(compact.layer,pc);
 }
 
 std::vector<Event> Word::event_snapshot()const{
-    if(!packed_chain||!events.empty())return events;
+    if(!events.empty()||(!packed_chain&&!event_view))return events;
     std::vector<Event> result;
     result.reserve(event_count());
     for(std::size_t pc=0;pc<event_count();++pc)result.push_back(event_at(pc));
@@ -644,7 +798,24 @@ struct HierarchyPieces {
     std::vector<Owner> owners;
     std::vector<bool> additive;
 };
-struct Recipe {std::size_t id=0,width=0;bool complete=true,d0_complete=true,direct=false,has_calls=false,hierarchy_direct=false;std::vector<Part> parts;std::vector<std::size_t> readonly,known,readonly_scatter,supported_indices;std::vector<Owner> owners;mutable bool grouped=false;mutable std::vector<std::size_t> group_parts,group_ends;};
+struct Recipe {
+    std::size_t id=0,width=0;
+    bool complete=true,d0_complete=true,identity_part=false,has_calls=false;
+    std::vector<Part> parts;
+    std::vector<std::size_t> readonly,known,readonly_scatter,supported_indices;
+    std::vector<Owner> owners;
+    mutable bool grouped=false;
+    mutable std::vector<std::size_t> group_parts,group_ends;
+
+    const std::vector<std::size_t>& readonly_variables()const{
+        return identity_part?parts.front().word->parameters:readonly;
+    }
+    Owner owner(std::size_t variable)const{
+        if(!identity_part)return owners[variable];
+        const auto& parameters=parts.front().word->parameters;
+        return std::binary_search(parameters.begin(),parameters.end(),variable)?Owner{}:Owner{0,variable};
+    }
+};
 class HierarchyLane {
     std::mutex mutex;
     std::condition_variable ready;
@@ -874,15 +1045,22 @@ static std::vector<std::size_t> read_destinations(const Tree& tree,std::size_t w
 static Tree scatter_tree(const Scatter& plan){if(!plan.accepted)return tuple({Tree(std::size_t(1)),Tree(),Tree(std::vector<Tree>()),Tree(std::vector<Tree>())});std::vector<Tree> squares,powers;for(const auto& map:plan.squares)squares.push_back(destination_tree(map));for(const auto& item:plan.powers)powers.push_back(tuple({Tree(item.first),destination_tree(item.second)}));return tuple({Tree(std::size_t(1)),destination_tree(plan.squares.front()),Tree(std::move(squares)),Tree(std::move(powers))});}
 static Tree delta_operator_tree(const SparseOperator& op){std::vector<Tree> rows;for(const auto& row:op.rows){std::vector<Tree> terms;for(const auto& term:*row.second)terms.push_back(tuple({Tree(term.first),Tree(term.second)}));rows.push_back(tuple({Tree(row.first),Tree(std::move(terms))}));}return tuple({Tree(std::size_t(1)),Tree(op.width),Tree(std::move(rows))});}
 #endif
-static std::string rows_key(std::size_t width,const std::vector<pid_row>& program){std::string key=std::to_string(width)+":";for(const auto& row:program)for(unsigned role=0;role<3;++role){key+='[';for(unsigned i=0;i<row.size[role];++i)key+=std::to_string(row.variable[role][i])+",";key+=']';}return key;}
 static void key_uint(std::string& key,std::uint64_t value){while(value>=128){key.push_back(static_cast<char>((value&127)|128));value>>=7;}key.push_back(static_cast<char>(value));}
-static void key_event(std::string& key,const Event& event){
-    key.push_back(static_cast<char>(event.kind));
-    if(event.kind==2)return;
-    const auto& row=event.row;
+static void key_row(std::string& key,const pid_row& row){
     key.push_back(static_cast<char>(row.size[0]|(row.size[1]<<2)|(row.size[2]<<4)));
     for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)
         key_uint(key,row.variable[role][i]);
+}
+static std::string rows_key(std::size_t width,const std::vector<pid_row>& program){
+    // The initial byte distinguishes flat words from events and packed chains.
+    std::string key(1,'R');
+    key_uint(key,width);
+    for(const auto& row:program)key_row(key,row);
+    return key;
+}
+static void key_event(std::string& key,const Event& event){
+    key.push_back(static_cast<char>(event.kind));
+    if(event.kind!=2)key_row(key,event.row);
 }
 static std::string pid_key(mpz_srcptr pid,const pid_limits* limits){
     if(mpz_sgn(pid)<=0||(limits&&limits->mask>15))throw std::invalid_argument("invalid PID or limits");
@@ -890,7 +1068,28 @@ static std::string pid_key(mpz_srcptr pid,const pid_limits* limits){
     const auto mask=limits?limits->mask:0;key_uint(key,mask);
     if(limits)for(unsigned i=0;i<4;++i)if(mask&(1u<<i))key_uint(key,limits->value[i]);return key;
 }
-static void normalize_row(pid_row& row,std::vector<std::size_t>& local,std::vector<std::size_t>& map){for(unsigned role=0;role<3;++role){std::vector<std::size_t> known,fresh;for(unsigned i=0;i<row.size[role];++i){auto v=row.variable[role][i];if(local[v]==pending)fresh.push_back(v);else known.push_back(local[v]);}std::sort(known.begin(),known.end());std::sort(fresh.begin(),fresh.end());unsigned pos=0;for(auto v:known)row.variable[role][pos++]=static_cast<unsigned long>(v);for(auto v:fresh){local[v]=map.size();map.push_back(v);row.variable[role][pos++]=static_cast<unsigned long>(local[v]);}}}
+static void normalize_row(pid_row& row,std::vector<std::size_t>& local,std::vector<std::size_t>& map){
+    const auto bind=[&](unsigned long variable){
+        auto& position=local[variable];
+        if(position==pending){position=map.size();map.push_back(variable);}
+        return position;
+    };
+    for(unsigned role=0;role<3;++role){
+        auto& variables=row.variable[role];
+        if(!row.size[role])continue;
+        if(row.size[role]==1){
+            variables[0]=static_cast<unsigned long>(bind(variables[0]));
+            continue;
+        }
+        // Existing local indices precede new ones. Introduce two new indices
+        // by increasing global variable, including in projected rows.
+        if(local[variables[0]]==pending&&local[variables[1]]==pending&&variables[0]>variables[1])
+            std::swap(variables[0],variables[1]);
+        const auto left=bind(variables[0]),right=bind(variables[1]);
+        variables[0]=static_cast<unsigned long>(std::min(left,right));
+        variables[1]=static_cast<unsigned long>(std::max(left,right));
+    }
+}
 #ifdef D0_SQLITE
 struct ForeignEntry {std::shared_ptr<Core> owner,other,result;unsigned slot=0;std::string key,value;std::vector<std::size_t> indices;};
 #endif
@@ -921,6 +1120,19 @@ static std::optional<CacheFileId> cache_file_id(const std::string& path){
     return CacheFileId{static_cast<std::uintmax_t>(info.st_dev),static_cast<std::uintmax_t>(info.st_ino)};
 #endif
 }
+#endif
+#ifdef D0_SQLITE
+struct Engine::GuardImage {
+    static constexpr std::size_t budget=256u<<10;
+    static constexpr std::size_t restore_minimum=4096;
+    const GuardFlow* guard=nullptr;
+    std::int64_t owner=0;
+    std::string image;
+    std::vector<std::pair<const Matrix*,std::int64_t>> matrices;
+    std::size_t bytes()const noexcept{
+        return sizeof(*this)+image.capacity()+matrices.capacity()*sizeof(matrices.front());
+    }
+};
 #endif
 struct Engine::Impl {
     enum class IdKind { analysis, word, prepared };
@@ -978,6 +1190,7 @@ struct Engine::Impl {
         using SmallRepresentatives=std::unordered_map<SupportKey,const Core*,SupportKeyHash,SupportKeyEqual>;
         std::unique_ptr<LegacyRepresentatives> legacy_representatives;
         std::unique_ptr<SmallRepresentatives> small_representatives;
+        std::unique_ptr<GuardImage> confirmed_guard;
 #endif
 
         void increase(std::size_t amount) noexcept {
@@ -1019,8 +1232,20 @@ struct Engine::Impl {
             try { record(); }
             catch(...) { full_checkpoint=true; }
         }
+#ifdef D0_SQLITE
+        void confirm_guard(std::unique_ptr<GuardImage> image) noexcept {
+            if(confirmed_guard)decrease(confirmed_guard->bytes());
+            if(image)increase(image->bytes());
+            confirmed_guard=std::move(image);
+        }
+#endif
         void observe_file(const std::optional<CacheFileId>& file) noexcept {
-            if(database&&database!=file)++database_generation;
+            if(database&&database!=file){
+                ++database_generation;
+#ifdef D0_SQLITE
+                confirm_guard(nullptr);
+#endif
+            }
             database=file;
         }
         void committed() {
@@ -1056,6 +1281,14 @@ struct Engine::Impl {
     static std::size_t console_matrix(const Matrix& matrix){
         return sizeof(Matrix)+console_integers(matrix.a);
     }
+    static std::size_t console_power_matrix(const std::shared_ptr<const Matrix>& matrix){
+        auto bytes=console_matrix(*matrix);
+        if(matrix->n==3)if(const auto* alias=std::get_deleter<AliasedPowerDelete>(matrix)){
+            for(std::size_t i=0;i<9;++i)if(alias->borrowed&(1u<<i))bytes-=console_integer(matrix->a[i]);
+            bytes+=sizeof(*alias);
+        }
+        return bytes;
+    }
     void console_matrix_changed(const Core& core,ConsoleCache::MatrixFact fact) noexcept {
         if(console)console->record([&]{console->matrix_facts[&core]|=fact;});
     }
@@ -1070,8 +1303,8 @@ struct Engine::Impl {
     }
     static std::size_t console_guard_storage(const GuardFlow& guard){
         auto bytes=console_vector(guard.rows)+console_vector(guard.facts)+console_vector(guard.states)+
-            console_strings(guard.row_ids)+console_strings(guard.fact_ids)+console_strings(guard.state_ids)+
-            console_strings(guard.resolved)+console_strings(guard.aliases)+
+            console_hash(guard.row_ids)+console_hash(guard.fact_ids)+console_hash(guard.state_ids)+
+            console_strings(guard.resolved)+console_hash(guard.aliases)+
             guard.products.size()*console_entry(guard.products)+console_integers(guard.graph.rows)+
             console_strings(guard.graph.nodes)+console_hash(guard.graph.zero_times);
         for(const auto& item:guard.products)bytes+=item.first.first.size()+item.first.second.size();
@@ -1202,6 +1435,40 @@ struct Engine::Impl {
             console_vector(word.events)+console_vector(word.owned)+console_vector(word.parameters)+
             console_vector(word.call_spans)+console_entry(word_ids)+key_bytes);
         console->record([&]{console->words.push_back(&word);});
+    }
+    static constexpr std::size_t view_min_events=128,view_max_runs=8;
+
+    static std::unique_ptr<EventView> child_event_view(const Word& word,std::size_t first,
+            std::size_t count,const std::vector<std::size_t>& map){
+        if(word.packed_chain||count<view_min_events||word.event_at(first).kind!=1)return {};
+        auto view=std::make_unique<EventView>();
+        view->first=first+(word.event_view?word.event_view->first:0);
+        view->count=count;
+        for(std::size_t local=0;local<map.size();++local){
+            const auto backing=word.event_view?word.event_view->coordinate(map[local]):map[local];
+            if(!view->runs.empty()&&view->runs.back().backing+view->runs.back().count==backing){
+                ++view->runs.back().count;
+            }else{
+                if(view->runs.size()==view_max_runs)return {};
+                view->runs.push_back({local,backing,1});
+            }
+        }
+        return view;
+    }
+
+    void attach_event_view(Word& parent,Word& child,std::unique_ptr<EventView> view,bool drop=false){
+        if(!parent.event_view){
+            auto backing=std::make_shared<const std::vector<Event>>(parent.events);
+            auto root=std::make_unique<EventView>();
+            root->backing=std::move(backing);
+            if(console)console->increase(sizeof(EventView)+sizeof(std::vector<Event>)+
+                                         console_vector(*root->backing));
+            parent.event_view=std::move(root);
+        }
+        view->backing=parent.event_view->backing;
+        if(console)console->increase(sizeof(EventView)+console_vector(view->runs));
+        child.event_view=std::move(view);
+        if(drop)std::vector<Event>().swap(child.events);
     }
     void console_recipe(const Recipe& recipe,std::size_t key_bytes){
         if(!console)return;
@@ -1390,6 +1657,10 @@ struct Engine::Impl {
     const Handle& handle(std::size_t id)const{if(id>=handles.size())throw std::out_of_range("unknown handle");return handles[id];}
     Recipe& recipe(std::size_t id){if(id>=recipes.size())throw std::out_of_range("unknown analysis");return *recipes[id];}
     const Recipe& recipe(std::size_t id)const{if(id>=recipes.size())throw std::out_of_range("unknown analysis");return *recipes[id];}
+    const std::shared_ptr<Word>& word_by_id(std::size_t id) const {
+        if (id >= words.size()) throw std::out_of_range("unknown word");
+        return words[id];
+    }
     l0::Program& generic_word(const Word& w){
         if(w.calls)throw std::invalid_argument("generic evaluation requires a child-free component");
         auto found=generic.find(w.id);
@@ -1519,7 +1790,12 @@ struct Engine::Impl {
     Vector execute_hierarchy_part(Engine& engine,Word& word,Vector input,mpz_srcptr steps,bool split_body=true){
         if(word.calls)return run_hierarchy(engine,word,std::move(input),steps,pending,split_body).values;
         if(word.supported())return apply_word(engine,word,std::move(input),steps);
-        if(mpz_cmp_ui(steps,1)==0){numeric_pass(word,input);return input;}
+        if(mpz_cmp_ui(steps,32)<=0){
+            const auto count=mpz_get_ui(steps);
+            for(unsigned long pass=0;pass<count;++pass)
+                if(!numeric_pass<true>(word,input))break;
+            return input;
+        }
         return with_generic(word,[&](auto& program){return program.evaluate(input,steps);}).values;
     }
 
@@ -1640,7 +1916,7 @@ struct Engine::Impl {
     Vector apply_total(Engine& engine,const Recipe& r,const Vector& values,mpz_srcptr steps,
                        std::size_t evaluated=pending,Vector* ready=nullptr,bool split_body=true){
         if(!mpz_sgn(steps))return values;
-        if(r.hierarchy_direct){
+        if(r.identity_part&&r.has_calls){
             if(evaluated==0&&ready)return std::move(*ready);
             return run_hierarchy(engine,*r.parts.front().word,values,steps,pending,split_body).values;
         }
@@ -1697,7 +1973,7 @@ struct Engine::Impl {
     std::shared_ptr<Word> word(std::size_t width,std::vector<pid_row> program){auto key=rows_key(width,program);auto old=word_ids.find(key);if(old!=word_ids.end()){++counters.word_hits;return words[old->second];}auto w=std::make_shared<Word>();w->id=words.size();w->width=width;bool guards=false,delta=false,duplicate=false,erase=false;std::vector<bool> writes(width,false),targets(width,false);
         for(const auto& row:program){if(row.size[0]==1){duplicate|=row.size[2]==2;erase|=row.size[2]==0;}if(row.size[0]==2){delta=true;++w->deltas;}if(row.size[1])guards=true;for(unsigned role=0;role<3;role+=2)for(unsigned i=0;i<row.size[role];++i)writes[row.variable[role][i]]=true;for(unsigned i=0;i<row.size[2];++i)targets[row.variable[2][i]]=true;}for(std::size_t i=0;i<width;++i)(writes[i]?w->owned:w->parameters).push_back(i);w->compact_observer=delta&&duplicate&&erase;w->nonrenewable=delta;for(const auto& row:program)if(row.size[0]==2)for(unsigned i=0;i<2;++i)if(targets[row.variable[0][i]])w->nonrenewable=false;
         std::vector<bool> selected;
-        if(delta&&!w->nonrenewable){selected=finite_closure(width,program);w->finitely_replenished=true;for(std::size_t pc=0;pc<program.size();++pc)if(program[pc].size[0]==2&&!selected[pc])w->finitely_replenished=false;if(w->finitely_replenished)delta_certificates.emplace(w->id,std::move(selected));else{auto resources=resource_plan(width,program,selected);if(resources){w->special=std::make_unique<SpecialPlan>();w->special->resource=std::move(resources);}else{auto reduction=reduction_plan(width,program);if(reduction){w->special=std::make_unique<SpecialPlan>();w->special->reduction=std::move(reduction);}}}}w->family=delta?Family::pending_delta:guards?Family::guarded:Family::uniform;if(w->family==Family::guarded){w->guard=guard_flow(width,std::move(program));w->guard->word=w->id;}else w->program=std::move(program);
+        if(delta&&!w->nonrenewable){selected=finite_closure(width,program);w->finitely_replenished=true;for(std::size_t pc=0;pc<program.size();++pc)if(program[pc].size[0]==2&&!selected[pc])w->finitely_replenished=false;if(w->finitely_replenished)delta_certificates.emplace(w->id,std::move(selected));else{auto resources=resource_plan(width,program,selected);if(resources){w->special=std::make_unique<SpecialPlan>();w->special->resource=std::move(resources);}else{auto reduction=reduction_plan(width,program);if(reduction){w->special=std::make_unique<SpecialPlan>();w->special->reduction=std::move(reduction);}}}}w->family=delta?Family::pending_delta:guards?Family::guarded:Family::uniform;if(w->family==Family::guarded){w->guard=guard_flow(width,std::move(program),key);w->guard->word=w->id;}else w->program=std::move(program);
         const auto key_bytes=key.size();
         word_ids.emplace(std::move(key),w->id);words.push_back(w);
         console_word(*w,key_bytes);
@@ -1817,32 +2093,107 @@ struct Engine::Impl {
         console_word(*w,key_bytes);
         return w;
     }
-    std::shared_ptr<Recipe> intern_recipe(std::size_t width,std::vector<Part> parts){std::string key=std::to_string(width)+":";std::vector<bool> owned(width,false),mentioned(width,false);std::size_t prior=0;bool first=true,complete=true,d0_complete=true;if(parts.empty())throw std::invalid_argument("empty component recipe");
-        for(const auto& p:parts){if(p.map.size()!=p.word->width)throw std::invalid_argument("component map width mismatch");std::vector<bool> seen(width,false);for(auto at:p.map){if(at>=width||seen[at])throw std::invalid_argument("invalid component map");seen[at]=true;mentioned[at]=true;}if(p.word->owned.empty())throw std::invalid_argument("component has no owned variables");auto minimum=width;for(auto i:p.word->owned){auto at=p.map[i];if(owned[at])throw std::invalid_argument("components overlap their writes");owned[at]=true;minimum=std::min(minimum,at);}if(!first&&minimum<=prior)throw std::invalid_argument("noncanonical component order");first=false;prior=minimum;if(p.word->family==Family::pending_delta||p.word->family==Family::pending_call)d0_complete=false;if(!p.word->supported())complete=false;key+=std::to_string(p.word->id)+"[";for(auto i:p.map)key+=std::to_string(i)+",";key+=']';}for(bool used:mentioned)if(!used)throw std::invalid_argument("missing recipe coordinate");
-        for(const auto& p:parts)for(auto i:p.word->parameters)if(owned[p.map[i]])throw std::invalid_argument("component parameter is mutable");auto old=recipe_ids.find(key);if(old!=recipe_ids.end())return recipes[old->second];auto r=std::make_shared<Recipe>();r->id=recipes.size();r->width=width;r->parts=std::move(parts);r->complete=complete;r->d0_complete=d0_complete;r->owners.resize(width);for(std::size_t pi=0;pi<r->parts.size();++pi)for(auto local:r->parts[pi].word->owned)r->owners[r->parts[pi].map[local]]={pi,local};
-        std::vector<std::size_t> positions(width,pending),supported_positions(width,pending);for(std::size_t i=0;i<width;++i){auto owner=r->owners[i];bool known=owner.part==pending,supported=known;if(known)r->readonly.push_back(i);else {const auto& w=*r->parts[owner.part].word;known=w.family==Family::uniform||w.family==Family::guarded;supported=w.supported();}if(known){positions[i]=r->known.size();r->known.push_back(i);}if(supported){supported_positions[i]=r->supported_indices.size();r->supported_indices.push_back(i);}}
-        for(auto i:r->readonly)r->readonly_scatter.push_back(positions[i]);for(auto& p:r->parts){r->has_calls|=p.word->calls!=0;if(p.word->family==Family::uniform||p.word->family==Family::guarded)for(auto local:p.word->owned)p.scatter.push_back(positions[p.map[local]]);if(p.word->supported())for(auto local:p.word->owned)p.known_scatter.push_back(supported_positions[p.map[local]]);}
-        if((d0_complete||r->has_calls)&&r->parts.size()==1&&r->parts[0].map.size()==width){
-            bool identity_map=true;
-            for(std::size_t i=0;i<width&&identity_map;++i)identity_map=r->parts[0].map[i]==i;
-            r->direct=d0_complete&&identity_map;
-            r->hierarchy_direct=r->has_calls&&identity_map;
+    std::shared_ptr<Recipe> intern_recipe(std::size_t width,std::vector<Part> parts){
+        if(parts.empty())throw std::invalid_argument("empty component recipe");
+        std::string key;
+        key_uint(key,width);
+        bool identity_part=parts.size()==1&&parts.front().map.size()==width;
+        for(std::size_t i=0;i<width&&identity_part;++i)identity_part=parts.front().map[i]==i;
+        bool complete=true,d0_complete=true;
+        if(identity_part){
+            const auto& word=*parts.front().word;
+            if(word.width!=width)throw std::invalid_argument("component map width mismatch");
+            if(word.owned.empty())throw std::invalid_argument("component has no owned variables");
+            complete=word.supported();
+            d0_complete=word.family==Family::uniform||word.family==Family::guarded;
+            // A zero part-map size is reserved for an identity map in RAM.
+            key_uint(key,word.id);
+            key_uint(key,0);
+        }else{
+            std::vector<bool> owned(width,false),mentioned(width,false),seen(width,false);
+            std::size_t prior=0;
+            bool first=true;
+            for(const auto& p:parts){
+                if(p.map.size()!=p.word->width)throw std::invalid_argument("component map width mismatch");
+                for(auto at:p.map){
+                    if(at>=width||seen[at])throw std::invalid_argument("invalid component map");
+                    seen[at]=true;
+                    mentioned[at]=true;
+                }
+                for(auto at:p.map)seen[at]=false;
+                if(p.word->owned.empty())throw std::invalid_argument("component has no owned variables");
+                auto minimum=width;
+                for(auto i:p.word->owned){
+                    const auto at=p.map[i];
+                    if(owned[at])throw std::invalid_argument("components overlap their writes");
+                    owned[at]=true;
+                    minimum=std::min(minimum,at);
+                }
+                if(!first&&minimum<=prior)throw std::invalid_argument("noncanonical component order");
+                first=false;
+                prior=minimum;
+                d0_complete&=p.word->family==Family::uniform||p.word->family==Family::guarded;
+                complete&=p.word->supported();
+                key_uint(key,p.word->id);
+                key_uint(key,p.map.size());
+                for(auto i:p.map)key_uint(key,i);
+            }
+            if(std::find(mentioned.begin(),mentioned.end(),false)!=mentioned.end())
+                throw std::invalid_argument("missing recipe coordinate");
+            for(const auto& p:parts)for(auto i:p.word->parameters)
+                if(owned[p.map[i]])throw std::invalid_argument("component parameter is mutable");
+        }
+        auto old=recipe_ids.find(key);
+        if(old!=recipe_ids.end())return recipes[old->second];
+        auto r=std::make_shared<Recipe>();
+        r->id=recipes.size();
+        r->width=width;
+        r->parts=std::move(parts);
+        r->complete=complete;
+        r->d0_complete=d0_complete;
+        r->identity_part=identity_part;
+        if(r->identity_part){
+            r->has_calls=r->parts.front().word->calls!=0;
+        }else{
+            r->owners.resize(width);
+            for(std::size_t pi=0;pi<r->parts.size();++pi)
+                for(auto local:r->parts[pi].word->owned)r->owners[r->parts[pi].map[local]]={pi,local};
+            std::vector<std::size_t> positions(width,pending),supported_positions(width,pending);
+            for(std::size_t i=0;i<width;++i){
+                const auto owner=r->owners[i];
+                bool known=owner.part==pending,supported=known;
+                if(known)r->readonly.push_back(i);
+                else{
+                    const auto& word=*r->parts[owner.part].word;
+                    known=word.family==Family::uniform||word.family==Family::guarded;
+                    supported=word.supported();
+                }
+                if(known){positions[i]=r->known.size();r->known.push_back(i);}
+                if(supported){supported_positions[i]=r->supported_indices.size();r->supported_indices.push_back(i);}
+            }
+            for(auto i:r->readonly)r->readonly_scatter.push_back(positions[i]);
+            for(auto& p:r->parts){
+                r->has_calls|=p.word->calls!=0;
+                if(p.word->family==Family::uniform||p.word->family==Family::guarded)
+                    for(auto local:p.word->owned)p.scatter.push_back(positions[p.map[local]]);
+                if(p.word->supported())
+                    for(auto local:p.word->owned)p.known_scatter.push_back(supported_positions[p.map[local]]);
+            }
         }
         const auto key_bytes=key.size();
         recipe_ids.emplace(std::move(key),r->id);recipes.push_back(r);
         console_recipe(*r,key_bytes);
         return r;
     }
-    std::shared_ptr<Recipe> decompose_events(std::size_t width,const std::vector<Event>& events,bool canonical=false){std::vector<std::pair<std::size_t,std::size_t>> atoms;for(std::size_t i=0;i<events.size();){auto start=i;if(events[i].kind==0)++i;else if(events[i].kind==1){std::size_t depth=1;++i;while(i<events.size()&&depth){if(events[i].kind==1)++depth;else if(events[i].kind==2)--depth;++i;}if(depth)throw std::invalid_argument("unclosed call");}else throw std::invalid_argument("unexpected return");atoms.emplace_back(start,i);}
+    std::shared_ptr<Recipe> decompose_events(std::size_t width,std::vector<Event> events,bool canonical=false){std::vector<std::pair<std::size_t,std::size_t>> atoms;for(std::size_t i=0;i<events.size();){auto start=i;if(events[i].kind==0)++i;else if(events[i].kind==1){std::size_t depth=1;++i;while(i<events.size()&&depth){if(events[i].kind==1)++depth;else if(events[i].kind==2)--depth;++i;}if(depth)throw std::invalid_argument("unclosed call");}else throw std::invalid_argument("unexpected return");atoms.emplace_back(start,i);}
         if(atoms.size()==1){
             Part part;
-            auto program=events;
             if(canonical){part.map.resize(width);std::iota(part.map.begin(),part.map.end(),std::size_t{0});}
             else{
                 std::vector<std::size_t> local(width,pending);
-                for(auto& event:program)if(event.kind!=2)normalize_row(event.row,local,part.map);
+                for(auto& event:events)if(event.kind!=2)normalize_row(event.row,local,part.map);
             }
-            part.word=word_events(part.map.size(),std::move(program));
+            part.word=word_events(part.map.size(),std::move(events));
             std::vector<Part> parts;
             parts.push_back(std::move(part));
             return intern_recipe(width,std::move(parts));
@@ -1854,7 +2205,7 @@ struct Engine::Impl {
         for(const auto& group:groups){std::vector<Event> program;Part part;for(auto ai:group.second){const auto& atom=atoms[ai];for(auto at=atom.first;at<atom.second;++at){auto e=events[at];if(e.kind!=2)normalize_row(e.row,local,part.map);program.push_back(e);}}part.word=word_events(part.map.size(),std::move(program));for(auto v:part.map)local[v]=pending;parts.push_back(std::move(part));}
         auto minimum=[](const Part& p){auto result=p.map[p.word->owned[0]];for(auto i:p.word->owned)result=std::min(result,p.map[i]);return result;};std::sort(parts.begin(),parts.end(),[&](const Part& a,const Part& b){return minimum(a)<minimum(b);});return intern_recipe(width,std::move(parts));
     }
-    std::shared_ptr<EventPlan> adopt_events(Word& w,std::shared_ptr<Recipe> background,std::vector<std::size_t> map,const std::vector<bool>* finite=nullptr,bool replenished=false){if(finite?w.event_plan!=nullptr:((replenished?!w.finitely_replenished:!w.nonrenewable)||w.event_plan!=nullptr))throw std::invalid_argument("invalid or duplicate event plan");auto p=std::make_shared<EventPlan>();p->word=&w;p->finite=finite!=nullptr;if(finite){p->f=std::make_unique<FiniteData>();p->f->markers=*finite;}p->background=std::move(background);p->map=std::move(map);p->inverse.resize(w.width,pending);if(!finite)p->source_index.resize(w.width,pending);for(std::size_t i=0;i<p->map.size();++i){auto v=p->map[i];if(v>=w.width||p->inverse[v]!=pending)throw std::invalid_argument("invalid background coordinate map");p->inverse[v]=i;}std::vector<bool> mentioned(w.width,false);std::size_t count=0;for(std::size_t pc=0;pc<w.rows().size();++pc){const auto& row=w.rows()[pc];for(unsigned i=0;i<row.size[0];++i){setbit(p->consumed.v,row.variable[0][i]);if(row.size[0]==2)p->source_index[row.variable[0][i]]=0;}if(!(p->finite?p->f->markers[pc]:row.size[0]==2)){setbit(p->background_sources.v,row.variable[0][0]);++count;for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)mentioned[row.variable[role][i]]=true;}}if(replenished){p->d=std::make_unique<DeltaData>();auto certificate=delta_certificates.find(w.id);if(certificate==delta_certificates.end())throw std::logic_error("missing finite delta certificate");p->d->selected=std::move(certificate->second);delta_certificates.erase(certificate);p->sources=delta_projection(w);p->source_index.assign(w.width,pending);for(std::size_t i=0;i<p->sources.size();++i)p->source_index[p->sources[i]]=i;}else if(!finite)for(std::size_t i=0;i<w.width;++i)if(p->source_index[i]!=pending){p->source_index[i]=p->sources.size();p->sources.push_back(i);}for(std::size_t i=0;i<w.width;++i)if(mentioned[i]!=(p->inverse[i]!=pending))throw std::invalid_argument("background variables differ from ordinary body");if(!count){if(p->background||!p->map.empty())throw std::invalid_argument("empty background is identity");}else{if(!p->background||!p->background->d0_complete||p->background->width!=p->map.size())throw std::invalid_argument("invalid nonrenewable background");p->cuts.resize(p->background->parts.size());for(std::size_t pc=0;pc<w.rows().size();++pc){const auto& row=w.rows()[pc];if(p->finite?p->f->markers[pc]:row.size[0]==2)continue;auto owner=p->background->owners[p->inverse[row.variable[0][0]]];if(owner.part==pending)throw std::invalid_argument("background source has no owner");for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i){auto other=p->background->owners[p->inverse[row.variable[role][i]]];if(other.part!=pending&&other.part!=owner.part)throw std::invalid_argument("background splits dependent instructions");}p->cuts[owner.part].push_back(pc);}
+    std::shared_ptr<EventPlan> adopt_events(Word& w,std::shared_ptr<Recipe> background,std::vector<std::size_t> map,const std::vector<bool>* finite=nullptr,bool replenished=false){if(finite?w.event_plan!=nullptr:((replenished?!w.finitely_replenished:!w.nonrenewable)||w.event_plan!=nullptr))throw std::invalid_argument("invalid or duplicate event plan");auto p=std::make_shared<EventPlan>();p->word=&w;p->finite=finite!=nullptr;if(finite){p->f=std::make_unique<FiniteData>();p->f->markers=*finite;}p->background=std::move(background);p->map=std::move(map);p->inverse.resize(w.width,pending);if(!finite)p->source_index.resize(w.width,pending);for(std::size_t i=0;i<p->map.size();++i){auto v=p->map[i];if(v>=w.width||p->inverse[v]!=pending)throw std::invalid_argument("invalid background coordinate map");p->inverse[v]=i;}std::vector<bool> mentioned(w.width,false);std::size_t count=0;for(std::size_t pc=0;pc<w.rows().size();++pc){const auto& row=w.rows()[pc];for(unsigned i=0;i<row.size[0];++i){setbit(p->consumed.v,row.variable[0][i]);if(row.size[0]==2)p->source_index[row.variable[0][i]]=0;}if(!(p->finite?p->f->markers[pc]:row.size[0]==2)){setbit(p->background_sources.v,row.variable[0][0]);++count;for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)mentioned[row.variable[role][i]]=true;}}if(replenished){p->d=std::make_unique<DeltaData>();auto certificate=delta_certificates.find(w.id);if(certificate==delta_certificates.end())throw std::logic_error("missing finite delta certificate");p->d->selected=std::move(certificate->second);delta_certificates.erase(certificate);p->sources=delta_projection(w);p->source_index.assign(w.width,pending);for(std::size_t i=0;i<p->sources.size();++i)p->source_index[p->sources[i]]=i;}else if(!finite)for(std::size_t i=0;i<w.width;++i)if(p->source_index[i]!=pending){p->source_index[i]=p->sources.size();p->sources.push_back(i);}for(std::size_t i=0;i<w.width;++i)if(mentioned[i]!=(p->inverse[i]!=pending))throw std::invalid_argument("background variables differ from ordinary body");if(!count){if(p->background||!p->map.empty())throw std::invalid_argument("empty background is identity");}else{if(!p->background||!p->background->d0_complete||p->background->width!=p->map.size())throw std::invalid_argument("invalid nonrenewable background");p->cuts.resize(p->background->parts.size());for(std::size_t pc=0;pc<w.rows().size();++pc){const auto& row=w.rows()[pc];if(p->finite?p->f->markers[pc]:row.size[0]==2)continue;auto owner=p->background->owner(p->inverse[row.variable[0][0]]);if(owner.part==pending)throw std::invalid_argument("background source has no owner");for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i){auto other=p->background->owner(p->inverse[row.variable[role][i]]);if(other.part!=pending&&other.part!=owner.part)throw std::invalid_argument("background splits dependent instructions");}p->cuts[owner.part].push_back(pc);}
             for(std::size_t pi=0;pi<p->background->parts.size();++pi){const auto& part=p->background->parts[pi];if(part.word->rows().size()!=p->cuts[pi].size())throw std::invalid_argument("background instruction count differs");for(std::size_t j=0;j<part.word->rows().size();++j){const auto& a=part.word->rows()[j];const auto& b=w.rows()[p->cuts[pi][j]];for(unsigned role=0;role<3;++role){if(a.size[role]!=b.size[role])throw std::invalid_argument("background role differs");std::size_t x[2]={0,0},y[2]={0,0};for(unsigned i=0;i<a.size[role];++i){x[i]=p->map[part.map[a.variable[role][i]]];y[i]=b.variable[role][i];}if(a.size[role]==2){if(x[0]>x[1])std::swap(x[0],x[1]);if(y[0]>y[1])std::swap(y[0],y[1]);}if(x[0]!=y[0]||x[1]!=y[1])throw std::invalid_argument("background instruction differs");}}}}
         if(!p->background&&w.nonrenewable){
             // Every delta permanently exhausts an input. A delta which was
@@ -1882,10 +2233,10 @@ struct Engine::Impl {
     std::shared_ptr<EventPlan> events(Word& w){
         if(!w.nonrenewable&&!w.finitely_replenished)throw std::invalid_argument("word has no finite delta solver");if(w.event_plan)return w.event_plan;std::vector<std::size_t> map;
         std::vector<Event> body;std::vector<std::size_t> local(w.width,pending);for(const auto& original:w.rows())if(original.size[0]==1){auto row=original;normalize_row(row,local,map);body.push_back(Event{0,row});}
-        auto background=body.empty()?nullptr:decompose_events(map.size(),body);return adopt_events(w,std::move(background),std::move(map),nullptr,w.finitely_replenished);
+        auto background=body.empty()?nullptr:decompose_events(map.size(),std::move(body));return adopt_events(w,std::move(background),std::move(map),nullptr,w.finitely_replenished);
     }
     static std::vector<bool> finite_rows(const Word& w){std::vector<std::size_t> producers(w.width,0);std::vector<std::vector<std::size_t>> consumers(w.width);const auto& rows=w.rows();for(std::size_t pc=0;pc<rows.size();++pc){const auto& row=rows[pc];if(row.size[0]!=1)throw std::invalid_argument("finite transfer analysis requires D0");consumers[row.variable[0][0]].push_back(pc);for(unsigned i=0;i<row.size[2];++i)++producers[row.variable[2][i]];}std::vector<std::size_t> queue;for(std::size_t v=0;v<w.width;++v)if(!producers[v])queue.push_back(v);std::vector<bool> result(rows.size(),false);for(std::size_t at=0;at<queue.size();++at)for(auto pc:consumers[queue[at]]){result[pc]=true;const auto& row=rows[pc];for(unsigned i=0;i<row.size[2];++i){auto v=row.variable[2][i];if(!--producers[v])queue.push_back(v);}}return result;}
-    std::shared_ptr<EventPlan> finite(Word& w){if(w.finite_checked)return w.event_plan;if(w.family!=Family::uniform&&w.family!=Family::guarded)throw std::invalid_argument("finite transfer analysis requires D0");auto selected=finite_rows(w);w.finite_checked=true;if(w.guard)w.guard->finite_checked=true;if(std::find(selected.begin(),selected.end(),true)==selected.end())return nullptr;std::vector<std::size_t> map,local(w.width,pending);std::vector<Event> body;for(std::size_t pc=0;pc<w.rows().size();++pc)if(!selected[pc]){auto row=w.rows()[pc];normalize_row(row,local,map);body.push_back(Event{0,row});}auto background=body.empty()?nullptr:decompose_events(map.size(),body);
+    std::shared_ptr<EventPlan> finite(Word& w){if(w.finite_checked)return w.event_plan;if(w.family!=Family::uniform&&w.family!=Family::guarded)throw std::invalid_argument("finite transfer analysis requires D0");auto selected=finite_rows(w);w.finite_checked=true;if(w.guard)w.guard->finite_checked=true;if(std::find(selected.begin(),selected.end(),true)==selected.end())return nullptr;std::vector<std::size_t> map,local(w.width,pending);std::vector<Event> body;for(std::size_t pc=0;pc<w.rows().size();++pc)if(!selected[pc]){auto row=w.rows()[pc];normalize_row(row,local,map);body.push_back(Event{0,row});}auto background=body.empty()?nullptr:decompose_events(map.size(),std::move(body));
         return adopt_events(w,std::move(background),std::move(map),&selected);}
     std::shared_ptr<EventPlan> finite_guard(GuardFlow& g){if(g.finite_checked)return g.finite;if(g.word==pending)throw std::logic_error("guarded program has no word");return finite(*words.at(g.word));}
     static bool marker(const EventPlan& p,std::size_t pc){return p.finite?p.f->markers[pc]:p.word->rows()[pc].size[0]==2;}
@@ -1910,6 +2261,26 @@ struct Engine::Impl {
         const auto& rows=word.rows();
         if(rows.size()>code.size())return std::nullopt;
         const auto stop=std::uint64_t{1}<<variable;
+        if(mpz_cmp_ui(steps,1)==0){
+            const auto before=mask;
+            bool consumed=false;
+            for(const auto& row:rows){
+                const auto source=std::uint64_t{1}<<row.variable[0][0];
+                consumed|=source==stop;
+                if(!(mask&source))continue;
+                bool enabled=true;
+                for(unsigned j=0;j<row.size[1];++j)
+                    enabled&=(mask&(std::uint64_t{1}<<row.variable[1][j]))!=0;
+                if(!enabled)continue;
+                mask^=source;
+                for(unsigned j=0;j<row.size[2];++j)mask|=std::uint64_t{1}<<row.variable[2][j];
+            }
+            if(!consumed)return BoundedZero{BoundedStatus::never,{}};
+            ++advanced;
+            const auto status=!(mask&stop)?BoundedStatus::found:
+                mask==before?BoundedStatus::never:BoundedStatus::up_to;
+            return BoundedZero{status,Z(advanced)};
+        }
         std::uint64_t consumed=0;
         for(std::size_t i=0;i<rows.size();++i){
             const auto& row=rows[i];
@@ -2037,7 +2408,7 @@ struct Engine::Impl {
         return std::nullopt;
     }
     struct Pullback {bool ready=false,linear=false;Z mask;};
-    bool observation(EventPlan& p,std::size_t cut,std::size_t variable,const Z& mask,Pullback& pullback){auto global=p.inverse[variable];const auto owner=p.background->owners[global];if(p.cuts[owner.part].empty()||cut<=p.cuts[owner.part].front())return tstbit(mask.v,owner.local);auto key=std::make_tuple(cut,variable,mask_key(mask.v));auto old=p.observations.find(key);if(old!=p.observations.end()){++counters.observation_hits;return old->second;}const auto& part=p.background->parts[owner.part];const auto& rows=part.word->rows();auto count=static_cast<std::size_t>(std::lower_bound(p.cuts[owner.part].begin(),p.cuts[owner.part].end(),cut)-p.cuts[owner.part].begin());
+    bool observation(EventPlan& p,std::size_t cut,std::size_t variable,const Z& mask,Pullback& pullback){auto global=p.inverse[variable];const auto owner=p.background->owner(global);if(p.cuts[owner.part].empty()||cut<=p.cuts[owner.part].front())return tstbit(mask.v,owner.local);auto key=std::make_tuple(cut,variable,mask_key(mask.v));auto old=p.observations.find(key);if(old!=p.observations.end()){++counters.observation_hits;return old->second;}const auto& part=p.background->parts[owner.part];const auto& rows=part.word->rows();auto count=static_cast<std::size_t>(std::lower_bound(p.cuts[owner.part].begin(),p.cuts[owner.part].end(),cut)-p.cuts[owner.part].begin());
         if(!pullback.ready){pullback.ready=true;pullback.linear=true;for(std::size_t i=0;i<count;++i)if(rows[i].size[1])pullback.linear=false;if(pullback.linear){setbit(pullback.mask.v,owner.local);for(auto i=count;i>0;--i){const auto& row=rows[i-1];bool feeds=false;for(unsigned j=0;j<row.size[2];++j)if(tstbit(pullback.mask.v,row.variable[2][j]))feeds=true;clearbit(pullback.mask.v,row.variable[0][0]);if(feeds)setbit(pullback.mask.v,row.variable[0][0]);}}}
         bool result;if(pullback.linear)result=intersects(pullback.mask.v,mask.v);else{auto state=mask;for(std::size_t i=0;i<count;++i)boolean_row(state,rows[i]);result=tstbit(state.v,owner.local);}p.observations.emplace(std::move(key),result);specialized_changed(*p.word);return result;
     }
@@ -2152,9 +2523,9 @@ struct Engine::Impl {
     Guide finite_observation_leaf(Engine& engine,EventPlan& p,std::size_t cut,
             std::size_t variable,const Z& mask){
         const auto global=p.inverse[variable];
-        if(global==pending||p.background->owners[global].part==pending)
+        if(global==pending||p.background->owner(global).part==pending)
             return constant_guide(tstbit(mask.v,variable));
-        const auto owner=p.background->owners[global];
+        const auto owner=p.background->owner(global);
         const auto& part=p.background->parts[owner.part];
         const auto& cuts=p.cuts[owner.part];
         const auto local_cut=static_cast<std::size_t>(std::lower_bound(cuts.begin(),cuts.end(),cut)-cuts.begin());
@@ -2189,10 +2560,10 @@ struct Engine::Impl {
                 const auto variable=static_cast<std::size_t>(row.variable[role][i]);
                 const auto global=p.inverse[variable];
                 const bool positive=tstbit(mask.v,variable);
-                if(global==pending||p.background->owners[global].part==pending){
+                if(global==pending||p.background->owner(global).part==pending){
                     if(!positive)possible=false;
                 }else if(!positive||tstbit(p.background_sources.v,variable))
-                    groups[p.background->owners[global].part].push_back(variable);
+                    groups[p.background->owner(global).part].push_back(variable);
             }
             if(!possible)continue;
             std::vector<Guide> guides;
@@ -2204,7 +2575,7 @@ struct Engine::Impl {
                 for(std::size_t i=0;i<part.map.size();++i)if(tstbit(mask.v,p.map[part.map[i]]))setbit(local.v,i);
                 if(auto finite_plan=finite(*part.word)){
                     for(auto variable:group.second){
-                        const auto coordinate=p.background->owners[p.inverse[variable]].local;
+                        const auto coordinate=p.background->owner(p.inverse[variable]).local;
                         guides.push_back(finite_observation(engine,*finite_plan,cut,coordinate,local));
                     }
                     continue;
@@ -2214,7 +2585,7 @@ struct Engine::Impl {
                 std::array<std::size_t,4> fallback;
                 std::size_t count=0;
                 for(auto variable:group.second){
-                    const auto coordinate=p.background->owners[p.inverse[variable]].local;
+                    const auto coordinate=p.background->owner(p.inverse[variable]).local;
                     if(auto guide=projected_observation(*part.word,coordinate,cut,local))
                         guides.push_back(std::move(*guide));
                     else fallback[count++]=variable;
@@ -2237,7 +2608,7 @@ struct Engine::Impl {
         }
         return best;
     }
-    static bool blocked_markers(const EventPlan& p,const Z& mask){for(std::size_t pc=0;pc<p.word->rows().size();++pc)if(marker(p,pc)){const auto& row=p.word->rows()[pc];bool possible=true;for(unsigned role=0;role<2;++role)for(unsigned i=0;i<row.size[role];++i){auto v=row.variable[role][i];auto at=p.inverse[v];if((at==pending||p.background->owners[at].part==pending)&&!tstbit(mask.v,v))possible=false;}if(possible)return false;}return true;}
+    static bool blocked_markers(const EventPlan& p,const Z& mask){for(std::size_t pc=0;pc<p.word->rows().size();++pc)if(marker(p,pc)){const auto& row=p.word->rows()[pc];bool possible=true;for(unsigned role=0;role<2;++role)for(unsigned i=0;i<row.size[role];++i){auto v=row.variable[role][i];auto at=p.inverse[v];if((at==pending||p.background->owner(at).part==pending)&&!tstbit(mask.v,v))possible=false;}if(possible)return false;}return true;}
     template<class Following>
     void note_pass_after(EventPlan& p,const Z& before,std::size_t pc,Following following){
         auto key=mask_key(before.v);
@@ -2440,14 +2811,40 @@ struct Engine::Impl {
         }
         return true;
     }
-    static void numeric_pass(const Word& w,Vector& x,std::size_t* first=nullptr,const Z* input_mask=nullptr){
+    template<bool track_change=false> static bool numeric_pass(const Word& w,Vector& x,
+            std::size_t* first=nullptr,const Z* input_mask=nullptr){
+        bool changed=false;
         auto visit=[&](std::size_t pc,const pid_row& row){
             if(!numeric_row(row,x))return 0;
+            if constexpr(track_change)changed=true;
             if(first&&*first==pending&&row.size[0]==2)*first=pc;
             return 1;
         };
-        if(w.reduction()){const auto& rows=w.reduction()->body;for(std::size_t pc=0;pc<rows.size();++pc)visit(pc,rows[pc]);return;}
-        if(w.rows().size()<64){for(std::size_t pc=0;pc<w.rows().size();++pc)visit(pc,w.rows()[pc]);return;}if(input_mask)pass_rows(w,*input_mask,visit);else{auto mask=values_mask(x);pass_rows(w,mask,visit);}
+        if(w.reduction()){
+            const auto& rows=w.reduction()->body;
+            for(std::size_t pc=0;pc<rows.size();++pc)visit(pc,rows[pc]);
+        }else if(!w.event_plan||w.rows().size()<64){
+            const auto& rows=w.rows();
+            for(std::size_t pc=0;pc<rows.size();++pc)visit(pc,rows[pc]);
+        }else if(input_mask)pass_rows(w,*input_mask,visit);
+        else{
+            auto mask=values_mask(x);
+            pass_rows(w,mask,visit);
+        }
+        return changed;
+    }
+    bool cold_d0_pass(const Word& word)const{
+        // Pay a literal pass only while a relatively expensive uniform matrix
+        // has no reuse. A checkpointing session learns its first support on
+        // the initial query so the next identical query leaves no new facts.
+        return !word.guard&&!word.short_pass_used&&word.prepared_id==pending&&word.width>=8&&
+               !(console&&console->persist);
+    }
+    static Vector run_cold_d0_pass(Word& word,const Vector& values){
+        auto result=values;
+        numeric_pass(word,result);
+        word.short_pass_used=true;
+        return result;
     }
 
     void remember_child_body(std::string key,const Recipe& recipe){
@@ -2463,7 +2860,7 @@ struct Engine::Impl {
                                      (child_body_ids.bucket_count()-buckets)*sizeof(void*));
     }
 
-    ChildPlan cook_child(const Word& word,std::size_t start,std::size_t end){
+    ChildPlan cook_child(Word& word,std::size_t start,std::size_t end){
         if(word.packed_chain&&start==0&&end==word.event_count()&&word.calls>packed_chain_depth){
             const auto& compact=static_cast<const ChainWord&>(word);
             const auto offset=compact.chain->offsets[compact.layer+1]-compact.chain->offsets[compact.layer];
@@ -2478,23 +2875,95 @@ struct Engine::Impl {
             std::iota(map.begin(),map.end(),static_cast<std::size_t>(offset));
             return {intern_recipe(width,std::move(parts)),std::move(map)};
         }
+        const auto count=end-start-2;
+        const bool possible_view=!word.packed_chain&&count>=view_min_events&&
+                                 word.event_at(start+1).kind==1;
         std::vector<Event> events;
         std::vector<std::size_t> map,local(word.width,pending);
-        events.reserve(end-start-2);
-        for(auto at=start+1;at<end-1;++at){
-            auto event=word.event_at(at);
-            if(event.kind!=2)normalize_row(event.row,local,map);
-            events.push_back(event);
-        }
+        if(!possible_view)events.reserve(count);
         std::string key;
-        key_uint(key,map.size());
-        for(const auto& event:events)key_event(key,event);
-        if(const auto known=child_body_ids.find(key);known!=child_body_ids.end()){
+        std::vector<std::size_t> writes;
+        std::size_t depth=0,calls=0,deltas=0;
+        bool single=possible_view;
+        const auto normalize=[&](auto consume){
+            for(auto at=start+1;at<end-1;++at){
+                auto event=word.event_at(at);
+                if(event.kind!=2)normalize_row(event.row,local,map);
+                consume(at,event);
+            }
+        };
+        if(possible_view){
+            normalize([&](std::size_t at,const Event& event){
+                key_event(key,event);
+                if(event.kind==2){
+                    if(--depth==0&&at+2!=end)single=false;
+                }else{
+                    if(event.kind==1){++depth;++calls;}
+                    else if(event.row.size[0]==2)++deltas;
+                    for(unsigned role:{0,2})for(unsigned i=0;i<event.row.size[role];++i)
+                        writes.push_back(event.row.variable[role][i]);
+                }
+            });
+        }else{
+            normalize([&](std::size_t,const Event& event){events.push_back(event);});
+        }
+        std::string body_key;
+        key_uint(body_key,map.size());
+        if(possible_view)body_key+=key;
+        else for(const auto& event:events)key_event(body_key,event);
+        if(const auto known=child_body_ids.find(body_key);known!=child_body_ids.end()){
             ++counters.child_body_hits;
             return {recipes.at(known->second),std::move(map)};
         }
-        auto body=decompose_events(map.size(),events,true);
-        remember_child_body(std::move(key),*body);
+        if(single)if(auto view=child_event_view(word,start+1,count,map)){
+            // Existing packed chains must retain their compact key, even when
+            // a guarded outer call happens to expose one as its direct body.
+            bool private_chain=2*calls+1==count;
+            for(std::size_t pc=0;pc<calls&&private_chain;++pc)
+                private_chain=!word.event_at(start+1+pc).row.size[1];
+            if(!private_chain){
+                std::string word_key(1,'E');
+                word_key+=body_key;
+                Part part;
+                part.map.resize(map.size());
+                std::iota(part.map.begin(),part.map.end(),std::size_t{0});
+                if(const auto known=word_ids.find(word_key);known!=word_ids.end()){
+                    ++counters.word_hits;
+                    part.word=words[known->second];
+                }else{
+                    auto child=std::make_shared<Word>();
+                    child->id=words.size();
+                    child->width=map.size();
+                    child->family=Family::pending_call;
+                    child->calls=calls;
+                    child->deltas=deltas;
+                    child->call_spans.emplace_back(0,count);
+                    std::vector<bool> written(map.size(),false);
+                    for(auto variable:writes)written[variable]=true;
+                    for(std::size_t i=0;i<map.size();++i)
+                        (written[i]?child->owned:child->parameters).push_back(i);
+                    const auto bytes=word_key.size();
+                    attach_event_view(word,*child,std::move(view));
+                    word_ids.emplace(std::move(word_key),child->id);
+                    words.push_back(child);
+                    console_word(*child,bytes);
+                    part.word=std::move(child);
+                }
+                std::vector<Part> parts;
+                parts.push_back(std::move(part));
+                auto body=intern_recipe(map.size(),std::move(parts));
+                remember_child_body(std::move(body_key),*body);
+                return {std::move(body),std::move(map)};
+            }
+        }
+        if(possible_view){
+            std::fill(local.begin(),local.end(),pending);
+            map.clear();
+            events.reserve(count);
+            normalize([&](std::size_t,const Event& event){events.push_back(event);});
+        }
+        auto body=decompose_events(map.size(),std::move(events),true);
+        remember_child_body(std::move(body_key),*body);
         return {std::move(body),std::move(map)};
     }
 
@@ -2539,7 +3008,7 @@ struct Engine::Impl {
             const auto owner=[&](std::size_t pc){
                 const auto timer=root.events[pc].row.variable[0][0];
                 const auto position=std::find(body_map.begin(),body_map.end(),timer);
-                return position==body_map.end()?pending:recipe.owners[position-body_map.begin()].part;
+                return position==body_map.end()?pending:recipe.owner(position-body_map.begin()).part;
             };
             const auto part=owner(next);
             if(part==pending)return {};
@@ -2658,7 +3127,7 @@ struct Engine::Impl {
             normalize_row(row,local,map);
             events.push_back({0,row});
         }
-        auto recipe=decompose_events(map.size(),events);
+        auto recipe=decompose_events(map.size(),std::move(events));
         return {std::move(recipe),std::move(map)};
     }
 
@@ -2697,7 +3166,7 @@ struct Engine::Impl {
                 std::vector<std::size_t> local(syntax.width,pending),map;
                 for(auto& event:syntax.events)if(event.kind!=2)normalize_row(event.row,local,map);
                 for(auto unit:syntax.units)variant.units.push_back(local[unit]);
-                auto recipe=decompose_events(map.size(),syntax.events);
+                auto recipe=decompose_events(map.size(),std::move(syntax.events));
                 variant.child={std::move(recipe),std::move(map)};
             }
             known=lowered.variants.emplace(key,std::move(variant)).first;
@@ -2738,7 +3207,7 @@ struct Engine::Impl {
         };
         if(position!=child.map.end()){
             const auto variable=static_cast<std::size_t>(position-child.map.begin());
-            const auto owner=child.recipe->owners[variable];
+            const auto owner=child.recipe->owner(variable);
             if(!dates&&(child.recipe->has_calls||(owner.part!=pending&&
                        !child.recipe->parts[owner.part].word->supported()))){
                 auto evaluated=engine.evaluate_analyzed(child.recipe->id,input,horizon,variable);
@@ -2906,7 +3375,7 @@ struct Engine::Impl {
             const auto it=std::find(child.map.begin(),child.map.end(),v);
             if(it==child.map.end())return BoundedZero{zero(input[v])?BoundedStatus::found:BoundedStatus::never,{}};
             const auto index=static_cast<std::size_t>(it-child.map.begin());
-            const auto owner=child.recipe->owners[index];
+            const auto owner=child.recipe->owner(index);
             if(owner.part==pending)
                 return BoundedZero{zero(input[v])?BoundedStatus::found:BoundedStatus::never,{}};
             if(phase_only){
@@ -2929,7 +3398,7 @@ struct Engine::Impl {
             const auto& child=prepare(rows);
             const auto it=std::find(child.map.begin(),child.map.end(),v);
             if(it==child.map.end())return hierarchy_accel::Support{0,{zero(input[v])}};
-            const auto owner=child.recipe->owners[static_cast<std::size_t>(it-child.map.begin())];
+            const auto owner=child.recipe->owner(static_cast<std::size_t>(it-child.map.begin()));
             if(owner.part==pending)return hierarchy_accel::Support{0,{zero(input[v])}};
             const auto& part=child.recipe->parts[owner.part];
             if(part.word->deltas)return std::nullopt;
@@ -3088,7 +3557,7 @@ struct Engine::Impl {
                     mpz_srcptr limit,std::size_t variable,const std::vector<std::size_t>* mapping=nullptr){
         const auto value=[&](std::size_t at)->const Z&{return input[mapping?(*mapping)[at]:at];};
         if(zero(value(variable)))return {BoundedStatus::found,{}};
-        const auto owner=body.owners[variable];
+        const auto owner=body.owner(variable);
         if(owner.part==pending)return {BoundedStatus::never,{}};
         const auto& part=body.parts[owner.part];
         const auto& word=*part.word;
@@ -3372,7 +3841,7 @@ struct Engine::Impl {
     std::optional<BoundedZero> hierarchy_wait_date(Engine& engine,HierarchyPlan& plan,HierarchyWait& wait,
                                                   const Vector& input,mpz_srcptr remaining){
         const auto& recipe=*wait.monitor.recipe;
-        const auto owner=recipe.owners[wait.flag];
+        const auto owner=recipe.owner(wait.flag);
         const auto& part=recipe.parts[owner.part];
         const auto& word=*part.word;
         if(word.width<=12||word.deltas){
@@ -3506,7 +3975,7 @@ struct Engine::Impl {
         const auto position=std::find(child.map.begin(),child.map.end(),stop);
         if(position==child.map.end())return BoundedZero{BoundedStatus::never,copy(horizon)};
         const auto& recipe=*child.recipe;
-        const auto owner=recipe.owners[position-child.map.begin()];
+        const auto owner=recipe.owner(position-child.map.begin());
         if(owner.part==pending)return BoundedZero{BoundedStatus::never,copy(horizon)};
         const auto& part=recipe.parts[owner.part];
         if(part.word->deltas&&guard!=stop&&
@@ -3594,7 +4063,7 @@ struct Engine::Impl {
             events.push_back(event);
         }
         if(events.empty())return {};
-        return {decompose_events(map.size(),events),std::move(map)};
+        return {decompose_events(map.size(),std::move(events)),std::move(map)};
     }
 
     std::optional<BoundedZero> hierarchy_date_projection(Engine& engine,Word& word,HierarchyPlan& plan,
@@ -3608,7 +4077,17 @@ struct Engine::Impl {
         const StopProjections::Key key{word.id,stop};
         auto found=cache.plans.find(key);
         if(found==cache.plans.end()){
-            if(cache.plans.size()>=64||cache.rejected.count(key))return std::nullopt;
+            if(cache.rejected.count(key))return std::nullopt;
+            if(cache.plans.size()>=64){
+                // The slice can be essential when an unrelated child has a
+                // huge output. Keep the resident cache bounded under pressure.
+                Engine scratch;
+                auto slice=scratch.impl->hierarchy_date_slice(word,stop);
+                if(!slice.recipe)return std::nullopt;
+                const auto index=std::find(slice.map.begin(),slice.map.end(),stop)-slice.map.begin();
+                auto result=scratch.first_zero_known_until(slice.recipe->id,gather_child(slice,state),horizon,index);
+                return result;
+            }
             auto child=hierarchy_date_slice(word,stop);
             if(!child.recipe){
                 if(cache.rejected.size()<128)cache.rejected.insert(key);
@@ -3853,7 +4332,7 @@ struct Engine::Impl {
         const auto& recipe=*plan.threshold.recipe;
         auto input=clock_input(plan.threshold,state);
         mpz_set(input[plan.budget].v,tick);
-        const auto owner=recipe.owners[plan.budget];
+        const auto owner=recipe.owner(plan.budget);
         const auto& part=recipe.parts[owner.part];
         if(part.word->supported()||mpz_cmp_ui(horizon,256)<=0)
             return engine.first_zero_known_until(recipe.id,input,horizon,plan.budget);
@@ -3872,7 +4351,7 @@ struct Engine::Impl {
     std::optional<hierarchy_accel::Support> nested_clock_orbit(const AutonomousClock& clock,
                                                                    const Vector& state,std::size_t observed){
         const auto& payload=*clock.payload;
-        const auto owner=payload.recipe->owners[clock_local(payload,observed)];
+        const auto owner=payload.recipe->owner(clock_local(payload,observed));
         if(owner.part==pending)return std::nullopt;
         const auto& part=payload.recipe->parts[owner.part];
         auto entry=gather_part(part,gather_child(payload,state));
@@ -3949,7 +4428,7 @@ struct Engine::Impl {
         const auto& payload=*plan.payload;
         const auto variable=clock_local(payload,observed);
         if(variable==pending)return BoundedZero{BoundedStatus::never,{}};
-        const auto owner=payload.recipe->owners[variable];
+        const auto owner=payload.recipe->owner(variable);
         if(owner.part==pending)return BoundedZero{BoundedStatus::never,{}};
         const auto& part=payload.recipe->parts[owner.part];
         if(!part.word->calls&&!part.word->deltas)return std::nullopt;
@@ -4366,9 +4845,9 @@ struct Engine::Impl {
         auto input=clock_input(child,result.values);
         bool hit=false;
         const auto marker=clock_local(child,sticky?flag:stop);
-        if(marker!=pending&&child.recipe->owners[marker].part!=pending){
+        if(marker!=pending&&child.recipe->owner(marker).part!=pending){
             if(sticky)mpz_set_ui(input[marker].v,1);
-            const auto owner=child.recipe->owners[marker];
+            const auto owner=child.recipe->owner(marker);
             const auto& part=child.recipe->parts[owner.part];
             if(part.word->supported()||mpz_cmp_ui(cycles.v,256)<=0){
                 auto date=engine.first_zero_known_until(child.recipe->id,input,cycles.v,marker);
@@ -4580,16 +5059,17 @@ struct Engine::Impl {
         return result;
     }
 
-    const hierarchy_feedback::Cone* feedback_cone(Word& word,HierarchyPlan& plan){
-        if(!plan.feedback_checked){
+    const hierarchy_feedback::Cone* feedback_cone(Word& word,HierarchyPlan& plan,mpz_srcptr horizon){
+        const bool allow_payload=mpz_cmp_ui(horizon,hierarchy_feedback::payload_horizon)>=0;
+        if(!plan.feedback_checked||(plan.feedback_payload_pending&&allow_payload)){
             plan.feedback_checked=true;
             if(word.width<=hierarchy_lower::max_width&&!word.packed_chain)
-                if(auto cone=hierarchy_feedback::cone(word.events)){
+                if(auto cone=hierarchy_feedback::cone(word.events,allow_payload,plan.feedback_payload_pending)){
                     plan.feedback=std::make_unique<hierarchy_feedback::Cone>(std::move(*cone));
                     if(console)console->hierarchy_changed(plan);
                 }
         }
-        return plan.feedback.get();
+        return plan.feedback&&(!plan.feedback->payload_only||allow_payload)?plan.feedback.get():nullptr;
     }
 
     FeedbackSplit* feedback_split(Word& word,HierarchyPlan& hierarchy){
@@ -4743,7 +5223,7 @@ struct Engine::Impl {
         if(zero(limit))return BoundedZero{BoundedStatus::up_to,copy(horizon)};
         const auto observation=clock_observe(clock,state,stop);
         const auto& recipe=*observation.child.recipe;
-        const auto owner=recipe.owners[observation.variable];
+        const auto owner=recipe.owner(observation.variable);
         const auto& part=recipe.parts[owner.part];
         auto input=gather_child(observation.child,state);
         Z tick,length;
@@ -4986,7 +5466,7 @@ struct Engine::Impl {
 
     std::optional<ExactEvaluation> run_feedback_clocks(Engine& engine,Word& word,HierarchyPlan& hierarchy,
                 const Vector& state,mpz_srcptr horizon,std::size_t stop,bool dates,bool* never){
-        const auto* cone=feedback_cone(word,hierarchy);
+        const auto* cone=feedback_cone(word,hierarchy,horizon);
         if(!cone)return std::nullopt;
         Vector continuation;
         Z elapsed,remaining=copy(horizon);
@@ -5099,7 +5579,7 @@ struct Engine::Impl {
                     return lowered_hierarchy(nested,prepared,gather_part(part,input))||
                            autonomous_clock(nested,prepared)||
                            (mpz_cmp_ui(timer.v,384)>=0&&ordered_clocks(nested,prepared))||
-                           feedback_cone(nested,prepared);
+                           feedback_cone(nested,prepared,timer.v);
                 };
                 if(std::none_of(body.parts.begin(),body.parts.end(),can_lower))return false;
             }
@@ -5112,7 +5592,7 @@ struct Engine::Impl {
             const auto guard=std::find(child->map.begin(),child->map.end(),header.variable[1][0]);
             if(guard!=child->map.end()){
                 const auto variable=static_cast<std::size_t>(guard-child->map.begin());
-                const auto owner=body.owners[variable];
+                const auto owner=body.owner(variable);
                 if(owner.part!=pending){
                     const auto& part=body.parts[owner.part];
                     if(part.word->calls){
@@ -5145,6 +5625,53 @@ struct Engine::Impl {
         return true;
     }
 
+    static void apply_private_chain(const ChainWord& word,Vector& values){
+        const auto& syntax=*word.chain;
+        const auto first=syntax.offsets[word.layer];
+        for(auto layer=word.layer;layer<syntax.depth();++layer){
+            const auto index=syntax.offsets[layer];
+            auto& timer=values[index-first];
+            if(zero(timer))return;
+            if(syntax.offsets[layer+1]-index==2){
+                auto& counter=values[index-first+1];
+                if(zero(counter))mpz_swap(counter.v,timer.v);
+                else{
+                    mpz_add(counter.v,counter.v,timer.v);
+                    mpz_set_ui(timer.v,0);
+                }
+            }else mpz_set_ui(timer.v,0);
+        }
+        numeric_row(word.event_at(word.calls).row,values);
+    }
+
+    static BoundedZero private_chain_date(const ChainWord& word,const Part& part,const Vector& values,
+                                          mpz_srcptr horizon,std::size_t observed){
+        const auto& syntax=*word.chain;
+        const auto first=syntax.offsets[word.layer];
+        const auto controls=syntax.offsets.back()-first;
+        // Calls and the leaf are private. At the first zero timer, all deeper
+        // coordinates keep their initial values. The outer timer is then zero.
+        for(auto layer=word.layer;layer<syntax.depth();++layer){
+            const auto timer=syntax.offsets[layer]-first;
+            if(zero(values[part.map[timer]])||timer>observed)
+                return {BoundedStatus::never,copy(horizon)};
+            if(timer==observed)return {BoundedStatus::found,Z(1ul)};
+        }
+        const auto& leaf=syntax.leaf;
+        const auto first_source=controls+leaf.variable[0][0];
+        const bool reads_first=observed==first_source;
+        if(reads_first||(leaf.size[0]==2&&observed==controls+leaf.variable[0][1])){
+            for(unsigned i=0;i<leaf.size[1];++i)
+                if(zero(values[part.map[controls+leaf.variable[1][i]]]))
+                    return {BoundedStatus::never,copy(horizon)};
+            if(leaf.size[0]==1)return {BoundedStatus::found,Z(1ul)};
+            const auto other=controls+leaf.variable[0][reads_first?1:0];
+            if(mpz_cmp(values[part.map[observed]].v,values[part.map[other]].v)<=0)
+                return {BoundedStatus::found,Z(1ul)};
+        }
+        return {BoundedStatus::never,copy(horizon)};
+    }
+
     ExactEvaluation run_hierarchy(Engine& engine,Word& word,Vector values,mpz_srcptr horizon,
                                   std::size_t stop,bool split_body=true,bool dates=false,bool* never=nullptr,
                                   bool allow_feedback=true){
@@ -5160,6 +5687,14 @@ struct Engine::Impl {
         }
         out.steps=copy(horizon);
         if(!mpz_sgn(horizon))return out;
+        if(word.packed_chain){
+            apply_private_chain(static_cast<const ChainWord&>(word),state);
+            if(found()){
+                out.steps=out.first_zero=Z(1ul);
+                out.terminated=out.has_first_zero=true;
+            }else prove_never();
+            return out;
+        }
         const bool single=word.call_spans.size()==1&&word.call_spans[0].first==0&&
                           word.call_spans[0].second==word.event_count();
         if(single){
@@ -5176,7 +5711,10 @@ struct Engine::Impl {
         const bool ordered_candidate=word.call_spans.size()>1&&word.call_spans.size()<=8&&
             word.width<=hierarchy_lower::max_width&&word.events.size()<=hierarchy_clock::max_rows;
         const bool feedback_candidate=allow_feedback&&word.width<=hierarchy_lower::max_width&&!word.packed_chain&&
-            word.events.size()<=hierarchy_feedback::max_events&&(!plan.feedback_checked||plan.feedback);
+            word.events.size()<=hierarchy_feedback::max_events&&
+            (!plan.feedback_checked||(plan.feedback&&!plan.feedback->payload_only)||
+             ((plan.feedback||plan.feedback_payload_pending)&&
+              mpz_cmp_ui(horizon,hierarchy_feedback::payload_horizon)>=0));
         if(dates&&stop!=pending){
             if(!hierarchy_consumes(word,plan,0,word.events.size(),stop)){prove_never();return out;}
             if(auto timer=isolated_timer_zero(engine,word,state,horizon,stop)){
@@ -5193,13 +5731,28 @@ struct Engine::Impl {
                 return std::move(*result);
             if(const auto* pieces=hierarchy_pieces(word,plan))return run_pieces(engine,*pieces,state,horizon,stop,dates,never);
         }
+        unsigned date_bound=0;
+        bool simple_bound=false;
         if(dates&&stop!=pending){
-            if(auto date=hierarchy_date_projection(engine,word,plan,state,horizon,stop)){
+            if(!single&&mpz_cmp_ui(horizon,8)>=0){
+                if(!plan.date_bound_checked){
+                    plan.date_bound=hierarchy_stop_dag::prove(word.width,word.events,plan.next);
+                    plan.date_bound_checked=true;
+                }
+                const auto bound=plan.date_bound.passes;
+                if(bound&&mpz_cmp_ui(horizon,bound)>=0){
+                    date_bound=bound;
+                    simple_bound=plan.date_bound.single_row_children;
+                }
+            }
+            // Multi-row children may produce enormous values outside the STOP slice.
+            // Keep the existing projection and accelerator admission on the original T.
+            if(!simple_bound)if(auto date=hierarchy_date_projection(engine,word,plan,state,horizon,stop)){
                 out.steps=std::move(date->steps);
                 if(date->status==BoundedStatus::found){
                     out.first_zero=out.steps;
                     out.terminated=out.has_first_zero=true;
-                }else if(date->status==BoundedStatus::never)prove_never();
+                }else if(date_bound||date->status==BoundedStatus::never)prove_never();
                 return out;
             }
         }
@@ -5207,9 +5760,9 @@ struct Engine::Impl {
            word.call_spans.front().second-word.call_spans.front().first>3&&autonomous_clock(word,plan)&&
            !lowered_hierarchy(word,plan,state))
             if(auto result=run_autonomous_clock(engine,word,plan,state,horizon,stop,dates,never))return std::move(*result);
-        if(dates&&ordered_candidate&&mpz_cmp_ui(horizon,ordered_horizon)>=0)
+        if(dates&&!simple_bound&&ordered_candidate&&mpz_cmp_ui(horizon,ordered_horizon)>=0)
             if(auto result=run_ordered_clocks(engine,word,plan,state,horizon,stop,dates,never))return std::move(*result);
-        if(dates&&feedback_candidate&&mpz_cmp_ui(horizon,64)>=0&&
+        if(dates&&!simple_bound&&feedback_candidate&&mpz_cmp_ui(horizon,64)>=0&&
            std::none_of(word.call_spans.begin(),word.call_spans.end(),[&](const auto& span){
                const auto& header=word.events[span.first].row;
                return header.size[1]&&header.variable[1][0]==stop;
@@ -5236,6 +5789,7 @@ struct Engine::Impl {
             if(plan.settled_after==pending)plan.settled_after=hierarchy_settles(word);
             if(plan.settled_after&&compare_size(horizon,plan.settled_after)>0)work=size_number(plan.settled_after);
         }
+        if(date_bound&&mpz_cmp_ui(work.v,date_bound)>0)mpz_set_ui(work.v,date_bound);
         enum class WaitAttempt : unsigned char { ready, pending, declined };
         constexpr unsigned long wait_horizon=256;
         struct Frame {
@@ -5312,7 +5866,7 @@ struct Engine::Impl {
                         out.terminated=out.has_first_zero=true;
                         return out;
                     }
-                    if(idle){if(idle->status==BoundedStatus::never)prove_never();return out;}
+                    if(idle){if(date_bound||idle->status==BoundedStatus::never)prove_never();return out;}
                     if(!frame.acted||frame.single){prove_never();return out;}
                     if(frame.repeat&&frame.repeat->observe(state,frame.remaining)){
                         prove_never();
@@ -5320,8 +5874,8 @@ struct Engine::Impl {
                         ordered_probe=ordered_prefix;
                         feedback_probe=feedback_prefix;
                     }
-                    if(zero(frame.remaining)&&plan.settled_after&&plan.settled_after!=pending&&
-                       compare_size(work.v,plan.settled_after)>=0)prove_never();
+                    if(zero(frame.remaining)&&(date_bound||(plan.settled_after&&plan.settled_after!=pending&&
+                       compare_size(work.v,plan.settled_after)>=0)))prove_never();
                     if(zero(frame.remaining))return out;
                     // Cheap real passes preserve early STOP and simple cycles.
                     const bool try_lowering=lowering_probe<4&&++lowering_probe==4&&mpz_cmp_ui(frame.remaining.v,8)>=0;
@@ -5341,7 +5895,10 @@ struct Engine::Impl {
                                 mpz_sub(prefix.v,work.v,frame.remaining.v);
                                 mpz_add(result->steps.v,result->steps.v,prefix.v);
                                 result->first_zero=result->steps;
-                            }else result->steps=copy(horizon);
+                            }else{
+                                result->steps=copy(horizon);
+                                if(date_bound)prove_never();
+                            }
                             return std::move(*result);
                         }
                     }
@@ -5526,10 +6083,10 @@ struct Engine::Impl {
     ResourceCycle* resource_stride(const ResourcePlan& p,ResourceCycle& cycle,const Vector& values,const Vector& debit,const Z& limit,bool limited){if(limited&&mpz_cmp_ui(limit.v,128)<0)return nullptr;if(cycle.stride_checked)return cycle.stride2.get();for(std::size_t r=0;r<debit.size();++r)if(!zero(debit[r])&&mpz_sizeinbase(values[p.resources[r]].v,2)<128)return nullptr;cycle.stride_checked=true;resource_state(&p,cycle,values);if(cycle.state_kind!=1)return nullptr;const auto& m=cycle.state->matrix;profile(m);for(std::size_t i=0;i<m.n;++i){Z diagonal;for(auto at=m.offsets[i];at<m.offsets[i+1];++at){auto k=m.columns[at];add_product(diagonal,m.a[i*m.n+k],m.a[k*m.n+i]);}if(!one(diagonal))return nullptr;}auto macro=std::make_shared<ResourceCycle>();macro->op=resource_square(cycle.op,1);resource_state(&p,*macro,values);if(macro->state_kind!=3||!resource_ratios(*macro,values))return nullptr;cycle.stride2=std::move(macro);return cycle.stride2.get();}
     static void validate_resource_recipe(const Word& w,bool tail,const std::shared_ptr<Recipe>& recipe,const std::vector<std::size_t>& mapping){
         std::vector<pid_row> rows;std::set<std::size_t> used;for(const auto& row:w.rows()){bool omit=row.size[0]==2;if(tail)for(unsigned role=0;role<2;++role)for(unsigned i=0;i<row.size[role];++i)if(!zero(w.resource()->weights[row.variable[role][i]]))omit=true;if(omit)continue;rows.push_back(row);for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)used.insert(row.variable[role][i]);}std::vector<std::size_t> expected(used.begin(),used.end());if(mapping!=expected)throw std::invalid_argument("finite source derived map differs");if(rows.empty()){if(recipe)throw std::invalid_argument("empty finite source body has a recipe");return;}if(!recipe||recipe->width!=mapping.size()||!recipe->d0_complete)throw std::invalid_argument("finite source body requires D0 recipe");std::vector<std::size_t> parent(mapping.size()),cursors(recipe->parts.size());for(std::size_t i=0;i<parent.size();++i)parent[i]=i;auto root=[&](std::size_t v){while(parent[v]!=v){parent[v]=parent[parent[v]];v=parent[v];}return v;};auto local=[&](std::size_t v){return static_cast<std::size_t>(std::lower_bound(mapping.begin(),mapping.end(),v)-mapping.begin());};
-        for(const auto& row:rows){auto source=local(row.variable[0][0]);auto owner=recipe->owners[source].part;if(owner==pending)throw std::invalid_argument("derived instruction source is readonly");const auto& part=recipe->parts[owner];if((part.word->family!=Family::uniform&&part.word->family!=Family::guarded)||cursors[owner]>=part.word->rows().size())throw std::invalid_argument("derived component instruction differs");const auto& actual=part.word->rows()[cursors[owner]++];for(unsigned role=0;role<3;++role){if(row.size[role]!=actual.size[role])throw std::invalid_argument("derived instruction arity differs");std::size_t a[2]={0,0},b[2]={0,0};for(unsigned i=0;i<row.size[role];++i){a[i]=row.variable[role][i];b[i]=mapping[part.map[actual.variable[role][i]]];auto variable=local(a[i]);if(recipe->owners[variable].part!=pending){if(recipe->owners[variable].part!=owner)throw std::invalid_argument("derived components share mutable variables");parent[root(variable)]=root(source);}}if(row.size[role]==2){if(a[0]>a[1])std::swap(a[0],a[1]);if(b[0]>b[1])std::swap(b[0],b[1]);}if(a[0]!=b[0]||a[1]!=b[1])throw std::invalid_argument("derived instruction variables differ");}}
+        for(const auto& row:rows){auto source=local(row.variable[0][0]);auto owner=recipe->owner(source).part;if(owner==pending)throw std::invalid_argument("derived instruction source is readonly");const auto& part=recipe->parts[owner];if((part.word->family!=Family::uniform&&part.word->family!=Family::guarded)||cursors[owner]>=part.word->rows().size())throw std::invalid_argument("derived component instruction differs");const auto& actual=part.word->rows()[cursors[owner]++];for(unsigned role=0;role<3;++role){if(row.size[role]!=actual.size[role])throw std::invalid_argument("derived instruction arity differs");std::size_t a[2]={0,0},b[2]={0,0};for(unsigned i=0;i<row.size[role];++i){a[i]=row.variable[role][i];b[i]=mapping[part.map[actual.variable[role][i]]];auto variable=local(a[i]);if(recipe->owner(variable).part!=pending){if(recipe->owner(variable).part!=owner)throw std::invalid_argument("derived components share mutable variables");parent[root(variable)]=root(source);}}if(row.size[role]==2){if(a[0]>a[1])std::swap(a[0],a[1]);if(b[0]>b[1])std::swap(b[0],b[1]);}if(a[0]!=b[0]||a[1]!=b[1])throw std::invalid_argument("derived instruction variables differ");}}
         for(std::size_t i=0;i<recipe->parts.size();++i){const auto& part=recipe->parts[i];if(cursors[i]!=part.word->rows().size())throw std::invalid_argument("derived component has extra instructions");auto representative=root(part.map[part.word->owned.front()]);for(auto v:part.word->owned)if(root(part.map[v])!=representative)throw std::invalid_argument("derived component is disconnected");}
     }
-    void resource_ordinary(Word& w){auto& p=*w.resource();if(p.ordinary_ready)return;std::vector<pid_row> rows;std::set<std::size_t> used;for(const auto& row:w.rows()){if(row.size[0]==2)continue;rows.push_back(row);if(row.size[2]>1)p.noninflating=false;for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)used.insert(row.variable[role][i]);}p.ordinary_map.assign(used.begin(),used.end());if(!rows.empty()){std::vector<Event> events;for(auto row:rows){for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)row.variable[role][i]=static_cast<unsigned long>(std::lower_bound(p.ordinary_map.begin(),p.ordinary_map.end(),row.variable[role][i])-p.ordinary_map.begin());events.push_back(Event{0,row});}p.ordinary=decompose_events(p.ordinary_map.size(),events);}p.ordinary_ready=true;specialized_changed(w);}
+    void resource_ordinary(Word& w){auto& p=*w.resource();if(p.ordinary_ready)return;std::vector<pid_row> rows;std::set<std::size_t> used;for(const auto& row:w.rows()){if(row.size[0]==2)continue;rows.push_back(row);if(row.size[2]>1)p.noninflating=false;for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)used.insert(row.variable[role][i]);}p.ordinary_map.assign(used.begin(),used.end());if(!rows.empty()){std::vector<Event> events;for(auto row:rows){for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)row.variable[role][i]=static_cast<unsigned long>(std::lower_bound(p.ordinary_map.begin(),p.ordinary_map.end(),row.variable[role][i])-p.ordinary_map.begin());events.push_back(Event{0,row});}p.ordinary=decompose_events(p.ordinary_map.size(),std::move(events));}p.ordinary_ready=true;specialized_changed(w);}
     ResourceInactive& resource_inactive_node(Engine& engine,Word& w,const Vector& values,const Vector& input){auto& p=*w.resource();auto key=values_mask(values).str();auto prior=p.inactive.find(key);if(prior!=p.inactive.end())return *prior->second;auto node=std::make_shared<ResourceInactive>();std::vector<std::size_t> pred(w.width);for(std::size_t i=0;i<w.width;++i)pred[i]=zero(values[i])?pending:i;bool gather=true;if(p.ordinary)for(const auto& part:p.ordinary->parts){Z mask;for(std::size_t i=0;i<part.map.size();++i)if(!zero(input[part.map[i]]))setbit(mask.v,i);auto fp=finite(*part.word);std::vector<std::size_t> local;if(fp){auto event=first_event(engine,*fp,mask);if(event.kind==1&&(node->event.kind!=1||mpz_cmp(event.value.v,node->event.value.v)<0))node->event=std::move(event);auto fused=fusion(engine,*fp,mask);if(fused)local=fused->graph->pred;else gather=false;}else if(gather){auto& h=handle(engine.prepare_word(part.word->id));std::shared_ptr<Core> matrix;if(h.guard){auto leaf=guard_leaf(*h.guard,mask.v);if(!guard_invariant(*h.guard,leaf)){gather=false;continue;}matrix=guard_matrix(*h.guard,mask.v);}else matrix=h.core;Z compact;for(std::size_t i=0;i<h.active.size();++i)if(tstbit(mask.v,h.active[i]))setbit(compact.v,i);auto reached=reachable(*matrix,compact);profile(matrix->matrix);std::vector<std::size_t> inverse(part.word->width,pending);for(std::size_t i=0;i<h.active.size();++i)inverse[h.active[i]]=i;local.assign(part.word->width,pending);for(std::size_t i=0;i<local.size();++i)if(tstbit(mask.v,i))local[i]=i;for(auto row:part.word->owned){local[row]=pending;if(inverse[row]==pending)continue;auto atrow=inverse[row];for(auto at=matrix->matrix.offsets[atrow];at<matrix->matrix.offsets[atrow+1];++at){auto col=matrix->matrix.columns[at];if(!tstbit(reached.v,col))continue;if(local[row]!=pending||!one(matrix->matrix.a[atrow*matrix->matrix.n+col])){gather=false;break;}local[row]=h.active[col];}}}if(gather)for(auto row:part.word->owned){auto global=p.ordinary_map[part.map[row]],source=local[row];pred[global]=source==pending?pending:p.ordinary_map[part.map[source]];}}
         if(gather){std::vector<bool> used(w.width,false);for(auto source:pred)if(source!=pending){if(used[source]){gather=false;break;}used[source]=true;}}if(gather){node->graph=gather_graph(pred);node->zeros.assign(w.width,pending);const auto& graph=*node->graph;for(std::size_t block=0;block<graph.cyclic.size();++block){auto begin=graph.starts[block],end=graph.starts[block+1],next=end;if(graph.cyclic[block]){auto first=begin;while(first<end&&!zero(values[graph.order[first]]))++first;if(first==end)continue;next=first+(end-begin);}for(auto at=end;at-->begin;){if(zero(values[graph.order[at]]))next=at;node->zeros[graph.order[at]]=next-at;}}}return *p.inactive.emplace(std::move(key),std::move(node)).first->second;}
     bool resource_inactive(Engine& engine,Word& w,Vector& values,mpz_srcptr horizon,std::size_t stop,Z& elapsed,Z& remaining,bool& terminated){auto& p=*w.resource();const auto& recipe=p.ordinary;Vector input;input.reserve(p.ordinary_map.size());for(auto v:p.ordinary_map)input.push_back(values[v]);auto& node=resource_inactive_node(engine,w,values,input);if(node.graph){bool event=node.event.kind==1&&(!horizon||mpz_cmp(node.event.value.v,remaining.v)<0);if(!horizon){auto tau=node.zeros[stop];if(tau!=pending&&(!event||compare_size(node.event.value.v,tau)>=0)){mpz_add(elapsed.v,elapsed.v,size_number(tau).v);terminated=true;return true;}if(!event){terminated=false;return true;}}auto count=event?node.event.value:remaining;if(!zero(count)){values=apply_fusion(nullptr,values,*node.graph,count.v);mpz_add(elapsed.v,elapsed.v,count.v);if(horizon)mpz_sub(remaining.v,remaining.v,count.v);}if(!event){terminated=false;return true;}if(horizon)numeric_pass(w,values);else resource_literal(w,values);mpz_add_ui(elapsed.v,elapsed.v,1);if(horizon)mpz_sub_ui(remaining.v,remaining.v,1);return false;}EventAnswer best;if(recipe)for(const auto& part:recipe->parts){auto fp=finite(*part.word);if(!fp)continue;Z mask;for(std::size_t i=0;i<part.map.size();++i)if(!zero(input[part.map[i]]))setbit(mask.v,i);auto hit=first_event(engine,*fp,mask,horizon?remaining.v:nullptr);if(hit.kind==1&&(!horizon||mpz_cmp(hit.value.v,remaining.v)<0)&&(best.kind!=1||mpz_cmp(hit.value.v,best.value.v)<0))best=std::move(hit);}
@@ -5540,7 +6097,7 @@ struct Engine::Impl {
     }
     void resource_numeric_operator(ResourceCycle& cycle){if(cycle.numeric_op)return;std::vector<std::size_t> inverse(cycle.op->matrix->matrix.n,pending);for(std::size_t i=0;i<cycle.indices.size();++i)inverse[cycle.indices[i]]=i;RectRows rows;std::unordered_map<std::string,std::size_t> groups;for(const auto& original:cycle.op->debit){SparseRow row;std::string key;for(const auto& term:original)if(inverse[term.first]!=pending){auto col=inverse[term.first];key+=std::to_string(col)+":"+term.second.str()+",";row.emplace_back(col,term.second);}auto found=groups.find(key);if(found==groups.end()){auto index=rows.size();rows.push_back(std::move(row));found=groups.emplace(std::move(key),index).first;}cycle.numeric_group.push_back(found->second);}cycle.numeric_op=resource_operator(cycle.state,std::move(rows));}
     Z resource_numeric_lift(const ResourcePlan& p,ResourceCycle& cycle,Vector& values,const Z& limit,bool limited,bool capped){resource_numeric_operator(cycle);auto base=cycle.numeric_op;Vector compact;for(auto i:cycle.indices)compact.push_back(values[i]);Vector fuels(base->debit.size()),consumed(base->debit.size());std::vector<bool> initialized(fuels.size(),false);for(std::size_t r=0;r<p.resources.size();++r){auto group=cycle.numeric_group[r];if(!initialized[group]||mpz_cmp(values[p.resources[r]].v,fuels[group].v)<0)fuels[group]=values[p.resources[r]];initialized[group]=true;}auto safe=[&](const Vector& cost){for(std::size_t r=0;r<cost.size();++r)if(!zero(cost[r])&&mpz_cmp(cost[r].v,fuels[r].v)>=0)return false;return true;};Z cap;if(capped){cap=resource_potential(p,values);mpz_add_ui(cap.v,cap.v,1);}std::vector<ResourceOperator> temporary;if(capped)temporary.push_back(resource_saturated(*base,cap));std::size_t top=0;Z block_count(1ul);for(;;){if(limited&&mpz_cmp(block_count.v,limit.v)>0)break;const auto& op=capped?temporary[top]:*resource_square(base,top);if(!safe(resource_debit(op,compact,capped?cap.v:nullptr)))break;++top;mpz_mul_2exp(block_count.v,block_count.v,1);if(capped)temporary.push_back(resource_saturated_square(temporary.back(),cap));}Z taken;for(std::size_t bit=top+1;bit-->0;){Z amount;mpz_setbit(amount.v,bit_index(bit));Z trial;mpz_add(trial.v,taken.v,amount.v);if(limited&&mpz_cmp(trial.v,limit.v)>0)continue;const auto& op=capped?temporary[bit]:*resource_square(base,bit);auto cost=resource_debit(op,compact,capped?cap.v:nullptr);if(!safe(cost))continue;compact=mv(op.matrix->matrix,compact);if(capped)for(auto& value:compact)if(mpz_cmp(value.v,cap.v)>0)value=cap;for(std::size_t r=0;r<cost.size();++r){mpz_sub(fuels[r].v,fuels[r].v,cost[r].v);mpz_add(consumed[r].v,consumed[r].v,cost[r].v);}taken=std::move(trial);}for(std::size_t i=0;i<cycle.indices.size();++i)values[cycle.indices[i]]=std::move(compact[i]);for(std::size_t r=0;r<p.resources.size();++r)mpz_sub(values[p.resources[r]].v,values[p.resources[r]].v,consumed[cycle.numeric_group[r]].v);if(capped)resource_cap(p,values);return taken;}
-    void resource_tail(Word& w){auto& p=*w.resource();if(p.tail_ready)return;std::vector<pid_row> rows;std::set<std::size_t> used;for(const auto& row:w.rows()){bool disabled=false;for(unsigned role=0;role<2;++role)for(unsigned i=0;i<row.size[role];++i)if(!zero(p.weights[row.variable[role][i]]))disabled=true;if(disabled)continue;if(row.size[0]!=1)throw std::logic_error("finite-source tail contains active delta");rows.push_back(row);for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)used.insert(row.variable[role][i]);}p.tail_map.assign(used.begin(),used.end());if(!rows.empty()){std::vector<Event> events;for(auto row:rows){for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)row.variable[role][i]=static_cast<unsigned long>(std::lower_bound(p.tail_map.begin(),p.tail_map.end(),row.variable[role][i])-p.tail_map.begin());events.push_back(Event{0,row});}p.tail=decompose_events(p.tail_map.size(),events);}p.tail_ready=true;specialized_changed(w);}
+    void resource_tail(Word& w){auto& p=*w.resource();if(p.tail_ready)return;std::vector<pid_row> rows;std::set<std::size_t> used;for(const auto& row:w.rows()){bool disabled=false;for(unsigned role=0;role<2;++role)for(unsigned i=0;i<row.size[role];++i)if(!zero(p.weights[row.variable[role][i]]))disabled=true;if(disabled)continue;if(row.size[0]!=1)throw std::logic_error("finite-source tail contains active delta");rows.push_back(row);for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)used.insert(row.variable[role][i]);}p.tail_map.assign(used.begin(),used.end());if(!rows.empty()){std::vector<Event> events;for(auto row:rows){for(unsigned role=0;role<3;++role)for(unsigned i=0;i<row.size[role];++i)row.variable[role][i]=static_cast<unsigned long>(std::lower_bound(p.tail_map.begin(),p.tail_map.end(),row.variable[role][i])-p.tail_map.begin());events.push_back(Event{0,row});}p.tail=decompose_events(p.tail_map.size(),std::move(events));}p.tail_ready=true;specialized_changed(w);}
     void resource_prefix(Word& w,const Z& active,const std::vector<Z>& masks,const std::vector<std::shared_ptr<ResourceOperator>>& edges){auto& p=*w.resource();if(masks.size()<4)return;auto key=std::make_pair(active.str(),masks.front().str());auto old=p.prefixes.find(key);if(old!=p.prefixes.end()&&old->second->masks.size()>=masks.size())return;const auto& end=p.nodes.at(std::make_pair(active.str(),masks.back().str())).next;if(mpz_cmp(end.v,masks.front().v)==0)return;std::string encoded;for(const auto& mask:masks)encoded+=mask.str()+",";auto block_key=std::make_pair(active.str(),std::move(encoded));auto saved=p.blocks.find(block_key);if(saved==p.blocks.end()){ResourceCycle block;block.masks=masks;block.op=edges.front();for(std::size_t i=1;i<edges.size();++i)block.op=compose_resource(block.op,edges[i]);saved=p.blocks.emplace(std::move(block_key),std::move(block)).first;specialized_changed(w);}p.prefixes[key]=&saved->second;}
     ResourceCycle* resource_cycle_phase(Word& w,const Z& active,ResourceNode& node){auto& p=*w.resource();if(node.phase_prefix)return node.phase_prefix;const auto& cycle=*node.cycle;ResourceCycle prefix;prefix.masks.assign(cycle.masks.begin()+static_cast<std::ptrdiff_t>(node.phase),cycle.masks.end());std::string encoded;for(const auto& mask:prefix.masks)encoded+=mask.str()+",";auto key=std::make_pair(active.str(),std::move(encoded));auto known=p.blocks.find(key);if(known==p.blocks.end()){for(const auto& mask:prefix.masks){const auto& edge=p.nodes.at(std::make_pair(active.str(),mask.str()));prefix.op=prefix.op?compose_resource(prefix.op,edge.op):edge.op;}known=p.blocks.emplace(std::move(key),std::move(prefix)).first;specialized_changed(w);}node.phase_prefix=&known->second;return node.phase_prefix;}
     bool run_resource(Engine& engine,Word& w,Vector& values,mpz_srcptr horizon,std::size_t stop,Z& elapsed){auto& p=*w.resource();bool capped=stop!=pending;if(capped)resource_cap(p,values);auto remaining=horizon?copy(horizon):Z();std::vector<Z> path;std::vector<std::shared_ptr<ResourceOperator>> edges;std::unordered_map<std::string,std::size_t> visited;
@@ -5608,6 +6165,10 @@ struct Engine::Impl {
             auto& graph=*h.support;std::size_t suffix=0;std::string initial;
             if(universal_never(graph,nullptr,variable))return false;
             if(const auto known=cached_zero(graph,input,variable,suffix,&initial)){if(known<0)return false;answer=size_number(suffix);return true;}
+            if(const auto known=unlearned_ancestor_zero(graph,input,variable,suffix,initial)){
+                if(known<0)return false;
+                answer=size_number(suffix);return true;
+            }
             if(!walk_zero(h,input,variable,suffix,std::move(initial)))return false;
             answer=size_number(suffix);return true;
         };
@@ -5639,7 +6200,7 @@ struct Engine::Impl {
             p->map.assign(used.begin(),used.end());
             if(!rows.empty()){
                 std::vector<Event> events;for(auto row:rows){for(unsigned r=0;r<3;++r)for(unsigned j=0;j<row.size[r];++j)row.variable[r][j]=static_cast<unsigned long>(std::lower_bound(p->map.begin(),p->map.end(),row.variable[r][j])-p->map.begin());events.push_back(Event{0,row});}
-                p->tail=decompose_events(p->map.size(),events);
+                p->tail=decompose_events(p->map.size(),std::move(events));
             }
             if(!p->tail||p->tail->complete){if(!w.special)w.special=std::make_unique<SpecialPlan>();w.special->extension=std::move(p);return;}
         }
@@ -5679,7 +6240,7 @@ struct Engine::Impl {
     }
     Activity& activity(Engine& engine,std::size_t id){
         auto old=activities.find(id);if(old!=activities.end())return *old->second;
-        auto w=words.at(id);if(w->family!=Family::uniform&&w->family!=Family::guarded)throw std::invalid_argument("activity requires an original D0 Word");
+        auto w=word_by_id(id);if(w->family!=Family::uniform&&w->family!=Family::guarded)throw std::invalid_argument("activity requires an original D0 Word");
         auto& h=handle(engine.prepare_word(id));auto* graph_ptr=&graph(h);
         ActivityLookup lookup=[graph_ptr](mpz_srcptr mask)->const Node&{return graph_ptr->nodes.at(mask_key(mask));};
         auto value=std::make_shared<Activity>(w->rows(),w->width,std::move(lookup));
@@ -5707,7 +6268,7 @@ struct Engine::Impl {
             for(std::size_t i=0;i<indices.size();++i)if(indices[i]!=pending){indices[i]=out.map.size();out.map.push_back(i);}
             std::vector<Event> events;events.reserve(rows.size());
             for(auto row:rows){for(unsigned role=0;role<3;++role)map_role(row,role,indices);events.push_back(Event{0,row});}
-            out.recipe=decompose_events(out.map.size(),events);if(!out.recipe->complete)throw std::logic_error("synchronized quotient is not supported");
+            out.recipe=decompose_events(out.map.size(),std::move(events));if(!out.recipe->complete)throw std::logic_error("synchronized quotient is not supported");
         }
         auto& saved=plan.modes.emplace(std::move(mode),std::move(out)).first->second;
         specialized_changed(w);
@@ -6012,7 +6573,7 @@ struct Engine::Impl {
     bool event_background_zero(Engine& engine,EventPlan& p,const Z& mask,std::size_t variable,Z& answer){
         const auto global=p.inverse[variable];
         if(global==pending)return false;
-        const auto owner=p.background->owners[global];
+        const auto owner=p.background->owner(global);
         if(owner.part==pending)return false;
         const auto& part=p.background->parts[owner.part];
         Z local;
@@ -6196,7 +6757,9 @@ struct Engine::Impl {
         h.support=intern_support(std::move(rows));
         return prepared(std::move(h));
     }
-    std::shared_ptr<GuardFlow> guard_flow(std::size_t width,std::vector<pid_row> program){std::string key=std::to_string(width)+":";for(const auto& row:program)for(unsigned role=0;role<3;++role){key+='[';for(unsigned i=0;i<row.size[role];++i)key+=std::to_string(row.variable[role][i])+",";key+=']';}auto old=guarded.find(key);if(old!=guarded.end())return old->second;auto g=std::make_shared<GuardFlow>();g->width=width;g->graph.n=width;g->program=std::move(program);if(width<=64)for(const auto& row:g->program)g->consumed|=std::uint64_t{1}<<row.variable[0][0];
+    std::shared_ptr<GuardFlow> guard_flow(std::size_t width,std::vector<pid_row> program,std::string key={}){
+        if(key.empty())key=rows_key(width,program);
+        auto old=guarded.find(key);if(old!=guarded.end())return old->second;auto g=std::make_shared<GuardFlow>();g->width=width;g->graph.n=width;g->program=std::move(program);if(width<=64)for(const auto& row:g->program)g->consumed|=std::uint64_t{1}<<row.variable[0][0];
         const auto bytes=key.size();
         guarded.emplace(std::move(key),g);
         if(console){
@@ -6597,15 +7160,76 @@ struct Engine::Impl {
         if(zero(mask))return Vector(x.size());
         auto& p=plan(c,mask.v);if(p.indices.size()==x.size())return apply_core(c,x,t);auto first=mv(c.matrix,x);if(mpz_cmp_ui(t,1)==0)return first;Vector reduced;reduced.reserve(p.indices.size());for(auto i:p.indices)reduced.push_back(first[i]);Z remaining=copy(t);mpz_sub_ui(remaining.v,remaining.v,1);auto core=p.core.lock();auto result=apply_numeric(*core,reduced,remaining.v);Vector out(x.size());for(std::size_t i=0;i<p.indices.size();++i)out[p.indices[i]]=std::move(result[i]);return out;
     }
-    std::shared_ptr<Matrix> cache_power(Core& core,std::string key,std::shared_ptr<Matrix> matrix){
+    std::shared_ptr<const Matrix> cache_power(Core& core,std::string key,std::shared_ptr<const Matrix> matrix){
         const auto owned=console&&matrix.use_count()==1;
         const auto& added=*core.powers->emplace(std::move(key),std::move(matrix)).first;
         if(console){
             console->increase(console_entry(*core.powers)+added.first.size()+
-                              (owned?console_matrix(*added.second):0));
+                              (owned?console_power_matrix(added.second):0));
             console_matrix_changed(core,ConsoleCache::matrix_powers);
         }
         return added.second;
+    }
+    static std::optional<Matrix> binomial_power(const Core& core,mpz_srcptr steps){
+        const auto& a=core.matrix;
+        std::array<std::size_t,64> degree{},height{},order{};
+        std::size_t used=0,terms=0;
+        for(std::size_t i=0;i<a.n;++i){
+            if(!one(a.a[i*a.n+i]))return std::nullopt;
+            degree[i]=static_cast<std::size_t>(mpz_popcount(core.rows[i].v))-1;
+            terms+=degree[i];
+            if(!degree[i])order[used++]=i;
+        }
+        if(!terms||terms>8*a.n)return std::nullopt;
+        std::array<std::uint64_t,64> destinations{};
+        for(std::size_t j=0;j<a.n;++j)destinations[j]=get64(core.columns[j])&~(UINT64_C(1)<<j);
+        std::size_t maximum=0;
+        for(std::size_t at=0;at<used;++at){
+            const auto j=order[at];
+            for(auto edges=destinations[j];edges;edges&=edges-1){
+                const auto i=low_bit_index(edges);
+                height[i]=std::max(height[i],height[j]+1);
+                maximum=std::max(maximum,height[i]);
+                if(!--degree[i])order[used++]=i;
+            }
+        }
+        if(used!=a.n||!maximum)return std::nullopt;
+        // I+N with an acyclic off-diagonal support proves N^(maximum+1)=0.
+        // Traverse outgoing edges while advancing each column through N.
+        auto out=identity(a.n);
+        Vector weights(maximum+1),current(a.n),next(a.n);
+        for(std::size_t k=1;k<=maximum;++k){
+            mpz_bin_ui(weights[k].v,steps,static_cast<unsigned long>(k));
+            numeric_limit::check_integer(weights[k].v);
+        }
+        for(std::size_t source=0;source<a.n;++source){
+            if(!destinations[source])continue;
+            mpz_set_ui(current[source].v,1);
+            auto active=UINT64_C(1)<<source;
+            for(std::size_t k=1;active;++k){
+                std::uint64_t following=0;
+                for(auto bits=active;bits;bits&=bits-1){
+                    const auto j=low_bit_index(bits);
+                    for(auto edges=destinations[j];edges;edges&=edges-1){
+                        const auto i=low_bit_index(edges);
+                        add_product(next[i],a.a[i*a.n+j],current[j]);
+                    }
+                    mpz_set_ui(current[j].v,0);
+                    following|=destinations[j];
+                }
+                // Positive edges make the live masks exact. Clearing each
+                // visited input leaves the next scratch vector ready after swap.
+                for(auto bits=following;bits;bits&=bits-1){
+                    const auto i=low_bit_index(bits);
+                    auto& cell=out.a[i*a.n+source];
+                    add_product(cell,weights[k],next[i]);
+                    numeric_limit::check_integer(cell.v);
+                }
+                current.swap(next);
+                active=following;
+            }
+        }
+        return out;
     }
     static std::size_t console_ladder_row(const Pair& row){
         return console_integer(row.first)+console_integer(row.second);
@@ -6632,7 +7256,37 @@ struct Engine::Impl {
             owner.console_matrix_changed(core,fact);
         }
     };
-    std::shared_ptr<Matrix> power(Core& c,mpz_srcptr t) {
+    std::shared_ptr<const Matrix> cubic_power_matrix(Core& core,const Cubic& coefficients){
+        auto squared=zero(coefficients[2])?nullptr:square(core);
+        auto result=blank(3);
+        std::array<unsigned char,9> cells{};
+        bool compact=false;
+        const bool large=std::any_of(coefficients.begin(),coefficients.end(),[](const Z& x){
+            return mpz_size(x.v)>=8;
+        });
+        for(unsigned char i=0;i<cells.size();++i){
+            cells[i]=i;
+            if(large){
+                for(unsigned char j=0;j<i;++j)if(cells[j]==j&&
+                    (i%4==0)==(j%4==0)&&!mpz_cmp(core.matrix.a[i].v,core.matrix.a[j].v)&&
+                    (!squared||!mpz_cmp(squared->a[i].v,squared->a[j].v))&&
+                    mpz_size(result.a[j].v)>=8){
+                    cells[i]=j;
+                    compact=true;
+                    break;
+                }
+            }
+            if(cells[i]!=i)continue;
+            auto& cell=result.a[i];
+            add_product(cell,coefficients[1],core.matrix.a[i]);
+            if(squared)add_product(cell,coefficients[2],squared->a[i]);
+            if(i%4==0)mpz_add(cell.v,cell.v,coefficients[0].v);
+        }
+        if(compact)return aliased_power(std::move(result),cells);
+        return std::make_shared<Matrix>(std::move(result));
+    }
+
+    std::shared_ptr<const Matrix> power(Core& c,mpz_srcptr t) {
         if(!mpz_sgn(t)){++counters.power_hits;return unit_matrix(c.matrix.n);}
         if(c.fixed||mpz_cmp_ui(t,1)==0){++counters.power_hits;return c.squares[0];}
         if(c.zero_power&&mpz_cmp_ui(t,c.zero_after)>=0){++counters.power_hits;return c.zero_power;}
@@ -6675,9 +7329,7 @@ struct Engine::Impl {
                 auto& owner=legacy_owner(c,t);auto& cubic=owner.cubic_coefficients;
                 const LadderGrowth<Cubic> growth(*this,owner,cubic,ConsoleCache::matrix_legacy);
                 bool assigned=false;const auto bits=mpz_sizeinbase(t,2);for(std::size_t bit=0;bit<bits;++bit){while(cubic.size()<=bit)cubic.push_back(fibonacci?fibonacci_power::square(cubic.back(),root,divisor,bit==1):cubic_square(cubic.back(),c.trace,c.second,c.determinant));if(tstbit(t,bit)){if(!assigned){answer=cubic[bit];assigned=true;}else answer=fibonacci?fibonacci_power::product(answer,cubic[bit],root,divisor):cubic_product(answer,cubic[bit],c.trace,c.second,c.determinant);}}}
-            auto result=std::make_shared<Matrix>(blank(3));auto a2=!zero(answer[2])?square(c):nullptr;
-            for(std::size_t i=0;i<9;++i){add_product(result->a[i],answer[1],c.matrix.a[i]);if(a2)add_product(result->a[i],answer[2],a2->a[i]);if(i%4==0)mpz_add(result->a[i].v,result->a[i].v,answer[0].v);}
-            return cache_power(c,std::move(key),std::move(result));
+            return cache_power(c,std::move(key),cubic_power_matrix(c,answer));
         }
         if(c.matrix.n<=2){
             auto result=std::make_shared<Matrix>(blank(c.matrix.n));
@@ -6716,6 +7368,9 @@ struct Engine::Impl {
                 auto result=std::make_shared<Matrix>(std::move(weighted));return cache_power(c,std::move(key),std::move(result));
             }
         }
+        if(c.matrix.n>=12&&c.matrix.n<=64&&mpz_sizeinbase(t,2)>64)
+            if(auto result=binomial_power(c,t))
+                return cache_power(c,std::move(key),std::make_shared<Matrix>(std::move(*result)));
         bool compact_small=c.matrix.n>=4&&c.matrix.n<=6&&mpz_cmp_ui(t,64)>=0;
         if(compact_small&&mpz_cmp_ui(t,1024)<0){std::size_t maximum_bits=0;for(const auto& value:c.matrix.a)maximum_bits=std::max(maximum_bits,mpz_sizeinbase(value.v,2));compact_small=maximum_bits>8;}
         compact_small=compact_small||small_power::selected_wide(c.matrix,t);
@@ -6786,9 +7441,35 @@ struct Engine::Impl {
         if(!r)r=std::make_shared<Matrix>(identity(c.matrix.n));
         return cache_power(c,std::move(key),std::move(r));
     }
-    std::size_t guard_rows(GuardFlow& g,SparseRows rows){std::string key;for(const auto& r:rows){key+='[';for(const auto& p:*r)key+=std::to_string(p.first)+":"+p.second.str()+",";key+=']';}auto found=g.row_ids.find(key);if(found!=g.row_ids.end())return found->second;auto id=g.rows.size();g.rows.push_back(std::move(rows));g.row_ids.emplace(std::move(key),id);return id;}
-    std::size_t guard_facts(GuardFlow& g,Facts facts){if(!normalize(facts))throw std::invalid_argument("contradictory symbolic facts");auto key=facts_key(facts);auto old=g.fact_ids.find(key);if(old!=g.fact_ids.end())return old->second;auto id=g.facts.size();g.facts.push_back(std::move(facts));g.fact_ids.emplace(std::move(key),id);return id;}
-    static std::string state_key(std::size_t pc,std::size_t rows,std::size_t facts){return std::to_string(pc)+":"+std::to_string(rows)+":"+std::to_string(facts);}
+    template<class Value,class Equal>
+    static std::size_t guard_intern(std::vector<Value>& values,
+            std::unordered_multimap<std::size_t,std::size_t>& ids,
+            std::size_t hash,Value value,Equal equal){
+        const auto candidates=ids.equal_range(hash);
+        for(auto at=candidates.first;at!=candidates.second;++at)
+            if(equal(value,values[at->second]))return at->second;
+        const auto id=values.size();
+        const auto entry=ids.emplace(hash,id);
+        try{values.push_back(std::move(value));}
+        catch(...){ids.erase(entry);throw;}
+        return id;
+    }
+    static std::size_t guard_rows(GuardFlow& g,SparseRows rows){
+        const auto hash=guard_rows_hash(rows);
+        return guard_intern(g.rows,g.row_ids,hash,std::move(rows),same_guard_rows);
+    }
+    static std::size_t guard_facts(GuardFlow& g,Facts facts){
+        if(!normalize(facts))throw std::invalid_argument("contradictory symbolic facts");
+        const auto hash=facts_hash(facts);
+        return guard_intern(g.facts,g.fact_ids,hash,std::move(facts),same_facts);
+    }
+    static std::size_t guard_state_id(GuardFlow& g,GuardStateKey key){
+        const auto hash=GuardStateHash{}(key);
+        GuardState state;
+        static_cast<GuardStateKey&>(state)=key;
+        return guard_intern(g.states,g.state_ids,hash,std::move(state),
+            [](const GuardStateKey& left,const GuardStateKey& right){return left==right;});
+    }
     static SparseRows guard_move(const SparseRows& rows,const pid_row& ins){SparseRows out=rows;const auto source=static_cast<std::size_t>(ins.variable[0][0]);const auto& amount=*rows[source];
         for(unsigned k=0;k<ins.size[2];++k){auto target=static_cast<std::size_t>(ins.variable[2][k]);const auto& prior=*rows[target];auto next=std::make_shared<SparseRow>();std::size_t i=0,j=0;
             while(i<prior.size()||j<amount.size()){if(j==amount.size()||(i<prior.size()&&prior[i].first<amount[j].first))next->push_back(prior[i++]);else if(i==prior.size()||amount[j].first<prior[i].first)next->push_back(amount[j++]);else{Z value;mpz_add(value.v,prior[i].second.v,amount[j].second.v);next->emplace_back(prior[i++].first,std::move(value));++j;}}out[target]=std::move(next);}
@@ -6798,10 +7479,13 @@ struct Engine::Impl {
         for(unsigned i=0;i<ins.size[1];++i){auto s=row_support(*rows[ins.variable[1][i]]);auto status=fact_status(facts,s);if(status==0)return 0;if(status<0)known=false;tests.push_back(without(s,facts.zeros));}
         if(known)return 1;return facts_false(facts,std::move(tests))?0:-1;
     }
-    std::size_t guard_state(GuardFlow& g,std::size_t pc,std::size_t rid,std::size_t fid){auto initial=state_key(pc,rid,fid);auto alias=g.aliases.find(initial);if(alias!=g.aliases.end())return alias->second;++counters.symbolic_advances;auto rows=g.rows[rid];const auto facts=g.facts[fid];
+    std::size_t guard_state(GuardFlow& g,std::size_t pc,std::size_t rid,std::size_t fid){const GuardStateKey initial{pc,rid,fid};auto alias=g.aliases.find(initial);if(alias!=g.aliases.end())return alias->second;++counters.symbolic_advances;auto rows=g.rows[rid];const auto& facts=g.facts[fid];
         if(!zero(facts.zeros))for(auto& row:rows){bool changed=false;for(const auto& p:*row)if(tstbit(facts.zeros.v,p.first)){changed=true;break;}if(changed){auto clean=std::make_shared<SparseRow>();for(const auto& p:*row)if(!tstbit(facts.zeros.v,p.first))clean->push_back(p);row=std::move(clean);}}
         while(pc<g.program.size()){const auto& ins=g.program[pc];if(rows[ins.variable[0][0]]->empty()){++pc;continue;}auto status=guard_status(g,pc,rows,facts);if(status<0)break;if(status)rows=guard_move(rows,ins);++pc;}
-        rid=guard_rows(g,std::move(rows));auto key=state_key(pc,rid,fid);auto old=g.state_ids.find(key);std::size_t id;if(old!=g.state_ids.end())id=old->second;else{id=g.states.size();GuardState s;s.pc=pc;s.rows=rid;s.facts=fid;g.states.push_back(std::move(s));g.state_ids.emplace(std::move(key),id);}g.aliases.emplace(std::move(initial),id);return id;
+        rid=guard_rows(g,std::move(rows));
+        const auto id=guard_state_id(g,{pc,rid,fid});
+        g.aliases.emplace(initial,id);
+        return id;
     }
     std::size_t guard_leaf(GuardFlow& g,mpz_srcptr mask){
         auto key=mask_key(mask);
@@ -6881,6 +7565,77 @@ struct Engine::Impl {
     const std::shared_ptr<Core>& guard_matrix(GuardFlow& g,std::size_t id){auto& s=g.states[id];if(!s.matrix){console_guard_changed(g);Matrix m=blank(g.width);for(std::size_t i=0;i<g.width;++i)for(const auto& p:*g.rows[s.rows][i])m.a[i*g.width+p.first]=p.second;s.matrix=intern(std::move(m));}return s.matrix;}
     const std::shared_ptr<Core>& guard_matrix(GuardFlow& g,mpz_srcptr mask,std::size_t id=pending){
         return guard_matrix(g,id==pending?guard_leaf(g,mask):id);
+    }
+    static std::uint16_t guard_row_bound(const SparseRows& rows){
+        constexpr auto cap=std::numeric_limits<std::uint16_t>::max();
+        std::uint64_t bound=0;
+        for(const auto& row:rows){
+            std::uint64_t total=0;
+            for(const auto& term:*row){
+                if(mpz_size(term.second.v)>1)return 0;
+                const auto coefficient=get64(term.second);
+                if(coefficient>=cap-total)return 0;
+                total+=coefficient;
+            }
+            bound=std::max(bound,total);
+        }
+        // The original loop already handles empty rows and unit gathers.
+        return bound>1?static_cast<std::uint16_t>(bound):0;
+    }
+    template<class Inputs,class Outputs>
+    static void write_guard_rows(GuardState& state,const SparseRows& rows,
+            std::size_t width,const Inputs& values,const Outputs& output){
+        if constexpr(GMP_NUMB_BITS==64){
+            if(width<=64&&state.row_bound){
+                std::array<std::uint64_t,64> input;
+                std::uint64_t maximum=0;
+                std::size_t i=0;
+                for(;i<width;++i){
+                    const auto& value=values(i);
+                    if(mpz_size(value.v)>1)break;
+                    input[i]=get64(value);
+                    maximum=std::max(maximum,input[i]);
+                }
+                if(i==width){
+                    if(state.row_bound==std::numeric_limits<std::uint16_t>::max())
+                        state.row_bound=guard_row_bound(rows);
+                    if(state.row_bound&&maximum<=std::numeric_limits<std::uint64_t>::max()/state.row_bound){
+                        for(std::size_t j=0;j<rows.size();++j){
+                            auto* result=output(j);
+                            if(!result)continue;
+                            std::uint64_t total=0;
+                            for(const auto& term:*rows[j])total+=get64(term.second)*input[term.first];
+                            set64(*result,total);
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        for(std::size_t i=0;i<rows.size();++i){
+            auto* result=output(i);
+            if(!result)continue;
+            const auto& row=*rows[i];
+            if(row.size()==1&&one(row.front().second)){
+                mpz_set(result->v,values(row.front().first).v);
+                continue;
+            }
+            for(const auto& term:row)add_product(*result,term.second,values(term.first));
+        }
+    }
+#if defined(_MSC_VER)
+    __declspec(noinline)
+#elif defined(__GNUC__)
+    __attribute__((noinline))
+#endif
+    Vector apply_guard_leaf(GuardFlow& guard,std::size_t id,const Vector& values){
+        auto& state=guard.states[id];
+        if(state.matrix||guard.width<4)return mv(guard_matrix(guard,id)->matrix,values);
+        Vector result(guard.width);
+        write_guard_rows(state,guard.rows[state.rows],guard.width,
+            [&](auto i)->const Z&{return values[i];},
+            [&](auto i){return &result[i];});
+        return result;
     }
     Z successor(Support& s,mpz_srcptr mask,GuardFlow* guard=nullptr){
         ++counters.successor_computations;
@@ -7014,18 +7769,6 @@ struct Engine::Impl {
         state.certificate=closed?1:0;console_guard_changed(g);return closed;
     }
 #ifdef D0_SQLITE
-    static Tree row_tree(const pid_row& row){std::vector<Tree> roles;for(unsigned role=0;role<3;++role){std::vector<Tree> vars;for(unsigned i=0;i<row.size[role];++i)vars.emplace_back(static_cast<std::size_t>(row.variable[role][i]));roles.emplace_back(std::move(vars));}return Tree(std::move(roles));}
-    static Tree word_identity(const Word& w){
-        std::vector<Tree> program;
-        if(w.family==Family::pending_call){
-            program.reserve(w.event_count());
-            for(std::size_t pc=0;pc<w.event_count();++pc){
-                const auto e=w.event_at(pc);
-                program.push_back(tuple({Tree(static_cast<std::size_t>(e.kind)),e.kind==2?Tree():row_tree(e.row)}));
-            }
-        }else for(const auto& row:w.rows())program.push_back(row_tree(row));
-        return tuple({Tree(std::size_t(1)),Tree(w.width),Tree(std::move(program))});
-    }
     static pid_row read_row_tree(const Tree& tree,std::size_t width,bool call){const auto& roles=fields(tree,3);pid_row row={};std::set<std::size_t> used;for(unsigned role=0;role<3;++role){const auto& vars=fields(roles[role]);auto maximum=call?1u:2u;if(vars.size()>maximum||(role==0&&vars.empty()))throw std::invalid_argument("invalid word instruction");row.size[role]=static_cast<unsigned>(vars.size());for(std::size_t i=0;i<vars.size();++i){auto v=tree_size(vars[i]);if(v>=width||v>std::numeric_limits<unsigned long>::max()||!used.insert(v).second)throw std::invalid_argument("invalid word variable");row.variable[role][i]=static_cast<unsigned long>(v);}}return row;}
     std::shared_ptr<Word> read_word_identity(const Tree& tree,bool calls){const auto& top=fields(tree,3);if(tree_size(top[0])!=1)throw std::invalid_argument("unsupported word version");auto width=tree_size(top[1]);if(!width||fields(top[2]).empty())throw std::invalid_argument("empty component word");std::vector<Event> events;std::vector<std::size_t> blocked(width,0),local(width,pending),map;struct Frame{std::vector<std::size_t> controls;bool nonempty=false;};std::vector<Frame> stack;bool has_call=false,delta=false,guards=false;
         for(const auto& t:fields(top[2])){Event e;if(calls){const auto& p=fields(t,2);auto kind=tree_size(p[0]);if(kind>2)throw std::invalid_argument("invalid word event");e.kind=static_cast<int>(kind);if(e.kind==2){if(p[1].kind||stack.empty()||!stack.back().nonempty)throw std::invalid_argument("invalid word return or empty body");for(auto v:stack.back().controls)--blocked[v];stack.pop_back();events.push_back(e);continue;}e.row=read_row_tree(p[1],width,e.kind==1);}else e.row=read_row_tree(t,width,false);
@@ -7097,16 +7840,6 @@ struct Engine::Impl {
     std::shared_ptr<GuardFlow> read_guard_identity(const Tree& tree){const auto& record=fields(tree,3);if(tree_size(record[0])!=1)throw std::invalid_argument("unsupported guarded program version");auto width=tree_size(record[1]);std::vector<pid_row> program;std::size_t actual_width=0;
         for(const auto& t:fields(record[2])){const auto& roles=fields(t,3);pid_row row={};std::set<std::size_t> used;for(unsigned role=0;role<3;++role){const auto& vars=fields(roles[role]);if(vars.size()>(role==0?1u:2u)||(role==0&&vars.size()!=1))throw std::invalid_argument("invalid guarded instruction");row.size[role]=static_cast<unsigned>(vars.size());for(std::size_t i=0;i<vars.size();++i){auto v=tree_size(vars[i]);if(v>=width||v>std::numeric_limits<unsigned long>::max()||!used.insert(v).second)throw std::invalid_argument("invalid guarded variable");row.variable[role][i]=static_cast<unsigned long>(v);actual_width=std::max(actual_width,v+1);}}program.push_back(row);}if(program.empty()||actual_width>width)throw std::invalid_argument("invalid guarded program width");return guard_flow(width,std::move(program));
     }
-    static Tree guard_snapshot(const GuardFlow& g,const std::function<std::size_t(const Matrix&)>& matrix_id){std::vector<Tree> rows,facts,states,resolved,cycles,nodes,zeros,products,aliases;
-        for(const auto& r:g.rows){std::vector<Tree> rr;for(const auto& row:r){std::vector<Tree> terms;for(const auto& p:*row)terms.push_back(tuple({Tree(p.first),Tree(p.second)}));rr.emplace_back(std::move(terms));}rows.emplace_back(std::move(rr));}
-        for(const auto& f:g.facts){std::vector<Tree> pos,neg;for(const auto& p:f.positive)pos.emplace_back(p);for(const auto& p:f.negative)neg.push_back(tuple({Tree(p.first),Tree(p.second)}));facts.push_back(tuple({Tree(f.zeros),Tree(std::move(pos)),Tree(std::move(neg))}));}
-        for(const auto& s:g.states)states.push_back(tuple({Tree(s.pc),Tree(s.rows),Tree(s.facts),optional_index(s.children[0]),optional_index(s.children[1]),s.matrix?Tree(matrix_id(s.matrix->matrix)):Tree(),s.certificate<0?Tree():Tree(static_cast<std::size_t>(s.certificate))}));
-        for(const auto& p:g.resolved)resolved.push_back(tuple({Tree(mask_value(p.first)),Tree(p.second)}));std::unordered_map<const Cycle*,std::size_t> cycle_ids;
-        for(const auto& p:g.graph.nodes){const auto& n=p.second;auto old=cycle_ids.find(n.cycle.get());std::size_t cid;if(old==cycle_ids.end()){cid=cycles.size();cycle_ids.emplace(n.cycle.get(),cid);std::vector<Tree> masks;for(const auto& m:n.cycle->states)masks.emplace_back(m);cycles.emplace_back(std::move(masks));}else cid=old->second;nodes.push_back(tuple({Tree(mask_value(p.first)),Tree(n.successor),Tree(n.distance),Tree(cid),Tree(n.phase)}));}
-        for(const auto& v:g.graph.zero_times)for(const auto& p:v.second)zeros.push_back(tuple({Tree(mask_value(p.first)),Tree(v.first),optional_index(p.second)}));for(const auto& p:g.products)products.push_back(tuple({Tree(mask_value(p.first.first)),Tree(mask_value(p.first.second)),Tree(matrix_id(p.second->matrix))}));
-        for(const auto& p:g.aliases){const auto a=p.first.find(':'),b=p.first.find(':',a+1);aliases.push_back(tuple({Tree(static_cast<std::size_t>(std::stoull(p.first.substr(0,a)))),Tree(static_cast<std::size_t>(std::stoull(p.first.substr(a+1,b-a-1)))),Tree(static_cast<std::size_t>(std::stoull(p.first.substr(b+1)))),Tree(p.second)}));}
-        return tuple({Tree(std::size_t(1)),optional_index(g.root),Tree(std::move(rows)),Tree(std::move(facts)),Tree(std::move(states)),Tree(std::move(resolved)),Tree(std::move(cycles)),Tree(std::move(nodes)),Tree(std::move(zeros)),Tree(std::move(products)),Tree(std::move(aliases))});
-    }
     // Validate symbolic origin without trusting restored states or aliases.
     // Only sparse symbolic rows/Facts are evaluated: no matrices or powers.
     void validate_guard_compiler(GuardFlow& g){
@@ -7157,11 +7890,7 @@ struct Engine::Impl {
                 throw std::invalid_argument("invalid guarded invariant certificate");
         }
         for(const auto& entry:g.aliases){
-            const auto a=entry.first.find(':'),b=entry.first.find(':',a+1);
-            if(a==std::string::npos||b==std::string::npos)throw std::invalid_argument("invalid guarded alias key");
-            const auto pc=static_cast<std::size_t>(std::stoull(entry.first.substr(0,a)));
-            const auto r=static_cast<std::size_t>(std::stoull(entry.first.substr(a+1,b-a-1)));
-            const auto f=static_cast<std::size_t>(std::stoull(entry.first.substr(b+1)));
+            const auto [pc,r,f]=entry.first;
             auto truth=guard_state(check,pc,rows.at(r),facts.at(f));
             if(truth!=expected.at(entry.second))throw std::invalid_argument("guarded alias disagrees with symbolic replay");
         }
@@ -7176,13 +7905,68 @@ struct Engine::Impl {
         }
     }
 
-    void restore_guard(GuardFlow& g,const Tree& snapshot,const std::function<std::shared_ptr<Core>(std::size_t)>& matrix){const auto& top=fields(snapshot,11);if(tree_size(top[0])!=1)throw std::invalid_argument("unsupported guarded snapshot version");auto mask_valid=[&](const Z& m){if(!zero(m)&&mpz_sizeinbase(m.v,2)>g.width)throw std::invalid_argument("guarded mask outside width");};std::vector<std::size_t> rid,fid,sid;std::vector<std::shared_ptr<Cycle>> cycles;
-        for(const auto& t:fields(top[2])){const auto& rr=fields(t,g.width);SparseRows rows;for(const auto& r:rr){auto row=std::make_shared<SparseRow>();for(const auto& term:fields(r)){const auto& p=fields(term,2);auto col=tree_size(p[0]);auto coefficient=natural_tree(p[1]);if(col>=g.width||zero(coefficient)||(!row->empty()&&col<=row->back().first))throw std::invalid_argument("invalid guarded sparse row");row->emplace_back(col,std::move(coefficient));}rows.push_back(std::move(row));}rid.push_back(guard_rows(g,std::move(rows)));}
+    void restore_guard(GuardFlow& g,const Tree& snapshot,
+            const std::function<std::shared_ptr<Core>(std::size_t)>& matrix,bool intern_rows=false){
+        const auto& top=fields(snapshot,11);if(tree_size(top[0])!=1)throw std::invalid_argument("unsupported guarded snapshot version");auto mask_valid=[&](const Z& m){if(!zero(m)&&mpz_sizeinbase(m.v,2)>g.width)throw std::invalid_argument("guarded mask outside width");};std::vector<std::size_t> rid,fid,sid;std::vector<std::shared_ptr<Cycle>> cycles;
+        {
+            // Share row payloads during this restore only. Sparse coordinates
+            // and positive coefficients must match even on a hash collision.
+            std::unordered_multimap<std::size_t,std::shared_ptr<const SparseRow>> atoms;
+            std::vector<std::pair<std::size_t,const Z*>> terms;
+            for(const auto& t:fields(top[2])){
+                const auto& rr=fields(t,g.width);
+                SparseRows rows;
+                rows.reserve(rr.size());
+                for(const auto& r:rr){
+                    const auto& source=fields(r);
+                    terms.clear();
+                    std::size_t hash=source.size();
+                    for(const auto& term:source){
+                        const auto& p=fields(term,2);
+                        const auto col=tree_size(p[0]);
+                        const auto& coefficient=natural_tree(p[1]);
+                        if(col>=g.width||zero(coefficient)||(!terms.empty()&&col<=terms.back().first))
+                            throw std::invalid_argument("invalid guarded sparse row");
+                        if(intern_rows){
+                            mix_hash(hash,col);
+                            hash_integer(hash,coefficient);
+                        }
+                        terms.emplace_back(col,&coefficient);
+                    }
+                    if(intern_rows){
+                        const auto candidates=atoms.equal_range(hash);
+                        const auto known=std::find_if(candidates.first,candidates.second,[&](const auto& candidate){
+                            const auto& row=*candidate.second;
+                            return row.size()==terms.size()&&std::equal(row.begin(),row.end(),terms.begin(),
+                                [](const auto& a,const auto& b){
+                                    return a.first==b.first&&mpz_cmp(a.second.v,b.second->v)==0;
+                                });
+                        });
+                        if(known!=candidates.second){
+                            rows.push_back(known->second);
+                            continue;
+                        }
+                    }
+                    auto row=std::make_shared<SparseRow>();
+                    row->reserve(terms.size());
+                    for(const auto& term:terms)row->emplace_back(term.first,*term.second);
+                    if(intern_rows)atoms.emplace(hash,row);
+                    rows.push_back(std::move(row));
+                }
+                rid.push_back(guard_rows(g,std::move(rows)));
+            }
+        }
         for(const auto& t:fields(top[3])){const auto& p=fields(t,3);Facts f;f.zeros=natural_tree(p[0]);mask_valid(f.zeros);for(const auto& v:fields(p[1])){auto z=natural_tree(v);mask_valid(z);f.positive.push_back(std::move(z));}for(const auto& v:fields(p[2])){const auto& pair=fields(v,2);auto a=natural_tree(pair[0]),b=natural_tree(pair[1]);mask_valid(a);mask_valid(b);f.negative.emplace_back(std::move(a),std::move(b));}fid.push_back(guard_facts(g,std::move(f)));}
-        const auto& records=fields(top[4]);for(const auto& t:records){const auto& p=fields(t,7);auto pc=tree_size(p[0]),r=rid.at(tree_size(p[1])),f=fid.at(tree_size(p[2]));if(pc>g.program.size())throw std::invalid_argument("invalid guarded program counter");auto key=state_key(pc,r,f);auto old=g.state_ids.find(key);if(old!=g.state_ids.end())sid.push_back(old->second);else{auto id=g.states.size();GuardState state;state.pc=pc;state.rows=r;state.facts=f;g.states.push_back(std::move(state));g.state_ids.emplace(std::move(key),id);sid.push_back(id);}}
+        const auto& records=fields(top[4]);
+        for(const auto& t:records){
+            const auto& p=fields(t,7);
+            const auto pc=tree_size(p[0]);
+            if(pc>g.program.size())throw std::invalid_argument("invalid guarded program counter");
+            sid.push_back(guard_state_id(g,{pc,rid.at(tree_size(p[1])),fid.at(tree_size(p[2]))}));
+        }
         for(std::size_t i=0;i<records.size();++i){const auto& p=fields(records[i],7);auto& s=g.states[sid[i]];for(unsigned branch=0;branch<2;++branch)if(p[3+branch].kind){auto target=sid.at(tree_size(p[3+branch]));if(s.pc==g.program.size()||g.states[target].pc<=s.pc)throw std::invalid_argument("invalid guarded child edge");if(s.children[branch]!=pending&&s.children[branch]!=target)throw std::invalid_argument("conflicting guarded child");s.children[branch]=target;}
             if(p[5].kind){auto value=matrix(tree_size(p[5]));if(s.pc!=g.program.size()||value->matrix.n!=g.width)throw std::invalid_argument("invalid guarded leaf matrix");for(std::size_t row=0;row<g.width;++row){std::size_t at=0;const auto& sparse=*g.rows[s.rows][row];for(std::size_t col=0;col<g.width;++col){const auto& v=value->matrix.a[row*g.width+col];if(at<sparse.size()&&sparse[at].first==col){if(mpz_cmp(v.v,sparse[at++].second.v))throw std::invalid_argument("guarded matrix disagrees with rows");}else if(!zero(v))throw std::invalid_argument("guarded matrix disagrees with rows");}}if(s.matrix&&!identical(s.matrix->matrix,value->matrix))throw std::invalid_argument("conflicting guarded leaf matrix");s.matrix=std::move(value);}
-            if(p[6].kind){auto certificate=tree_size(p[6]);if(s.pc!=g.program.size()||certificate>1)throw std::invalid_argument("invalid guarded certificate");s.certificate=std::max(s.certificate,static_cast<int>(certificate));}}
+            if(p[6].kind){auto certificate=tree_size(p[6]);if(s.pc!=g.program.size()||certificate>1)throw std::invalid_argument("invalid guarded certificate");s.certificate=std::max(s.certificate,static_cast<std::int8_t>(certificate));}}
         for(auto id:sid){const auto& s=g.states[id];for(unsigned branch=0;branch<2;++branch)if(s.children[branch]!=pending){const auto& parent=g.facts[s.facts];const auto& child=g.facts[g.states[s.children[branch]].facts];if(!subset(parent.zeros,child.zeros))throw std::invalid_argument("guarded child lost zero facts");for(const auto& p:parent.positive)if(fact_status(child,p)!=1)throw std::invalid_argument("guarded child lost positive facts");for(const auto& p:parent.negative)if(!facts_false(child,Vector{p.first,p.second}))throw std::invalid_argument("guarded child lost negative facts");Vector tests;const auto& ins=g.program[s.pc];for(unsigned k=0;k<ins.size[1];++k)tests.push_back(row_support(*g.rows[s.rows][ins.variable[1][k]]));if(branch){for(const auto& test:tests)if(fact_status(child,test)!=1)throw std::invalid_argument("guarded true child does not prove guard");}else if(!facts_false(child,std::move(tests)))throw std::invalid_argument("guarded false child does not refute guard");}}
         if(top[1].kind){auto root=sid.at(tree_size(top[1]));const auto& f=g.facts[g.states[root].facts];if(!zero(f.zeros)||!f.positive.empty()||!f.negative.empty())throw std::invalid_argument("guarded root has nonempty facts");if(g.root!=pending&&g.root!=root)throw std::invalid_argument("conflicting guarded root");g.root=root;}
         for(const auto& t:fields(top[5])){const auto& p=fields(t,2);auto mask=natural_tree(p[0]);mask_valid(mask);auto id=sid.at(tree_size(p[1]));if(g.states[id].pc!=g.program.size()||!facts_accept(g.facts[g.states[id].facts],mask))throw std::invalid_argument("guard selection is not an accepting leaf");auto inserted=g.resolved.emplace(mask_key(mask.v),id);if(!inserted.second&&inserted.first->second!=id)throw std::invalid_argument("conflicting guard selection");}
@@ -7191,7 +7975,17 @@ struct Engine::Impl {
         for(const auto& t:fields(top[7])){const auto& p=fields(t,5);auto mask=natural_tree(p[0]);mask_valid(mask);Node n;n.successor=natural_tree(p[1]);mask_valid(n.successor);n.distance=tree_size(p[2]);n.cycle=cycles.at(tree_size(p[3]));n.phase=tree_size(p[4]);if(n.phase>=n.cycle->states.size())throw std::invalid_argument("invalid guarded cycle phase");auto old=g.graph.nodes.find(mask_key(mask.v));if(old!=g.graph.nodes.end()){const auto& prior=old->second;if(mpz_cmp(prior.successor.v,n.successor.v)||prior.distance!=n.distance||prior.phase!=n.phase||prior.cycle!=n.cycle)throw std::invalid_argument("conflicting guarded graph node");}else g.graph.nodes.emplace(mask_key(mask.v),std::move(n));}
         for(const auto& t:fields(top[8])){const auto& p=fields(t,3);auto mask=natural_tree(p[0]);mask_valid(mask);auto var=tree_size(p[1]),answer=p[2].kind?tree_size(p[2]):pending;if(var>=g.width||((answer==0)==tstbit(mask.v,var))||(answer!=0&&g.graph.nodes.find(mask_key(mask.v))==g.graph.nodes.end()&&!(answer==pending&&universal_never(g.graph,&g,var))))throw std::invalid_argument("invalid guarded first zero");auto inserted=g.graph.zero_times[var].emplace(mask_key(mask.v),answer);if(!inserted.second&&inserted.first->second!=answer)throw std::invalid_argument("conflicting guarded first zero");}
         for(const auto& t:fields(top[9])){const auto& p=fields(t,3);auto mask=natural_tree(p[0]);mask_valid(mask);const auto& count=natural_tree(p[1]);auto value=matrix(tree_size(p[2]));if(value->matrix.n!=g.width)throw std::invalid_argument("invalid guarded product shape");auto inserted=g.products.emplace(std::make_pair(mask_key(mask.v),mask_key(count.v)),value);if(!inserted.second&&!identical(inserted.first->second->matrix,value->matrix))throw std::invalid_argument("conflicting guarded product");}
-        for(const auto& t:fields(top[10])){const auto& p=fields(t,4);auto pc=tree_size(p[0]);if(pc>g.program.size())throw std::invalid_argument("invalid guarded alias pc");auto r=rid.at(tree_size(p[1])),f=fid.at(tree_size(p[2]));auto key=state_key(pc,r,f);auto target=sid.at(tree_size(p[3]));if(g.states[target].facts!=f||g.states[target].pc<pc)throw std::invalid_argument("guarded alias changed facts or moved backwards");auto inserted=g.aliases.emplace(std::move(key),target);if(!inserted.second&&inserted.first->second!=target)throw std::invalid_argument("conflicting guarded alias");}
+        for(const auto& t:fields(top[10])){
+            const auto& p=fields(t,4);
+            const GuardStateKey key{tree_size(p[0]),rid.at(tree_size(p[1])),fid.at(tree_size(p[2]))};
+            if(key.pc>g.program.size())throw std::invalid_argument("invalid guarded alias pc");
+            const auto target=sid.at(tree_size(p[3]));
+            if(g.states[target].facts!=key.facts||g.states[target].pc<key.pc)
+                throw std::invalid_argument("guarded alias changed facts or moved backwards");
+            const auto inserted=g.aliases.emplace(key,target);
+            if(!inserted.second&&inserted.first->second!=target)
+                throw std::invalid_argument("conflicting guarded alias");
+        }
         if(!top[1].kind){for(auto slot:{2u,3u,4u,5u,6u,7u,9u,10u})if(!fields(top[slot]).empty())throw std::invalid_argument("guarded snapshot data without root");}
         validate_guard_compiler(g);
         validate_graph(g.graph,&g);
@@ -7208,6 +8002,118 @@ struct Engine::Impl {
     static int cached_zero(const SupportGraph& graph,mpz_srcptr mask,std::size_t variable,std::size_t& step,std::string* retained=nullptr){
         auto stored=graph.zero_times.find(variable);if(stored==graph.zero_times.end())return 0;auto key=mask_key(mask);auto hit=stored->second.find(key);
         if(retained)*retained=std::move(key);if(hit==stored->second.end())return 0;if(hit->second==std::numeric_limits<std::size_t>::max())return -1;step=hit->second;return 1;
+    }
+    template<class Mask,class Next,class Subset,class Meets,class Crowded,class Bytes>
+    int ancestor_date(AncestorReaders<Mask>& readers,const Mask& input,const Mask& start,
+            std::size_t width,std::size_t variable,std::size_t& step,
+            Next next,Subset subset_of,Meets meets,Crowded crowded,Bytes bytes){
+        auto found=readers.find(variable);
+        if(found==readers.end()){
+            auto current=start;
+            std::vector<Mask> tests;
+            bool complete=false;
+            for(std::size_t elapsed=1;elapsed<=std::min<std::size_t>(64,2*width);++elapsed){
+                auto following=next(current);
+                // The ancestor map preserves inclusion, so a dominated row
+                // proves that the remaining masks cannot give an earlier zero.
+                if(subset_of(start,following)||std::any_of(tests.begin(),tests.end(),
+                       [&](const Mask& prior){return subset_of(prior,following);})){
+                    complete=true;
+                    break;
+                }
+                tests.push_back(following);
+                if(!meets(following,following)){
+                    complete=true;
+                    break;
+                }
+                if(elapsed>=16&&crowded(following))break;
+                current=std::move(following);
+            }
+            if(!complete)std::vector<Mask>().swap(tests);
+            found=readers.emplace(variable,std::move(tests)).first;
+            if(console)console->increase(console_entry(readers)+bytes(found->second));
+        }
+        const auto& tests=found->second;
+        if(tests.empty())return 0;
+        for(std::size_t i=0;i<tests.size();++i)if(!meets(input,tests[i])){
+            step=i+1;
+            return 1;
+        }
+        return -1;
+    }
+    static bool ancestor_intersects(mpz_srcptr input,mpz_srcptr tests){
+        const auto count=std::min(mpz_size(input),mpz_size(tests));
+        if(!count)return false;
+        const auto a=mpz_limbs_read(input),b=mpz_limbs_read(tests);
+        for(std::size_t i=0;i<count;++i)if(a[i]&b[i])return true;
+        return false;
+    }
+    int ancestor_zero(Support& support,mpz_srcptr mask,std::size_t variable,std::size_t& step){
+        if(support.n>256)return 0;
+        if(!support.ancestors){
+            auto cache=std::make_shared<AncestorCache>();
+            if(support.n>64){
+                auto& wide=cache->emplace<WideAncestorReaders>();
+                std::size_t edges=0;
+                for(const auto& row:support.rows)edges+=mpz_popcount(row.v);
+                wide.allowed=edges<=4096;
+            }
+            if(console)console->increase(sizeof(AncestorCache));
+            support.ancestors=std::move(cache);
+        }
+        if(auto* readers=std::get_if<AncestorReaders<std::uint64_t>>(support.ancestors.get())){
+            const auto input=get64(mask);
+            const auto start=std::uint64_t{1}<<variable;
+            const auto next=[&](std::uint64_t selected){
+                std::uint64_t following=0;
+                for(;selected;selected&=selected-1)
+                    following|=get64(support.rows[low_bit_index(selected)]);
+                return following;
+            };
+            return ancestor_date(*readers,input,start,support.n,variable,step,next,
+                [](auto a,auto b){return (a&b)==a;},[](auto a,auto b){return (a&b)!=0;},
+                [](auto mask){mask&=mask-1;return (mask&(mask-1))!=0;},
+                [](const auto& tests){return console_vector(tests);});
+        }
+        auto& wide=std::get<WideAncestorReaders>(*support.ancestors);
+        if(!wide.allowed)return 0;
+        auto found=wide.readers.find(variable);
+        if(found==wide.readers.end()){
+            Z start,overlap;setbit(start.v,variable);
+            Vector tests;
+            bool complete=false;
+            for(std::size_t elapsed=1;elapsed<=64;++elapsed){
+                const auto& current=tests.empty()?start:tests.back();
+                Z following;
+                for(auto b=mpz_scan1(current.v,0);b<support.n;b=mpz_scan1(current.v,b+1))
+                    mpz_ior(following.v,following.v,support.rows[b].v);
+                if(tstbit(following.v,variable)||std::any_of(tests.begin(),tests.end(),
+                       [&](const Z& prior){mpz_and(overlap.v,prior.v,following.v);return !mpz_cmp(overlap.v,prior.v);})){
+                    complete=true;
+                    break;
+                }
+                if(elapsed>=8&&mpz_popcount(following.v)>2)break;
+                tests.push_back(std::move(following));
+                if(zero(tests.back())){complete=true;break;}
+            }
+            if(!complete)Vector().swap(tests);
+            found=wide.readers.emplace(variable,std::move(tests)).first;
+            if(console)console->increase(console_entry(wide.readers)+console_integers(found->second));
+        }
+        const auto& tests=found->second;
+        if(tests.empty())return 0;
+        for(std::size_t i=0;i<tests.size();++i)if(!ancestor_intersects(mask,tests[i].v)){
+            step=i+1;
+            return 1;
+        }
+        return -1;
+    }
+    int unlearned_ancestor_zero(Support& support,mpz_srcptr mask,std::size_t variable,
+            std::size_t& step,std::string& key){
+        if(support.n>256)return 0;
+        if(key.empty()&&!support.nodes.empty())key=mask_key(mask);
+        if(!key.empty()&&support.nodes.find(key)!=support.nodes.end())return 0;
+        return ancestor_zero(support,mask,variable,step);
     }
     Node& populate(Handle& h,const Z& mask){return populate(graph(h),mask,h.guard.get());}
     bool walk_zero(Handle& handle,mpz_srcptr mask,std::size_t variable,
@@ -7277,7 +8183,7 @@ Prepared Engine::cook(mpz_srcptr pid,const pid_limits* limits) {
     auto word=impl->word(b.width,std::move(b.rows));auto id=prepare_word(word->id);impl->compiled.emplace(std::move(key),id);++impl->counters.compiles;return describe(id);
 }
 std::size_t Engine::prepare_word(std::size_t id){
-    auto& word=*impl->words.at(id);
+    auto& word=*impl->word_by_id(id);
     if(word.prepared_id!=pending)return word.prepared_id;
     if(word.family==Family::pending_delta||word.family==Family::pending_call)
         throw std::invalid_argument("component is pending");
@@ -7325,14 +8231,14 @@ Analysis Engine::analyze(mpz_srcptr pid,const pid_limits* limits){
     TreeBuild b;auto status=pid_decode(pid,limits,collect_tree,&b);
     if(b.failed)throw std::invalid_argument("invalid program tree");
     if(status)throw std::invalid_argument(pid_error(status));
-    auto recipe=impl->decompose_events(b.width,b.events);
+    auto recipe=impl->decompose_events(b.width,std::move(b.events),true);
     const auto& binding=*impl->l0_compiled.emplace(std::move(key),recipe->id).first;
     if(impl->console)impl->console->increase(Impl::console_entry(impl->l0_compiled)+binding.first.size());
     ++impl->counters.analyses;
     return describe_analysis(recipe->id);
 }
 Analysis Engine::resolve(mpz_srcptr pid,const pid_limits* limits,const std::string& path,
-                         bool learned,ResolveSource* source){
+                         bool learned,ResolveSource* source,SqliteWindow* window){
     const auto key=pid_key(pid,limits);
     if(impl->l0_compiled.count(key)||(impl->sessions&&impl->sessions->roots.count(key))){
         if(source)*source=ResolveSource::ram;
@@ -7350,7 +8256,9 @@ Analysis Engine::resolve(mpz_srcptr pid,const pid_limits* limits,const std::stri
         request.pid=copy(pid);
         if(limits)request.limits=*limits;
         const std::vector<ProgramRequest> requests{std::move(request)};
-        if(candidate.load_impl(path,&requests,learned,true,proof_source)){
+        std::unique_ptr<GuardImage> guard_image;
+        auto* restore_guard_image=impl->console&&impl->console->persist&&learned?&guard_image:nullptr;
+        if(candidate.load_impl(path,&requests,learned,true,proof_source,window,restore_guard_image)){
             const bool restored=candidate.impl->l0_compiled.count(key)!=0;
             const bool reused=!candidate.impl->owns_ledger_base;
             auto snapshot=std::move(candidate.impl->ledger_snapshot);
@@ -7397,11 +8305,13 @@ Analysis Engine::resolve(mpz_srcptr pid,const pid_limits* limits,const std::stri
             }
             if(reused&&impl->console)++impl->console->stats.ledger_reuses;
             if(source)*source=restored?ResolveSource::sqlite:ResolveSource::cooked;
-            return impl->publish(*owner,std::move(analysis));
+            auto routed=impl->publish(*owner,std::move(analysis));
+            if(restored&&guard_image)impl->console->confirm_guard(std::move(guard_image));
+            return routed;
         }
     }
 #else
-    (void)path;(void)learned;
+    (void)path;(void)learned;(void)window;
 #endif
     if(source)*source=ResolveSource::cooked;
     if(impl->sessions&&impl->sessions->cooking){
@@ -7419,7 +8329,7 @@ Analysis Engine::resolve(mpz_srcptr pid,const pid_limits* limits,const std::stri
 Analysis Engine::describe_analysis(std::size_t id)const{
     if(const auto* routed=impl->route(id))
         return impl->publish(*routed->session,routed->session->engine->describe_analysis(routed->local));
-    const auto& r=impl->recipe(id);Analysis a;a.id=id;a.width=r.width;a.complete=r.complete;a.readonly=r.readonly;
+    const auto& r=impl->recipe(id);Analysis a;a.id=id;a.width=r.width;a.complete=r.complete;a.readonly=r.readonly_variables();
     for(const auto& p:r.parts){
         Component c;c.word_id=p.word->id;c.prepared_id=p.word->prepared_id;c.family=p.word->family;
         c.supported=p.word->supported();c.nonrenewable=p.word->nonrenewable;c.finitely_replenished=p.word->finitely_replenished;
@@ -7431,25 +8341,116 @@ Analysis Engine::describe_analysis(std::size_t id)const{
     }
     return a;
 }
+template<class ApplyMapped>
+static Vector apply_d0_parts(Engine& engine,const Recipe& r,const Vector& values,mpz_srcptr steps,
+                            ApplyMapped mapped){
+    Vector out(r.known.size());
+    for(std::size_t i=0;i<r.readonly.size();++i)out[r.readonly_scatter[i]]=values[r.readonly[i]];
+    auto evaluate=[&](const Part& p){
+        Vector input;
+        input.reserve(p.map.size());
+        for(auto i:p.map)input.push_back(values[i]);
+        return engine.apply(p.word->prepared_id,input,steps);
+    };
+    auto scatter=[&](const Part& p,Vector& result,bool last){
+        for(std::size_t i=0;i<p.word->owned.size();++i){
+            auto& value=result[p.word->owned[i]];
+            if(last)out[p.scatter[i]]=std::move(value);
+            else out[p.scatter[i]]=value;
+        }
+    };
+    std::size_t begin=0;
+    for(auto end:r.group_ends){
+        const auto& first=r.parts[r.group_parts[begin]];
+        if(end==begin+1&&mapped(first,out)){begin=end;continue;}
+        bool same=true;
+        for(auto at=begin+1;at<end&&same;++at){
+            const auto& p=r.parts[r.group_parts[at]];
+            for(std::size_t i=0;i<p.map.size();++i)if(mpz_cmp(values[p.map[i]].v,values[first.map[i]].v)){
+                same=false;
+                break;
+            }
+        }
+        if(same){
+            auto result=evaluate(first);
+            for(auto at=begin;at<end;++at)scatter(r.parts[r.group_parts[at]],result,at+1==end);
+        }else for(auto at=begin;at<end;++at){
+            const auto& p=r.parts[r.group_parts[at]];
+            auto result=evaluate(p);
+            scatter(p,result,true);
+        }
+        begin=end;
+    }
+    return out;
+}
+
+Vector Engine::apply_short_d0_parts(std::size_t id,const Vector& values,mpz_srcptr steps){
+    return apply_d0_parts(*this,impl->recipe(id),values,steps,[&](const Part& part,Vector& result){
+        auto& word=*part.word;
+        if(!word.guard||word.width<4)return false;
+        auto& guard=*word.guard;
+        std::uint64_t bits=0;
+        for(std::size_t i=0;i<word.width;++i)
+            bits|=std::uint64_t(!zero(values[part.map[i]]))<<i;
+        if(!bits)return false;
+        const auto leaf=impl->numeric_guard_leaf(guard,bits);
+        auto& state=guard.states[leaf];
+        if(state.matrix)return false;
+        std::array<Z*,16> output{};
+        for(std::size_t i=0;i<word.owned.size();++i)
+            output[word.owned[i]]=&result[part.scatter[i]];
+        Impl::write_guard_rows(state,guard.rows[state.rows],word.width,
+            [&](auto i)->const Z&{return values[part.map[i]];},
+            [&](auto i){return output[i];});
+        return true;
+    });
+}
+
 Projection Engine::apply_d0(std::size_t id,const Vector& values,mpz_srcptr steps){
     if(const auto* routed=impl->route(id))
         return routed->session->engine->apply_d0(routed->local,values,steps);
 
     const auto& r=impl->recipe(id);if(values.size()!=r.width)throw std::invalid_argument("input width mismatch");if(mpz_sgn(steps)<0)throw std::invalid_argument("negative steps");for(const auto& v:values)if(mpz_sgn(v.v)<0)throw std::invalid_argument("negative input");
     Projection out;out.width=r.width;out.steps=copy(steps);if(!mpz_sgn(steps)){out.complete=true;out.values=values;out.indices.resize(r.width);for(std::size_t i=0;i<r.width;++i)out.indices[i]=i;return out;}
-    out.indices=r.known;out.values.resize(r.known.size());out.complete=r.d0_complete;for(std::size_t i=0;i<r.readonly.size();++i)out.values[r.readonly_scatter[i]]=values[r.readonly[i]];
+    out.complete=r.d0_complete;
+    if(r.identity_part){
+        if(r.d0_complete){
+            auto& word=*r.parts.front().word;
+            out.values=word.prepared_id==pending&&mpz_cmp_ui(steps,1)==0&&impl->cold_d0_pass(word)?
+                Impl::run_cold_d0_pass(word,values):apply(prepare_word(word.id),values,steps);
+            out.indices=r.parts.front().map;
+        }else{
+            out.indices=r.readonly_variables();
+            out.values.reserve(out.indices.size());
+            for(auto v:out.indices)out.values.push_back(values[v]);
+        }
+        return out;
+    }
     if(!r.grouped){std::map<std::size_t,std::vector<std::size_t>> groups;for(std::size_t i=0;i<r.parts.size();++i){const auto& w=*r.parts[i].word;if(w.family==Family::uniform||w.family==Family::guarded)groups[prepare_word(w.id)].push_back(i);}for(const auto& group:groups){r.group_parts.insert(r.group_parts.end(),group.second.begin(),group.second.end());r.group_ends.push_back(r.group_parts.size());}r.grouped=true;
         if(impl->console)impl->console->increase(Impl::console_vector(r.group_parts)+Impl::console_vector(r.group_ends));}
-    auto evaluate=[&](const Part& p){Vector input;input.reserve(p.map.size());for(auto i:p.map)input.push_back(values[i]);return apply(p.word->prepared_id,input,steps);};
-    std::size_t begin=0;for(auto end:r.group_ends){const auto& first=r.parts[r.group_parts[begin]];bool same=true;for(auto at=begin+1;at<end&&same;++at){const auto& p=r.parts[r.group_parts[at]];for(std::size_t i=0;i<p.map.size();++i)if(mpz_cmp(values[p.map[i]].v,values[first.map[i]].v)){same=false;break;}}
-        if(same){auto result=evaluate(first);for(auto at=begin;at<end;++at){const auto& p=r.parts[r.group_parts[at]];for(std::size_t i=0;i<p.word->owned.size();++i){auto& value=result[p.word->owned[i]];if(at+1==end)out.values[p.scatter[i]]=std::move(value);else out.values[p.scatter[i]]=value;}}}
-        else for(auto at=begin;at<end;++at){const auto& p=r.parts[r.group_parts[at]];auto result=evaluate(p);for(std::size_t i=0;i<p.word->owned.size();++i)out.values[p.scatter[i]]=std::move(result[p.word->owned[i]]);}begin=end;
-    }return out;
+    out.indices=r.known;
+    out.values=apply_d0_parts(*this,r,values,steps,[](const auto&,auto&){return false;});
+    return out;
 }
 Projection Engine::apply_known(std::size_t id,const Vector& values,mpz_srcptr steps){
     if(const auto* routed=impl->route(id))
         return routed->session->engine->apply_known(routed->local,values,steps);
-const auto& r=impl->recipe(id);auto d0=apply_d0(id,values,steps);if(!mpz_sgn(steps)||r.known.size()==r.supported_indices.size())return d0;Projection out;out.width=r.width;out.steps=copy(steps);out.indices=r.supported_indices;out.values.resize(out.indices.size());out.complete=r.complete;std::size_t at=0;for(std::size_t i=0;i<d0.indices.size();++i){while(out.indices[at]!=d0.indices[i])++at;out.values[at]=std::move(d0.values[i]);}for(const auto& p:r.parts)if(p.word->family==Family::pending_delta&&p.word->supported()){Vector input;input.reserve(p.map.size());for(auto i:p.map)input.push_back(values[i]);auto result=impl->apply_word(*this,*p.word,std::move(input),steps);for(std::size_t i=0;i<p.word->owned.size();++i)out.values[p.known_scatter[i]]=std::move(result[p.word->owned[i]]);}return out;}
+    const auto& r=impl->recipe(id);
+    if(r.identity_part&&!r.d0_complete&&r.complete&&mpz_sgn(steps)>0){
+        if(values.size()!=r.width)throw std::invalid_argument("input width mismatch");
+        for(const auto& value:values)if(mpz_sgn(value.v)<0)throw std::invalid_argument("negative input");
+        Projection out;
+        out.width=r.width;
+        out.steps=copy(steps);
+        out.complete=true;
+        out.indices=r.parts.front().map;
+        out.values=impl->apply_word(*this,*r.parts.front().word,values,steps);
+        return out;
+    }
+    auto d0=apply_d0(id,values,steps);
+    if(r.identity_part||!mpz_sgn(steps)||r.known.size()==r.supported_indices.size())return d0;
+    Projection out;out.width=r.width;out.steps=copy(steps);out.indices=r.supported_indices;out.values.resize(out.indices.size());out.complete=r.complete;std::size_t at=0;for(std::size_t i=0;i<d0.indices.size();++i){while(out.indices[at]!=d0.indices[i])++at;out.values[at]=std::move(d0.values[i]);}for(const auto& p:r.parts)if(p.word->family==Family::pending_delta&&p.word->supported()){Vector input;input.reserve(p.map.size());for(auto i:p.map)input.push_back(values[i]);auto result=impl->apply_word(*this,*p.word,std::move(input),steps);for(std::size_t i=0;i<p.word->owned.size();++i)out.values[p.known_scatter[i]]=std::move(result[p.word->owned[i]]);}return out;
+}
 Vector Engine::apply_analyzed(std::size_t id,const Vector& values,mpz_srcptr steps){
     if(const auto* routed=impl->route(id)){
         if(impl->console)impl->console->active=routed->session->engine.get();
@@ -7458,11 +8459,12 @@ Vector Engine::apply_analyzed(std::size_t id,const Vector& values,mpz_srcptr ste
 
     const auto& r=impl->recipe(id);
     if(impl->console)impl->console->active=this;
-    if(r.complete&&r.direct&&mpz_sgn(steps)>0){
-        const auto& w=*r.parts[0].word;
+    if(r.identity_part&&r.d0_complete&&mpz_sgn(steps)>0){
+        auto& w=*r.parts[0].word;
         if(w.prepared_id==pending){
             if(values.size()!=r.width)throw std::invalid_argument("input width mismatch");
             for(const auto& v:values)if(mpz_sgn(v.v)<0)throw std::invalid_argument("negative input");
+            if(mpz_cmp_ui(steps,1)==0&&impl->cold_d0_pass(w))return Impl::run_cold_d0_pass(w,values);
         }
         return apply(prepare_word(w.id),values,steps);
     }
@@ -7471,12 +8473,15 @@ Vector Engine::apply_analyzed(std::size_t id,const Vector& values,mpz_srcptr ste
     for(const auto& v:values)if(mpz_sgn(v.v)<0)throw std::invalid_argument("negative input");
     if(!mpz_sgn(steps))return values;
     if(!r.complete)return impl->apply_total(*this,r,values,steps);
+    if(r.identity_part)return impl->apply_word(*this,*r.parts.front().word,values,steps);
+    if(r.width<=16&&r.d0_complete&&r.grouped&&mpz_cmp_ui(steps,1)==0)
+        return apply_short_d0_parts(id,values,steps);
     return (r.d0_complete?apply_d0(id,values,steps):apply_known(id,values,steps)).values;
 }
 Z Engine::mask_after_analyzed(std::size_t id,mpz_srcptr mask,mpz_srcptr steps){
     if(const auto* routed=impl->route(id))
         return routed->session->engine->mask_after_analyzed(routed->local,mask,steps);
-const auto& r=impl->recipe(id);if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>r.width))throw std::invalid_argument("mask outside analysis width");if(mpz_sgn(steps)<0)throw std::invalid_argument("negative steps");if(!mpz_sgn(steps))return copy(mask);if(!r.d0_complete)throw std::invalid_argument("full mask evaluation requires D0 components");Z out;for(auto i:r.readonly)if(tstbit(mask,i))setbit(out.v,i);for(const auto& p:r.parts){Z input;for(std::size_t i=0;i<p.map.size();++i)if(tstbit(mask,p.map[i]))setbit(input.v,i);auto next=mask_after(prepare_word(p.word->id),input.v,steps);for(auto i:p.word->owned)if(tstbit(next.v,i))setbit(out.v,p.map[i]);}return out;}
+const auto& r=impl->recipe(id);if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>r.width))throw std::invalid_argument("mask outside analysis width");if(mpz_sgn(steps)<0)throw std::invalid_argument("negative steps");if(!mpz_sgn(steps))return copy(mask);if(!r.d0_complete)throw std::invalid_argument("full mask evaluation requires D0 components");Z out;for(auto i:r.readonly_variables())if(tstbit(mask,i))setbit(out.v,i);for(const auto& p:r.parts){Z input;for(std::size_t i=0;i<p.map.size();++i)if(tstbit(mask,p.map[i]))setbit(input.v,i);auto next=mask_after(prepare_word(p.word->id),input.v,steps);for(auto i:p.word->owned)if(tstbit(next.v,i))setbit(out.v,p.map[i]);}return out;}
 ChildAnalysis Engine::child(std::size_t id,std::size_t part,std::size_t call){
     if(const auto* routed=impl->route(id)){
         auto& session=*routed->session;
@@ -7485,15 +8490,20 @@ ChildAnalysis Engine::child(std::size_t id,std::size_t part,std::size_t call){
         return result;
     }
 
-    const auto& parent=impl->recipe(id).parts.at(part);
+    const auto& recipe=impl->recipe(id);
+    const auto& parent=recipe.parts.at(part);
     auto& word=*parent.word;
     const auto& link=impl->child_link(word,call);
     ChildAnalysis out;
     out.analysis=describe_analysis(link.recipe->id);
-    for(auto coordinate:link.map)out.map.push_back(parent.map[coordinate]);
     out.header=word.event_at(word.call_spans[call].first).row;
-    for(unsigned role=0;role<3;++role)for(unsigned i=0;i<out.header.size[role];++i)
-        out.header.variable[role][i]=static_cast<unsigned long>(parent.map[out.header.variable[role][i]]);
+    if(recipe.identity_part)out.map=link.map;
+    else{
+        out.map.reserve(link.map.size());
+        for(auto coordinate:link.map)out.map.push_back(parent.map[coordinate]);
+        for(unsigned role=0;role<3;++role)for(unsigned i=0;i<out.header.size[role];++i)
+            out.header.variable[role][i]=static_cast<unsigned long>(parent.map[out.header.variable[role][i]]);
+    }
     return out;
 }
 std::size_t Engine::prepare_children(std::size_t id,std::size_t max_links){
@@ -7524,39 +8534,73 @@ std::size_t Engine::prepare_children(std::size_t id,std::size_t max_links){
 bool Engine::first_zero_analyzed(std::size_t id,mpz_srcptr mask,std::size_t variable,std::size_t& step){
     if(const auto* routed=impl->route(id))
         return routed->session->engine->first_zero_analyzed(routed->local,mask,variable,step);
-const auto& r=impl->recipe(id);if(variable>=r.width)throw std::out_of_range("variable outside analysis width");if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>r.width))throw std::invalid_argument("mask outside analysis width");if(!tstbit(mask,variable)){step=0;return true;}const auto owner=r.owners[variable];if(owner.part==pending)return false;const auto& p=r.parts[owner.part];if(p.word->family==Family::pending_delta||p.word->family==Family::pending_call)throw std::invalid_argument("stop variable belongs to a pending component");Z input;for(std::size_t i=0;i<p.map.size();++i)if(tstbit(mask,p.map[i]))setbit(input.v,i);return first_zero(prepare_word(p.word->id),input.v,owner.local,step);}
+const auto& r=impl->recipe(id);if(variable>=r.width)throw std::out_of_range("variable outside analysis width");if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>r.width))throw std::invalid_argument("mask outside analysis width");if(!tstbit(mask,variable)){step=0;return true;}const auto owner=r.owner(variable);if(owner.part==pending)return false;const auto& p=r.parts[owner.part];if(p.word->family==Family::pending_delta||p.word->family==Family::pending_call)throw std::invalid_argument("stop variable belongs to a pending component");Z input;for(std::size_t i=0;i<p.map.size();++i)if(tstbit(mask,p.map[i]))setbit(input.v,i);return first_zero(prepare_word(p.word->id),input.v,owner.local,step);}
 bool Engine::first_event(std::size_t word,mpz_srcptr mask,Z& delay,std::size_t& pc,mpz_srcptr horizon){
     if(const auto* routed=impl->route(word,Impl::IdKind::word))
         return routed->session->engine->first_event(routed->local,mask,delay,pc,horizon);
-auto& w=*impl->words.at(word);if(!w.nonrenewable&&!w.finitely_replenished)throw std::invalid_argument("word has no finite delta solver");if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>w.width))throw std::invalid_argument("mask outside word width");if(horizon&&mpz_sgn(horizon)<0)throw std::invalid_argument("negative horizon");if(horizon&&!mpz_sgn(horizon))return false;auto p=impl->events(w);return impl->query_event(*this,*p,mask,delay,pc,horizon);}
+auto& w=*impl->word_by_id(word);if(!w.nonrenewable&&!w.finitely_replenished)throw std::invalid_argument("word has no finite delta solver");if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>w.width))throw std::invalid_argument("mask outside word width");if(horizon&&mpz_sgn(horizon)<0)throw std::invalid_argument("negative horizon");if(horizon&&!mpz_sgn(horizon))return false;auto p=impl->events(w);return impl->query_event(*this,*p,mask,delay,pc,horizon);}
 std::vector<std::size_t> Engine::finite_delta_rows(std::size_t word)const{
     if(const auto* routed=impl->route(word,Impl::IdKind::word))
         return routed->session->engine->finite_delta_rows(routed->local);
-const auto& w=*impl->words.at(word);std::vector<bool> derived;const std::vector<bool>* selected;if(w.finitely_replenished)selected=w.event_plan?&w.event_plan->d->selected:&impl->delta_certificates.at(w.id);else{derived=Impl::finite_closure(w.width,w.rows());selected=&derived;}std::vector<std::size_t> out;for(std::size_t pc=0;pc<selected->size();++pc)if((*selected)[pc])out.push_back(pc);return out;}
+const auto& w=*impl->word_by_id(word);std::vector<bool> derived;const std::vector<bool>* selected;if(w.finitely_replenished)selected=w.event_plan?&w.event_plan->d->selected:&impl->delta_certificates.at(w.id);else{derived=Impl::finite_closure(w.width,w.rows());selected=&derived;}std::vector<std::size_t> out;for(std::size_t pc=0;pc<selected->size();++pc)if((*selected)[pc])out.push_back(pc);return out;}
 std::vector<std::size_t> Engine::finite_delta_projection(std::size_t word)const{
     if(const auto* routed=impl->route(word,Impl::IdKind::word))
         return routed->session->engine->finite_delta_projection(routed->local);
-const auto& w=*impl->words.at(word);if(!w.finitely_replenished)return {};return Impl::delta_projection(w);}
+const auto& w=*impl->word_by_id(word);if(!w.finitely_replenished)return {};return Impl::delta_projection(w);}
 bool Engine::finite_event(std::size_t word,mpz_srcptr mask,Z& delay,std::size_t& pc,mpz_srcptr horizon){
     if(const auto* routed=impl->route(word,Impl::IdKind::word))
         return routed->session->engine->finite_event(routed->local,mask,delay,pc,horizon);
-auto& w=*impl->words.at(word);if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>w.width))throw std::invalid_argument("mask outside word width");if(horizon&&mpz_sgn(horizon)<0)throw std::invalid_argument("negative horizon");auto p=impl->finite(w);if(!p||(horizon&&!mpz_sgn(horizon)))return false;return impl->query_event(*this,*p,mask,delay,pc,horizon);}
+auto& w=*impl->word_by_id(word);if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>w.width))throw std::invalid_argument("mask outside word width");if(horizon&&mpz_sgn(horizon)<0)throw std::invalid_argument("negative horizon");auto p=impl->finite(w);if(!p||(horizon&&!mpz_sgn(horizon)))return false;return impl->query_event(*this,*p,mask,delay,pc,horizon);}
 bool Engine::supply_finite(std::size_t word,std::size_t variable){
     if(const auto* routed=impl->route(word,Impl::IdKind::word))
         return routed->session->engine->supply_finite(routed->local,variable);
-auto& w=*impl->words.at(word);if(variable>=w.width)throw std::out_of_range("variable outside word width");auto p=impl->finite(w);if(p)return p->f->supply_finite[variable];for(const auto& row:w.rows())for(unsigned i=0;i<row.size[2];++i)if(row.variable[2][i]==variable)return false;return true;}
+auto& w=*impl->word_by_id(word);if(variable>=w.width)throw std::out_of_range("variable outside word width");auto p=impl->finite(w);if(p)return p->f->supply_finite[variable];for(const auto& row:w.rows())for(unsigned i=0;i<row.size[2];++i)if(row.variable[2][i]==variable)return false;return true;}
 bool Engine::last_supply(std::size_t word,mpz_srcptr mask,std::size_t variable,Z& pass,std::size_t& pc){
     if(const auto* routed=impl->route(word,Impl::IdKind::word))
         return routed->session->engine->last_supply(routed->local,mask,variable,pass,pc);
-auto& w=*impl->words.at(word);if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>w.width))throw std::invalid_argument("mask outside word width");if(!supply_finite(word,variable))throw std::invalid_argument("variable has an uncertified supplier");auto p=impl->finite(w);if(!p||!p->f->produced[variable]){pass=Z();pc=pending;return false;}auto result=impl->last_supply(*this,*p,copy(mask),variable);pass=result.pass;pc=result.pc;return pc!=pending;}
+auto& w=*impl->word_by_id(word);if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>w.width))throw std::invalid_argument("mask outside word width");if(!supply_finite(word,variable))throw std::invalid_argument("variable has an uncertified supplier");auto p=impl->finite(w);if(!p||!p->f->produced[variable]){pass=Z();pc=pending;return false;}auto result=impl->last_supply(*this,*p,copy(mask),variable);pass=result.pass;pc=result.pc;return pc!=pending;}
 bool Engine::first_zero_analyzed_exact(std::size_t id,mpz_srcptr mask,std::size_t variable,Z& step){
     if(const auto* routed=impl->route(id))
         return routed->session->engine->first_zero_analyzed_exact(routed->local,mask,variable,step);
-const auto& r=impl->recipe(id);if(variable>=r.width)throw std::out_of_range("variable outside analysis width");if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>r.width))throw std::invalid_argument("mask outside analysis width");if(!tstbit(mask,variable)){step=Z();return true;}const auto owner=r.owners[variable];if(owner.part==pending)return false;const auto& p=r.parts[owner.part];if(p.word->family==Family::pending_delta||p.word->family==Family::pending_call)throw std::invalid_argument("stop variable belongs to a pending component");Z input;for(std::size_t i=0;i<p.map.size();++i)if(tstbit(mask,p.map[i]))setbit(input.v,i);return first_zero_exact(prepare_word(p.word->id),input.v,owner.local,step);}
+const auto& r=impl->recipe(id);if(variable>=r.width)throw std::out_of_range("variable outside analysis width");if(mpz_sgn(mask)<0||(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>r.width))throw std::invalid_argument("mask outside analysis width");if(!tstbit(mask,variable)){step=Z();return true;}const auto owner=r.owner(variable);if(owner.part==pending)return false;const auto& p=r.parts[owner.part];if(p.word->family==Family::pending_delta||p.word->family==Family::pending_call)throw std::invalid_argument("stop variable belongs to a pending component");Z input;for(std::size_t i=0;i<p.map.size();++i)if(tstbit(mask,p.map[i]))setbit(input.v,i);return first_zero_exact(prepare_word(p.word->id),input.v,owner.local,step);}
 bool Engine::first_zero_known(std::size_t id,const Vector& values,std::size_t variable,Z& step){
     if(const auto* routed=impl->route(id))
         return routed->session->engine->first_zero_known(routed->local,values,variable,step);
-const auto& r=impl->recipe(id);if(values.size()!=r.width)throw std::invalid_argument("input width mismatch");for(const auto& v:values)if(mpz_sgn(v.v)<0)throw std::invalid_argument("negative input");if(variable>=r.width)throw std::out_of_range("variable outside analysis width");if(zero(values[variable])){step=Z();return true;}const auto owner=r.owners[variable];if(owner.part==pending)return false;const auto& p=r.parts[owner.part];if(p.word->nonrenewable||p.word->finitely_replenished)return p.word->finitely_replenished?impl->first_zero_delta_events(*this,*p.word,values,p.map,owner.local,step):impl->first_zero_events(*this,*p.word,values,p.map,owner.local,step);if(p.word->resource()||p.word->reduction()||p.word->extension()){Vector input;for(auto v:p.map)input.push_back(values[v]);return impl->zero_word(*this,*p.word,input,owner.local,step);}if(!p.word->supported())throw std::invalid_argument("stop variable belongs to a pending component");Z mask;for(std::size_t i=0;i<p.map.size();++i)if(!zero(values[p.map[i]]))setbit(mask.v,i);return first_zero_exact(prepare_word(p.word->id),mask.v,owner.local,step);}
+    const auto& r=impl->recipe(id);
+    if(values.size()!=r.width)throw std::invalid_argument("input width mismatch");
+    for(const auto& v:values)if(mpz_sgn(v.v)<0)throw std::invalid_argument("negative input");
+    if(variable>=r.width)throw std::out_of_range("variable outside analysis width");
+    if(zero(values[variable])){step=Z();return true;}
+    const auto owner=r.owner(variable);
+    if(owner.part==pending)return false;
+    const auto& p=r.parts[owner.part];
+    auto& word=*p.word;
+    if(word.nonrenewable||word.finitely_replenished)return word.finitely_replenished?
+        impl->first_zero_delta_events(*this,word,values,p.map,owner.local,step):
+        impl->first_zero_events(*this,word,values,p.map,owner.local,step);
+    if(word.resource()||word.reduction()||word.extension()){
+        return impl->zero_word(*this,word,Impl::gather_part(p,values),owner.local,step);
+    }
+    if(!word.supported())throw std::invalid_argument("stop variable belongs to a pending component");
+    Z mask;
+    if(word.guard&&word.prepared_id!=pending&&word.width<=64){
+        const auto& guard=*word.guard;
+        if(Impl::universal_never(guard.graph,&guard,owner.local))return false;
+        std::uint64_t bits=0;
+        for(std::size_t i=0;i<p.map.size();++i)bits|=std::uint64_t(!zero(values[p.map[i]]))<<i;
+        const auto dates=guard.graph.zero_times.find(owner.local);
+        if(dates!=guard.graph.zero_times.end()){
+            const auto known=dates->second.find(small_mask_key(bits));
+            if(known!=dates->second.end()){
+                if(known->second==pending)return false;
+                step=size_number(known->second);
+                return true;
+            }
+        }
+        set64(mask,bits);
+    }else for(std::size_t i=0;i<p.map.size();++i)if(!zero(values[p.map[i]]))setbit(mask.v,i);
+    return first_zero_exact(prepare_word(word.id),mask.v,owner.local,step);
+}
 std::optional<BoundedZero> Engine::first_zero_global(std::size_t id,const Vector& values,std::size_t variable){
     if(const auto* routed=impl->route(id))
         return routed->session->engine->first_zero_global(routed->local,values,variable);
@@ -7565,7 +8609,7 @@ std::optional<BoundedZero> Engine::first_zero_global(std::size_t id,const Vector
     for(const auto& value:values)if(mpz_sgn(value.v)<0)throw std::invalid_argument("negative input");
     if(variable>=r.width)throw std::out_of_range("variable outside analysis width");
     BoundedZero answer;if(zero(values[variable])){answer.status=BoundedStatus::found;return answer;}
-    const auto owner=r.owners[variable];if(owner.part==pending){answer.status=BoundedStatus::never;return answer;}
+    const auto owner=r.owner(variable);if(owner.part==pending){answer.status=BoundedStatus::never;return answer;}
     const auto& part=r.parts[owner.part];if(part.word->supported()){
         answer.status=first_zero_known(id,values,variable,answer.steps)?BoundedStatus::found:BoundedStatus::never;return answer;}
     if(part.word->calls)return std::nullopt;Vector projected;projected.reserve(part.map.size());for(auto v:part.map)projected.push_back(values[v]);
@@ -7587,7 +8631,21 @@ ExactEvaluation Engine::evaluate_analyzed(std::size_t id,const Vector& values,mp
     if(variable>=r.width)throw std::out_of_range("variable outside analysis width");
     ExactEvaluation out;out.steps=copy(steps);
     if(zero(values[variable])){out.values=values;out.steps=Z();out.has_first_zero=true;out.terminated=true;return out;}
-    const auto owner=r.owners[variable];
+    const auto owner=r.owner(variable);
+    if(r.identity_part&&r.d0_complete&&mpz_cmp_ui(steps,1)==0){
+        auto& word=*r.parts.front().word;
+        if(impl->cold_d0_pass(word)){
+            out.values=Impl::run_cold_d0_pass(word,values);
+            if(zero(out.values[variable])){
+                out.first_zero=out.steps;
+                out.has_first_zero=out.terminated=true;
+            }else if(owner.part!=pending){
+                // The public exact API also reports known dates after T.
+                out.has_first_zero=first_zero_known(id,values,variable,out.first_zero);
+            }
+            return out;
+        }
+    }
     if(r.has_calls){
         if(!mpz_sgn(steps)){out.values=values;return out;}
         std::size_t evaluated=pending;
@@ -7632,7 +8690,11 @@ ExactEvaluation Engine::evaluate_analyzed(std::size_t id,const Vector& values,mp
     }
     out.has_first_zero=first_zero_known(id,values,variable,out.first_zero);
     if(out.has_first_zero&&mpz_cmp(steps,out.first_zero.v)>=0){out.steps=out.first_zero;out.terminated=true;}
-    out.values=apply_analyzed(id,values,out.steps.v);return out;
+    if(r.d0_complete&&r.grouped&&r.width<=16&&mpz_cmp_ui(out.steps.v,1)==0){
+        if(impl->console)impl->console->active=this;
+        out.values=apply_short_d0_parts(id,values,out.steps.v);
+    }else out.values=apply_analyzed(id,values,out.steps.v);
+    return out;
 }
 BoundedZero Engine::first_zero_known_until(std::size_t id,const Vector& values,mpz_srcptr steps,std::size_t variable){
     if(const auto* routed=impl->route(id))
@@ -7645,11 +8707,13 @@ BoundedZero Engine::first_zero_known_until(std::size_t id,const Vector& values,m
     if(variable>=r.width)throw std::out_of_range("variable outside analysis width");
     BoundedZero out;
     if(zero(values[variable])){out.status=BoundedStatus::found;return out;}
-    const auto owner=r.owners[variable];
+    const auto owner=r.owner(variable);
     if(owner.part==pending){out.status=BoundedStatus::never;return out;}
     if(!mpz_sgn(steps))return out;
     const auto& p=r.parts[owner.part];
     const auto& word=*p.word;
+    if(word.packed_chain)
+        return Impl::private_chain_date(static_cast<const ChainWord&>(word),p,values,steps,owner.local);
     Vector input;
     Z remaining;
     mpz_srcptr horizon=steps;
@@ -7828,7 +8892,7 @@ Vector Engine::apply(std::size_t id,const Vector& values,mpz_srcptr steps) {
     const auto find_leaf=[&](){
         return small?impl->numeric_guard_leaf(guard,bits):impl->guard_leaf(guard,full_mask().v);
     };
-    if(mpz_cmp_ui(steps,1)==0)return mv(impl->guard_matrix(guard,find_leaf())->matrix,values);
+    if(mpz_cmp_ui(steps,1)==0)return impl->apply_guard_leaf(guard,find_leaf(),values);
     if(guard.finite){
         auto key=small?small_mask_key(bits):mask_key(full_mask().v);
         if(guard.finite->f->prefixes.find(key)!=guard.finite->f->prefixes.end()||
@@ -7913,7 +8977,7 @@ ActivitySupply Engine::activity_supply(std::size_t word,mpz_srcptr mask,std::siz
     auto& calendar=impl->activity(*this,word);
     const auto count=calendar.cycle_entries()+calendar.supply_entries();
     auto supplied=calendar.last_supply(mask,variable);
-    if(count!=calendar.cycle_entries()+calendar.supply_entries())impl->specialized_changed(*impl->words.at(word));
+    if(count!=calendar.cycle_entries()+calendar.supply_entries())impl->specialized_changed(*impl->word_by_id(word));
     ActivitySupply out;out.infinite=supplied.infinite;out.pass=size_number(supplied.steps);out.pc=supplied.pc;return out;
 }
 Z Engine::activity_cycle(std::size_t word,mpz_srcptr mask){
@@ -7922,13 +8986,13 @@ Z Engine::activity_cycle(std::size_t word,mpz_srcptr mask){
     auto& calendar=impl->activity(*this,word);
     const auto count=calendar.cycle_entries();
     const auto& result=calendar.cycle_activity(mask);
-    if(count!=calendar.cycle_entries())impl->specialized_changed(*impl->words.at(word));
+    if(count!=calendar.cycle_entries())impl->specialized_changed(*impl->word_by_id(word));
     return result;
 }
 std::vector<std::size_t> Engine::finite_activity_rows(std::size_t word)const{
     if(const auto* routed=impl->route(word,Impl::IdKind::word))
         return routed->session->engine->finite_activity_rows(routed->local);
-return pid_d0_activity::finite_pcs(impl->words.at(word)->rows());}
+return pid_d0_activity::finite_pcs(impl->word_by_id(word)->rows());}
 Route Engine::trajectory(std::size_t id,mpz_srcptr mask) {
     if(const auto* routed=impl->route(id,Impl::IdKind::prepared))
         return routed->session->engine->trajectory(routed->local,mask);
@@ -7977,8 +9041,11 @@ bool Engine::first_zero(std::size_t id,mpz_srcptr mask,std::size_t variable,std:
     if(Impl::universal_never(graph,handle.guard.get(),variable))return false;
     std::string initial;
     if(const auto known=Impl::cached_zero(graph,mask,variable,step,&initial))return known>0;
-    if(!handle.guard&&impl->permutation_tail(*handle.core))
-        return impl->permutation_zero(handle,mask,variable,step);
+    if(!handle.guard){
+        if(impl->permutation_tail(*handle.core))
+            return impl->permutation_zero(handle,mask,variable,step);
+        if(const auto known=impl->unlearned_ancestor_zero(graph,mask,variable,step,initial))return known>0;
+    }
     if(handle.guard){
         if(auto finite=impl->finite_guard(*handle.guard)){
             Z date;
@@ -8004,9 +9071,15 @@ bool Engine::first_zero_exact(std::size_t id,mpz_srcptr mask,std::size_t variabl
         if(known<0)return false;
         step=size_number(date);return true;
     }
-    if(!handle.guard&&impl->permutation_tail(*handle.core)){
-        if(!impl->permutation_zero(handle,mask,variable,date))return false;
-        step=size_number(date);return true;
+    if(!handle.guard){
+        if(impl->permutation_tail(*handle.core)){
+            if(!impl->permutation_zero(handle,mask,variable,date))return false;
+            step=size_number(date);return true;
+        }
+        if(const auto known=impl->unlearned_ancestor_zero(graph,mask,variable,date,initial)){
+            if(known<0)return false;
+            step=size_number(date);return true;
+        }
     }
     if(handle.guard){
         if(auto finite=impl->finite_guard(*handle.guard))
@@ -8105,8 +9178,9 @@ std::size_t Engine::own_retained_bytes(bool seed_guards)const{
         for(const auto& pair:core.coefficients)total+=limbs(pair.first)+limbs(pair.second);
         for(const auto& cubic:core.cubic_coefficients)for(const auto& value:cubic)total+=limbs(value);
     }
-    const auto matrix_bytes=[&](const std::shared_ptr<Matrix>& value){
-        if(value&&matrices.emplace(value.get()).second)total+=sizeof(Matrix)+integers(value->a);
+    const auto matrix_bytes=[&](const std::shared_ptr<const Matrix>& value){
+        if(value&&matrices.emplace(value.get()).second)
+            total+=Impl::console_power_matrix(value);
     };
     total+=hash_bytes(impl->identities);
     for(const auto& item:impl->identities)matrix_bytes(item.second);
@@ -8144,6 +9218,17 @@ std::size_t Engine::own_retained_bytes(bool seed_guards)const{
     std::unordered_set<const Cycle*> cycles;
     const auto support_bytes=[&](const Support& support){
         total+=integers(support.rows)+strings(support.nodes)+hash_bytes(support.zero_times);
+        if(support.ancestors){
+            total+=sizeof(AncestorCache);
+            if(const auto* compact=std::get_if<AncestorReaders<std::uint64_t>>(support.ancestors.get())){
+                total+=hash_bytes(*compact);
+                for(const auto& reader:*compact)total+=vector_bytes(reader.second);
+            }else{
+                const auto& wide=std::get<WideAncestorReaders>(*support.ancestors);
+                total+=hash_bytes(wide.readers);
+                for(const auto& reader:wide.readers)total+=integers(reader.second);
+            }
+        }
         for(const auto& dates:support.zero_times)total+=strings(dates.second);
         for(const auto& item:support.nodes){
             total+=limbs(item.second.successor);
@@ -8162,6 +9247,7 @@ std::size_t Engine::own_retained_bytes(bool seed_guards)const{
         }
     }
     std::unordered_set<const ChainSyntax*> chains;
+    std::unordered_set<const std::vector<Event>*> event_backings;
     for(const auto& word:impl->words){
         total+=sizeof(Word)+vector_bytes(word->program)+vector_bytes(word->events)
             +vector_bytes(word->owned)+vector_bytes(word->parameters)+vector_bytes(word->call_spans)
@@ -8176,6 +9262,12 @@ std::size_t Engine::own_retained_bytes(bool seed_guards)const{
             const auto& chain=*static_cast<const ChainWord&>(*word).chain;
             total+=sizeof(ChainWord)-sizeof(Word);
             if(chains.emplace(&chain).second)total+=sizeof(ChainSyntax)+vector_bytes(chain.offsets);
+        }
+        if(word->event_view){
+            const auto& view=*word->event_view;
+            total+=sizeof(EventView)+vector_bytes(view.runs);
+            if(event_backings.emplace(view.backing.get()).second)
+                total+=sizeof(std::vector<Event>)+vector_bytes(*view.backing);
         }
         if(word->hierarchy){
             auto& plan=*word->hierarchy;
@@ -8237,6 +9329,9 @@ std::size_t Engine::console_retained_bytes(){
     if(current.full_memory){
         ++state.stats.memory_walks;
         current.recount(owner.own_retained_bytes(true)+sizeof(Impl::ConsoleCache));
+#ifdef D0_SQLITE
+        if(current.confirmed_guard)current.increase(current.confirmed_guard->bytes());
+#endif
     }else{
         for(auto* guard:current.memory_guards){
             ++state.stats.guard_memory_walks;
@@ -8284,10 +9379,179 @@ struct Reader {
 };
 static void write_tree(Writer& w,const Tree& t){if(t.kind==0){w.u(0);return;}if(t.kind==3){w.u(3);w.u(t.items.size());for(const auto& v:t.items)write_tree(w,v);return;}if(mpz_sgn(t.value.v)>=0){w.u(1);w.n(t.value.v);}else{w.u(2);Z z;mpz_neg(z.v,t.value.v);mpz_sub_ui(z.v,z.v,1);w.n(z.v);}}
 static Blob tree_blob(const Tree& tree){Writer w;write_tree(w,tree);return w.data;}
+struct GuardWriter : Writer {
+    void group(std::size_t size){u(3);u(size);}
+    void integer(const Z& value){u(1);n(value.v);}
+    void integer(std::size_t value){
+        unsigned bytes=0;
+        for(auto rest=value;rest;rest>>=8)++bytes;
+        u(1);u(bytes);fixed(value,bytes);
+    }
+    void optional(std::size_t value){if(value==pending)u(0);else integer(value);}
+    // Mask keys already hold the minimal little-endian magnitude.
+    void mask(const std::string& key){u(1);u(key.size());data+=key;}
+};
+static Blob word_blob(const Word& word){
+    GuardWriter out;
+    const auto row=[&](const pid_row& value){
+        out.group(3);
+        for(unsigned role=0;role<3;++role){
+            out.group(value.size[role]);
+            for(unsigned i=0;i<value.size[role];++i)
+                out.integer(static_cast<std::size_t>(value.variable[role][i]));
+        }
+    };
+    out.group(3);
+    out.integer(std::size_t{1});
+    out.integer(word.width);
+    if(word.calls){
+        out.group(word.event_count());
+        for(std::size_t pc=0;pc<word.event_count();++pc){
+            const auto event=word.event_at(pc);
+            out.group(2);
+            out.integer(static_cast<std::size_t>(event.kind));
+            if(event.kind==2)out.u(0);
+            else row(event.row);
+        }
+    }else{
+        out.group(word.rows().size());
+        for(const auto& item:word.rows())row(item);
+    }
+    return std::move(out.data);
+}
+template<class MatrixId>
+static Blob write_guard(const GuardFlow& g,MatrixId matrix_id,std::size_t prior_size=0){
+    GuardWriter out;
+    if(prior_size)out.data.reserve(prior_size);
+    out.group(11);
+    out.integer(std::size_t{1});
+    out.optional(g.root);
+    out.group(g.rows.size());
+    for(const auto& rows:g.rows){
+        out.group(rows.size());
+        for(const auto& row:rows){
+            out.group(row->size());
+            for(const auto& term:*row){out.group(2);out.integer(term.first);out.integer(term.second);}
+        }
+    }
+    out.group(g.facts.size());
+    for(const auto& facts:g.facts){
+        out.group(3);
+        out.integer(facts.zeros);
+        out.group(facts.positive.size());
+        for(const auto& mask:facts.positive)out.integer(mask);
+        out.group(facts.negative.size());
+        for(const auto& masks:facts.negative){out.group(2);out.integer(masks.first);out.integer(masks.second);}
+    }
+    out.group(g.states.size());
+    for(const auto& state:g.states){
+        out.group(7);
+        out.integer(state.pc);out.integer(state.rows);out.integer(state.facts);
+        out.optional(state.children[0]);out.optional(state.children[1]);
+        if(state.matrix)out.integer(matrix_id(state.matrix->matrix));else out.u(0);
+        out.optional(state.certificate<0?pending:static_cast<std::size_t>(state.certificate));
+    }
+    out.group(g.resolved.size());
+    for(const auto& resolved:g.resolved){out.group(2);out.mask(resolved.first);out.integer(resolved.second);}
+
+    std::unordered_map<const Cycle*,std::size_t> cycle_ids;
+    std::vector<const Cycle*> cycles;
+    for(const auto& item:g.graph.nodes){
+        const auto* cycle=item.second.cycle.get();
+        if(cycle_ids.emplace(cycle,cycles.size()).second)cycles.push_back(cycle);
+    }
+    out.group(cycles.size());
+    for(const auto* cycle:cycles){
+        out.group(cycle->states.size());
+        for(const auto& mask:cycle->states)out.integer(mask);
+    }
+    out.group(g.graph.nodes.size());
+    for(const auto& item:g.graph.nodes){
+        const auto& node=item.second;
+        out.group(5);out.mask(item.first);out.integer(node.successor);out.integer(node.distance);
+        out.integer(cycle_ids.at(node.cycle.get()));out.integer(node.phase);
+    }
+    std::size_t zero_count=0;
+    for(const auto& answers:g.graph.zero_times)zero_count+=answers.second.size();
+    out.group(zero_count);
+    for(const auto& answers:g.graph.zero_times)
+        for(const auto& answer:answers.second){
+            out.group(3);out.mask(answer.first);out.integer(answers.first);out.optional(answer.second);
+        }
+    out.group(g.products.size());
+    for(const auto& product:g.products){
+        out.group(3);out.mask(product.first.first);out.mask(product.first.second);
+        out.integer(matrix_id(product.second->matrix));
+    }
+    out.group(g.aliases.size());
+    for(const auto& alias:g.aliases){
+        const auto& key=alias.first;
+        out.group(4);
+        out.integer(key.pc);out.integer(key.rows);out.integer(key.facts);
+        out.integer(alias.second);
+    }
+    return std::move(out.data);
+}
 static Tree read_tree(Reader& r,unsigned depth=0){if(depth>32)throw std::invalid_argument("guarded tree nesting overflow");auto code=r.u();if(code==0)return Tree();if(code==1)return Tree(r.n());if(code==2){auto z=r.n();mpz_add_ui(z.v,z.v,1);mpz_neg(z.v,z.v);return Tree(z);}if(code!=3)throw std::invalid_argument("invalid guarded tree tag");auto count=r.size();if(count>r.data.size()-r.at)throw std::invalid_argument("truncated guarded tuple");std::vector<Tree> items;items.reserve(count);for(std::size_t i=0;i<count;++i)items.push_back(read_tree(r,depth+1));return Tree(std::move(items));}
 static Tree read_tree(const Blob& b){Reader r(b);auto t=read_tree(r);r.end();return t;}
-static l0::Limits generic_profile(const Blob& data,std::size_t width){
-    const auto tree=read_tree(data);const auto& top=fields(tree);
+using ReaderRecipe=l0::Program::ReaderSelector;
+static ReaderRecipe reader_recipe(const Tree& tree){
+    const auto& f=fields(tree,3);
+    const auto stage=tree_size(f[0]),depth=tree_size(f[1]),kind=tree_size(f[2]);
+    if(!stage||stage>l0::next_stages||!kind||kind>3||
+       (stage==4?depth!=3:depth<1||depth>(stage>=5?3u:2u))||
+       ((stage==1||stage==3||stage>=5)&&kind!=3))
+        throw std::invalid_argument("invalid SQLite L0 reader selector");
+    return {stage,depth,kind};
+}
+static Tree reader_recipe_tree(const ReaderRecipe& recipe){
+    return tuple({Tree(recipe[0]),Tree(recipe[1]),Tree(recipe[2])});
+}
+static bool reader_extension(const Tree& extension){
+    const auto& f=fields(extension,5);
+    return tree_size(f[0])||tree_size(f[3])||tree_size(f[4]);
+}
+// Attach the optional reader to the declarative snapshot before verification.
+static bool attach_cached_reader(Tree& tree,const ReaderRecipe& recipe){
+    const auto& fields_at_root=fields(tree);
+    if(fields_at_root.empty())throw std::invalid_argument("empty L0 generic snapshot");
+    auto& top=tree.items;
+    auto version=tree_size(top[0]);
+    if(version==7){
+        const auto legacy=reader_recipe(fields(tree,8)[7]);
+        if(legacy<=recipe)return false;
+        top[7]=reader_recipe_tree(recipe);
+        return true;
+    }
+    const Tree zero(std::size_t(0)),empty(std::vector<Tree>{});
+    if(version==1||version==2){
+        fields(tree,version+4);
+        if(version==1){
+            const auto leaves=fields(top[3]).size();
+            top[0]=Tree(std::size_t(2));
+            top.emplace_back(std::vector<Tree>(leaves,zero));
+        }
+        tree=tuple({Tree(std::size_t(4)),std::move(tree),tuple({zero}),
+                    tuple({Tree(std::size_t(1)),empty,empty,empty}),tuple({zero})});
+        version=4;
+    }else if(version>=3&&version<=6){
+        fields(tree,version+1);
+        if(version==3){top.push_back(tuple({zero}));version=4;}
+    }else throw std::invalid_argument("invalid L0 generic snapshot version");
+    if(version==5&&!tree_size(fields(top[5],1)[0]))
+        throw std::invalid_argument("invalid L0 linear snapshot depth");
+    if(version==6&&!reader_extension(top[6]))
+        throw std::invalid_argument("empty L0 extension snapshot");
+    if(version==4)top.push_back(tuple({zero}));
+    if(version<=5)top.push_back(tuple({zero,zero,empty,zero,zero}));
+    top.push_back(reader_recipe_tree(recipe));
+    top[0]=Tree(std::size_t(7));
+    return true;
+}
+static l0::Limits generic_profile(Blob& data,std::size_t width,const std::optional<ReaderRecipe>& recipe){
+    auto tree=read_tree(data);
+    if(recipe&&attach_cached_reader(tree,*recipe))data=tree_blob(tree);
+    const auto& top=fields(tree);
     if(top.empty())throw std::invalid_argument("empty L0 generic snapshot");
     const auto version=tree_size(top[0]);
     const Tree& numeric=version>=3&&version<=7?fields(tree,version+1)[1]:tree;
@@ -8352,16 +9616,74 @@ static Blob support_blob(const Support& s){auto m=blank(s.n);for(std::size_t i=0
 static Blob coefficients(const Vector& values){Writer w;w.u(values.size());for(const auto& z:values){w.u(1);w.s(z.v);}return w.data;}
 static Vector read_coefficients(Reader& r,bool& complete){auto count=r.size();Vector out(count);complete=true;for(auto& z:out){auto present=r.u();if(present==1)z=r.s();else if(present==0)complete=false;else throw std::invalid_argument("invalid coefficient presence");}return out;}
 class Sql {
-public:sqlite3* db=nullptr;
-    Sql(const std::string& path,bool write){int rc=sqlite3_open_v2(path.c_str(),&db,write?SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE:SQLITE_OPEN_READONLY,nullptr);if(rc!=SQLITE_OK){std::string message=db?sqlite3_errmsg(db):"cannot open SQLite cache";if(db)sqlite3_close(db);db=nullptr;throw std::runtime_error(message);}sqlite3_busy_timeout(db,5000);}
-    ~Sql(){if(db)sqlite3_close(db);}
+    std::vector<sqlite3_stmt*> idle;
+    bool retain_statements;
+public:
+    sqlite3* db=nullptr;
+    bool selected_ready=false;
+    Sql(const std::string& path,bool write,bool reuse=false,bool create=true):retain_statements(reuse){
+        const int flags=write?(SQLITE_OPEN_READWRITE|(create?SQLITE_OPEN_CREATE:0)):SQLITE_OPEN_READONLY;
+        int rc=sqlite3_open_v2(path.c_str(),&db,flags,nullptr);
+        if(rc!=SQLITE_OK){std::string message=db?sqlite3_errmsg(db):"cannot open SQLite cache";if(db)sqlite3_close(db);db=nullptr;throw std::runtime_error(message);}
+        sqlite3_busy_timeout(db,5000);
+        if(reuse){
+            try{idle.reserve(40);}catch(...){sqlite3_close(db);throw;}
+        }
+    }
+    ~Sql(){clear_statements();if(db)sqlite3_close(db);}
+    Sql(const Sql&)=delete;
+    Sql& operator=(const Sql&)=delete;
+    void clear_statements()noexcept{
+        for(auto* statement:idle)sqlite3_finalize(statement);
+        idle.clear();
+    }
+    sqlite3_stmt* prepare(const char* query){
+        for(auto at=idle.begin();at!=idle.end();++at){
+            auto* statement=*at;
+            if(std::strcmp(sqlite3_sql(statement),query)==0){
+                *at=idle.back();idle.pop_back();return statement;
+            }
+        }
+        sqlite3_stmt* statement=nullptr;
+        check(sqlite3_prepare_v2(db,query,-1,&statement,nullptr));
+        return statement;
+    }
+    void release(sqlite3_stmt* statement)noexcept{
+        if(retain_statements&&idle.size()<40&&sqlite3_reset(statement)==SQLITE_OK&&
+           sqlite3_clear_bindings(statement)==SQLITE_OK){
+            idle.push_back(statement);
+        }else sqlite3_finalize(statement);
+    }
+    void rollback()noexcept{
+        if(!sqlite3_get_autocommit(db))sqlite3_exec(db,"ROLLBACK",nullptr,nullptr,nullptr);
+    }
     void check(int rc){if(rc!=SQLITE_OK)throw std::runtime_error(sqlite3_errmsg(db));}
     void exec(const char* sql){check(sqlite3_exec(db,sql,nullptr,nullptr,nullptr));}
+    void create_selection_tables(){
+        exec("CREATE TEMP TABLE IF NOT EXISTS selected_programs(key BLOB PRIMARY KEY) WITHOUT ROWID;"
+             "CREATE TEMP TABLE IF NOT EXISTS selected_objects(id INTEGER PRIMARY KEY)");
+    }
+    void prepare_selection(){
+        if(!selected_ready){create_selection_tables();selected_ready=true;}
+    }
+    void clear_selection(){
+        exec("DELETE FROM temp.selected_programs;DELETE FROM temp.selected_objects");
+    }
+};
+struct Transaction {
+    Sql& sql;
+    Transaction(Sql& sql,const char* begin):sql(sql){
+        if(!sqlite3_get_autocommit(sql.db))throw std::logic_error("SQLite connection already in a transaction");
+        sql.exec(begin);
+    }
+    ~Transaction(){sql.rollback();}
 };
 struct Statement {
     Sql& sql;sqlite3_stmt* p=nullptr;
-    Statement(Sql& s,const char* query):sql(s){sql.check(sqlite3_prepare_v2(sql.db,query,-1,&p,nullptr));}
-    ~Statement(){sqlite3_finalize(p);}
+    Statement(Sql& s,const char* query):sql(s),p(s.prepare(query)){}
+    ~Statement(){sql.release(p);}
+    Statement(const Statement&)=delete;
+    Statement& operator=(const Statement&)=delete;
     void reset(){sql.check(sqlite3_reset(p));sql.check(sqlite3_clear_bindings(p));}
     void blob(int i,const Blob& b){sql.check(sqlite3_bind_blob64(p,i,b.data(),b.size(),SQLITE_TRANSIENT));}
     void id(int i,sqlite3_int64 x){sql.check(sqlite3_bind_int64(p,i,x));}
@@ -8374,6 +9696,18 @@ struct Statement {
         return count==value.size()&&(!count||std::memcmp(data,value.data(),count)==0);
     }
 };
+static const char* reader_lookup_sql="SELECT value FROM l0_runtime WHERE key='reader:v1:'||?1";
+static std::optional<ReaderRecipe> load_cached_reader(Statement& lookup,sqlite3_int64 owner){
+    lookup.id(1,owner);
+    std::optional<ReaderRecipe> recipe;
+    if(lookup.step()==SQLITE_ROW){
+        if(sqlite3_column_type(lookup.p,0)!=SQLITE_BLOB)
+            throw std::invalid_argument("expected an L0 reader BLOB");
+        recipe=reader_recipe(read_tree(lookup.blob(0)));
+    }
+    lookup.reset();
+    return recipe;
+}
 static const char* schema="CREATE TABLE IF NOT EXISTS d0_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID;CREATE TABLE IF NOT EXISTS d0_objects(id INTEGER PRIMARY KEY,kind INTEGER NOT NULL,hash BLOB NOT NULL,data BLOB NOT NULL);CREATE INDEX IF NOT EXISTS d0_object_hash ON d0_objects(kind,hash);CREATE TABLE IF NOT EXISTS d0_entries(owner INTEGER NOT NULL,slot INTEGER NOT NULL,key BLOB NOT NULL,value BLOB NOT NULL,PRIMARY KEY(owner,slot,key)) WITHOUT ROWID;CREATE TABLE IF NOT EXISTS d0_programs(key BLOB PRIMARY KEY,value INTEGER NOT NULL) WITHOUT ROWID;CREATE TABLE IF NOT EXISTS d0_guard_programs(key BLOB PRIMARY KEY,value INTEGER NOT NULL) WITHOUT ROWID;CREATE TABLE IF NOT EXISTS l0_programs(key BLOB PRIMARY KEY,value INTEGER NOT NULL) WITHOUT ROWID;CREATE TABLE IF NOT EXISTS l0_runtime(key TEXT PRIMARY KEY,value BLOB NOT NULL) WITHOUT ROWID;";
 static void gate(Sql& sql,bool create){
     Statement tables(sql,"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");tables.step();auto count=tables.id(0);
@@ -8420,7 +9754,7 @@ struct Store {
     }
     void written(std::size_t count){payload+=std::min(count,pending-payload);}
     template<class Merge>void entry_merge(sqlite3_int64 owner,unsigned slot,const Blob& key,
-                                          const Blob& value,Merge merge){
+                                          const Blob& value,Merge merge,const Blob* confirmed=nullptr){
         ++facts_visited;
         bind_fact(lookup_entry,owner,slot,key);
         if(lookup_entry.step()!=SQLITE_ROW){
@@ -8428,7 +9762,13 @@ struct Store {
             bind_fact(insert_entry,owner,slot,key);insert_entry.blob(4,value);
             insert_entry.step();insert_entry.reset();written(key.size());written(value.size());return;
         }
+        const bool can_reuse=confirmed&&sqlite3_column_type(lookup_entry.p,0)==SQLITE_BLOB;
         if(lookup_entry.blob_equals(0,value)){lookup_entry.reset();return;}
+        if(can_reuse&&lookup_entry.blob_equals(0,*confirmed)){
+            lookup_entry.reset();
+            bind_fact(update_entry,owner,slot,key);update_entry.blob(4,value);
+            update_entry.step();update_entry.reset();written(value.size());return;
+        }
         auto old=lookup_entry.blob(0);lookup_entry.reset();
         auto combined=merge(old,value);
         if(combined!=old){
@@ -8466,8 +9806,7 @@ static sqlite3_int64 cache_object_id(std::uint64_t id){
 }
 static std::size_t select_structure(Sql& sql,const std::vector<ProgramRequest>& requests,
                                     bool guard_table,bool l0_table){
-    sql.exec("CREATE TEMP TABLE selected_programs(key BLOB PRIMARY KEY) WITHOUT ROWID;"
-             "CREATE TEMP TABLE selected_objects(id INTEGER PRIMARY KEY)");
+    if(!sql.selected_ready)sql.create_selection_tables();
     Statement wanted(sql,"INSERT INTO temp.selected_programs VALUES(?1)");
     Statement object(sql,"INSERT INTO temp.selected_objects VALUES(?1)");
     Statement d0(sql,"SELECT value FROM d0_programs WHERE key=?1");
@@ -8541,10 +9880,13 @@ static void recipe_limits(const Blob& key,const Recipe& recipe){Reader r(key);r.
             if(p.word->packed_chain)counts[PID_DEPTH]=std::max(counts[PID_DEPTH],static_cast<std::uint64_t>(p.word->calls));
             else{
                 std::uint64_t depth=0;
-                for(const auto& e:p.word->events)if(e.kind==1){
-                    ++depth;
-                    counts[PID_DEPTH]=std::max(counts[PID_DEPTH],depth);
-                }else if(e.kind==2)--depth;
+                for(std::size_t pc=0;pc<p.word->event_count();++pc){
+                    const auto kind=p.word->event_at(pc).kind;
+                    if(kind==1){
+                        ++depth;
+                        counts[PID_DEPTH]=std::max(counts[PID_DEPTH],depth);
+                    }else if(kind==2)--depth;
+                }
             }
         }
     }
@@ -8553,12 +9895,153 @@ static void recipe_limits(const Blob& key,const Recipe& recipe){Reader r(key);r.
 }
 static std::string packed_matrix_key(const Matrix& matrix){return encode_matrix(matrix);}
 #endif
+struct SqliteWindow::Impl {
+    const std::string path;
+    const Mode mode;
+#ifdef D0_SQLITE
+    std::optional<Sql> sql;
+    std::optional<CacheFileId> identity;
+    std::filesystem::path wal_path;
+    unsigned batch_pids=0,wal_retry_pid=0;
+    bool restore_delete=false;
+    bool unavailable=false;
+
+    void close(){
+        if(!sql){reset();return;}
+        try{
+            sql->clear_statements();
+            if(restore_delete&&cache_file_id(path)==identity){
+                // A live reader can keep WAL pinned. Closing the window must
+                // not wait for a reader that can outlive the window.
+                sql->check(sqlite3_busy_timeout(sql->db,0));
+                const auto checkpoint=sqlite3_wal_checkpoint_v2(sql->db,"main",SQLITE_CHECKPOINT_TRUNCATE,nullptr,nullptr);
+                if(checkpoint!=SQLITE_BUSY)sql->check(checkpoint);
+                if(checkpoint==SQLITE_OK){
+                    // A writer/reader can take the lock between drain and
+                    // journal switch. The committed WAL is durable either way.
+                    const auto result=sqlite3_exec(sql->db,"PRAGMA journal_mode=DELETE",nullptr,nullptr,nullptr);
+                    if(result!=SQLITE_BUSY)sql->check(result);
+                }
+            }
+        }catch(...){reset();throw;}
+        reset();
+    }
+    void reset()noexcept{
+        sql.reset();identity.reset();wal_path.clear();batch_pids=wal_retry_pid=0;restore_delete=false;unavailable=false;
+    }
+    void finish_batch_pid(bool final){
+        if(sql&&!sqlite3_get_autocommit(sql->db))throw std::logic_error("SQLite connection already in a transaction");
+        ++batch_pids;
+        const bool wal=!wal_path.empty();
+        if(wal&&batch_pids>=wal_retry_pid){
+            std::error_code error;
+            const auto bytes=std::filesystem::file_size(wal_path,error);
+            if(!error&&bytes>=(4u<<20)&&sqlite3_db_readonly(sql->db,"main")==0&&cache_file_id(path)==identity){
+                sql->check(sqlite3_busy_timeout(sql->db,0));
+                const auto checkpoint=sqlite3_wal_checkpoint_v2(sql->db,"main",SQLITE_CHECKPOINT_TRUNCATE,nullptr,nullptr);
+                sql->check(sqlite3_busy_timeout(sql->db,5000));
+                if(checkpoint==SQLITE_BUSY)wal_retry_pid=batch_pids+16;
+                else sql->check(checkpoint);
+            }
+        }
+        if(final||batch_pids>=(wal?64u:32u))close();
+    }
+    void verify_file()const{
+        if(cache_file_id(path)!=identity)throw std::runtime_error("SQLite file changed during window operation");
+    }
+    Sql* borrow(const std::string& requested,bool write){
+        if(requested!=path)throw std::invalid_argument("SQLite window path differs");
+        const auto before=cache_file_id(path);
+        if(sql&&before!=identity)close();
+        if(sql)return &*sql;
+        if(unavailable||(!before&&!write))return nullptr;
+        try{
+            sql.emplace(path,true,true,write);
+            identity=cache_file_id(path);
+            if(!identity||(before&&before!=identity))throw std::runtime_error("SQLite file changed while opening window");
+            Blob journal;
+            {
+                Statement query(*sql,"PRAGMA journal_mode");
+                if(query.step()==SQLITE_ROW)journal=query.blob(0);
+            }
+            const bool can_wal=SqliteWindow::wal_full_available();
+            if(journal=="wal"&&!can_wal){reset();unavailable=true;return nullptr;}
+            if(mode==Mode::wal_full&&can_wal&&journal=="delete"){
+                sql->exec("PRAGMA synchronous=FULL");
+                Statement enable(*sql,"PRAGMA journal_mode=WAL");
+                if(enable.step()==SQLITE_ROW)restore_delete=enable.blob(0)=="wal";
+            }
+            // Existing WAL sessions are safe to borrow only on a fixed runtime.
+            if(journal=="wal")sql->exec("PRAGMA synchronous=FULL");
+            if(journal=="wal"||restore_delete)
+                if(const auto* filename=sqlite3_db_filename(sql->db,"main")){
+                    wal_path=std::filesystem::u8path(filename);
+                    wal_path+="-wal";
+                }
+            sql->exec("PRAGMA temp_store=MEMORY;PRAGMA cache_size=-128");
+            return &*sql;
+        }catch(const std::runtime_error&){
+            try{close();}catch(...){}
+            // A read-only cache or contention can decline the optional reuse
+            // route. The original operation then makes its own connection.
+            unavailable=true;
+            return nullptr;
+        }
+    }
+#endif
+    explicit Impl(const std::string& path,Mode mode):path(path),mode(mode){}
+};
+SqliteWindow::SqliteWindow(const std::string& path,Mode mode):impl(std::make_unique<Impl>(path,mode)){}
+SqliteWindow::~SqliteWindow(){try{close();}catch(...){}}
+bool SqliteWindow::wal_full_available()noexcept{
+#ifdef D0_SQLITE
+    // SQLite's fix for the concurrent WAL-reset race and published backports.
+    const auto version=sqlite3_libversion_number();
+    return version>=3051003||(version>=3050007&&version<3051000)||
+           (version>=3044006&&version<3045000);
+#else
+    return false;
+#endif
+}
+void SqliteWindow::close(){
+#ifdef D0_SQLITE
+    impl->close();
+#endif
+}
+void SqliteWindow::finish_batch_pid(bool final){
+#ifdef D0_SQLITE
+    impl->finish_batch_pid(final);
+#else
+    (void)final;
+#endif
+}
+std::size_t SqliteWindow::retained_bytes()const noexcept{
+#ifdef D0_SQLITE
+    if(impl->sql){
+        std::size_t result=0;
+        for(const auto kind:{SQLITE_DBSTATUS_CACHE_USED,SQLITE_DBSTATUS_SCHEMA_USED,SQLITE_DBSTATUS_STMT_USED}){
+            int used=0,peak=0;
+            if(sqlite3_db_status(impl->sql->db,kind,&used,&peak,0)==SQLITE_OK&&used>0)
+                result+=static_cast<std::size_t>(used);
+        }
+        return result;
+    }
+#endif
+    return 0;
+}
 #ifdef D0_SQLITE
 struct Engine::Checkpoint {
-    Sql sql;
+    std::optional<Sql> connection;
+    Sql& sql;
+    Transaction transaction;
     Store store;
-    explicit Checkpoint(const std::string& path):sql(path,true),store(start(sql)){}
-    static Sql& start(Sql& sql){sql.exec("BEGIN IMMEDIATE");gate(sql,true);return sql;}
+    std::optional<Statement> reader_lookup,reader_write;
+    const GuardImage* guard_image_before=nullptr;
+    std::unique_ptr<GuardImage> pending_guard_image;
+    bool keep_guard_image=false;
+    explicit Checkpoint(const std::string& path,Sql* borrowed=nullptr):
+        sql(borrowed?*borrowed:connection.emplace(path,true)),transaction(sql,"BEGIN IMMEDIATE"),store(start(sql)){}
+    static Sql& start(Sql& sql){gate(sql,true);return sql;}
     std::size_t commit(){
         if(store.payload)prepare_plan_owner_index(sql);
         sql.exec("COMMIT");
@@ -8604,10 +10087,26 @@ struct Engine::Checkpoint {
         });
     }
     void generic_snapshot(sqlite3_int64 owner,const l0::Program& plan){
-        const auto state=plan.export_state();
+        ReaderRecipe recipe{};
+        const auto state=plan.export_state(&recipe);
         store.entry_merge(owner,140,Blob(),state,[&](const Blob& old,const Blob&){
-            return plan.merge_state(old);
+            return plan.merge_state(old,&recipe);
         });
+        if(!recipe[0])return;
+        if(!reader_lookup)reader_lookup.emplace(sql,reader_lookup_sql);
+        const auto prior=load_cached_reader(*reader_lookup,owner);
+        if(prior&&*prior<=recipe){
+            if(*prior<recipe&&!plan.valid_reader(*prior))
+                throw std::invalid_argument("uncertified SQLite L0 reader selector");
+            return;
+        }
+        if(!reader_write)reader_write.emplace(sql,
+            "INSERT INTO l0_runtime VALUES('reader:v1:'||?1,?2) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+        const auto value=tree_blob(reader_recipe_tree(recipe));
+        reader_write->id(1,owner);reader_write->blob(2,value);
+        reader_write->step();reader_write->reset();
+        store.written(sizeof("reader:v1:")-1+std::to_string(owner).size()+value.size());
     }
     void ledger_snapshot(const l0::Ledger& ledger,std::optional<std::size_t> since=std::nullopt){
         Statement previous(sql,"SELECT value FROM l0_runtime WHERE key='proofs'");
@@ -8616,9 +10115,16 @@ struct Engine::Checkpoint {
         auto nodes=ledger.max_nodes(),bytes=ledger.max_bytes();
         if(known&&!previous.blob_equals(0,proofs)){
             proofs=merge_generic_proofs(previous.blob(0),proofs);
-            const auto tree=read_tree(proofs);const auto& profile=fields(tree);
-            if(profile.size()!=4&&profile.size()!=7)throw std::invalid_argument("invalid shared L0 proof header");
-            nodes=tree_size(profile[1]);bytes=tree_size(profile[2]);
+            // The merge validates both inputs and emits canonical v2.
+            Reader profile(proofs);
+            if(profile.u()!=3||profile.u()!=7||profile.u()!=1||mpz_cmp_ui(profile.n().v,2)!=0)
+                throw std::invalid_argument("invalid shared L0 proof header");
+            const auto read_limit=[&](){
+                if(profile.u()!=1)throw std::invalid_argument("invalid shared L0 proof limit");
+                const auto value=profile.n();
+                return tree_size(Tree(value));
+            };
+            nodes=read_limit();bytes=read_limit();
         }
         previous.reset();
         const auto limits=tree_blob(tuple({Tree(std::size_t(1)),Tree(nodes),Tree(bytes)}));
@@ -8633,9 +10139,36 @@ struct Engine::Checkpoint {
             "value=excluded.value WHERE l0_runtime.value<>excluded.value",limits);
     }
     void guard_snapshot(Impl& impl,sqlite3_int64 id,const GuardFlow& guard){
-        const auto matrix_id=[&](const Matrix& matrix){return static_cast<std::size_t>(store.matrix(matrix));};
-        auto snapshot=tree_blob(Impl::guard_snapshot(guard,matrix_id));
-        store.entry_merge(id,80,Blob(),snapshot,[&](const Blob& old,const Blob&){
+        constexpr auto image_budget=GuardImage::budget;
+        const auto* known=guard_image_before&&guard_image_before->guard==&guard&&
+            guard_image_before->owner==id?guard_image_before:nullptr;
+        GuardImage candidate;
+        candidate.guard=&guard;
+        candidate.owner=id;
+        std::map<const Matrix*,sqlite3_int64> references;
+        bool record=keep_guard_image;
+        const auto matrix_id=[&](const Matrix& matrix){
+            if(record){
+                const auto found=references.find(&matrix);
+                if(found!=references.end())return static_cast<std::size_t>(found->second);
+            }
+            const auto mid=store.matrix(matrix);
+            if(record){
+                constexpr auto max_refs=GuardImage::budget/sizeof(std::pair<const Matrix*,sqlite3_int64>);
+                if(references.size()==max_refs){references.clear();record=false;}
+                else references.emplace(&matrix,mid);
+            }
+            return static_cast<std::size_t>(mid);
+        };
+        auto snapshot=write_guard(guard,matrix_id,known?known->image.size():0);
+        const auto same_ref=[&](const auto& ref){
+            const auto found=references.find(ref.first);
+            return found!=references.end()&&found->second==ref.second;
+        };
+        const auto* confirmed=known&&record&&
+            std::all_of(known->matrices.begin(),known->matrices.end(),same_ref)?&known->image:nullptr;
+        bool complete=true;
+        store.entry_merge(id,80,Blob(),snapshot,[&](const Blob& old,const Blob& next){
             GuardFlow merged=guard;
             std::unordered_map<std::size_t,std::shared_ptr<Core>> decoded;
             Statement matrix(sql,"SELECT kind,data FROM d0_objects WHERE id=?1");
@@ -8648,8 +10181,27 @@ struct Engine::Checkpoint {
                 matrix.reset();decoded.emplace(mid,c);return c;
             };
             impl.restore_guard(merged,read_tree(old),lookup);
-            return tree_blob(Impl::guard_snapshot(merged,matrix_id));
-        });
+            const auto merged_matrix=[&](const Matrix& m){return static_cast<std::size_t>(store.matrix(m));};
+            auto result=write_guard(merged,merged_matrix);
+            complete=result==next;
+            return result;
+        },confirmed);
+        if(keep_guard_image){
+            pending_guard_image.reset();
+            if(record&&complete&&snapshot.size()<=image_budget&&
+               references.size()<=(image_budget-snapshot.size())/sizeof(candidate.matrices.front())){
+                // Keep the image exact without retaining the growth buffer.
+                if(snapshot.capacity()>image_budget||snapshot.capacity()-snapshot.size()>15)
+                    candidate.image.assign(snapshot.data(),snapshot.size());
+                else candidate.image=std::move(snapshot);
+                candidate.matrices.assign(references.begin(),references.end());
+                if(candidate.bytes()<=image_budget)
+                    pending_guard_image=std::make_unique<GuardImage>(std::move(candidate));
+            }
+        }
+    }
+    void publish_guard_image(Impl::ConsoleCache& cache) noexcept{
+        if(pending_guard_image)cache.confirm_guard(std::move(pending_guard_image));
     }
     template<class MatrixId>
     void matrix_cache(const Impl& impl,const Core& core,sqlite3_int64 id,unsigned changed,bool base,
@@ -8796,7 +10348,7 @@ void Engine::write_checkpoint(Checkpoint& checkpoint,const std::vector<std::stri
             else prepared.push_back(store.object(3,checkpoint.handle_blob(handle,mids.at(handle.core.get()),
                                                                             sids.at(handle.support.get()))));
         }
-        std::vector<sqlite3_int64> words;words.reserve(impl->words.size());for(const auto& w:impl->words){auto id=w->family==Family::guarded?guards.at(w->guard.get()):store.object(w->family==Family::pending_call?8u:6u,tree_blob(Impl::word_identity(*w)));words.push_back(id);if(w->family==Family::uniform&&w->prepared_id!=pending)store.entry(id,81,Blob(),uint_blob(prepared.at(w->prepared_id)));}
+        std::vector<sqlite3_int64> words;words.reserve(impl->words.size());for(const auto& w:impl->words){auto id=w->family==Family::guarded?guards.at(w->guard.get()):store.object(w->family==Family::pending_call?8u:6u,word_blob(*w));words.push_back(id);if(w->family==Family::uniform&&w->prepared_id!=pending)store.entry(id,81,Blob(),uint_blob(prepared.at(w->prepared_id)));}
         std::vector<sqlite3_int64> recipes;recipes.reserve(impl->recipes.size());for(const auto& r:impl->recipes){std::vector<Tree> parts;for(const auto& p:r->parts){std::vector<Tree> map;for(auto i:p.map)map.emplace_back(i);parts.push_back(tuple({Tree(static_cast<std::size_t>(words.at(p.word->id))),Tree(std::move(map))}));}recipes.push_back(store.object(7,tree_blob(tuple({Tree(std::size_t(1)),Tree(r->width),Tree(std::move(parts))}))));}
         std::vector<const Word*> specialized_words;
         for(const auto& word:impl->words)if(word->event_plan||word->resource()||word->reduction()||
@@ -8899,7 +10451,7 @@ void Engine::write_console_checkpoint(Checkpoint& checkpoint,const std::string& 
         auto found=words.find(&word);
         if(found!=words.end())return found->second;
         const auto id=word.guard?guard_id(*word.guard):store.object(word.family==Family::pending_call?8u:6u,
-                                                                  tree_blob(Impl::word_identity(word)));
+                                                                  word_blob(word));
         return words.emplace(&word,id).first->second;
     };
     const auto recipe_id=[&](const Recipe& recipe){
@@ -9032,7 +10584,8 @@ void Engine::save(const std::string& path)const {
     (void)path;throw std::runtime_error("SQLite support was disabled at build time");
 #endif
 }
-std::size_t Engine::save_selected(const std::string& path,const std::vector<ProgramRequest>& programs)const{
+std::size_t Engine::save_selected(const std::string& path,const std::vector<ProgramRequest>& programs,
+                                  SqliteWindow* window)const{
 #ifdef D0_SQLITE
     std::unordered_map<const Engine*,std::vector<std::string>> chosen;
     for(const auto& request:programs){
@@ -9047,20 +10600,25 @@ std::size_t Engine::save_selected(const std::string& path,const std::vector<Prog
         if(impl->l0_compiled.count(key)||impl->compiled.count(key))chosen[this].push_back(std::move(key));
     }
     if(chosen.empty())return 0;
-    Checkpoint checkpoint(path);
+    auto* borrowed=window?window->impl->borrow(path,true):nullptr;
+    Checkpoint checkpoint(path,borrowed);
     for(auto& item:chosen){
         auto& keys=item.second;
         std::sort(keys.begin(),keys.end());
         item.first->write_checkpoint(checkpoint,&keys);
     }
-    return checkpoint.commit();
+    if(borrowed)window->impl->verify_file();
+    const auto bytes=checkpoint.commit();
+    if(borrowed)window->impl->verify_file();
+    return bytes;
 #else
-    (void)path;(void)programs;throw std::runtime_error("SQLite support was disabled at build time");
+    (void)path;(void)programs;(void)window;throw std::runtime_error("SQLite support was disabled at build time");
 #endif
 }
-std::size_t Engine::checkpoint_console(const std::string& path,const ProgramRequest& program){
+std::size_t Engine::checkpoint_console(const std::string& path,const ProgramRequest& program,
+                                        SqliteWindow* window){
 #ifdef D0_SQLITE
-    if(!impl->console||!impl->console->persist)return save_selected(path,{program});
+    if(!impl->console||!impl->console->persist)return save_selected(path,{program},window);
     auto& state=*impl->console;
     const auto key=pid_key(program.pid.v,&program.limits);
     Engine* owner=this;
@@ -9084,9 +10642,11 @@ std::size_t Engine::checkpoint_console(const std::string& path,const ProgramRequ
         return 0;
     }
     auto& stored=changes.stored_bindings.try_emplace(key,0).first->second;
-    Checkpoint checkpoint(path);
+    Checkpoint checkpoint(path,window?window->impl->borrow(path,true):nullptr);
     const auto opened=cache_file_id(path);
     if(!opened||(before&&opened!=before))throw std::runtime_error("SQLite file changed during checkpoint");
+    checkpoint.keep_guard_image=!full;
+    checkpoint.guard_image_before=state.confirmed_guard.get();
     if(full){
         const std::vector<std::string> keys{key};
         owner->write_checkpoint(checkpoint,&keys,false);
@@ -9096,6 +10656,7 @@ std::size_t Engine::checkpoint_console(const std::string& path,const ProgramRequ
             std::optional<std::size_t>(changes.saved_proofs):std::nullopt);
     const auto bytes=checkpoint.commit();
     if(cache_file_id(path)!=opened)throw std::runtime_error("SQLite file changed during checkpoint");
+    checkpoint.publish_guard_image(state);
     state.stats.objects_visited+=checkpoint.store.objects_visited;
     state.stats.facts_visited+=checkpoint.store.facts_visited;
     ++state.stats.checkpoints;
@@ -9107,23 +10668,30 @@ std::size_t Engine::checkpoint_console(const std::string& path,const ProgramRequ
     changes.committed();
     return bytes;
 #else
-    (void)path;(void)program;throw std::runtime_error("SQLite support was disabled at build time");
+    (void)path;(void)program;(void)window;throw std::runtime_error("SQLite support was disabled at build time");
 #endif
 }
 void Engine::load(const std::string& path){load_impl(path,nullptr,true);}
-std::size_t Engine::load_selected(const std::string& path,const std::vector<ProgramRequest>& programs,bool learned){
-    return load_impl(path,&programs,learned);
+std::size_t Engine::load_selected(const std::string& path,const std::vector<ProgramRequest>& programs,bool learned,
+                                  SqliteWindow* window){
+    return load_impl(path,&programs,learned,false,nullptr,window);
 }
 std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramRequest>* programs,bool learned,
-                              bool accept_empty,const Engine* proof_source) {
+                              bool accept_empty,const Engine* proof_source,SqliteWindow* window,
+                              std::unique_ptr<GuardImage>* guard_image) {
     if(impl->sessions||!impl->cores.empty()||!impl->supports.empty()||!impl->identities.empty()||!impl->handles.empty()||!impl->compiled.empty()||!impl->guarded.empty()||!impl->words.empty()||!impl->recipes.empty()||!impl->l0_compiled.empty()||!impl->delta_operators.empty())throw std::invalid_argument("load requires an empty engine");
 #ifdef D0_SQLITE
     if(!impl->extra_matrices.empty()||!impl->foreign.empty())throw std::invalid_argument("load requires an empty engine");
 #endif
 #ifdef D0_SQLITE
-    Sql sql(path,false);
-    if(programs)sql.exec("PRAGMA temp_store=MEMORY");
-    sql.exec("BEGIN");
+    std::optional<Sql> connection;
+    auto* borrowed=window?window->impl->borrow(path,false):nullptr;
+    auto& sql=borrowed?*borrowed:connection.emplace(path,false);
+    if(programs){
+        if(borrowed)sql.prepare_selection();
+        else sql.exec("PRAGMA temp_store=MEMORY");
+    }
+    Transaction transaction(sql,"BEGIN");
     if(accept_empty){
         Statement present(sql,"SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1");
         if(present.step()!=SQLITE_ROW)return 0;
@@ -9135,14 +10703,18 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
     const auto matched=programs?select_structure(sql,*programs,guard_table,l0_table):0;
     if(programs&&!matched)return 0;
     Engine fresh;
+    std::unique_ptr<GuardImage> pending_guard;
     if(programs&&learned&&matched)select_learned(sql);
     const bool restore_runtime=!programs||(learned&&matched&&table_exists(
         "SELECT 1 FROM temp.selected_objects AS r CROSS JOIN d0_entries AS e ON e.owner=r.id WHERE e.slot=140 LIMIT 1"));
+    bool have_readers=false;
     if(restore_runtime&&table_exists("SELECT 1 FROM sqlite_master WHERE type='table' AND name='l0_runtime'")){
         Statement records(sql,"SELECT (SELECT value FROM l0_runtime WHERE key='ledger'),"
                               "(SELECT value FROM l0_runtime WHERE key='proofs'),"
-                              "EXISTS(SELECT 1 FROM l0_runtime WHERE key='ledger')");
+                              "EXISTS(SELECT 1 FROM l0_runtime WHERE key='ledger'),"
+                              "EXISTS(SELECT 1 FROM l0_runtime WHERE key GLOB 'reader:v1:*')");
         records.step();
+        have_readers=records.id(3)!=0;
         const auto* previous=proof_source?proof_source->impl->ledger_snapshot.get():nullptr;
         const auto profile_type=sqlite3_column_type(records.p,0),proof_type=sqlite3_column_type(records.p,1);
         const bool profile_present=records.id(2)!=0;
@@ -9157,7 +10729,7 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
             std::size_t nodes=65536,bytes=8u<<20;
             if(!profile.empty()){const auto tree=read_tree(profile);const auto& f=fields(tree,3);if(tree_size(f[0])!=1)throw std::invalid_argument("invalid L0 ledger profile");nodes=tree_size(f[1]);bytes=tree_size(f[2]);}
             if(accept_empty&&!proofs.empty()){
-                auto base=l0::Ledger::validated_base(proofs,nodes,bytes);
+                auto base=l0::Ledger::validated_base(proofs,nodes,bytes,previous?previous->base.get():nullptr);
                 fresh.impl->generic_ledger=base->mount();
                 fresh.impl->needs_ledger_profile=profile.empty()||profile_type!=SQLITE_BLOB||proof_type!=SQLITE_BLOB;
                 fresh.impl->ledger_snapshot=std::make_unique<Impl::LedgerSnapshot>(
@@ -9193,7 +10765,19 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
     std::unordered_set<sqlite3_int64> claimed_matrices;
     const auto object_id=cache_object_id;
     auto matrix=[&](sqlite3_int64 id)->std::shared_ptr<Matrix>{auto found=matrices.find(id);if(found==matrices.end())throw std::invalid_argument("missing cache matrix");claimed_matrices.insert(id);return found->second;};
-    auto core=[&](sqlite3_int64 id)->std::shared_ptr<Core>{auto found=cores.find(id);if(found!=cores.end())return found->second;auto c=fresh.impl->intern(*matrix(id));cores.emplace(id,c);return c;};
+    auto core=[&](sqlite3_int64 id)->std::shared_ptr<Core>{
+        if(auto found=cores.find(id);found!=cores.end())return found->second;
+        auto source=matrices.find(id);
+        if(source==matrices.end())throw std::invalid_argument("missing cache matrix");
+        claimed_matrices.insert(id);
+        auto c=source->second.use_count()==1?
+            fresh.impl->intern(std::move(*source->second)):fresh.impl->intern(*source->second);
+        // The alias stays within this Impl, which owns the Core for its lifetime.
+        // Consumers that arrived first keep their original owning reference.
+        source->second=c->squares[0];
+        cores.emplace(id,c);
+        return c;
+    };
     auto valid_mask=[](mpz_srcptr mask,std::size_t n){if(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>n)throw std::invalid_argument("cached mask outside matrix width");};
     {Statement s(sql,programs?
         "SELECT o.id,o.kind,o.hash,o.data FROM temp.selected_objects AS r CROSS JOIN d0_objects AS o ON o.id=r.id":
@@ -9240,12 +10824,18 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
     {Statement s(sql,!programs?"SELECT owner,slot,key,value FROM d0_entries ORDER BY slot,owner":
         learned?"SELECT e.owner,e.slot,e.key,e.value FROM temp.selected_objects AS r CROSS JOIN d0_entries AS e ON e.owner=r.id ORDER BY e.slot,e.owner":
         "SELECT e.owner,e.slot,e.key,e.value FROM temp.selected_objects AS r CROSS JOIN d0_entries AS e ON e.owner=r.id WHERE e.slot IN (81,82) ORDER BY e.slot,e.owner");
-        while(s.step()==SQLITE_ROW){auto owner=s.id(0),slot=s.id(1);auto kind=objects.at(owner).kind;if(kind>17)continue;auto key=s.blob(2),value=s.blob(3);Reader k(key),v(value);
+        std::optional<Statement> reader_lookup;
+        if(have_readers)reader_lookup.emplace(sql,reader_lookup_sql);
+        while(s.step()==SQLITE_ROW){auto owner=s.id(0),slot=s.id(1);auto kind=objects.at(owner).kind;if(kind>17)continue;
+        const bool guard_blob=guard_image&&kind==5&&slot==80&&sqlite3_column_type(s.p,3)==SQLITE_BLOB;
+        auto key=s.blob(2),value=s.blob(3);Reader k(key),v(value);
         if(slot==140){
             if((kind!=5&&kind!=6)||!key.empty())throw std::invalid_argument("invalid generic L0 owner/key");
+            const auto recipe=reader_lookup?load_cached_reader(*reader_lookup,owner):std::nullopt;
             const auto word=words.at(owner);
             if(!fresh.impl->generic_ledger)fresh.impl->generic_ledger=std::make_shared<l0::Ledger>();
-            auto plan=std::make_unique<l0::Program>(word->width,word->rows(),generic_profile(value,word->width),fresh.impl->generic_ledger);
+            const auto profile=generic_profile(value,word->width,recipe);
+            auto plan=std::make_unique<l0::Program>(word->width,word->rows(),profile,fresh.impl->generic_ledger);
             plan->import_state(value);
             if(!fresh.impl->generic.emplace(word->id,std::move(plan)).second)throw std::invalid_argument("duplicate generic L0 word");
             continue;
@@ -9283,11 +10873,40 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
             else if(slot==105){if(!key.empty())throw std::invalid_argument("invalid finite source calendar key");const auto record=read_tree(value);const auto& f=fields(record,3);if(tree_size(f[0])!=1)throw std::invalid_argument("unsupported finite source calendar version");std::shared_ptr<Recipe> recipe;if(f[1].kind){auto rid=object_id(tree_size(f[1]));if(objects.at(rid).kind!=7)throw std::invalid_argument("finite source calendar requires ordinary recipe");recipe=recipes.at(rid);}std::vector<std::size_t> map;for(const auto& t:fields(f[2]))map.push_back(tree_size(t));Impl::validate_resource_recipe(*w,false,recipe,map);p.ordinary=std::move(recipe);p.ordinary_map=std::move(map);p.ordinary_ready=true;for(const auto& row:w->rows())if(row.size[0]==1&&row.size[2]>1)p.noninflating=false;}
             else throw std::invalid_argument("invalid resource plan slot");continue;}
         if(kind==13){if(slot!=100)throw std::invalid_argument("invalid reduction slot");auto w=reduction_plans.at(owner);auto kt=read_tree(key),vt=read_tree(value);std::string signs;for(const auto& t:fields(kt)){if(t.kind!=1||mpz_cmp_si(t.value.v,-1)<0||mpz_cmp_si(t.value.v,1)>0)throw std::invalid_argument("invalid synchronized sign");signs.push_back(static_cast<char>('1'+mpz_get_si(t.value.v)));}const auto& b=fields(vt,3);if(tree_size(b[0])!=1)throw std::invalid_argument("invalid quotient mode version");std::vector<std::size_t> map;for(const auto& t:fields(b[2]))map.push_back(tree_size(t));auto& derived=fresh.impl->derived_mode(*w,signs);std::shared_ptr<Recipe> r;if(b[1].kind)r=recipes.at(object_id(tree_size(b[1])));if(r!=derived.recipe||map!=derived.map)throw std::invalid_argument("quotient mode differs from original cuts");continue;}
-        if(kind==11){auto p=plans.at(owner);auto valid=[&](const Z& mask,std::size_t width){if(!zero(mask)&&mpz_sizeinbase(mask.v,2)>width)throw std::invalid_argument("cached finite delta mask exceeds width");};if(slot==95){auto mask=k.n();k.end();valid(mask,p->word->width);auto answer=read_event(read_tree(value));if(answer.kind==1&&(answer.pc>=p->word->rows().size()||p->word->rows()[answer.pc].size[0]!=2))throw std::invalid_argument("cached finite delta event is not a delta");if(answer.kind==2)valid(answer.value,p->word->width);p->answers.emplace(mask_key(mask.v),std::move(answer));}else if(slot==96){auto mask=k.n();k.end();valid(mask,p->word->width);auto id=object_id(v.u());v.end();auto op=delta_ops.find(id);if(op==delta_ops.end()||op->second->width!=p->sources.size())throw std::invalid_argument("finite delta projection width/reference differs");auto hit=p->answers.find(mask_key(mask.v));if(hit==p->answers.end()||hit->second.kind!=1||(zero(hit->second.value)&&!op->second->rows.empty()))throw std::invalid_argument("finite delta projection lacks a safe event");if(!zero(hit->second.value)){for(std::size_t i=0;i<p->sources.size();++i)if(!tstbit(mask.v,p->sources[i])&&op->second->row(i)==op->second->rows.end())throw std::invalid_argument("finite delta projection has an implicit inactive identity");for(const auto& row:op->second->rows)for(const auto& term:*row.second)if(!tstbit(mask.v,p->sources[term.first]))throw std::invalid_argument("finite delta projection has an inactive input column");}p->d->transitions[mask_key(mask.v)].projection=op->second.get();}else if(slot==97){const auto tree=read_tree(key);const auto& f=fields(tree,3);auto cut=tree_size(f[0]),variable=tree_size(f[1]);auto mask=natural_tree(f[2]);if(cut>=p->word->rows().size()||variable>=p->word->width||p->word->rows()[cut].size[0]!=2)throw std::invalid_argument("invalid finite delta observation position");bool marker=false;const auto& row=p->word->rows()[cut];for(unsigned role=0;role<2;++role)for(unsigned i=0;i<row.size[role];++i)if(row.variable[role][i]==variable)marker=true;auto global=p->inverse[variable];if(!marker||global==pending||p->background->owners[global].part==pending)throw std::invalid_argument("finite delta observation has no owner");auto part=p->background->owners[global].part;valid(mask,p->background->parts[part].word->width);auto positive=tree_size(read_tree(value));if(positive>1)throw std::invalid_argument("invalid finite delta observation value");p->observations.emplace(std::make_tuple(cut,variable,mask_key(mask.v)),positive!=0);}else if(slot==98){auto mask=k.n(),endpoint=v.n();k.end();v.end();valid(mask,p->word->width);valid(endpoint,p->word->width);auto hit=p->answers.find(mask_key(mask.v));auto projection=p->d->transitions.find(mask_key(mask.v));if(hit==p->answers.end()||hit->second.kind!=1||zero(hit->second.value)||projection==p->d->transitions.end())throw std::invalid_argument("finite delta endpoint lacks a safe projection");for(std::size_t i=0;i<p->sources.size();++i){auto row=projection->second.projection->row(i);bool positive=row==projection->second.projection->rows.end()?tstbit(mask.v,p->sources[i]):!row->second->empty();if(positive!=tstbit(endpoint.v,p->sources[i]))throw std::invalid_argument("finite delta endpoint disagrees with quantitative support");}projection->second.endpoint=std::move(endpoint);projection->second.has_endpoint=true;++p->d->endpoint_count;}else throw std::invalid_argument("unknown finite delta plan slot");continue;}
+        if(kind==11){auto p=plans.at(owner);auto valid=[&](const Z& mask,std::size_t width){if(!zero(mask)&&mpz_sizeinbase(mask.v,2)>width)throw std::invalid_argument("cached finite delta mask exceeds width");};if(slot==95){auto mask=k.n();k.end();valid(mask,p->word->width);auto answer=read_event(read_tree(value));if(answer.kind==1&&(answer.pc>=p->word->rows().size()||p->word->rows()[answer.pc].size[0]!=2))throw std::invalid_argument("cached finite delta event is not a delta");if(answer.kind==2)valid(answer.value,p->word->width);p->answers.emplace(mask_key(mask.v),std::move(answer));}else if(slot==96){auto mask=k.n();k.end();valid(mask,p->word->width);auto id=object_id(v.u());v.end();auto op=delta_ops.find(id);if(op==delta_ops.end()||op->second->width!=p->sources.size())throw std::invalid_argument("finite delta projection width/reference differs");auto hit=p->answers.find(mask_key(mask.v));if(hit==p->answers.end()||hit->second.kind!=1||(zero(hit->second.value)&&!op->second->rows.empty()))throw std::invalid_argument("finite delta projection lacks a safe event");if(!zero(hit->second.value)){for(std::size_t i=0;i<p->sources.size();++i)if(!tstbit(mask.v,p->sources[i])&&op->second->row(i)==op->second->rows.end())throw std::invalid_argument("finite delta projection has an implicit inactive identity");for(const auto& row:op->second->rows)for(const auto& term:*row.second)if(!tstbit(mask.v,p->sources[term.first]))throw std::invalid_argument("finite delta projection has an inactive input column");}p->d->transitions[mask_key(mask.v)].projection=op->second.get();}else if(slot==97){const auto tree=read_tree(key);const auto& f=fields(tree,3);auto cut=tree_size(f[0]),variable=tree_size(f[1]);auto mask=natural_tree(f[2]);if(cut>=p->word->rows().size()||variable>=p->word->width||p->word->rows()[cut].size[0]!=2)throw std::invalid_argument("invalid finite delta observation position");bool marker=false;const auto& row=p->word->rows()[cut];for(unsigned role=0;role<2;++role)for(unsigned i=0;i<row.size[role];++i)if(row.variable[role][i]==variable)marker=true;auto global=p->inverse[variable];if(!marker||global==pending||p->background->owner(global).part==pending)throw std::invalid_argument("finite delta observation has no owner");auto part=p->background->owner(global).part;valid(mask,p->background->parts[part].word->width);auto positive=tree_size(read_tree(value));if(positive>1)throw std::invalid_argument("invalid finite delta observation value");p->observations.emplace(std::make_tuple(cut,variable,mask_key(mask.v)),positive!=0);}else if(slot==98){auto mask=k.n(),endpoint=v.n();k.end();v.end();valid(mask,p->word->width);valid(endpoint,p->word->width);auto hit=p->answers.find(mask_key(mask.v));auto projection=p->d->transitions.find(mask_key(mask.v));if(hit==p->answers.end()||hit->second.kind!=1||zero(hit->second.value)||projection==p->d->transitions.end())throw std::invalid_argument("finite delta endpoint lacks a safe projection");for(std::size_t i=0;i<p->sources.size();++i){auto row=projection->second.projection->row(i);bool positive=row==projection->second.projection->rows.end()?tstbit(mask.v,p->sources[i]):!row->second->empty();if(positive!=tstbit(endpoint.v,p->sources[i]))throw std::invalid_argument("finite delta endpoint disagrees with quantitative support");}projection->second.endpoint=std::move(endpoint);projection->second.has_endpoint=true;++p->d->endpoint_count;}else throw std::invalid_argument("unknown finite delta plan slot");continue;}
         if(kind==12)throw std::invalid_argument("sparse delta operators have no slots");
-        if(kind==10){auto p=plans.at(owner);auto valid=[&](const Z& mask){if(!zero(mask)&&mpz_sizeinbase(mask.v,2)>p->word->width)throw std::invalid_argument("cached finite mask exceeds width");};if(slot==85){auto mask=k.n();k.end();valid(mask);auto answer=read_event(read_tree(value));if(answer.kind==1&&(answer.pc>=p->f->markers.size()||!p->f->markers[answer.pc]))throw std::invalid_argument("cached finite event position is not a marker");if(answer.kind==2)valid(answer.value);p->answers.emplace(mask_key(mask.v),std::move(answer));}else if(slot==86){const auto tree=read_tree(key);const auto& f=fields(tree,3);auto cut=tree_size(f[0]),variable=tree_size(f[1]);auto mask=natural_tree(f[2]);if(cut>p->f->markers.size()||variable>=p->word->width)throw std::invalid_argument("invalid finite observation position");auto global=p->inverse[variable];if(global==pending||p->background->owners[global].part==pending)throw std::invalid_argument("finite observation has no background owner");auto part=p->background->owners[global].part;if(!zero(mask)&&mpz_sizeinbase(mask.v,2)>p->background->parts[part].word->width)throw std::invalid_argument("finite observation mask exceeds width");auto positive=tree_size(read_tree(value));if(positive>1)throw std::invalid_argument("invalid finite observation value");p->observations.emplace(std::make_tuple(cut,variable,mask_key(mask.v)),positive!=0);}else if(slot==87){auto mask=k.n();k.end();valid(mask);const auto tree=read_tree(value);const auto& f=fields(tree,3);FiniteLink link;link.delay=natural_tree(f[0]);link.next=natural_tree(f[1]);valid(link.next);std::size_t prior=pending;for(const auto& pair:fields(f[2])){const auto& t=fields(pair,2);auto variable=tree_size(t[0]),pc=tree_size(t[1]);if(variable>=p->word->width||!p->f->supply_finite[variable]||pc>=p->f->markers.size()||!p->f->markers[pc]||(prior!=pending&&variable<=prior))throw std::invalid_argument("invalid finite link supply");bool target=false;const auto& row=p->word->rows()[pc];for(unsigned i=0;i<row.size[2];++i)if(row.variable[2][i]==variable)target=true;if(!target)throw std::invalid_argument("finite link supply is not a target");prior=variable;link.supplies.emplace_back(variable,pc);}auto hit=p->answers.find(mask_key(mask.v));if(hit==p->answers.end()||hit->second.kind!=1||mpz_cmp(hit->second.value.v,link.delay.v))throw std::invalid_argument("finite link disagrees with event");p->f->links.emplace(mask_key(mask.v),std::move(link));}else if(slot==88){auto mask=k.n();k.end();valid(mask);const auto tree=read_tree(value);const auto& f=fields(tree,3);FinitePrefix prefix;prefix.steps=natural_tree(f[0]);if(zero(prefix.steps))throw std::invalid_argument("finite prefix must be positive");prefix.terminal=natural_tree(f[1]);valid(prefix.terminal);prefix.matrix=core(object_id(tree_size(f[2])));if(prefix.matrix->matrix.n!=p->word->width)throw std::invalid_argument("finite prefix matrix has wrong width");p->f->prefixes.emplace(mask_key(mask.v),std::move(prefix));}else if(slot==91){auto mask=k.n();k.end();valid(mask);const auto tree=read_tree(value);if(!tree.kind)p->f->fusions.emplace(mask_key(mask.v),nullptr);else{const auto& f=fields(tree,3);if(tree_size(f[0])!=1)throw std::invalid_argument("invalid fusion version");auto fusion=std::make_shared<Fusion>();for(const auto& entry:fields(f[1])){const auto& b=fields(entry,4);FusionBlock block;block.part=tree_size(b[0]);block.mask=natural_tree(b[1]);for(const auto& index:fields(b[2])){auto at=tree_size(index);if(!block.active.empty()&&at<=block.active.back())throw std::invalid_argument("invalid fusion active order");block.active.push_back(at);}block.matrix=core(object_id(tree_size(b[3]))).get();if((!zero(block.mask)&&mpz_sizeinbase(block.mask.v,2)>block.matrix->matrix.n)||(!block.active.empty()&&block.active.back()>=block.matrix->matrix.n))throw std::invalid_argument("fusion block coordinates exceed matrix");fusion->blocks.push_back(std::move(block));}std::vector<std::size_t> pred;for(const auto& index:fields(f[2],p->word->width)){if(index.kind==1&&mpz_cmp_si(index.value.v,-1)==0)pred.push_back(pending);else{auto at=tree_size(index);if(at>=p->word->width)throw std::invalid_argument("fusion predecessor exceeds width");pred.push_back(at);}}fusion->graph=fresh.impl->gather_graph(pred);fresh.impl->validate_fusion(*p,mask,*fusion);p->f->fusions.emplace(mask_key(mask.v),std::move(fusion));}}else if(slot==94){const auto tree=read_tree(key),record=read_tree(value);const auto& f=fields(tree,2);auto mask=natural_tree(f[0]);valid(mask);auto variable=tree_size(f[1]);if(variable>=p->word->width)throw std::invalid_argument("cached finite zero variable exceeds width");ZeroAnswer answer;if(record.kind){answer.finite=true;answer.step=natural_tree(record);if((zero(answer.step))==tstbit(mask.v,variable))throw std::invalid_argument("cached finite zero disagrees with input mask");}else if(!tstbit(mask.v,variable))throw std::invalid_argument("initial zero cannot be never");p->f->zeros[mask_key(mask.v)].emplace(variable,std::move(answer));}else if(slot==89){const auto tree=read_tree(key),record=read_tree(value);const auto& f=fields(tree,2);const auto& t=fields(record,2);auto mask=natural_tree(f[0]);valid(mask);auto variable=tree_size(f[1]);if(variable>=p->word->width||!p->f->supply_finite[variable])throw std::invalid_argument("uncertified cached last supply");Supply answer;answer.pass=natural_tree(t[0]);if(t[1].kind==1&&mpz_cmp_si(t[1].value.v,-1)==0){if(!zero(answer.pass))throw std::invalid_argument("invalid absent supply time");}else{answer.pc=tree_size(t[1]);if(zero(answer.pass)||answer.pc>=p->f->markers.size()||!p->f->markers[answer.pc])throw std::invalid_argument("invalid last supply position");bool target=false;const auto& row=p->word->rows()[answer.pc];for(unsigned i=0;i<row.size[2];++i)if(row.variable[2][i]==variable)target=true;if(!target)throw std::invalid_argument("last supply position is not a target");}p->f->supplies[mask_key(mask.v)].emplace(variable,std::move(answer));}else throw std::invalid_argument("unknown finite plan slot");continue;}
-        if(kind==9){auto p=plans.at(owner);auto valid=[&](const Z& mask,std::size_t width){if(!zero(mask)&&mpz_sizeinbase(mask.v,2)>width)throw std::invalid_argument("cached event mask exceeds width");};if(slot==83){auto mask=k.n();k.end();valid(mask,p->word->width);auto answer=read_event(read_tree(value));if(answer.kind==1&&(answer.pc>=p->word->rows().size()||p->word->rows()[answer.pc].size[0]!=2))throw std::invalid_argument("cached event position is not a delta");if(answer.kind==2)valid(answer.value,p->word->width);p->answers.emplace(mask_key(mask.v),std::move(answer));}else if(slot==84){auto tree=read_tree(key);const auto& f=fields(tree,3);auto cut=tree_size(f[0]),variable=tree_size(f[1]);auto mask=natural_tree(f[2]);if(cut>=p->word->rows().size()||variable>=p->word->width||p->word->rows()[cut].size[0]!=2)throw std::invalid_argument("invalid cached observation position");bool marker=false;const auto& row=p->word->rows()[cut];for(unsigned role=0;role<2;++role)for(unsigned i=0;i<row.size[role];++i)if(row.variable[role][i]==variable)marker=true;auto global=p->inverse[variable];if(!marker||global==pending||p->background->owners[global].part==pending)throw std::invalid_argument("cached observation has no background owner");auto part=p->background->owners[global].part;valid(mask,p->background->parts[part].word->width);auto positive=tree_size(read_tree(value));if(positive>1)throw std::invalid_argument("invalid cached observation value");p->observations.emplace(std::make_tuple(cut,variable,mask_key(mask.v)),positive!=0);}else throw std::invalid_argument("unknown event plan slot");continue;}
-        if(kind==5){if(slot!=80||!key.empty())throw std::invalid_argument("unknown guarded snapshot slot");fresh.impl->restore_guard(*guards.at(owner),read_tree(value),[&](std::size_t id){return core(object_id(id));});continue;}
+        if(kind==10){auto p=plans.at(owner);auto valid=[&](const Z& mask){if(!zero(mask)&&mpz_sizeinbase(mask.v,2)>p->word->width)throw std::invalid_argument("cached finite mask exceeds width");};if(slot==85){auto mask=k.n();k.end();valid(mask);auto answer=read_event(read_tree(value));if(answer.kind==1&&(answer.pc>=p->f->markers.size()||!p->f->markers[answer.pc]))throw std::invalid_argument("cached finite event position is not a marker");if(answer.kind==2)valid(answer.value);p->answers.emplace(mask_key(mask.v),std::move(answer));}else if(slot==86){const auto tree=read_tree(key);const auto& f=fields(tree,3);auto cut=tree_size(f[0]),variable=tree_size(f[1]);auto mask=natural_tree(f[2]);if(cut>p->f->markers.size()||variable>=p->word->width)throw std::invalid_argument("invalid finite observation position");auto global=p->inverse[variable];if(global==pending||p->background->owner(global).part==pending)throw std::invalid_argument("finite observation has no background owner");auto part=p->background->owner(global).part;if(!zero(mask)&&mpz_sizeinbase(mask.v,2)>p->background->parts[part].word->width)throw std::invalid_argument("finite observation mask exceeds width");auto positive=tree_size(read_tree(value));if(positive>1)throw std::invalid_argument("invalid finite observation value");p->observations.emplace(std::make_tuple(cut,variable,mask_key(mask.v)),positive!=0);}else if(slot==87){auto mask=k.n();k.end();valid(mask);const auto tree=read_tree(value);const auto& f=fields(tree,3);FiniteLink link;link.delay=natural_tree(f[0]);link.next=natural_tree(f[1]);valid(link.next);std::size_t prior=pending;for(const auto& pair:fields(f[2])){const auto& t=fields(pair,2);auto variable=tree_size(t[0]),pc=tree_size(t[1]);if(variable>=p->word->width||!p->f->supply_finite[variable]||pc>=p->f->markers.size()||!p->f->markers[pc]||(prior!=pending&&variable<=prior))throw std::invalid_argument("invalid finite link supply");bool target=false;const auto& row=p->word->rows()[pc];for(unsigned i=0;i<row.size[2];++i)if(row.variable[2][i]==variable)target=true;if(!target)throw std::invalid_argument("finite link supply is not a target");prior=variable;link.supplies.emplace_back(variable,pc);}auto hit=p->answers.find(mask_key(mask.v));if(hit==p->answers.end()||hit->second.kind!=1||mpz_cmp(hit->second.value.v,link.delay.v))throw std::invalid_argument("finite link disagrees with event");p->f->links.emplace(mask_key(mask.v),std::move(link));}else if(slot==88){auto mask=k.n();k.end();valid(mask);const auto tree=read_tree(value);const auto& f=fields(tree,3);FinitePrefix prefix;prefix.steps=natural_tree(f[0]);if(zero(prefix.steps))throw std::invalid_argument("finite prefix must be positive");prefix.terminal=natural_tree(f[1]);valid(prefix.terminal);prefix.matrix=core(object_id(tree_size(f[2])));if(prefix.matrix->matrix.n!=p->word->width)throw std::invalid_argument("finite prefix matrix has wrong width");p->f->prefixes.emplace(mask_key(mask.v),std::move(prefix));}else if(slot==91){auto mask=k.n();k.end();valid(mask);const auto tree=read_tree(value);if(!tree.kind)p->f->fusions.emplace(mask_key(mask.v),nullptr);else{const auto& f=fields(tree,3);if(tree_size(f[0])!=1)throw std::invalid_argument("invalid fusion version");auto fusion=std::make_shared<Fusion>();for(const auto& entry:fields(f[1])){const auto& b=fields(entry,4);FusionBlock block;block.part=tree_size(b[0]);block.mask=natural_tree(b[1]);for(const auto& index:fields(b[2])){auto at=tree_size(index);if(!block.active.empty()&&at<=block.active.back())throw std::invalid_argument("invalid fusion active order");block.active.push_back(at);}block.matrix=core(object_id(tree_size(b[3]))).get();if((!zero(block.mask)&&mpz_sizeinbase(block.mask.v,2)>block.matrix->matrix.n)||(!block.active.empty()&&block.active.back()>=block.matrix->matrix.n))throw std::invalid_argument("fusion block coordinates exceed matrix");fusion->blocks.push_back(std::move(block));}std::vector<std::size_t> pred;for(const auto& index:fields(f[2],p->word->width)){if(index.kind==1&&mpz_cmp_si(index.value.v,-1)==0)pred.push_back(pending);else{auto at=tree_size(index);if(at>=p->word->width)throw std::invalid_argument("fusion predecessor exceeds width");pred.push_back(at);}}fusion->graph=fresh.impl->gather_graph(pred);fresh.impl->validate_fusion(*p,mask,*fusion);p->f->fusions.emplace(mask_key(mask.v),std::move(fusion));}}else if(slot==94){const auto tree=read_tree(key),record=read_tree(value);const auto& f=fields(tree,2);auto mask=natural_tree(f[0]);valid(mask);auto variable=tree_size(f[1]);if(variable>=p->word->width)throw std::invalid_argument("cached finite zero variable exceeds width");ZeroAnswer answer;if(record.kind){answer.finite=true;answer.step=natural_tree(record);if((zero(answer.step))==tstbit(mask.v,variable))throw std::invalid_argument("cached finite zero disagrees with input mask");}else if(!tstbit(mask.v,variable))throw std::invalid_argument("initial zero cannot be never");p->f->zeros[mask_key(mask.v)].emplace(variable,std::move(answer));}else if(slot==89){const auto tree=read_tree(key),record=read_tree(value);const auto& f=fields(tree,2);const auto& t=fields(record,2);auto mask=natural_tree(f[0]);valid(mask);auto variable=tree_size(f[1]);if(variable>=p->word->width||!p->f->supply_finite[variable])throw std::invalid_argument("uncertified cached last supply");Supply answer;answer.pass=natural_tree(t[0]);if(t[1].kind==1&&mpz_cmp_si(t[1].value.v,-1)==0){if(!zero(answer.pass))throw std::invalid_argument("invalid absent supply time");}else{answer.pc=tree_size(t[1]);if(zero(answer.pass)||answer.pc>=p->f->markers.size()||!p->f->markers[answer.pc])throw std::invalid_argument("invalid last supply position");bool target=false;const auto& row=p->word->rows()[answer.pc];for(unsigned i=0;i<row.size[2];++i)if(row.variable[2][i]==variable)target=true;if(!target)throw std::invalid_argument("last supply position is not a target");}p->f->supplies[mask_key(mask.v)].emplace(variable,std::move(answer));}else throw std::invalid_argument("unknown finite plan slot");continue;}
+        if(kind==9){auto p=plans.at(owner);auto valid=[&](const Z& mask,std::size_t width){if(!zero(mask)&&mpz_sizeinbase(mask.v,2)>width)throw std::invalid_argument("cached event mask exceeds width");};if(slot==83){auto mask=k.n();k.end();valid(mask,p->word->width);auto answer=read_event(read_tree(value));if(answer.kind==1&&(answer.pc>=p->word->rows().size()||p->word->rows()[answer.pc].size[0]!=2))throw std::invalid_argument("cached event position is not a delta");if(answer.kind==2)valid(answer.value,p->word->width);p->answers.emplace(mask_key(mask.v),std::move(answer));}else if(slot==84){auto tree=read_tree(key);const auto& f=fields(tree,3);auto cut=tree_size(f[0]),variable=tree_size(f[1]);auto mask=natural_tree(f[2]);if(cut>=p->word->rows().size()||variable>=p->word->width||p->word->rows()[cut].size[0]!=2)throw std::invalid_argument("invalid cached observation position");bool marker=false;const auto& row=p->word->rows()[cut];for(unsigned role=0;role<2;++role)for(unsigned i=0;i<row.size[role];++i)if(row.variable[role][i]==variable)marker=true;auto global=p->inverse[variable];if(!marker||global==pending||p->background->owner(global).part==pending)throw std::invalid_argument("cached observation has no background owner");auto part=p->background->owner(global).part;valid(mask,p->background->parts[part].word->width);auto positive=tree_size(read_tree(value));if(positive>1)throw std::invalid_argument("invalid cached observation value");p->observations.emplace(std::make_tuple(cut,variable,mask_key(mask.v)),positive!=0);}else throw std::invalid_argument("unknown event plan slot");continue;}
+        if(kind==5){
+            if(slot!=80||!key.empty())throw std::invalid_argument("unknown guarded snapshot slot");
+            auto& guard=*guards.at(owner);
+            GuardImage candidate;
+            const auto room=value.capacity()+sizeof(candidate);
+            bool record=guard_blob&&value.size()>=GuardImage::restore_minimum&&room<=GuardImage::budget&&
+                (!pending_guard||value.size()>pending_guard->image.size());
+            std::map<const Matrix*,sqlite3_int64> references;
+            const auto lookup=[&](std::size_t id){
+                const auto mid=object_id(id);
+                auto c=core(mid);
+                if(record){
+                    const auto stored=references.emplace(&c->matrix,mid);
+                    record=stored.first->second==mid&&
+                        references.size()<=(GuardImage::budget-room)/sizeof(candidate.matrices.front());
+                    if(!record)references.clear();
+                }
+                return c;
+            };
+            fresh.impl->restore_guard(guard,read_tree(value),lookup,true);
+            if(record){
+                candidate.guard=&guard;
+                candidate.owner=owner;
+                candidate.image=std::move(value);
+                candidate.matrices.assign(references.begin(),references.end());
+                if(candidate.bytes()<=GuardImage::budget)
+                    pending_guard=std::make_unique<GuardImage>(std::move(candidate));
+            }
+            continue;
+        }
         if(kind==6){auto w=words.at(owner);if(slot!=81||!key.empty()||w->family!=Family::uniform)throw std::invalid_argument("invalid word preparation slot");auto target=object_id(v.u());v.end();auto p=prepared.find(target);if(objects.at(target).kind!=3||p==prepared.end()||fresh.impl->handles[p->second].width!=w->width)throw std::invalid_argument("invalid prepared word reference");w->prepared_id=p->second;continue;}
         if(kind==8){
             auto w=words.at(owner);
@@ -9347,10 +10966,11 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
             if(slot!=7){if(f.result->matrix.n!=f.indices.size())throw std::invalid_argument("invalid foreign kernel size");for(std::size_t i=0;i<f.indices.size();++i)for(std::size_t j=0;j<f.indices.size();++j)if(mpz_cmp(f.result->matrix.a[i*f.indices.size()+j].v,f.owner->matrix.a[f.indices[i]*f.owner->matrix.n+f.indices[j]].v))throw std::invalid_argument("foreign kernel disagrees");}if(slot==8){auto live=std::make_unique<Plan>();live->indices=f.indices;live->core=f.result;f.owner->live=std::move(live);}fresh.impl->foreign.push_back(std::move(f));continue;
         }
         auto c=core(owner);
+        // An explicit power can reference the same object as a square.
         if(slot==1||slot==2){std::size_t index=0;Z t;if(slot==1)t=k.n();else index=k.size();k.end();auto target=matrix(object_id(v.u()));v.end();if(target->n!=c->matrix.n)throw std::invalid_argument("cached power dimensions disagree");if(identical(*target,c->matrix))target=c->squares[0];if(slot==1){if(one(t)){if(target.get()!=&c->matrix)throw std::invalid_argument("cached first power disagrees");}else c->power_cache()[mask_key(t.v)]=target;}else{if(index==std::numeric_limits<std::size_t>::max())throw std::length_error("square index overflow");if(index==0&&!identical(*target,c->matrix))throw std::invalid_argument("cached initial square disagrees");if(index>=c->squares.size())c->squares.resize(index+1);c->squares[index]=target;}continue;}
         if(slot==3||slot==4){Z t;std::size_t index=0;if(slot==3)t=k.n();else index=k.size();k.end();auto role=slot==3?v.u():0;bool complete;auto values=read_coefficients(v,complete);v.end();if(slot==3&&role!=0){if(role>3||(role==1&&values.size()!=c->matrix.n)||(role==2&&(c->matrix.n!=2||values.size()!=2))||(role==3&&(c->matrix.n!=3||values.size()!=3)))throw std::invalid_argument("invalid cached coefficient role");ForeignEntry f;f.owner=c;f.slot=3;f.key=key;f.value=value;fresh.impl->foreign.push_back(std::move(f));}if(!complete){if(slot==4)throw std::invalid_argument("incomplete coefficient ladder");continue;}
             if(slot==4){if(index==std::numeric_limits<std::size_t>::max())throw std::length_error("coefficient index overflow");if(values.size()==2&&c->matrix.n==2){auto& seen=pair_indices[c.get()];if(seen.empty())seen.push_back(true);if(index>=seen.size())seen.resize(index+1);seen[index]=true;if(index>=c->coefficients.size())c->coefficients.resize(index+1);c->coefficients[index]=Pair(values[0],values[1]);}else if(values.size()==3&&c->matrix.n==3){auto& seen=triple_indices[c.get()];if(seen.empty())seen.push_back(true);if(index>=seen.size())seen.resize(index+1);seen[index]=true;if(index>=c->cubic_coefficients.size())c->cubic_coefficients.resize(index+1);c->cubic_coefficients[index]=Cubic{values[0],values[1],values[2]};}continue;}
-            const auto restore_power=[&](std::shared_ptr<Matrix> matrix){
+            const auto restore_power=[&](std::shared_ptr<const Matrix> matrix){
                 if(one(t)){
                     if(!identical(*matrix,c->matrix))throw std::invalid_argument("cached first power coefficient disagrees");
                 }else c->power_cache()[mask_key(t.v)]=std::move(matrix);
@@ -9362,7 +10982,7 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
                     }else{auto m=std::make_shared<Matrix>(blank(1));m->a[0]=values[0];restore_power(std::move(m));}
                 }else if(c->rank_one)c->rank_cache()[mask_key(t.v)]=values[0];
             }else if(role==2&&values.size()==2&&c->matrix.n==2){auto m=std::make_shared<Matrix>(blank(2));for(std::size_t i=0;i<4;++i){mpz_mul(m->a[i].v,values[0].v,c->matrix.a[i].v);if(i%3==0)mpz_add(m->a[i].v,m->a[i].v,values[1].v);}restore_power(std::move(m));}
-            else if(role==3&&values.size()==3&&c->matrix.n==3){auto m=std::make_shared<Matrix>(blank(3));auto a2=!zero(values[2])?fresh.impl->square(*c):nullptr;for(std::size_t i=0;i<9;++i){add_product(m->a[i],values[1],c->matrix.a[i]);if(a2)add_product(m->a[i],values[2],a2->a[i]);if(i%4==0)mpz_add(m->a[i].v,m->a[i].v,values[0].v);}restore_power(std::move(m));}continue;
+            else if(role==3&&values.size()==3&&c->matrix.n==3){Cubic coefficients{std::move(values[0]),std::move(values[1]),std::move(values[2])};restore_power(fresh.impl->cubic_power_matrix(*c,coefficients));}continue;
         }
         if(slot==64){auto mask=k.n(),reach=v.n();k.end();v.end();valid_mask(mask.v,c->matrix.n);valid_mask(reach.v,c->matrix.n);c->projection_cache().reaches[mask_key(mask.v)]=mask_key(reach.v);continue;}
         if(slot==65){auto mask=k.n();k.end();valid_mask(mask.v,c->matrix.n);Plan plan;auto count=v.size();for(std::size_t i=0;i<count;++i){auto index=v.size();if(index>=c->matrix.n||(!plan.indices.empty()&&index<=plan.indices.back()))throw std::invalid_argument("invalid cached projection");plan.indices.push_back(index);}auto target=core(object_id(v.u()));v.end();if(target->matrix.n!=count)throw std::invalid_argument("cached projection dimensions disagree");plan.core=target;c->projection_cache().plans[mask_key(mask.v)]=std::move(plan);continue;}
@@ -9380,12 +11000,19 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         "SELECT key,value FROM d0_guard_programs");
         while(s.step()==SQLITE_ROW){auto key=program_key(s.blob(0));auto owner=s.id(1);if(guards.find(owner)==guards.end())throw std::invalid_argument("missing guarded prepared program");auto id=prepared.at(owner);auto inserted=fresh.impl->compiled.emplace(std::move(key),id);if(!inserted.second&&inserted.first->second!=id)throw std::invalid_argument("conflicting guarded PID binding");}}
     std::vector<ChainWord*> chain_parents;
+    std::vector<Word*> view_parents;
     for(const auto& w:fresh.impl->words)for(const auto& child:w->children){
         const auto& body=*child.second.recipe;
         Impl::validate_child(*w,child.first,body,child.second.map);
         if(w->packed_chain&&body.parts.size()==1&&body.parts[0].word->packed_chain)
             chain_parents.push_back(static_cast<ChainWord*>(w.get()));
     }
+    for(const auto& word:fresh.impl->words)if(!word->packed_chain&&
+       std::any_of(word->children.begin(),word->children.end(),[](const auto& link){
+           const auto& body=*link.second.recipe;
+           return body.identity_part&&body.parts[0].word->calls&&
+                  body.parts[0].word->event_count()>=Impl::view_min_events;
+       }))view_parents.push_back(word.get());
     std::sort(chain_parents.begin(),chain_parents.end(),[](const auto* left,const auto* right){
         return left->calls>right->calls;
     });
@@ -9393,6 +11020,21 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         auto& child=static_cast<ChainWord&>(*parent->children.begin()->second.recipe->parts[0].word);
         child.chain=parent->chain;
         child.layer=parent->layer+1;
+    }
+    std::sort(view_parents.begin(),view_parents.end(),[](const auto* left,const auto* right){
+        return left->event_count()>right->event_count();
+    });
+    for(auto* parent:view_parents)for(const auto& link:parent->children){
+        const auto& body=*link.second.recipe;
+        if(!body.identity_part)continue;
+        auto& child=*body.parts[0].word;
+        const auto count=child.event_count();
+        if(child.packed_chain||child.event_view||child.call_spans.size()!=1||
+           child.call_spans[0]!=std::make_pair(std::size_t(0),count))continue;
+        const auto span=parent->call_spans[link.first];
+        if(count!=span.second-span.first-2)continue;
+        if(auto view=Impl::child_event_view(*parent,span.first+1,count,link.second.map))
+            fresh.impl->attach_event_view(*parent,child,std::move(view),!child.hierarchy);
     }
     if(l0_table){Statement s(sql,programs?
         "SELECT p.key,p.value FROM temp.selected_programs AS r CROSS JOIN l0_programs AS p ON p.key=r.key":
@@ -9415,7 +11057,11 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
     for(const auto& item:fresh.impl->supports)fresh.impl->validate_graph(*item.second);
     for(const auto& item:return_loaded){auto word=extension_plans.at(item.first);auto& plan=fresh.impl->returns_plan(*word);ReturnOperatorLoad load_operator=[&](ReturnNative& owner,std::size_t id){auto oid=object_id(id);if(objects.at(oid).kind!=15)throw std::invalid_argument("return kernel requires observer operator");auto op=resource_ops.at(oid);return return_join_operator(owner,op->matrix->matrix,op->debit);};restore_return_records(plan,item.second,load_operator);}
     for(const auto& item:objects)if(item.second.kind==17){const auto t=read_tree(item.second.data);const auto& f=fields(t,2);if(tree_size(f[0])!=1)throw std::invalid_argument("unsupported activity version");auto wid=object_id(tree_size(f[1]));auto w=words.at(wid);if(w->family!=Family::uniform&&w->family!=Family::guarded)throw std::invalid_argument("activity requires D0 Word");Statement entry(sql,"SELECT value FROM d0_entries WHERE owner=?1 AND slot=112 AND key=?2");entry.id(1,item.first);entry.blob(2,Blob());if(entry.step()!=SQLITE_ROW)throw std::invalid_argument("activity snapshot missing");fresh.impl->activity(fresh,w->id).restore(read_activity(read_tree(entry.blob(0))));}
-    for(auto& item:objects)if(item.second.kind==1){Reader r(item.second.data);auto n=r.size();if(r.u()==1){auto c=cores.find(item.first);fresh.impl->identities[n]=c==cores.end()?matrices.at(item.first):c->second->squares[0];}else if(claimed_matrices.find(item.first)==claimed_matrices.end())fresh.impl->extra_matrices.emplace(std::move(item.second.data));}fresh.impl->counters=Stats{};sql.exec("COMMIT");
+    for(auto& item:objects)if(item.second.kind==1){Reader r(item.second.data);auto n=r.size();if(r.u()==1){auto c=cores.find(item.first);fresh.impl->identities[n]=c==cores.end()?matrices.at(item.first):c->second->squares[0];}else if(claimed_matrices.find(item.first)==claimed_matrices.end())fresh.impl->extra_matrices.emplace(std::move(item.second.data));}
+    fresh.impl->counters=Stats{};
+    if(borrowed&&programs)sql.clear_selection();
+    sql.exec("COMMIT");
+    if(borrowed)window->impl->verify_file();
     fresh.impl->hierarchy_workers=impl->hierarchy_workers;
     for(const auto& handle:fresh.impl->handles){
         if(handle.guard){
@@ -9434,9 +11080,10 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         }
     }
     impl.swap(fresh.impl);
+    if(guard_image)*guard_image=std::move(pending_guard);
     return matched;
 #else
-    (void)path;(void)programs;(void)learned;(void)accept_empty;(void)proof_source;throw std::runtime_error("SQLite support was disabled at build time");
+    (void)path;(void)programs;(void)learned;(void)accept_empty;(void)proof_source;(void)window;(void)guard_image;throw std::runtime_error("SQLite support was disabled at build time");
 #endif
 }
 }

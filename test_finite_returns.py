@@ -595,6 +595,120 @@ class FiniteReturns(unittest.TestCase):
                         self.assertTrue(native.request(f'save {path}')['saved'])
                     self.assertEqual(self.return_topology(path), updated)
 
+    def test_gmp_checkpoint_attaches_prefix_learned_from_new_input(self):
+        for journal_mode in ('delete', 'wal'):
+            with self.subTest(journal_mode=journal_mode):
+                self._check_gmp_return_prefix_checkpoint(journal_mode, stale=False)
+
+    def test_gmp_checkpoint_reuses_prefix_committed_after_load(self):
+        for journal_mode in ('delete', 'wal'):
+            with self.subTest(journal_mode=journal_mode):
+                self._check_gmp_return_prefix_checkpoint(journal_mode, stale=True)
+
+    def _check_gmp_return_prefix_checkpoint(self, journal_mode, *, stale):
+        from contextlib import closing
+        from re import escape
+        from sqlite3 import connect
+        from d0_binary import tree_pack, tree_unpack
+        from pid import Call
+        from test_console_checkpoint import console_process, read_until
+        from test_d0_sqlite import BUILD, Native
+        from test_hierarchy import fixture, literal_hierarchy, native_query
+        from test_repl import native_command, run_console, transcript
+
+        command = native_command()
+        rows, n = multi_word(2, 3)
+        rows += (((n,), (0, 2), (n+1,)), ((n+1,), (1,), (n,)))
+        rows += tuple(((i,), (n,), (i+1,)) for i in range(n+5, n+1, -1))
+        width = n+7
+        child, child_program, _, child_names = fixture(rows, [0]*width)
+        parent, program, values, names = fixture(
+            (Call(((width,), (), (width+1,)), rows),),
+            [11 if i in (n, n+2) else 0 for i in range(width)]+[128, 0])
+        def child_input(position):
+            return tuple(11 if i in (n, position) else 0 for i in child_names)
+
+        stop = names.index(width)
+        expected = literal_hierarchy(program, values, 4, stop)
+        self.assertEqual(expected[2], 1)
+        line = ' '.join(map(str, values))
+        output = ' '.join(map(str, expected[0]))
+        key = tree_pack(((), (0, 0), 17408))
+
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            path = Path(directory)/'returns.sqlite3'
+            seed = Pool()
+            seed.analyze(child).apply(child_input(n+4 if stale else n+3), 128)
+            seed.analyze(parent).child(0, 0)
+            seed.save(path)
+            with closing(connect(path)) as db:
+                self.assertEqual(db.execute('PRAGMA journal_mode='+journal_mode).fetchone(), (journal_mode,))
+            original = self.return_topology(path)
+            owner, = {owner for owner, _, _ in original}
+
+            if stale:
+                with console_process(command, path) as (process, stdout, stderr):
+                    process.stdin.write(f'{parent}\n{line}\n')
+                    process.stdin.flush()
+                    read_until(stdout, rf'^\d+> {escape(output)}$')
+                    self.assertEqual(self.return_topology(path), original)
+
+                    writer = Pool().load(path, programs=[child, parent])
+                    writer.analyze(child).apply(child_input(n+3), 128)
+                    writer.save(path)
+                    committed = self.return_topology(path)
+                    suffix = tree_pack(((), (0, 0), 5120))
+                    self.assertEqual({k: committed[k] for k in original}, original)
+                    self.assertEqual(committed.keys()-original.keys(), {(owner, 123, suffix), (owner, 124, suffix)})
+
+                    process.stdin.write('\n\n')
+                    process.stdin.close()
+                    self.assertEqual(process.wait(timeout=15), 0, list(stderr.queue))
+                self.assertEqual(list(stderr.queue), [None])
+            else:
+                committed = original
+                result = run_console(command, f'{parent}\n{line}\n\n\n', db=path)
+                self.assertEqual((result.returncode, result.stderr), (0, ''), result.stdout)
+                self.assertEqual(transcript(result.stdout)[1][1][0], output)
+
+            updated = self.return_topology(path)
+            self.assertEqual({k: updated[k] for k in committed}, committed)
+            self.assertEqual(updated.keys()-committed.keys(), {(owner, 123, key), (owner, 124, key)})
+            self.assertEqual(tree_unpack(updated[owner, 123, key]), ((17408,), 5120))
+
+            restored = Pool().load(path, programs=[child, parent])
+            child_analysis = restored.analyze(child)
+            support = child_analysis.parts[0].word.solver().modes[(0, 0)].support
+            self.assertIs(support.nodes[17408].join, support.nodes[5120])
+            self.assertEqual(tuple(support.trajectory(17408).states), (17408, 5120, 9216))
+            evaluated = restored.analyze(parent).evaluate(values, 4, stop_variable=stop)
+            self.assertEqual((evaluated.values, evaluated.steps, evaluated.first_zero, evaluated.terminated),
+                             expected)
+            with Native() as native:
+                self.assertEqual(native.request(f'loadselectedlearned 1 {parent} - - - - {path}')['loaded'], 1)
+                identifier = native.request(f'analyze {parent} - - - -')['id']
+                evaluated = native_query(native, 'evaluatel0', identifier, values, 4, stop)
+                self.assertEqual((tuple(evaluated['values']), evaluated['steps'],
+                                  evaluated['first_zero'], evaluated['terminated']), expected)
+
+                identifier = native.request(f'analyze {child} - - - -')['id']
+                inputs = child_input(n+2)
+                answers = [literal_hierarchy(child_program, inputs, 128, variable)
+                           for variable in range(len(inputs))]
+                self.assertEqual(answers[child_names.index(n+2)][2], 1)
+                for variable, expected_child in enumerate(answers):
+                    evaluated = child_analysis.evaluate(inputs, 128, stop_variable=variable)
+                    self.assertEqual((evaluated.values, evaluated.steps, evaluated.first_zero,
+                                      evaluated.terminated), expected_child)
+                    evaluated = native_query(native, 'evaluatel0', identifier, inputs, 128, variable)
+                    self.assertEqual((tuple(evaluated['values']), evaluated['steps'], evaluated['first_zero'],
+                                      evaluated['terminated']), expected_child)
+                self.assertTrue(native.request(f'save {path}')['saved'])
+            self.assertEqual(self.return_topology(path), updated)
+            with closing(connect(path)) as db:
+                self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+
 
 if __name__ == '__main__':
     unittest.main()

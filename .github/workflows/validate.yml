@@ -1,0 +1,78 @@
+name: Validate PID system
+
+"on":
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      long_differential:
+        description: Run the long differential profile on Linux
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows / MSVC
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - name: Install Python and GMP dependencies
+        run: python -m pip install ".[gmp]"
+      - name: Build and run the complete suite
+        run: ./check.ps1
+
+  linux:
+    name: Linux / Clang ASan and UBSan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:log_path=${{ github.workspace }}/build/sanitizer
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:log_path=${{ github.workspace }}/build/sanitizer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+      - name: Install native and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libgmp-dev libsqlite3-dev
+          python -m pip install ".[dev,gmp]"
+      - name: Check Python errors
+        run: python -m ruff check .
+      - name: Build and run the complete suite with sanitizers
+        env:
+          SANITIZERS: -fsanitize=address,undefined -fno-sanitize-recover=all
+        run: |
+          mkdir -p build
+          make -j2 check-d0 CC=clang CXX=clang++ PYTHON=python \
+            CFLAGS="-std=c99 -O1 -gline-tables-only -fno-omit-frame-pointer $SANITIZERS" \
+            CXXFLAGS="-std=c++17 -O1 -gline-tables-only -fno-omit-frame-pointer $SANITIZERS" \
+            LDFLAGS="$SANITIZERS"
+      - name: Run the long differential profile
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.long_differential }}
+        env:
+          PID_C_EXE: build/pid
+          D0_CPP_EXE: build/d0
+        run: python -B test_pid_differential.py --mode long --require-native
+      - name: Report sanitizer failures from captured subprocesses
+        if: always()
+        run: |
+          shopt -s nullglob
+          reports=(build/sanitizer.*)
+          if (( ${#reports[@]} )); then
+            cat -- "${reports[@]}"
+            exit 1
+          fi

@@ -1,16 +1,15 @@
 """Independent scalar-residue parity, including huge exponents and gains."""
 import json
-import os
-from pathlib import Path
 from random import Random
 import subprocess
 import unittest
 
 from d0_binary import tree_pack
+from native_test_paths import native_executable
 
 
-EXE = Path(os.environ.get('L0_CLOCK_EXE', Path(__file__).resolve().parent/
-                          'build/l0_clocks_native/benchmark_l0_clocks_native.exe'))
+EXE = native_executable('benchmark_l0_clocks_native', variable='L0_CLOCK_EXE',
+                        legacy='l0_clocks_native/benchmark_l0_clocks_native')
 
 
 def reference(gain, count, modulus):

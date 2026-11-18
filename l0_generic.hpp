@@ -1,6 +1,7 @@
 #ifndef PID_L0_GENERIC_HPP
 #define PID_L0_GENERIC_HPP
 #include "d0.hpp"
+#include <array>
 #include <limits>
 #include <optional>
 
@@ -45,10 +46,11 @@ struct Certificate {
     Vector weights;
     Vector weights2;
 };
+struct ProofTail;
 class Ledger {
     struct Impl;
     std::shared_ptr<Impl> impl;
-    void restore_state(const std::string&,bool verify);
+    void restore_state(const std::string&,bool verify,const Impl* prior=nullptr,ProofTail* tail=nullptr);
     std::string export_proofs(bool include_base,std::size_t since)const;
     friend class Program;
 public:
@@ -63,7 +65,8 @@ public:
     std::size_t local_proof_count()const;
     std::string export_local_state(std::size_t since=0)const;
     static std::shared_ptr<const Ledger> validated_base(const std::string& data,
-                                                        std::size_t max_nodes,std::size_t max_bytes);
+                                                        std::size_t max_nodes,std::size_t max_bytes,
+                                                        const Ledger* prior=nullptr);
     std::shared_ptr<Ledger> mount()const;
     std::string export_state()const;
     void import_state(const std::string&);
@@ -98,20 +101,36 @@ public:
     unsigned phase_kind()const;
     bool prepare_extended(unsigned depth=0,unsigned kind=2);
     unsigned extended_depth(unsigned kind)const;
-    /* Stage 0 tries the four recipes in priority order. Returns 1 for an
+    /* Stage 0 tries the reader recipes in priority order. Returns 1 for an
        affine calendar, 2 for a quadratic one, 3 for a global date, or 0. */
     unsigned prepare_next(unsigned stage=0,unsigned depth=0);
     unsigned next_stage()const;
     unsigned next_depth()const;
+    /* Prepare just the selected immutable-guard branch. Returns 1 when
+       it has a full state recipe, 3 for dates only, or 0 on refusal. */
+    unsigned prepare_guards(const Vector&);
+    /* Admit a session-local calendar on a proved invariant face. */
+    unsigned prepare_composed_face();
+    /* Admit a session-local calendar after refining a branching history. */
+    unsigned prepare_history_four();
+    /* Optional symbolic date recipe. 3 certifies all late exits; 1 tries each input. */
+    unsigned prepare_late();
+    /* Try only the prepared symbolic route. A declined entry has no result. */
+    std::optional<Zero> try_late_date(const Vector&,mpz_srcptr horizon,std::size_t variable);
     std::size_t cache_bytes() const noexcept;
     std::size_t persistence_revision() const noexcept;
     Statistics statistics() const;
     std::size_t retained_bytes() const;
     /* Declarative, versioned recipe data.  import_state replays original PCs
        and verifies proofs rather than trusting serialized matrix identities. */
+    using ReaderSelector = std::array<std::size_t,3>;
     std::string export_state() const;
     void import_state(const std::string&);
     std::string merge_state(const std::string& previous) const;
+    /* A separate selector requests an older-readable body for SQLite. */
+    std::string export_state(ReaderSelector* selector) const;
+    std::string merge_state(const std::string& previous,ReaderSelector* selector) const;
+    bool valid_reader(const ReaderSelector& selector) const;
 };
 } }
 #endif

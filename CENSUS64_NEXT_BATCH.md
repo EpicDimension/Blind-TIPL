@@ -82,4 +82,4 @@ python -B run_census_l0_u64_next.py --output $censo scan python . python_release
 python -B run_census_l0_u64_next.py --output $censo summary native_release --compare native_release_audit --compare python_release_audit
 ```
 
-El [SQLite por WordID](build/census64_next_batch/results.sqlite3) conserva los PID de ejemplo como texto. El [resumen de ejecución](build/census64_next_batch/summary.json) registra las rutas, las medidas y la comparación entre motores. El [reproductor](run_census_l0_u64_next.py) comprueba la integridad de los lotes antes de actualizar ambos resultados.
+El SQLite por WordID `build/census64_next_batch/results.sqlite3` conserva los PID de ejemplo como texto. El resumen local `build/census64_next_batch/summary.json` registra las rutas, las medidas y la comparación entre motores. El [reproductor versionado](run_census_l0_u64_next.py) comprueba la integridad de los lotes antes de actualizar ambos resultados. Sus entradas congeladas están descritas en el [índice de evidencias](EVIDENCIAS.md).

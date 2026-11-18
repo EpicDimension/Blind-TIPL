@@ -13,9 +13,9 @@ from unittest.mock import patch
 
 import d0
 from d0 import Pool
-from pid import encode
+from pid import decode, encode
 from test_d0_guarded import (CYCLE_RAW, DOUBLE_RAW, L0D0, MUTABLE_RAW,
-                            WITNESS_RAW, cook_raw, literal, mask_of,
+                            WITNESS_RAW, cook_raw, first_zero, literal, mask_of,
                             matrix_tuple, on_face, remap, selected_matrix)
 from test_d0_sqlite import Native, database, n, snapshot as uniform_snapshot, u
 
@@ -405,6 +405,80 @@ with patch.object(d0,"_events",forbidden), patch.object(d0.Support,"successor",f
 
 
 class NativeGuardedSQLiteTests(_CacheTestCase):
+    def test_exact_short_state_writes_independent_guarded_parts(self):
+        from test_hierarchy import native_query
+        from test_l0_total_regression import literal as stopped_literal
+
+        raw = (((0,), (4,), (1,)), ((2,), (4,), (3,)), ((1,), (4,), (0,)),
+               ((3,), (4,), (2,)), ((5,), (), (6,)), ((6,), (4,), (7,)))
+        pid, names = encode(raw, index_to_name=True)
+        rows = decode(pid)
+        inputs = ((2, 5, 2, 5, 1, 3, 4, 0), (2, 5, 0, 0, 0, 3, 0, 4),
+                  (1 << 112, 0, 4, 9, 1, 1 << 70, 0, 3), (0,)*8)
+        inputs = [tuple(values[i] for i in names) for values in inputs]
+        pool = Pool()
+        root = pool.analyze(pid)
+        self.assertGreater(len(root.parts), 1)
+        pool.save(self.path)
+        target = self.path.with_name('multipart state.sqlite3')
+        with Native() as native:
+            native.request(f'load {self.path}')
+            identifier = native.request(f'analyze {pid} - - - -')['id']
+            for horizon in (1, 16, 1, 0, 1):
+                for values in inputs:
+                    actual = native_query(native, 'applyl0', identifier, values, horizon)
+                    self.assertEqual(tuple(actual['values']), literal(rows, values, horizon))
+                    for stop in range(len(values)):
+                        want = stopped_literal(rows, values, horizon, stop)
+                        date = first_zero(rows, mask_of(values), stop)
+                        actual = native_query(native, 'evaluatel0', identifier, values, horizon, stop)
+                        self.assertEqual((tuple(actual['values']), actual['steps'], actual['first_zero'],
+                                          actual['terminated']),
+                                         (want.values, want.steps, date, date is not None and date <= horizon))
+            native.request(f'save {target}')
+        restored = Pool(target).analyze(pid)
+        for values in inputs:
+            self.assertEqual(restored.apply(values, 16), literal(rows, values, 16))
+
+    def test_sparse_guard_one_pass_at_native_sum_boundaries(self):
+        from test_hierarchy import native_query
+
+        # One face adds two coordinates to one result. The other leaves
+        # them intact. Moving the guard at the end delays the first zero.
+        body = (((0,), (4,), (2,)), ((0,), (3,), (2,)), ((1,), (3,), (2,)),
+                ((3,), (), (4,)))
+        pid, names = encode(body, index_to_name=True)
+        rows = decode(pid)
+        variable = names.index(0)
+        inputs = tuple(tuple((a, b, 1, guard, 0)[v] for v in names)
+                       for a, b in ((2, 3), ((1 << 63)-1, (1 << 63)-1),
+                                    (1 << 63, 1 << 63), (1 << 112, 19))
+                       for guard in (1, 0))
+        pool = Pool()
+        root = pool.analyze(pid)
+        root.apply(inputs[0], 1)
+        pool.save(self.path)
+        native_path = self.path.with_name('guard_bound_native.sqlite3')
+        with Native() as native:
+            native.request('load '+json.dumps(self.path.as_posix()))
+            handle = native.request(f'analyze {pid} - - - -')['id']
+            before = native.request('stats')
+            for _ in range(2):
+                for values in inputs:
+                    state = literal(rows, values)
+                    exact = native_query(native, 'evaluatel0', handle, values, 1, variable)
+                    self.assertEqual(tuple(exact['values']), state)
+                    date = first_zero(rows, mask_of(values), variable)
+                    self.assertEqual(exact['first_zero'], date)
+                    self.assertEqual(exact['terminated'], date == 1)
+            after = native.request('stats')
+            self.assertEqual(after['matrices'], before['matrices'])
+            native.request('save '+json.dumps(native_path.as_posix()))
+        restored = Pool().load(native_path, programs=[pid]).analyze(pid)
+        for values in inputs:
+            for steps in (1, 16):
+                self.assertEqual(restored.apply(values, steps), literal(rows, values, steps))
+
     def test_invariance_certificate_merges_preserve_the_stronger_proof(self):
         import d0_binary as binary
         pool = Pool()

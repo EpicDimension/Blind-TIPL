@@ -102,13 +102,32 @@ struct Stats {
     std::size_t generic_ledger_nodes = 0, generic_ledger_bytes = 0;
     std::size_t dynamic_queries = 0, dynamic_jumps = 0, dynamic_proofs = 0;
 };
+class SqliteWindow {
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+    friend class Engine;
+public:
+    // wal_full is opt-in for a database whose clients use a patched SQLite.
+    enum class Mode { keep, wal_full };
+    explicit SqliteWindow(const std::string& path,Mode mode=Mode::keep);
+    ~SqliteWindow();
+    SqliteWindow(const SqliteWindow&) = delete;
+    SqliteWindow& operator=(const SqliteWindow&) = delete;
+    static bool wal_full_available() noexcept;
+    void close();
+    void finish_batch_pid(bool final=false);
+    std::size_t retained_bytes()const noexcept;
+};
 class Engine {
     struct Impl;
     struct Checkpoint;
+    struct GuardImage;
     std::unique_ptr<Impl> impl;
     std::size_t prepare_word(std::size_t);
+    Vector apply_short_d0_parts(std::size_t, const Vector&, mpz_srcptr);
     std::size_t load_impl(const std::string&,const std::vector<ProgramRequest>*,bool learned,
-                          bool accept_empty=false,const Engine* proof_source=nullptr);
+                          bool accept_empty=false,const Engine* proof_source=nullptr,SqliteWindow* window=nullptr,
+                          std::unique_ptr<GuardImage>* guard_image=nullptr);
     void write_checkpoint(Checkpoint&,const std::vector<std::string>* keys,bool write_ledger=true) const;
     void write_console_checkpoint(Checkpoint&,const std::string& key,bool bind) const;
     Stats own_stats() const;
@@ -122,7 +141,7 @@ public:
     Prepared describe(std::size_t) const;
     Analysis analyze(mpz_srcptr pid, const pid_limits* limits = nullptr);
     Analysis resolve(mpz_srcptr pid,const pid_limits* limits,const std::string& path,
-                     bool learned=true,ResolveSource* source=nullptr);
+                     bool learned=true,ResolveSource* source=nullptr,SqliteWindow* window=nullptr);
     Analysis describe_analysis(std::size_t) const;
     void set_hierarchy_workers(std::size_t workers);
     Projection apply_d0(std::size_t, const Vector&, mpz_srcptr steps);
@@ -170,15 +189,17 @@ public:
     void track_console_cache(bool persist);
     std::size_t console_retained_bytes();
     ConsoleCacheStats console_cache_stats() const noexcept;
-    std::size_t checkpoint_console(const std::string& path,const ProgramRequest& program);
+    std::size_t checkpoint_console(const std::string& path,const ProgramRequest& program,
+                                   SqliteWindow* window=nullptr);
     void save(const std::string& path) const;
     // Merge selected PID sessions in one transaction; return changed logical payload bytes.
-    std::size_t save_selected(const std::string& path,const std::vector<ProgramRequest>& programs) const;
+    std::size_t save_selected(const std::string& path,const std::vector<ProgramRequest>& programs,
+                              SqliteWindow* window=nullptr) const;
     void load(const std::string& path);
     // Load requested exact PID/limit bindings into an empty engine and return the number found.
     // Learned loads include reachable cache facts and the ledger for retained generic plans.
     std::size_t load_selected(const std::string& path,const std::vector<ProgramRequest>& programs,
-                              bool learned=false);
+                              bool learned=false,SqliteWindow* window=nullptr);
 };
 }
 #endif

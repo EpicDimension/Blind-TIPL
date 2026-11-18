@@ -1,6 +1,6 @@
 """Read the SQLite dependency closure of a batch of program bindings."""
 
-from d0_binary import Reader, fingerprint, natural, support_pack, tree_unpack
+from d0_binary import Reader, fingerprint, natural, support_pack, tree_fields, tree_unpack
 
 
 _BINDINGS = ('d0_programs', 'd0_guard_programs', 'l0_programs')
@@ -8,6 +8,9 @@ _STRUCTURE = (3, 5, 6, 7, 8)
 _WORD_PLANS = (9, 10, 11, 13, 14, 16, 17)
 _PLAN_KINDS = '(9,10,11,13,14,16,17)'
 _PLAN_INDEX = 'd0_learned_owner_v1'
+_REUSED_TREES = {80: 5, 82: 8, 141: 1}
+_TREE_REUSE_MIN = 512
+_GUARD_IMAGE_MIN = 4096
 _OWNER_LENGTH = 'unicode(substr(data,7,1))'
 # The version-one plan header is a tuple tag, its one-byte arity, integer 1,
 # then a positive SQLite word ID. Index just the ID's canonical natural.
@@ -19,6 +22,14 @@ _OWNER_KEY = (
     f" AND ({_OWNER_LENGTH}<8 OR substr(data,15,1)<x'80')"
     f" THEN substr(data,7,1+{_OWNER_LENGTH}) END"
 )
+
+
+class _SelectedTree:
+    __slots__ = ('value', 'image')
+
+    def __init__(self, value, image=None):
+        self.value = value
+        self.image = image
 
 
 def _has_owner_index(connection):
@@ -86,11 +97,8 @@ def _entry_links(slot, key, value):
         for _ in range(reader.u()):
             reader.u()
         return (reader.u(),)
-    if slot == 80:
-        record = tree_unpack(value)
-        return (*[state[5] for state in record[4]], *[product[2] for product in record[9]])
-    if slot == 82:
-        return tuple(child[1] for child in tree_unpack(value)[1])
+    if slot in _REUSED_TREES:
+        return _tree_entry_links(slot, tree_unpack(value))
     if slot in (88, 90, 100, 101, 104, 105, 110, 120, 121):
         index = {88: 2, 90: 3, 100: 1, 101: 3, 104: 1, 105: 1, 110: 2, 120: 1, 121: 1}[slot]
         return (tree_unpack(value)[index],)
@@ -99,17 +107,24 @@ def _entry_links(slot, key, value):
         return () if record is None else tuple(block[3] for block in record[1])
     if slot == 111:
         return (tree_unpack(value),)
-    if slot == 141:
-        return tree_unpack(value)[2]
     return ()
 
 
-def select(connection, keys, learned):
-    """Return raw rows for the regular validator, with IDs local to the file."""
-    names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+def _tree_entry_links(slot, record):
+    if slot == 80:
+        return (*[state[5] for state in record[4]], *[product[2] for product in record[9]])
+    if slot == 82:
+        return tuple(child[1] for child in record[1])
+    return record[2]  # slot 141, matrices of the small-power basis
+
+
+def select(connection, keys, learned, *, tables=None, guard_image_bytes=0):
+    """Return rows for the regular validator, with IDs local to the file."""
+    if tables is None:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     bindings = {}
     for table in _BINDINGS:
-        if table not in names:
+        if table not in tables:
             continue
         if keys is None:
             bindings[table] = tuple(connection.execute(f'SELECT key,value FROM {table}'))
@@ -155,11 +170,26 @@ def select(connection, keys, learned):
             raise ValueError('missing selected D0 object')
         owners = batch if learned else (i for i in batch if objects[i][0] in (6, 8))
         for row in _query_ids(connection, owners, sql):
-            entries.append(row)
             owner, slot, key, value = row
-            if objects[owner][0] <= 17:
+            kind = objects[owner][0]
+            if slot in _REUSED_TREES and kind == _REUSED_TREES[slot]:
+                if type(value) is not bytes:
+                    raise ValueError('expected a D0 cache BLOB')
+                image = None
+                if slot == 80 and _GUARD_IMAGE_MIN <= len(value) <= guard_image_bytes:
+                    tree, ends = tree_fields(value, 11)
+                    image = value, tuple(ends[2:5])
+                    guard_image_bytes -= len(value)
+                else:
+                    tree = tree_unpack(value)
+                pending.update(_tree_entry_links(slot, tree))
+                if len(value) >= _TREE_REUSE_MIN:
+                    row = owner, slot, key, _SelectedTree(tree, image)
+                del tree
+            elif kind <= 17:
                 pending.update(_entry_links(slot, key, value))
-            if objects[owner][0] == 16 and slot == 129:
+            entries.append(row)
+            if kind == 16 and slot == 129:
                 # This older slot identifies its shared support by columns.
                 data = support_pack(tree_unpack(value))
                 pending.update(identifier for identifier, blob in connection.execute(

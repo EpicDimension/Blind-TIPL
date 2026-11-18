@@ -1,12 +1,26 @@
 """Cache mutations for an interactive pool and its SQLite checkpoint."""
 
 from collections import defaultdict
+from functools import lru_cache
 from sys import getsizeof
-from types import FunctionType, MethodType, ModuleType
+from types import FunctionType, MappingProxyType, MethodType, ModuleType
 
 
 _CELL = 32
 _ORDINARY_SUPPORT = object()
+_EMPTY_MAP = MappingProxyType({})
+_EMPTY_SET = frozenset()
+_MISSING = object()
+
+
+class _SharedIds:
+    __slots__ = ('anchor', 'local')
+
+    def __init__(self, anchor, local):
+        self.anchor, self.local = anchor, local
+
+    def __contains__(self, token):
+        return token in self.local or token in self.anchor
 
 
 def _integer_bytes(value):
@@ -36,13 +50,27 @@ def restored_bytes(pool, shared_proofs=None):
         excluded = shared_proofs.get(base)
         if excluded is None:
             before = getsizeof(shared_proofs)
-            excluded = {id(value) for value in (base, base.proofs, base.intern,
-                                                 base.max_nodes, base.max_bytes, base.bytes)}
-            excluded.update(map(id, base.intern.values()))
-            shared_proofs[base] = excluded
-            size += (runtime_bytes(base)+getsizeof(shared_proofs)-before+getsizeof(excluded)
-                     +sum(map(getsizeof, excluded)))
+            charge, excluded = _shared_proof_bytes(base, shared_proofs)
+            size += charge+getsizeof(shared_proofs)-before
     return _retained_bytes(list(vars(pool).values()), {id(pool)}, size, excluded)
+
+
+def _shared_proof_bytes(base, shared_proofs):
+    local = {id(value) for value in (base, base.proofs, base.intern,
+                                      base.max_nodes, base.max_bytes, base.bytes)}
+    if base.anchor is None:
+        local.update(map(id, base.intern.values()))
+        charge, excluded = runtime_bytes(base), local
+    else:
+        anchor = shared_proofs.get(base.anchor)
+        charge = 0
+        if anchor is None:
+            charge, anchor = _shared_proof_bytes(base.anchor, shared_proofs)
+        local.update(map(id, base.intern._records.values()))
+        excluded = _SharedIds(anchor, local)
+        charge += getsizeof(excluded)+_retained_bytes([base], set(), 0, anchor)
+    shared_proofs[base] = excluded
+    return charge+getsizeof(local)+sum(map(getsizeof, local)), excluded
 
 
 def runtime_bytes(value, shared=()):
@@ -50,33 +78,55 @@ def runtime_bytes(value, shared=()):
     return _retained_bytes([value], {id(owner) for owner in shared}, 0)
 
 
+@lru_cache(maxsize=128)
+def _retained_slots(cls):
+    names = []
+    for base in cls.__mro__:
+        slots = getattr(base, '__slots__', ())
+        names.extend(name for name in ((slots,) if isinstance(slots, str) else slots)
+                     if name not in ('__dict__', '__weakref__'))
+    return tuple(dict.fromkeys(names))
+
+
+_RETAINED_IGNORE = (type, ModuleType, FunctionType, MethodType)
+_RETAINED_SEQUENCE = (tuple, list, set, frozenset)
+_RETAINED_SCALAR = (str, bytes, int)
+_RETAINED_BUILTIN = {dict: 1, tuple: 2, list: 2, set: 2, frozenset: 2, str: 3, bytes: 3, int: 3}
+
+
 def _retained_bytes(pending, seen, size, excluded=()):
     while pending:
         value = pending.pop()
         token = id(value)
-        if (token in seen or token in excluded or value is None or isinstance(value, (type, ModuleType, FunctionType, MethodType))
-                or type(value) is bool or type(value) is int and -5 <= value <= 256):
+        if token in seen or token in excluded or value is None:
+            continue
+        cls = type(value)
+        if cls is bool or cls is int and -5 <= value <= 256:
+            continue
+        kind = _RETAINED_BUILTIN.get(cls, 0)
+        if not kind and isinstance(value, _RETAINED_IGNORE):
             continue
         seen.add(token)
         size += getsizeof(value)
-        if isinstance(value, dict):
+        if kind == 1 or not kind and isinstance(value, dict):
             pending.extend(value.keys())
             pending.extend(value.values())
-        elif isinstance(value, (tuple, list, set, frozenset)):
+        elif kind == 2 or not kind and isinstance(value, _RETAINED_SEQUENCE):
             pending.extend(value)
-        elif hasattr(value, 'dtype') and hasattr(value, 'base'):
-            if value.base is not None:
-                pending.append(value.base)
-            if value.dtype == object:
-                pending.extend(value.flat)
-        elif not isinstance(value, (str, bytes, int)):
-            if hasattr(value, '__dict__'):
-                pending.append(vars(value))
-            for base in type(value).__mro__:
-                slots = getattr(base, '__slots__', ())
-                for slot in (slots,) if isinstance(slots, str) else slots:
-                    if slot not in ('__dict__', '__weakref__') and hasattr(value, slot):
-                        pending.append(getattr(value, slot))
+        elif not kind:
+            if hasattr(value, 'dtype') and hasattr(value, 'base'):
+                if value.base is not None:
+                    pending.append(value.base)
+                if value.dtype == object:
+                    pending.extend(value.flat)
+            elif not isinstance(value, _RETAINED_SCALAR):
+                attributes = getattr(value, '__dict__', _MISSING)
+                if attributes is not _MISSING:
+                    pending.append(attributes)
+                for slot in _retained_slots(cls):
+                    child = getattr(value, slot, _MISSING)
+                    if child is not _MISSING:
+                        pending.append(child)
     return size
 
 
@@ -93,14 +143,8 @@ class Journal:
 
     def clear(self):
         self.full = False
-        self.objects = defaultdict(set)
-        self.facts = defaultdict(set)
-        self.bindings = defaultdict(dict)
-        self.children = defaultdict(set)
-        self.products = set()
-        self.generic_words = set()
-        self.extension_words = set()
-        self.activity_words = set()
+        self.objects = self.facts = self.bindings = self.children = _EMPTY_MAP
+        self.products = self.generic_words = self.extension_words = self.activity_words = _EMPTY_SET
 
     def __bool__(self):
         return self.full or bool(self.objects or self.facts or self.bindings or self.children or
@@ -121,16 +165,22 @@ class Journal:
     def add(self, kind, item, owned=0):
         self.retained += getsizeof(item)+_CELL+owned
         if self.persist and kind is not None:
+            if self.objects is _EMPTY_MAP:
+                self.objects = defaultdict(set)
             self.objects[kind].add(item)
 
     def matrix(self, matrix):
         self.retained += _matrix_bytes(matrix)+_CELL
         if self.persist:
+            if self.objects is _EMPTY_MAP:
+                self.objects = defaultdict(set)
             self.objects[1].add(matrix)
 
     def fact(self, kind, owner, slot, key, owned=0):
         self.retained += owned
         if self.persist:
+            if self.facts is _EMPTY_MAP:
+                self.facts = defaultdict(set)
             self.facts[kind, owner].add((slot, key))
 
     def paths(self, support, path, cycle, prefix):
@@ -155,39 +205,51 @@ class Journal:
         elif hasattr(support, 'revision'):
             self.flow(support)
         else:
+            if self.facts is _EMPTY_MAP:
+                self.facts = defaultdict(set)
             self.facts[2, support].update((slot, key) for key in keys)
 
     def flow(self, flow, owned=0):
-        self.retained += owned
-        if self.persist:
-            self.facts[5, flow].add((80, None))
+        self.fact(5, flow, 80, None, owned)
 
     def binding(self, table, key, value):
         self.retained += _CELL+getsizeof(key)+getsizeof(value)+_integer_bytes(key[0])
         if self.persist:
+            if self.bindings is _EMPTY_MAP:
+                self.bindings = defaultdict(dict)
             self.bindings[table][key] = value
 
     def child(self, word, index, mapping):
         self.retained += 2*56+_CELL+getsizeof(mapping)
         if self.persist:
+            if self.children is _EMPTY_MAP:
+                self.children = defaultdict(set)
             self.children[word].add(index)
 
     def generic(self, word, owned=0, *, persisted=True):
         self.retained += owned
         if self.persist and persisted:
+            if self.generic_words is _EMPTY_SET:
+                self.generic_words = set()
             self.generic_words.add(word)
 
     def extension(self, word, owned=0):
         self.retained += owned
         if self.persist:
+            if self.extension_words is _EMPTY_SET:
+                self.extension_words = set()
             self.extension_words.add(word)
 
     def activity(self, word, owned=0):
         self.retained += owned
         if self.persist:
+            if self.activity_words is _EMPTY_SET:
+                self.activity_words = set()
             self.activity_words.add(word)
 
     def product(self, left, right):
         self.retained += _CELL+56
         if self.persist:
+            if self.products is _EMPTY_SET:
+                self.products = set()
             self.products.add((left, right))

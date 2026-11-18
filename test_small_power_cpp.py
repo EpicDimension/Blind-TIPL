@@ -1,5 +1,4 @@
 """Cayley--Hamilton coefficient and matrix parity across Python/GMP."""
-from pathlib import Path
 from random import Random
 import subprocess
 import sys
@@ -7,9 +6,11 @@ import unittest
 
 from d0 import Pool
 from d0_small_power import Plan
+from native_test_paths import native_executable
 
 
-EXE = Path(__file__).resolve().parent/'build/small_power_native/test_small_power_native.exe'
+EXE = native_executable('test_small_power_native',
+                        legacy='small_power_native/test_small_power_native')
 
 
 @unittest.skipUnless(EXE.exists(), 'build_small_power.ps1 has not been run')

@@ -244,6 +244,8 @@ class CConformanceTests(unittest.TestCase):
             "decode 1 - - - -1", "decode 1 0 0 2",
             "decode 1 - - - - extra", "translate 1 0 0 2",
             "translate 1 - - - - 0 0 2", "translate 1 - - - - - - 0 -",
+            "translate 1 - - - - - - - - extra",
+            "translate 1 - - - - - - - - too many tokens",
             "decode 1 999999999999999999999999999999 - - -",
             "decode 1 - - 999999999999999999999999999999 -",
         )
@@ -253,6 +255,44 @@ class CConformanceTests(unittest.TestCase):
             cases.append(decode_case(415))
             cases.append(translate_case(343, Limits(max_depth=0)))
         self.assert_batch(cases)
+
+    def test_optional_instruction_limit(self):
+        program = (Call(U(0), (Call(U(1), (U(2),)),)),)
+        explicit_returns = program + (U(3),)
+        nested = encode(program)[0]
+        explicit = encode(explicit_returns)[0]
+        cases = (
+            ("decode 1 --max-instructions 0", None),
+            (f"decode {nested} --max-instructions 2", None),
+            (f"decode {nested} --max-instructions 3", tree_events(program)),
+            (f"decode {explicit} --max-instructions 3", None),
+            (f"decode {explicit} --max-instructions 4", tree_events(explicit_returns)),
+            (f"decode 1 --max-instructions {1 << 200}", tree_events(decode(1))),
+            ("decode 2 0 0 1 0 --max-instructions 2", tree_events((U(0), U(0)))),
+            ("decode 1 --max-instructions -1", None),
+            ("decode 1 --max-instructions", None),
+            ("translate 1 --max-instructions 1", None),
+            ("decode 1 --max-instructions 1", tree_events(decode(1))),
+        )
+        self.assert_batch(cases)
+        process = subprocess.run(
+            [str(self.executable), "decode", str(1 << 200), "-", "-", "1", "-",
+             "--max-instructions", str((1 << 200) - 1)],
+            capture_output=True, text=True, encoding="ascii", timeout=5)
+        self.assertEqual(process.returncode, 1)
+        self.assertEqual(process.stdout, "null\n")
+        self.assertEqual(process.stderr, "instruction limit exceeded\n")
+
+    def test_staged_large_decode_and_late_failure(self):
+        # Rows each reading a fresh variable exceed the in-memory output
+        # buffer. The unrestricted space needs an actual decoding walk.
+        program = tuple(U(i) for i in range(1024))
+        number = encode(program)[0]
+        self.assert_batch((
+            (f"decode {number} --max-instructions 1023", None),
+            (f"decode {number} --max-instructions 1024", tree_events(program)),
+            ("decode 1", tree_events(decode(1))),
+        ))
 
     def test_single_command_defaults_and_errors(self):
         for arguments, expected in (

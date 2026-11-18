@@ -1,6 +1,7 @@
 #include "l0_generic.hpp"
 #include "l0_core_bound.hpp"
 #include "l0_control.hpp"
+#include "l0_dominant.hpp"
 #include "l0_dynamic.hpp"
 #include "numeric_limit.hpp"
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <sstream>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <variant>
@@ -62,9 +64,11 @@ template<class I> std::vector<Packed<I>> pack(const std::vector<pid_row>& rows){
     return out;
 }
 template<class I> void pass(const std::vector<Packed<I>>& rows,Vector& x,
-                            std::size_t first,Statistics& stats){
-    stats.row_visits+=rows.size()-first;
-    for(std::size_t pc=first;pc<rows.size();++pc){
+                            std::size_t first,Statistics& stats,
+                            std::size_t last=std::numeric_limits<std::size_t>::max()){
+    last=std::min(last,rows.size());
+    stats.row_visits+=last-first;
+    for(std::size_t pc=first;pc<last;++pc){
         const auto&r=rows[pc];const unsigned ng=(r.flags>>1)&3;
         if(ng&&!nonzero(x[r.g]))continue;
         if(ng==2&&!nonzero(x[r.h]))continue;
@@ -318,6 +322,11 @@ class SharedFormPool {
     }
 public:
     void attach(const SharedFormPool& base){parent=&base;}
+    SharedForm lookup_or_move(Vector& row)const{
+        std::shared_ptr<const Vector> view(std::shared_ptr<const Vector>(),&row);
+        if(const auto* known=find(view)){SharedForm out;out.value=*known;return out;}
+        return SharedForm(std::move(row));
+    }
     // This non-owning probe is never inserted; only canonical owning values
     // survive admission. Common rows need no temporary control block.
     SharedForm adopt(Vector&row){std::shared_ptr<const Vector> view(std::shared_ptr<const Vector>(),&row);auto old=find(view);SharedForm out;if(old)out.value=*old;else{out=SharedForm(std::move(row));values.insert(out.value);}return out;}
@@ -357,6 +366,13 @@ class SharedClockPool {
     }
 public:
     void attach(const SharedClockPool& base){parent=&base;}
+    static bool same(const std::shared_ptr<Clock>& a,const std::shared_ptr<Clock>& b){return bool(a)==bool(b)&&(!a||Equal{}(a,b));}
+    void intern_validated(std::shared_ptr<Clock>& clock,SharedFormPool& forms){
+        if(!clock)return;
+        if(const auto* old=find(clock)){clock=*old;return;}
+        for(const auto* rows:{&clock->bases,&clock->drifts})for(auto row:*rows)forms.intern(row);
+        values.insert(clock);
+    }
     void intern(std::shared_ptr<Clock>&clock,SharedFormPool&forms){
         if(!clock)return;
         // A clock owned by a parent ledger must be reused before interning its forms.
@@ -383,7 +399,7 @@ template<class Rows> bool clock_workspace_fits(const Rows&matrix,const Vector&re
     // clock needs only its actual witnesses, with exactly the old admission.
     return !growth||steps<=(bits-row_bits)/growth;
 }
-std::optional<Clock> certify_clock(const Dense& matrix,const Vector& reader,std::size_t bits,const ClockMagnitude*known=nullptr){
+template<class Rows> std::optional<Clock> certify_clock(const Rows& matrix,const Vector& reader,std::size_t bits,const ClockMagnitude*known=nullptr){
     const auto n=matrix.size();std::vector<Vector> rows{reader};auto ensure=[&](std::size_t last){while(rows.size()<=last){auto next=rowmul(rows.back(),matrix);if(!bounded_bits(next,bits))return false;rows.push_back(std::move(next));}return true;};
     if(!clock_workspace_fits(matrix,reader,bits,n+24,known)&&!ensure(n+24))return std::nullopt;
     for(std::size_t h:{std::size_t(0),n}){for(std::size_t q:{std::size_t(1),std::size_t(2),std::size_t(3),std::size_t(4),std::size_t(6),std::size_t(8),std::size_t(12)}){
@@ -627,7 +643,7 @@ template<class Rows> std::string wire_matrix(const Rows&matrix){std::string out;
 std::string wire_clock(const Clock*clock){std::string out;if(!clock){wire_tuple(out,0);return out;}wire_tuple(out,5);wire_int(out,clock->warm);wire_int(out,clock->period);wire_z(out,clock->factor);out+=wire_matrix(clock->bases);out+=wire_matrix(clock->drifts);return out;}
 Vector read_form(WireReader&in,std::size_t size,std::size_t bits){if(in.tuple()!=size)throw std::invalid_argument("L0 proof reader width differs");Vector out(size);for(auto&z:out)z=in.z();if(!bounded_bits(out,bits))throw std::invalid_argument("L0 proof reader exceeds bit profile");return out;}
 Dense read_matrix(WireReader&in,std::size_t max_width,std::size_t bits){auto n=in.tuple();if(n>max_width)throw std::invalid_argument("L0 proof matrix exceeds width profile");Dense out;out.reserve(n);for(std::size_t j=0;j<n;++j)out.push_back(read_form(in,n,bits));return out;}
-bool clock_identity(const Dense&matrix,const Vector&reader,const Clock&clock,std::size_t bits){
+template<class Rows> bool clock_identity(const Rows&matrix,const Vector&reader,const Clock&clock,std::size_t bits){
     const auto n=matrix.size();if(clock.warm>n||!(clock.period==1||clock.period==2||clock.period==3||clock.period==4||clock.period==6||clock.period==8||clock.period==12)||mpz_sgn(clock.factor.v)<0||clock.bases.size()!=clock.period||clock.drifts.size()!=clock.period)return false;
     std::vector<Vector> rows{reader};for(std::size_t j=0;j<clock.warm+2*clock.period;++j){auto next=rowmul(rows.back(),matrix);if(!bounded_bits(next,bits))return false;rows.push_back(std::move(next));}
     for(std::size_t r=0;r<clock.period;++r){auto diff=subtract(rows[clock.warm+r+clock.period],rows[clock.warm+r]);if(!same_vector(rows[clock.warm+r],clock.bases[r])||!same_vector(diff,clock.drifts[r]))return false;}
@@ -648,8 +664,125 @@ std::string write_flat_snapshot(const FlatSnapshot&state){std::string out;wire_t
 std::string empty_flat_snapshot(unsigned state){std::string out;wire_tuple(out,1);wire_int(out,state);return out;}
 } // namespace
 
+struct ProofTail {
+    static constexpr std::size_t stride=32, max_add=32, max_wire=512u<<10, min_wire=4u<<10;
+    struct Table {
+        std::size_t count=0,start=0,end=0;
+        std::vector<std::uint32_t> offsets;
+        void note(std::size_t i,std::size_t at){
+            if(i%stride==0)offsets.push_back(static_cast<std::uint32_t>(at-start));
+        }
+        std::optional<std::size_t> id(const std::string& data,const std::string& code)const{
+            const std::string_view view(data.data()+start,end-start);
+            auto found=view.find(code);
+            for(unsigned tries=0;tries<8;++tries){
+                if(found==std::string_view::npos)return count;
+                // A match inside an integer payload or a nested tuple has no ID.
+                const auto bucket=static_cast<std::size_t>(
+                    std::upper_bound(offsets.begin(),offsets.end(),found)-offsets.begin()-1);
+                WireReader read{data,start+offsets[bucket]};
+                const auto at=start+found;
+                auto ident=bucket*stride;
+                while(read.at<at){read.skip();++ident;}
+                if(read.at==at){read.skip();if(read.at==at+code.size())return ident;}
+                found=view.find(code,found+1);
+            }
+            return std::nullopt;
+        }
+    };
+    std::array<Table,4> tables;
+    std::string matrix,reader;
+    std::size_t bits=0;
+};
+namespace {
+template<class A,class B> int compare_proof_forms(const A& a,const B& b){
+    for(std::size_t j=0;j<std::min(a.size(),b.size());++j){auto cmp=mpz_cmp(a[j].v,b[j].v);if(cmp)return cmp;}
+    return a.size()<b.size()?-1:a.size()>b.size()?1:0;
+}
+template<class A,class B> int compare_proof_matrices(const A& a,const B& b){
+    for(std::size_t j=0;j<std::min(a.size(),b.size());++j){auto cmp=compare_proof_forms(a[j],b[j]);if(cmp)return cmp;}
+    return a.size()<b.size()?-1:a.size()>b.size()?1:0;
+}
+struct OrderedProof {
+    Dense matrix;
+    Vector reader;
+    std::size_t bits;
+    const Clock* clock;
+};
+bool proof_less(const OrderedProof& a,const OrderedProof& b){
+    const auto m=compare_proof_matrices(a.matrix,b.matrix);
+    if(m)return m<0;
+    const auto r=compare_proof_forms(a.reader,b.reader);
+    return r?r<0:a.bits<b.bits;
+}
+void proof_push(std::vector<OrderedProof>& records,const std::string& matrix_blob,
+                const std::string& reader_blob,std::size_t bits,const Clock* clock){
+    WireReader mr{matrix_blob};auto matrix=read_matrix(mr,16,1048576);
+    WireReader rr{reader_blob};auto reader=read_form(rr,matrix.size(),1048576);
+    records.push_back({std::move(matrix),std::move(reader),bits,clock});
+}
+std::optional<std::string> splice_proof_tail(const std::string& data,const ProofTail& layout,
+                                             std::size_t nodes,std::size_t bytes,
+                                             std::vector<OrderedProof>& records){
+    if(records.empty())return std::nullopt;
+    std::sort(records.begin(),records.end(),proof_less);
+    WireReader mr{layout.matrix},rr{layout.reader};
+    auto last_matrix=read_matrix(mr,16,1048576);
+    auto reader=read_form(rr,last_matrix.size(),1048576);
+    const auto& first=records.front();
+    const auto mcmp=compare_proof_matrices(last_matrix,first.matrix);
+    if(mcmp>0)return std::nullopt;
+    if(!mcmp){
+        const auto rcmp=compare_proof_forms(reader,first.reader);
+        if(rcmp>0||(!rcmp&&layout.bits>=first.bits))return std::nullopt;
+    }
+    std::array<std::vector<std::string>,4> tail;
+    constexpr auto missing=std::numeric_limits<std::size_t>::max();
+    auto intern=[&](unsigned i,std::string code){
+        const auto& table=layout.tables[i];
+        auto found=table.id(data,code);
+        if(!found)return missing;
+        if(*found<table.count)return *found;
+        auto existing=std::find(tail[i].begin(),tail[i].end(),code);
+        if(existing!=tail[i].end())return table.count+static_cast<std::size_t>(existing-tail[i].begin());
+        const auto id=table.count+tail[i].size();
+        tail[i].push_back(std::move(code));return id;
+    };
+    auto form=[&](const Vector& row){return intern(0,wire_form(row));};
+    for(const auto& proof:records){
+        std::string matrix;wire_tuple(matrix,proof.matrix.size());
+        for(const auto& row:proof.matrix){const auto id=form(row);if(id==missing)return std::nullopt;wire_int(matrix,id);}
+        const auto mid=intern(1,std::move(matrix)),rid=form(proof.reader);
+        if(mid==missing||rid==missing)return std::nullopt;
+        std::size_t cid=0;
+        if(proof.clock){
+            std::string clock;wire_tuple(clock,5);wire_int(clock,proof.clock->warm);
+            wire_int(clock,proof.clock->period);wire_z(clock,proof.clock->factor);
+            for(const auto* rows:{&proof.clock->bases,&proof.clock->drifts}){
+                wire_tuple(clock,rows->size());
+                for(const auto& row:*rows){const auto id=form(row);if(id==missing)return std::nullopt;wire_int(clock,id);}
+            }
+            cid=intern(2,std::move(clock));if(cid==missing)return std::nullopt;++cid;
+        }
+        std::string row;wire_tuple(row,4);wire_int(row,mid);wire_int(row,rid);wire_int(row,proof.bits);wire_int(row,cid);
+        tail[3].push_back(std::move(row));
+    }
+    std::string result;
+    std::size_t capacity=data.size()+16;for(const auto& table:tail)for(const auto& row:table)capacity+=row.size();
+    result.reserve(capacity);
+    wire_tuple(result,7);wire_int(result,2);wire_int(result,nodes);wire_int(result,bytes);
+    for(unsigned i=0;i<4;++i){
+        const auto& table=layout.tables[i];
+        wire_tuple(result,table.count+tail[i].size());
+        result.append(data,table.start,table.end-table.start);
+        for(const auto& row:tail[i])result+=row;
+    }
+    return result;
+}
+} // namespace
+
 struct Ledger::Impl {
-    std::size_t max_nodes,max_bytes,nodes=0,bytes=0;
+    std::size_t max_nodes,max_bytes,nodes=0,bytes=0,date_cache_bytes=0;
     std::map<std::string,std::size_t> matrices;std::vector<const std::string*> matrix_blobs;
     using Key=std::tuple<std::size_t,std::string,std::size_t>;
     using Proofs=std::map<Key,std::shared_ptr<Clock>>;
@@ -676,11 +809,12 @@ struct Ledger::Impl {
         proof_order.reserve(size+std::min(room,std::max(count,proof_order.capacity())));
     }
     const std::shared_ptr<Clock>*find(const std::string&matrix,const std::string&reader,std::size_t bits)const{auto m=matrices.find(matrix);if(m!=matrices.end()){auto hit=proofs.find(Key(m->second,reader,bits));if(hit!=proofs.end())return &hit->second;}return parent?parent->find(matrix,reader,bits):nullptr;}
-    bool admit(const std::string&matrix,const std::string&reader,std::size_t bits,std::shared_ptr<Clock> clock,std::size_t cost){
+    bool admit(const std::string&matrix,const std::string&reader,std::size_t bits,std::shared_ptr<Clock> clock,std::size_t cost,bool reused=false){
         if(find(matrix,reader,bits))return true;
         prepare_proofs(1);
         if(!reserve(0,cost))return false;
-        clocks.intern(clock,forms);
+        if(reused)clocks.intern_validated(clock,forms);
+        else clocks.intern(clock,forms);
         auto m=matrices.find(matrix);
         if(m==matrices.end()){auto id=matrices.size();m=matrices.emplace(matrix,id).first;matrix_blobs.push_back(&m->first);}
         auto admitted=proofs.emplace(Key(m->second,reader,bits),std::move(clock));
@@ -695,10 +829,11 @@ std::size_t Ledger::max_nodes()const{return impl->max_nodes;}std::size_t Ledger:
 std::size_t Ledger::base_bytes()const{return impl->parent?impl->parent->bytes:0;}
 bool Ledger::has_shared_base()const{return bool(impl->parent);}
 std::size_t Ledger::local_proof_count()const{return impl->proof_order.size();}
-std::shared_ptr<const Ledger> Ledger::validated_base(const std::string& data,std::size_t nodes,std::size_t bytes){
+std::shared_ptr<const Ledger> Ledger::validated_base(const std::string& data,std::size_t nodes,std::size_t bytes,const Ledger* prior){
     auto base=std::make_shared<Ledger>(nodes,bytes);
     if(!data.empty()){
-        base->import_state(data);
+        base->restore_state(data,true,prior&&prior->impl->frozen&&prior->max_nodes()==nodes&&
+                             prior->max_bytes()==bytes?prior->impl.get():nullptr);
         if(base->max_nodes()!=nodes||base->max_bytes()!=bytes)
             throw std::invalid_argument("conflicting L0 global ledger profile");
     }
@@ -742,44 +877,124 @@ std::string Ledger::export_proofs(bool include_base,std::size_t since)const{
     for(const auto*table:{&forms,&matrices,&clocks,&packed}){wire_tuple(out,table->size());for(const auto&blob:*table)out+=blob;}return out;
 }
 void Ledger::import_state(const std::string&data){restore_state(data,true);}
-void Ledger::restore_state(const std::string&data,bool verify){
+void Ledger::restore_state(const std::string&data,bool verify,const Impl* prior,ProofTail* layout){
     if(impl->parent||impl->frozen||impl->nodes||impl->bytes||!impl->proofs.empty())throw std::invalid_argument("L0 global proof restore requires empty ledger");WireReader in{data};const auto fields=in.tuple(),version=in.integer();if((version!=1&&version!=2)||fields!=(version==1?4u:7u))throw std::invalid_argument("invalid L0 global proof header");auto max_nodes=in.integer(),max_bytes=in.integer();auto loaded=std::make_shared<Impl>(max_nodes,max_bytes);
-    auto install=[&](const Dense&matrix,const Vector&reader,std::size_t bits,const std::shared_ptr<Clock>&clock){
-        if(bits>1048576||reader.size()!=matrix.size()||!bounded_bits(reader,1048576))throw std::invalid_argument("invalid global L0 proof profile");for(const auto&row:matrix)if(row.size()!=matrix.size()||!bounded_bits(row,1048576))throw std::invalid_argument("invalid global L0 matrix profile");
+    if(prior&&(max_nodes!=prior->max_nodes||max_bytes!=prior->max_bytes))prior=nullptr;
+    if(version!=2||data.size()<ProofTail::min_wire||data.size()>ProofTail::max_wire)layout=nullptr;
+    auto section=[&](unsigned i,std::size_t count){
+        if(layout){auto& table=layout->tables[i];table.count=count;table.start=in.at;}
+    };
+    auto mark=[&](unsigned i,std::size_t index){if(layout)layout->tables[i].note(index,in.at);};
+    auto end_section=[&](unsigned i){if(layout)layout->tables[i].end=in.at;};
+    auto install=[&](const auto&matrix,const Vector&reader,const std::string&matrix_blob,
+                     const std::string&reader_blob,std::size_t bits,const std::shared_ptr<Clock>&clock){
+        if(bits>1048576||reader.size()!=matrix.size())throw std::invalid_argument("invalid global L0 proof profile");
         if(clock){const auto q=clock->period;if((clock->warm&&clock->warm!=matrix.size())||!(q==1||q==2||q==3||q==4||q==6||q==8||q==12)||mpz_sgn(clock->factor.v)<0||clock->bases.size()!=q||clock->drifts.size()!=q)throw std::invalid_argument("invalid global L0 clock dimensions");for(const auto*rows:{&clock->bases,&clock->drifts})for(const auto&row:*rows)if(row.size()!=matrix.size()||!bounded_bits(row,1048576))throw std::invalid_argument("invalid global L0 clock form");}
-        if(verify){if(clock){if(!clock_identity(matrix,reader,*clock,1048576))throw std::invalid_argument("global clock identity fails");}
+        const auto* known=prior?prior->find(matrix_blob,reader_blob,bits):nullptr;
+        const bool reused=known&&SharedClockPool::same(*known,clock);
+        if(verify&&!reused){if(clock){if(!clock_identity(matrix,reader,*clock,1048576))throw std::invalid_argument("global clock identity fails");}
             else if(certify_clock(matrix,reader,bits))throw std::invalid_argument("global negative clock record is false");}
-        auto matrix_blob=wire_matrix(matrix),reader_blob=wire_form(reader);if(loaded->find(matrix_blob,reader_blob,bits)||!loaded->admit(matrix_blob,reader_blob,bits,clock,proof_cost(clock.get(),reader)))throw std::invalid_argument("duplicate or oversized global L0 proof");
+        if(loaded->find(matrix_blob,reader_blob,bits)||!loaded->admit(matrix_blob,reader_blob,bits,reused?*known:clock,proof_cost(clock.get(),reader),reused))throw std::invalid_argument("duplicate or oversized global L0 proof");
     };
     if(version==1){const auto count=in.tuple();if(count>data.size()/8)throw std::invalid_argument("too many L0 global proofs");
         for(std::size_t j=0;j<count;++j){if(in.tuple()!=4)throw std::invalid_argument("invalid global L0 proof record");auto matrix_blob=in.subtree(),reader_blob=in.subtree();auto bits=in.integer();if(bits>1048576)throw std::invalid_argument("invalid global L0 proof bit profile");WireReader mr{matrix_blob};auto matrix=read_matrix(mr,16,1048576);WireReader rr{reader_blob};auto reader=read_form(rr,matrix.size(),1048576);
             std::shared_ptr<Clock> clock;auto count_fields=in.tuple();if(count_fields){if(count_fields!=5)throw std::invalid_argument("invalid global clock record");clock=std::make_shared<Clock>();clock->warm=in.integer();clock->period=in.integer();clock->factor=in.z();auto q=in.tuple();if(q!=clock->period||!q||q>12)throw std::invalid_argument("invalid global clock bases");clock->bases.reserve(q);clock->drifts.reserve(q);for(std::size_t k=0;k<q;++k)clock->bases.push_back(read_form(in,matrix.size(),1048576));if(in.tuple()!=q)throw std::invalid_argument("invalid global clock drifts");for(std::size_t k=0;k<q;++k)clock->drifts.push_back(read_form(in,matrix.size(),1048576));}
-            install(matrix,reader,bits,clock);
+            install(matrix,reader,wire_matrix(matrix),wire_form(reader),bits,clock);
         }
     }else{
-        std::vector<Vector> forms;std::vector<unsigned char> used_forms;std::set<std::string> unique_forms,unique_matrices,unique_clocks;
+        std::vector<SharedForm> forms;std::vector<unsigned char> used_forms;std::set<std::string> unique_matrices,unique_clocks;
+        std::set<std::string_view> unique_forms;
+        std::vector<std::string_view> form_blobs;
+        std::vector<const std::string*> matrix_blobs;
         auto count=in.tuple();if(count>data.size()/2)throw std::invalid_argument("too many global L0 forms");forms.reserve(count);used_forms.resize(count,0);
-        for(std::size_t j=0;j<count;++j){auto width=in.tuple();if(width>16)throw std::invalid_argument("global L0 form exceeds width profile");Vector row(width);for(auto&z:row)z=in.z();if(!bounded_bits(row,1048576))throw std::invalid_argument("global L0 form exceeds bit profile");if(!unique_forms.insert(wire_form(row)).second)throw std::invalid_argument("duplicate global L0 form");forms.push_back(std::move(row));}
+        form_blobs.reserve(count);section(0,count);
+        for(std::size_t j=0;j<count;++j){mark(0,j);const auto begin=in.at;auto width=in.tuple();if(width>16)throw std::invalid_argument("global L0 form exceeds width profile");Vector row(width);for(auto&z:row)z=in.z();if(!bounded_bits(row,1048576))throw std::invalid_argument("global L0 form exceeds bit profile");
+            const std::string_view blob(data.data()+begin,in.at-begin);
+            if(!unique_forms.insert(blob).second)throw std::invalid_argument("duplicate global L0 form");
+            form_blobs.push_back(blob);
+            forms.push_back(prior?prior->forms.lookup_or_move(row):SharedForm(std::move(row)));
+        }
+        end_section(0);
         auto form_ref=[&]()->std::size_t{auto id=in.integer();if(id>=forms.size())throw std::invalid_argument("invalid global L0 form reference");used_forms[id]=1;return id;};
-        std::vector<Dense> matrices;std::vector<unsigned char> used_matrices;
+        using MatrixView=std::vector<SharedForm>;
+        std::vector<MatrixView> matrices;std::vector<unsigned char> used_matrices;
         count=in.tuple();if(count>data.size()/2)throw std::invalid_argument("too many global L0 matrices");matrices.reserve(count);used_matrices.resize(count,0);
-        for(std::size_t j=0;j<count;++j){auto width=in.tuple();if(width>16)throw std::invalid_argument("global L0 matrix exceeds width profile");Dense matrix;matrix.reserve(width);for(std::size_t k=0;k<width;++k){auto id=form_ref();if(forms[id].size()!=width)throw std::invalid_argument("global L0 matrix dimensions differ");matrix.push_back(forms[id]);}if(!unique_matrices.insert(wire_matrix(matrix)).second)throw std::invalid_argument("duplicate global L0 matrix");matrices.push_back(std::move(matrix));}
+        matrix_blobs.reserve(count);section(1,count);
+        for(std::size_t j=0;j<count;++j){mark(1,j);auto width=in.tuple();if(width>16)throw std::invalid_argument("global L0 matrix exceeds width profile");MatrixView matrix;matrix.reserve(width);std::string blob;wire_tuple(blob,width);
+            for(std::size_t k=0;k<width;++k){auto id=form_ref();if(forms[id].size()!=width)throw std::invalid_argument("global L0 matrix dimensions differ");matrix.push_back(forms[id]);blob+=form_blobs[id];}
+            const auto entry=unique_matrices.emplace(std::move(blob));
+            if(!entry.second)throw std::invalid_argument("duplicate global L0 matrix");
+            matrix_blobs.push_back(&*entry.first);
+            matrices.push_back(std::move(matrix));
+        }
+        end_section(1);
         std::vector<std::shared_ptr<Clock>> clocks;std::vector<unsigned char> used_clocks;
-        count=in.tuple();if(count>data.size()/2)throw std::invalid_argument("too many global L0 clocks");clocks.reserve(count);used_clocks.resize(count,0);
-        for(std::size_t j=0;j<count;++j){if(in.tuple()!=5)throw std::invalid_argument("invalid global L0 clock table");auto clock=std::make_shared<Clock>();clock->warm=in.integer();clock->period=in.integer();clock->factor=in.z();
+        count=in.tuple();if(count>data.size()/2)throw std::invalid_argument("too many global L0 clocks");clocks.reserve(count);used_clocks.resize(count,0);section(2,count);
+        for(std::size_t j=0;j<count;++j){mark(2,j);if(in.tuple()!=5)throw std::invalid_argument("invalid global L0 clock table");auto clock=std::make_shared<Clock>();clock->warm=in.integer();clock->period=in.integer();clock->factor=in.z();
             for(auto*rows:{&clock->bases,&clock->drifts}){auto q=in.tuple();if(q!=clock->period||!(q==1||q==2||q==3||q==4||q==6||q==8||q==12))throw std::invalid_argument("invalid global L0 clock period");rows->reserve(q);for(std::size_t k=0;k<q;++k)rows->push_back(forms[form_ref()]);}
             auto width=clock->bases[0].size();if((clock->warm&&clock->warm!=width)||mpz_sgn(clock->factor.v)<0)throw std::invalid_argument("invalid global L0 clock parameters");for(const auto*rows:{&clock->bases,&clock->drifts})for(const auto&row:*rows)if(row.size()!=width)throw std::invalid_argument("global L0 clock dimensions differ");
             if(!unique_clocks.insert(wire_clock(clock.get())).second)throw std::invalid_argument("duplicate global L0 clock");clocks.push_back(std::move(clock));
         }
+        end_section(2);
         count=in.tuple();if(count>data.size()/8)throw std::invalid_argument("too many global L0 proof records");
-        for(std::size_t j=0;j<count;++j){if(in.tuple()!=4)throw std::invalid_argument("invalid global L0 proof record");auto mid=in.integer(),rid=form_ref(),bits=in.integer(),cid=in.integer();if(mid>=matrices.size()||cid>clocks.size())throw std::invalid_argument("invalid global L0 proof reference");used_matrices[mid]=1;std::shared_ptr<Clock> clock;if(cid){clock=clocks[cid-1];used_clocks[cid-1]=1;}install(matrices[mid],forms[rid],bits,clock);}
+        section(3,count);
+        std::size_t next_form=0,next_matrix=0,next_clock=1,last_mid=0,last_rid=0,last_bits=0;
+        WireReader matrix_ids{data,layout?layout->tables[1].start:0},
+                   clock_ids{data,layout?layout->tables[2].start:0};
+        auto note_form=[&](std::size_t id){
+            if(id>next_form){layout=nullptr;return;}
+            if(id==next_form)++next_form;
+        };
+        // The v2 writer assigns table IDs on first use in sorted key order.
+        auto visit_record=[&](std::size_t j,std::size_t mid,std::size_t rid,std::size_t bits,std::size_t cid){
+            if(mid>next_matrix||cid>next_clock){layout=nullptr;return;}
+            if(j){
+                const auto cmp=mid==last_mid?0:compare_proof_matrices(matrices[last_mid],matrices[mid]);
+                if(cmp>0){layout=nullptr;return;}
+                if(!cmp){
+                    const auto rcmp=compare_proof_forms(forms[last_rid],forms[rid]);
+                    if(rcmp>0||(!rcmp&&bits<=last_bits)){layout=nullptr;return;}
+                }
+            }
+            if(mid==next_matrix){
+                ++next_matrix;
+                auto n=matrix_ids.tuple();
+                for(std::size_t i=0;i<n;++i)note_form(matrix_ids.integer());
+            }
+            note_form(rid);
+            if(cid==next_clock){
+                ++next_clock;
+                clock_ids.tuple();clock_ids.integer();clock_ids.integer();clock_ids.skip();
+                for(unsigned k=0;k<2;++k){
+                    auto n=clock_ids.tuple();
+                    for(std::size_t i=0;i<n;++i)note_form(clock_ids.integer());
+                }
+            }
+            last_mid=mid;last_rid=rid;last_bits=bits;
+        };
+        for(std::size_t j=0;j<count;++j){if(in.tuple()!=4)throw std::invalid_argument("invalid global L0 proof record");auto mid=in.integer(),rid=form_ref(),bits=in.integer(),cid=in.integer();if(mid>=matrices.size()||cid>clocks.size())throw std::invalid_argument("invalid global L0 proof reference");used_matrices[mid]=1;std::shared_ptr<Clock> clock;if(cid){clock=clocks[cid-1];used_clocks[cid-1]=1;}install(matrices[mid],forms[rid],*matrix_blobs[mid],std::string(form_blobs[rid]),bits,clock);if(layout)visit_record(j,mid,rid,bits,cid);}
         for(const auto*used:{&used_forms,&used_matrices,&used_clocks})if(std::find(used->begin(),used->end(),0)!=used->end())throw std::invalid_argument("unused global L0 proof table entry");
+        if(layout&&count){
+            end_section(3);layout->matrix=*matrix_blobs[last_mid];layout->reader=form_blobs[last_rid];layout->bits=last_bits;
+        }
     }
     if(in.at!=data.size())throw std::invalid_argument("trailing global L0 proof data");impl=std::move(loaded);
 }
 std::string Ledger::merge_states(const std::string&left,const std::string&right){
-    Ledger a,b;a.restore_state(left,false);b.restore_state(right,false);
-    Ledger result(std::max(a.max_nodes(),b.max_nodes()),std::max(a.max_bytes(),b.max_bytes()));
+    Ledger a,b;ProofTail layout;
+    b.restore_state(right,false);
+    const auto additions=b.local_proof_count();
+    a.restore_state(left,false,nullptr,additions&&additions<=ProofTail::max_add?&layout:nullptr);
+    const auto nodes=std::max(a.max_nodes(),b.max_nodes()),bytes=std::max(a.max_bytes(),b.max_bytes());
+    if(!layout.matrix.empty()&&b.bytes()<=bytes-a.bytes()){
+        std::vector<OrderedProof> records;
+        records.reserve(additions);
+        for(const auto* entry:b.impl->proof_order)
+            proof_push(records,*b.impl->matrix_blobs[std::get<0>(entry->first)],
+                       std::get<1>(entry->first),std::get<2>(entry->first),entry->second.get());
+        if(auto spliced=splice_proof_tail(left,layout,nodes,bytes,records))return std::move(*spliced);
+    }
+    Ledger result(nodes,bytes);
     for(const auto*source:{a.impl.get(),b.impl.get()})for(const auto&entry:source->proofs){
         const auto&matrix=*source->matrix_blobs[std::get<0>(entry.first)];const auto&reader=std::get<1>(entry.first);const auto bits=std::get<2>(entry.first);auto previous=result.impl->find(matrix,reader,bits);
         if(previous){if(wire_clock(previous->get())!=wire_clock(entry.second.get()))throw std::invalid_argument("conflicting global L0 clock proofs");continue;}
@@ -849,9 +1064,12 @@ struct Program::Impl {
     bool has_delta=false,may_grow=false;
     // Zero: not yet needed. All ones: no strict numeric reduction.
     std::uint64_t delta_slice=0;
+    static constexpr unsigned char cleared_at_boundary=8;
     std::vector<unsigned char> consumed;
     unsigned proof_method=1, dynamic_seen=0;
     unsigned char dynamic_ray_prefix=0,dynamic_ray_period=0;
+    unsigned char long_state_dynamic=0;
+    std::uint64_t dates_sampled=0,dates_prefer_dynamic=0;
     static constexpr unsigned char no_dynamic_hint=65;
     std::array<unsigned char,2> dynamic_hint{{no_dynamic_hint,no_dynamic_hint}};
     bool proof_classified=false;
@@ -891,6 +1109,90 @@ struct Program::Impl {
     std::array<unsigned,2> extended_declined{{0,0}};
     std::shared_ptr<LinearCooked> next_plan;
     unsigned next_declined=0;
+    std::shared_ptr<LinearCooked> face_plan,history_plan;
+    bool face_checked=false,history_checked=false;
+    std::shared_ptr<LinearCooked> late_plan;
+    bool late_checked=false;
+    struct GuardBranch {unsigned kind=0;std::unique_ptr<Program> program;};
+    struct GuardBranches {
+        std::uint64_t fixed=0;
+        std::vector<std::pair<std::size_t,std::uint64_t>> cuts;
+        std::unordered_map<std::uint64_t,GuardBranch> plans;
+        std::shared_ptr<Ledger> budget;
+        std::size_t bytes=0,plan_bytes=0;
+    };
+    std::unique_ptr<GuardBranches> guards;
+    bool guards_checked=false;
+    struct EmissionDate {
+        struct Row {std::uint64_t required,source,targets;bool delta;};
+        std::vector<Row> rows;
+        std::uint64_t consumed=0,inputs=0,last_mask=0,last_stop=0;
+        std::uint64_t declined_stops=0;
+        int last_date=-1; // -1 inconclusive, 0 never, positive date
+        std::size_t bytes()const{return sizeof(*this)+rows.capacity()*sizeof(Row);}
+
+        int suffix(std::uint64_t mask,std::uint64_t stop)const{
+            std::array<const Row*,32> active;
+            std::size_t count=rows.size();
+            for(std::size_t i=0;i<count;++i)active[i]=&rows[i];
+            for(;;){
+                auto possible=mask;
+                for(std::size_t i=0;i<count;++i)possible|=active[i]->targets;
+                std::size_t next=0;
+                for(std::size_t i=0;i<count;++i)
+                    if((active[i]->required&possible)==active[i]->required)active[next++]=active[i];
+                if(next==count)break;
+                count=next;
+            }
+            auto live=stop;
+            for(;;){
+                auto expanded=live;
+                for(std::size_t i=0;i<count;++i)
+                    if(live&(active[i]->source|active[i]->targets))expanded|=active[i]->required;
+                if(expanded==live)break;
+                live=expanded;
+            }
+            bool can_clear=false;
+            std::size_t next=0;
+            for(std::size_t i=0;i<count;++i){
+                const auto& row=*active[i];
+                if(!(live&(row.source|row.targets)))continue;
+                if(row.delta)return -1;
+                can_clear=can_clear||bool(row.source&stop);
+                active[next++]=&row;
+            }
+            if(!can_clear)return 0;
+            mask&=live;
+            std::array<std::uint64_t,16> seen;
+            seen[0]=mask;
+            for(int at=1;at<=16;++at){
+                for(std::size_t i=0;i<next;++i){
+                    const auto& row=*active[i];
+                    if((mask&row.required)==row.required)mask=(mask^row.source)|(row.targets&live);
+                }
+                if(!(mask&stop))return at;
+                for(int i=0;i<at;++i)if(seen[i]==mask)return 0;
+                if(at<16)seen[at]=mask;
+            }
+            return -1;
+        }
+
+        int date(const Vector& values,std::uint64_t stop){
+            if(!(consumed&stop))return 0;
+            std::uint64_t mask=0;
+            for(std::size_t v=0;v<values.size();++v)
+                if((inputs&(UINT64_C(1)<<v))&&nonzero(values[v]))mask|=UINT64_C(1)<<v;
+            if(last_mask!=mask||last_stop!=stop){
+                last_mask=mask;last_stop=stop;last_date=suffix(mask,stop);
+            }
+            return last_date;
+        }
+
+        bool defer(std::uint64_t stop)const{return declined_stops&stop;}
+        void decline(std::uint64_t stop){declined_stops|=stop;}
+    };
+    std::unique_ptr<EmissionDate> emission_date;
+    bool emission_date_checked=false;
     std::ptrdiff_t root=0;std::size_t bytes=0,revision=0;
     SharedFormPool& form_pool(){if(ledger)return ledger->impl->forms;if(!local_forms)local_forms=std::make_unique<SharedFormPool>();return *local_forms;}
     SharedClockPool& clock_pool(){if(ledger)return ledger->impl->clocks;if(!local_clocks)local_clocks=std::make_unique<SharedClockPool>();return *local_clocks;}
@@ -904,7 +1206,21 @@ struct Program::Impl {
     Impl(std::size_t width,const std::vector<pid_row>& rows,const Limits& lim,std::shared_ptr<Ledger> shared):n(width),original(rows),limits(lim),ledger(std::move(shared)){
         if(ledger&&ledger->impl->frozen)throw std::invalid_argument("mount the validated L0 ledger before use");
         validate(n,original);
-        consumed.assign(n,0);for(const auto&r:rows){has_delta=has_delta||r.size[0]==2;may_grow=may_grow||r.size[2]>r.size[0];for(unsigned j=0;j<r.size[0];++j)consumed[r.variable[0][j]]=1;}
+        consumed.assign(n,0);
+        for(std::size_t pc=0;pc<rows.size();++pc){
+            const auto& r=rows[pc];
+            has_delta=has_delta||r.size[0]==2;
+            may_grow=may_grow||r.size[2]>r.size[0];
+            // Upper nibble: up to 15 rows after this source can be skipped
+            // if its value is zero and no later row can refill it.
+            const auto tail=std::min<std::size_t>(15,rows.size()-pc-1)<<4;
+            for(unsigned j=0;j<r.size[0];++j){
+                auto& metadata=consumed[r.variable[0][j]];
+                metadata=static_cast<unsigned char>((metadata&cleared_at_boundary)|1|tail);
+            }
+            if(r.size[0]==1&&!r.size[1])consumed[r.variable[0][0]]|=cleared_at_boundary;
+            for(unsigned j=0;j<r.size[2];++j)consumed[r.variable[2][j]]&=1;
+        }
         if(n<=256)packed.emplace<0>(pack<std::uint8_t>(rows));
         else if(n<=65536)packed.emplace<1>(pack<std::uint16_t>(rows));
         else if(n-1<=std::numeric_limits<std::uint32_t>::max())packed.emplace<2>(pack<std::uint32_t>(rows));
@@ -988,7 +1304,7 @@ struct Program::Impl {
         return !flat&&!global_bound()&&linear_declined!=3&&!linear_budget&&has_delta&&limits.accelerate&&
             mpz_cmp_ui(remaining.v,min_remaining)>=0&&mpz_cmp_ui(elapsed.v,32)>=0&&prepare_linear();
     }
-    bool prepare_graph(unsigned depth,unsigned kinds){
+    bool prepare_graph(unsigned depth,unsigned kinds,ControlScratch* scratch=nullptr){
         const unsigned depth_mask=depth?1u<<(depth-1):3u;
         unsigned requested=0;
         for(unsigned i=0;i<2;++i)if(kinds&(1u<<i)){
@@ -998,16 +1314,24 @@ struct Program::Impl {
         if(!requested||linear||!has_delta||!limits.accelerate||!limits.regions||!limits.cache_bytes||
            !limits.matrix_cells||!limits.work||n>limits.matrix_width||(ledger&&
            (ledger->nodes()>=ledger->max_nodes()||ledger->max_bytes()-ledger->bytes()<128)))return false;
-        auto report=classify_extended_control(n,original);
+        auto report=take_extended_control(n,original,scratch);
         const unsigned actual=report.flat()?1u:2u;
         std::vector<std::pair<std::size_t,std::size_t>> histories;
-        if(report.closed()&&(!depth||depth==actual)&&actual==2)histories=refine_control_pairs(report,true);
+        // Use the immutable pair lift on a failed admission. A flat lift can
+        // change the report, so only return the unrefined report to the scratch.
+        if(report.closed()&&(!depth||depth==actual)&&actual==2)histories=refine_control_pairs(report,true,scratch);
         for(unsigned i=0;i<2;++i)if(requested&(1u<<i))extended_declined[i]|=depth_mask;
-        if(!report.closed()||(depth&&depth!=actual)||(actual==2&&histories.empty())||!report.all_clocks())return false;
+        if(!report.closed()||(depth&&depth!=actual)||(actual==2&&histories.empty())||!report.all_clocks()){
+            if(histories.empty())keep_extended_control(scratch,std::move(report));
+            return false;
+        }
         bool geometric=false;
         for(const auto&recipe:report.recipes)for(const auto&clock:recipe.clocks)geometric|=mpz_cmp_ui(clock.factor.v,1)>0;
         const unsigned selected=geometric?1u:0u;
-        if(!(requested&(1u<<selected)))return false;
+        if(!(requested&(1u<<selected))){
+            if(histories.empty())keep_extended_control(scratch,std::move(report));
+            return false;
+        }
         auto plan=cook_linear(n,original,std::move(report),histories,selected+2);
         if(!plan)return false;
         const auto count=plan->nodes.size()+plan->policies+plan->cycles.size();
@@ -1021,20 +1345,21 @@ struct Program::Impl {
     const LinearCooked* extended_plan(bool dates)const{
         return extended[0]?extended[0].get():dates?extended[1].get():nullptr;
     }
-    bool try_extension(const Z&elapsed,const Z&remaining,bool dates){
+    bool try_extension(const Z&elapsed,const Z&remaining,bool dates,ControlScratch* scratch){
         return mpz_cmp_ui(remaining.v,32768)>=0&&mpz_cmp_ui(elapsed.v,32)>=0&&!global_bound()&&
-            !flat&&prepare_graph(0,dates?3u:1u);
+            !flat&&prepare_graph(0,dates?3u:1u,scratch);
     }
-    unsigned prepare_next(unsigned stage=0,unsigned depth=0){
-        if(stage>4||depth>3)throw std::invalid_argument("invalid L0 next stage or depth");
+    unsigned prepare_next(unsigned stage=0,unsigned depth=0,ControlScratch* scratch=nullptr){
+        if(stage>next_stages||depth>3)throw std::invalid_argument("invalid L0 next stage or depth");
         if(next_plan)return (!stage||stage==next_plan->stage)&&(!depth||depth==next_plan->depth)?next_plan->kind:0;
-        const unsigned mask=stage?1u<<(stage-1):15u;
+        constexpr auto all=(1u<<next_stages)-1;
+        const unsigned mask=stage?1u<<(stage-1):all;
         if((next_declined&mask)==mask||!has_delta||!limits.accelerate||!limits.regions||!limits.cache_bytes||
            !limits.matrix_cells||!limits.work||n>limits.matrix_width||(ledger&&
            (ledger->nodes()>=ledger->max_nodes()||ledger->max_bytes()-ledger->bytes()<128)))return 0;
         const auto try_stage=[&](unsigned choice){
-            if(!depth)next_declined|=choice?1u<<(choice-1):15u;
-            auto plan=cook_next(n,original,choice,depth);
+            if(!depth)next_declined|=choice?1u<<(choice-1):all;
+            auto plan=cook_next(n,original,choice,depth,scratch);
             if(!plan)return false;
             const auto count=plan->nodes.size()+plan->policies+plan->cycles.size();
             if(ledger&&!ledger->reserve(count,plan->retained_bytes))return false;
@@ -1042,7 +1367,7 @@ struct Program::Impl {
         };
         if(stage||!next_declined){
             if(try_stage(stage))return next_plan->kind;
-        }else for(unsigned choice=1;choice<=4;++choice){
+        }else for(unsigned choice=1;choice<=next_stages;++choice){
             if(!(next_declined&(1u<<(choice-1)))&&try_stage(choice))return next_plan->kind;
         }
         return 0;
@@ -1053,9 +1378,248 @@ struct Program::Impl {
             return try_next_full(*next_plan,original,input,horizon,stop,stats,limits.power_bits);
         return linear_run(*next_plan,original,input,horizon,stop,full,stats);
     }
-    bool try_next(const Z&elapsed,const Z&remaining){
-        return !next_plan&&next_declined!=15&&!global_bound()&&!flat&&
-            mpz_cmp_ui(remaining.v,32768)>=0&&mpz_cmp_ui(elapsed.v,32)>=0&&prepare_next();
+    bool try_next(const Z&elapsed,const Z&remaining,ControlScratch* scratch){
+        return !next_plan&&next_declined!=(1u<<next_stages)-1&&!global_bound()&&!flat&&
+            mpz_cmp_ui(remaining.v,32768)>=0&&mpz_cmp_ui(elapsed.v,32)>=0&&prepare_next(0,0,scratch);
+    }
+    unsigned prepare_local_calendar(bool fourth,ControlScratch* scratch){
+        auto& checked=fourth?history_checked:face_checked;
+        auto& selected=fourth?history_plan:face_plan;
+        if(checked)return selected?selected->kind:0;
+        checked=true;
+        if(!has_delta||!limits.accelerate||!limits.regions||!limits.cache_bytes||
+           !limits.matrix_cells||!limits.work||n>limits.matrix_width||(ledger&&
+           (ledger->nodes()>=ledger->max_nodes()||ledger->max_bytes()-ledger->bytes()<128)))return 0;
+        auto plan=fourth?cook_history_four(n,original,scratch):cook_composed_face(n,original,scratch);
+        if(!plan)return 0;
+        const auto count=plan->nodes.size()+plan->policies+plan->cycles.size();
+        if(ledger?!ledger->reserve(count,plan->retained_bytes):
+           (count>limits.regions||plan->retained_bytes>limits.cache_bytes))return 0;
+        share_linear(*plan);
+        selected=std::move(plan);
+        return selected->kind;
+    }
+    unsigned prepare_composed_face(ControlScratch* scratch=nullptr){return prepare_local_calendar(false,scratch);}
+    unsigned prepare_history_four(ControlScratch* scratch=nullptr){return prepare_local_calendar(true,scratch);}
+    unsigned prepare_late(ControlScratch* scratch=nullptr){
+        if(late_checked)return late_plan?(late_plan->late_universal?3u:1u):0u;
+        late_checked=true;
+        if(!has_delta||!limits.accelerate||!limits.regions||!limits.cache_bytes||
+           !limits.matrix_cells||!limits.work||n>limits.matrix_width||n>16||original.size()>32||
+           (ledger&&(ledger->nodes()>=ledger->max_nodes()||ledger->max_bytes()-ledger->bytes()<128)))return 0;
+        auto plan=cook_late(n,original,scratch);
+        if(!plan)return 0;
+        const auto count=plan->nodes.size()+plan->policies+plan->cycles.size();
+        if(ledger?!ledger->reserve(count,plan->retained_bytes):
+           count>limits.regions||plan->retained_bytes>limits.cache_bytes)return 0;
+        share_linear(*plan);
+        late_plan=std::move(plan);
+        return late_plan->late_universal?3u:1u;
+    }
+    std::optional<Result> run_late(const Vector& input,mpz_srcptr horizon,std::size_t stop){
+        if(!late_plan)return std::nullopt;
+        Result early;
+        if(!nonzero(input[stop])){
+            early.status=Status::found;
+            early.terminated=true;
+            return early;
+        }
+        if(!consumed[stop]){early.status=Status::never;return early;}
+        if(horizon&&!mpz_sgn(horizon))return early;
+        auto result=try_late(*late_plan,original,input,horizon,stop,stats);
+        if(result&&horizon&&result->status==Status::never)mpz_set(result->steps.v,horizon);
+        return result;
+    }
+    bool try_prepare_late(mpz_srcptr horizon,ControlScratch* scratch=nullptr){
+        return !late_checked&&!next_plan&&!local_calendar()&&mpz_sizeinbase(horizon,2)>32&&prepare_late(scratch);
+    }
+    const LinearCooked* local_calendar()const{return face_plan?face_plan.get():history_plan.get();}
+    std::optional<Result> run_local(const Vector& input,mpz_srcptr horizon,
+                                   std::optional<std::size_t> stop,bool full){
+        const auto* plan=local_calendar();
+        if(!plan||(full&&plan->kind==3))return std::nullopt;
+        return linear_run(*plan,original,input,horizon,stop,full,stats,0,!full&&horizon);
+    }
+    bool try_local(bool worked,const Z& remaining,ControlScratch* scratch){
+        return !next_plan&&!local_calendar()&&!(face_checked&&history_checked)&&!global_bound()&&!flat&&
+            worked&&mpz_cmp_ui(remaining.v,32768)>=0&&
+            (prepare_composed_face(scratch)||prepare_history_four(scratch));
+    }
+    std::uint64_t immutable_guards()const{
+        if(!has_delta||!limits.accelerate||!limits.regions||!limits.cache_bytes||
+           !limits.matrix_cells||!limits.work||n>64||n>limits.matrix_width||
+           original.size()>64||original.size()>limits.work/n)return 0;
+        std::uint64_t read=0,written=0;
+        for(const auto& row:original)for(unsigned role=0;role<3;++role)
+            for(unsigned j=0;j<row.size[role];++j)
+                (role==1?read:written)|=UINT64_C(1)<<row.variable[role][j];
+        return read&~written;
+    }
+    void find_guards(){
+        guards_checked=true;
+        const auto fixed=immutable_guards();
+        if(!fixed)return;
+        auto layout=std::make_unique<GuardBranches>();
+        layout->fixed=fixed;
+        std::array<std::uint64_t,64> disabled{};
+        for(std::size_t pc=0;pc<original.size();++pc){
+            const auto& row=original[pc];
+            for(unsigned j=0;j<row.size[1];++j)
+                disabled[row.variable[1][j]]|=UINT64_C(1)<<pc;
+        }
+        for(std::size_t v=0;v<n;++v)if(fixed&(UINT64_C(1)<<v))
+            layout->cuts.emplace_back(v,disabled[v]);
+        layout->bytes=sizeof(GuardBranches)+layout->cuts.capacity()*sizeof(layout->cuts.front());
+        if(layout->bytes>limits.cache_bytes)return;
+        layout->budget=ledger?ledger:std::make_shared<Ledger>(limits.regions,limits.cache_bytes);
+        if(layout->budget->reserve(1,layout->bytes))guards=std::move(layout);
+    }
+    GuardBranch* guard_branch(const Vector& values,bool cook){
+        if(cook&&!guards_checked)find_guards();
+        if(!guards)return nullptr;
+        auto& layout=*guards;
+        std::uint64_t disabled=0;
+        for(const auto& cut:layout.cuts)if(!nonzero(values[cut.first]))disabled|=cut.second;
+        const auto known=layout.plans.find(disabled);
+        if(known!=layout.plans.end())return known->second.kind?&known->second:nullptr;
+        constexpr auto entry_cost=sizeof(GuardBranch)+sizeof(std::uint64_t)+32;
+        if(!cook||layout.plans.size()>=limits.regions||entry_cost>limits.cache_bytes-layout.bytes||
+           !layout.budget->reserve(1,entry_cost))return nullptr;
+        auto& branch=layout.plans.try_emplace(disabled).first->second;
+        layout.bytes+=entry_cost;
+        std::vector<pid_row> rows;
+        rows.reserve(original.size());
+        for(std::size_t pc=0;pc<original.size();++pc)if(!(disabled&(UINT64_C(1)<<pc))){
+            auto reduced=original[pc];
+            reduced.size[1]=0;
+            for(unsigned j=0;j<original[pc].size[1];++j){
+                const auto variable=original[pc].variable[1][j];
+                if(!(layout.fixed&(UINT64_C(1)<<variable)))
+                    reduced.variable[1][reduced.size[1]++]=variable;
+            }
+            rows.push_back(reduced);
+        }
+        const auto child_cost=sizeof(Impl)+sizeof(Program)+n+rows.size()*(sizeof(pid_row)+sizeof(Packed<std::uint8_t>));
+        if(child_cost>limits.cache_bytes-layout.bytes||!layout.budget->reserve(1,child_cost))return nullptr;
+        struct Charge {
+            Ledger::Impl& budget;
+            std::size_t bytes;
+            bool keep=false;
+            ~Charge(){if(!keep){--budget.nodes;budget.bytes-=bytes;}}
+        } charge{*layout.budget->impl,child_cost};
+        auto child=std::make_unique<Program>(n,rows,limits,layout.budget);
+        auto& plan=*child->impl;
+        plan.guards_checked=true;
+        unsigned kind=0;
+        if(!plan.has_delta||plan.prepare_linear()||plan.prepare_extended(0,2))kind=1;
+        else if(const auto next=plan.prepare_next())kind=next==3?3u:1u;
+        else if(plan.prepare_extended(0,3))kind=3;
+        else if(const auto face=plan.prepare_composed_face())kind=face==3?3u:1u;
+        if(!kind)return nullptr;
+        layout.bytes+=child_cost;
+        layout.plan_bytes+=child->retained_bytes();
+        branch.kind=kind;
+        branch.program=std::move(child);
+        charge.keep=true;
+        return &branch;
+    }
+    std::optional<Result> run_guard_recipe(GuardBranch& branch,const Vector& input,mpz_srcptr horizon,
+                                          std::optional<std::size_t> stop,bool full,bool&future_stop){
+        auto& child=*branch.program->impl;
+        const auto run_calendar=[&](const LinearCooked& plan){
+            const bool bounded_date=!full&&horizon;
+            return linear_run(plan,child.original,input,horizon,stop,full,stats,0,bounded_date,
+                              bounded_date?&future_stop:nullptr);
+        };
+        if(child.linear)return run_calendar(*child.linear);
+        if(child.next_plan){
+            if(full&&branch.kind==3){
+                if(mpz_cmp_ui(horizon,16384)<0)return std::nullopt;
+                return try_next_full(*child.next_plan,child.original,input,horizon,stop,stats,limits.power_bits);
+            }
+            return run_calendar(*child.next_plan);
+        }
+        if(const auto* plan=child.extended_plan(!full))
+            return run_calendar(*plan);
+        if(child.face_plan){
+            if(full&&child.face_plan->kind==3)return std::nullopt;
+            return run_calendar(*child.face_plan);
+        }
+        if(branch.kind!=1)return std::nullopt;
+        struct Observe {
+            Program& program;
+            std::size_t& total;
+            const std::size_t before=program.retained_bytes();
+            ~Observe(){total=total-before+program.retained_bytes();}
+        } observe{*branch.program,guards->plan_bytes};
+        Result answer;
+        if(full)answer=child.evaluate(input,horizon,stop);
+        else{
+            const auto zero=horizon?std::optional<Zero>(child.first_zero(input,horizon,*stop)):
+                branch.program->first_zero_global(input,*stop);
+            if(!zero)return std::nullopt;
+            answer.status=zero->status;
+            answer.steps=zero->steps;
+            answer.terminated=answer.status==Status::found;
+            if(answer.terminated)answer.first_zero=answer.steps;
+        }
+        return answer;
+    }
+    std::optional<Result> run_guards(GuardBranch& branch,const Vector& input,mpz_srcptr horizon,
+                                    std::optional<std::size_t> stop,bool full){
+        bool future_stop=false;
+        auto result=run_guard_recipe(branch,input,horizon,stop,full,future_stop);
+        if(!result||full||!horizon||!stop||result->status!=Status::up_to||future_stop)return result;
+        // Recover the short exact-core cycle proof which predates the recipe.
+        auto& child=*branch.program->impl;
+        struct Core {Vector values;std::uint64_t flags=0;};
+        std::array<Core,3> seen;
+        std::array<std::size_t,64> numeric;
+        std::size_t count=0;
+        Vector probe,first;
+        probe.reserve(n);
+        for(std::size_t v=0;v<n;++v){
+            if(child.consumed[v]){numeric[count++]=v;probe.push_back(input[v]);}
+            else probe.emplace_back(nonzero(input[v])?1ul:0ul);
+        }
+        const bool try_dynamic=mpz_cmp_ui(horizon,257)<=0&&child.dynamic_admitted(horizon);
+        const auto limit=mpz_cmp_ui(horizon,4)<0?mpz_get_ui(horizon):4ul;
+        for(unsigned long at=1;at<=limit;++at){
+            flat_numeric_pass(child.original,probe,stats);
+            if(child.same_core(probe,input)){result->status=Status::never;return result;}
+            std::uint64_t flags=0;
+            for(std::size_t v=0;v<n;++v)if(!child.consumed[v]&&nonzero(probe[v])){
+                // An exterior coordinate is only read through positivity.
+                flags|=UINT64_C(1)<<v;
+                mpz_set_ui(probe[v].v,1);
+            }
+            for(unsigned long prior=0;prior+1<at;++prior){
+                const auto& key=seen[prior];
+                if(key.flags!=flags)continue;
+                std::size_t j=0;
+                while(j<count&&equal(probe[numeric[j]],key.values[j]))++j;
+                if(j==count){result->status=Status::never;return result;}
+            }
+            if(at<limit){
+                auto& key=seen[at-1];
+                key.flags=flags;
+                key.values.reserve(count);
+                for(std::size_t j=0;j<count;++j)key.values.push_back(probe[numeric[j]]);
+            }
+            if(at==1&&try_dynamic)first=probe;
+        }
+        if(try_dynamic){
+            l0_dynamic::Limits budget;
+            budget.work=std::min<std::size_t>(child.limits.work,2048);
+            budget.power_bits=std::min(budget.power_bits,child.limits.power_bits);
+            budget.idle=10;budget.max_period=4;budget.max_degree=3;
+            const Z remaining(mpz_get_ui(horizon)-1);
+            const auto witness=l0_dynamic::advance(child.original,first,remaining.v,stop,true,budget);
+            stats.literal_passes+=witness.literal_passes;
+            stats.row_visits+=witness.literal_passes*child.original.size();
+            if(witness.complete&&witness.status==l0_dynamic::Status::never)result->status=Status::never;
+        }
+        return result;
     }
     bool phase_profile()const{
         return limits.accelerate&&has_delta&&n<=64&&n<=limits.matrix_width&&limits.regions&&limits.cache_bytes&&
@@ -1103,7 +1667,7 @@ struct Program::Impl {
         const auto proved=lower_monotone_bits(n,original);
         // Only consumed bytes carry metadata.  A zero byte must continue to
         // mean an unconsumed variable in all numerical and abstract kernels.
-        for(std::size_t j=0;j<n;++j)if(consumed[j])consumed[j]=static_cast<unsigned char>(3|(((proved>>j)&1)?4:0));
+        for(std::size_t j=0;j<n;++j)if(consumed[j])consumed[j]|=static_cast<unsigned char>(2|(((proved>>j)&1)?4:0));
     }
     bool lower_proved(std::size_t variable){
         if(!(consumed[variable]&2))prepare_lower();
@@ -1122,6 +1686,46 @@ struct Program::Impl {
     void fullpass(Vector& x){
         std::visit([&](const auto& rows){pass(rows,x,0,stats);},packed);
         ++stats.literal_passes;
+    }
+    void find_emission_date(){
+        emission_date_checked=true;
+        const auto mask=[](const pid_row& row,unsigned role){
+            std::uint64_t result=0;
+            for(unsigned i=0;i<row.size[role];++i)result|=UINT64_C(1)<<row.variable[role][i];
+            return result;
+        };
+        std::uint64_t targets=0,written=0;
+        for(const auto& row:original){
+            targets|=mask(row,2);
+            written|=mask(row,0);
+        }
+        written|=targets;
+        std::array<EmissionDate::Row,32> tail;
+        std::size_t count=0;
+        std::uint64_t consumed_mask=0,inputs=0;
+        for(const auto& row:original){
+            const auto source=mask(row,0),guards_mask=mask(row,1);
+            const bool delta=row.size[0]==2;
+            // Unary sources never replenished and tested only by immutable
+            // guards are either empty or permanently disabled after pass 1.
+            if(!delta&&!(source&targets)&&!(guards_mask&written))continue;
+            tail[count++]={source|guards_mask,source,mask(row,2),delta};
+            consumed_mask|=source;
+            inputs|=source|guards_mask;
+        }
+        if(count==original.size())return;
+        auto plan=std::make_unique<EmissionDate>();
+        plan->rows.assign(tail.begin(),tail.begin()+count);
+        const auto size=plan->bytes();
+        if(size>limits.cache_bytes)return;
+        if(ledger){
+            auto& pool=*ledger->impl;
+            if(pool.date_cache_bytes+size>std::min<std::size_t>(pool.max_bytes,128u<<10))return;
+            pool.date_cache_bytes+=size;
+        }
+        plan->consumed=consumed_mask;
+        plan->inputs=inputs;
+        emission_date=std::move(plan);
     }
     bool fullpass64(std::vector<std::uint64_t>& x,Vector& large,bool checked){
         const bool promoted=std::visit([&](const auto& rows){
@@ -1430,6 +2034,8 @@ struct Program::Impl {
         Z remaining;mpz_set(remaining.v,horizon);Vector checkpoint=out.values;Z checkpoint_mask=out.mask,checkpoint_date;
         std::size_t cycle_power=1,cycle_length=0,preferred=1;unsigned long cooldown=0;
         bool phase_tried=phase_cap!=nullptr;
+        bool guards_pending=!phase_cap&&(keep_recipes||stop)&&!next_plan&&!local_calendar()&&(!guards_checked||guards);
+        const auto prior_passes=stats.bounded_passes;
         while(nonzero(remaining)){
             if(!phase_cap&&limits.accelerate&&!flat_attempted&&mpz_cmp_ui(out.steps.v,32)>=0&&mpz_cmp_ui(remaining.v,256)>=0&&prepare_flat()){
                 auto complete=run_flat(input,horizon,stop,keep_recipes);out.values=std::move(complete.values);out.mask=std::move(complete.mask);out.steps=std::move(complete.steps);out.terminated=complete.terminated;out.never=complete.never;out.recipes=std::move(complete.recipes);out.recipes_complete=keep_recipes;return out;
@@ -1466,6 +2072,15 @@ struct Program::Impl {
                 advanced=true;
             }if(!advanced)cooldown=std::max<unsigned long>(16,limits.probe_after);}
             if(advanced)continue;
+            if(guards_pending&&stats.bounded_passes-prior_passes>=32&&mpz_cmp_ui(remaining.v,32768)>=0){
+                guards_pending=false;
+                if(auto* branch=guard_branch(input,true))
+                    if(auto complete=run_guards(*branch,input,horizon,stop,keep_recipes)){
+                        out.values=std::move(complete->values);out.mask=Z();out.steps=std::move(complete->steps);
+                        out.terminated=complete->terminated;out.never=complete->status==Status::never;
+                        out.recipes.clear();out.recipes_complete=false;return out;
+                    }
+            }
             if(!phase_cap&&try_linear(out.steps,remaining)){
                 auto complete=run_linear(input,horizon,stop,keep_recipes);
                 out.values=std::move(complete.values);out.mask=Z();out.steps=std::move(complete.steps);
@@ -1475,11 +2090,16 @@ struct Program::Impl {
             }
             if(!phase_cap&&!global_bound()&&mpz_cmp_ui(remaining.v,32768)>=0&&mpz_cmp_ui(out.steps.v,32)>=0){
                 std::optional<Result> complete;
+                ControlScratch scratch;
                 if(!phase_tried){phase_tried=true;if(prepare_phase(1))complete=run_phase(input,horizon,stop,keep_recipes);}
-                if(!complete&&try_extension(out.steps,remaining,!keep_recipes))
+                if(!complete&&try_extension(out.steps,remaining,!keep_recipes,&scratch))
                     complete=linear_run(*extended_plan(!keep_recipes),original,input,horizon,stop,keep_recipes,stats);
-                if(!complete&&try_next(out.steps,remaining))
+                if(!complete&&try_next(out.steps,remaining,&scratch))
                     complete=run_next(input,horizon,stop,keep_recipes);
+                if(!complete&&try_local(stats.bounded_passes-prior_passes>=32,remaining,&scratch))
+                    complete=run_local(input,horizon,stop,keep_recipes);
+                if(!complete&&!keep_recipes&&stop&&stats.bounded_passes-prior_passes>=32&&try_prepare_late(horizon,&scratch))
+                    complete=run_late(input,horizon,*stop);
                 if(complete){
                     out.values=std::move(complete->values);out.mask=Z();out.steps=std::move(complete->steps);
                     out.terminated=complete->terminated;out.never=complete->status==Status::never;
@@ -1491,6 +2111,62 @@ struct Program::Impl {
         }return out;
     }
     bool same_core(const Vector&a,const Vector&b)const{for(std::size_t j=0;j<n;++j)if(consumed[j]?!equal(a[j],b[j]):nonzero(a[j])!=nonzero(b[j]))return false;return true;}
+    std::optional<Result> probe_cycle(const Vector& input,mpz_srcptr horizon){
+        const auto rows=original.size(),bits=mpz_sizeinbase(horizon,2);
+        if(n>16||!rows||rows>64||bits>4096)return std::nullopt;
+        const auto budget=std::min<std::size_t>(2112,std::min<std::size_t>(32768,limits.work)/rows);
+        // Bound accumulated exterior values and the literal tail before
+        // allowing a speculative run under the console's numeric limit.
+        if(!budget||!bounded_bits(input,512)||
+           (numeric_limit::bits&&513+bits+budget*rows>numeric_limit::bits))return std::nullopt;
+        Vector state=input,anchor=input;
+        const auto& instructions=std::get<0>(packed);
+        Statistics probe_stats;
+        // Keep declined work out of the exact evaluator's admission hints.
+        const auto replay=[&](){pass(instructions,state,0,probe_stats);};
+        unsigned long period=0,power=1;
+        for(unsigned long at=1;at<=budget;++at){
+            replay();
+            if(!bounded_bits(state,512))break;
+            ++period;
+            if(same_core(state,anchor)){
+                Z remaining,repeats;
+                mpz_sub_ui(remaining.v,horizon,at);
+                const auto tail=mpz_tdiv_q_ui(repeats.v,remaining.v,period);
+                if(at+tail>budget)break;
+                // The same consumed values and positivity flags repeat all
+                // row decisions. Exterior writes add the same amount.
+                Z delta;
+                for(std::size_t i=0;i<n;++i)if(!consumed[i]){
+                    mpz_sub(delta.v,state[i].v,anchor[i].v);
+                    if(nonzero(delta))mpz_addmul(state[i].v,delta.v,repeats.v);
+                }
+                for(unsigned long phase=0;phase<tail;++phase)replay();
+                stats.literal_passes+=at+tail;
+                stats.row_visits+=probe_stats.row_visits;
+                mpz_sub_ui(remaining.v,remaining.v,tail);
+                mpz_add(stats.jumped_passes.v,stats.jumped_passes.v,remaining.v);
+                ++stats.cycle_hits;
+                Result out;
+                out.values=std::move(state);
+                mpz_set(out.steps.v,horizon);
+                return out;
+            }
+            if(period==power){
+                if(at<=127){
+                    bool growing=false;
+                    for(std::size_t i=0;i<n&&!growing;++i)
+                        growing=consumed[i]&&mpz_sizeinbase(state[i].v,2)>
+                            std::max<std::size_t>(64,mpz_sizeinbase(anchor[i].v,2)+12);
+                    if(growing)break;
+                }
+                anchor=state;
+                power*=2;
+                period=0;
+            }
+        }
+        return std::nullopt;
+    }
     std::uint64_t sliced_coordinates(){
         if(delta_slice)return delta_slice==UINT64_MAX?0:delta_slice;
         delta_slice=UINT64_MAX;
@@ -1901,14 +2577,24 @@ struct Program::Impl {
     }
 
     Result evaluate(const Vector& input,mpz_srcptr horizon,std::optional<std::size_t> stop,
-                    bool termination_only=false,bool allow_dynamic=true,std::size_t warm=0){
+                    bool termination_only=false,bool allow_dynamic=true,std::size_t warm=0,
+                    bool cycle_probe=true){
         validate_input(n,input,horizon,stop);Result answer;
         if(stop&&!nonzero(input[*stop])){answer.values=input;answer.terminated=true;answer.status=Status::found;return answer;}
         if(!mpz_sgn(horizon)){answer.values=input;return answer;}
+        // After an unproductive proof, try the calendar first. A failed
+        // materialization can still fall back to the dynamic proof.
+        constexpr unsigned failed_date_probe=4;
         const bool date_recipe_state=next_plan&&next_plan->kind==3&&!termination_only&&mpz_cmp_ui(horizon,16384)>=0;
+        const bool prefer_dynamic=date_recipe_state&&!(dynamic_seen&failed_date_probe);
         const bool known_ray=dynamic_ray_period&&mpz_cmp_ui(horizon,16384)>=0;
         const bool retry=allow_dynamic&&retry_dynamic(horizon,stop,termination_only);
-        const bool try_dynamic=allow_dynamic&&(retry||dynamic_cold()||date_recipe_state||known_ray)&&take_dynamic(horizon,termination_only,retry);
+        const bool long_state=allow_dynamic&&!termination_only&&!stop&&dynamic_admitted(horizon)&&
+            mpz_cmp_ui(horizon,16384)>=0;
+        const bool state_trial=long_state&&(long_state_dynamic==1||
+            (!long_state_dynamic&&mpz_sizeinbase(horizon,2)>32));
+        bool try_dynamic=allow_dynamic&&(retry||dynamic_cold()||prefer_dynamic||known_ray||state_trial)&&
+            take_dynamic(horizon,termination_only,retry);
         if(!try_dynamic&&!warm&&limits.accelerate&&stop&&!proof_classified&&!flat_attempted&&!next_plan&&mpz_cmp_ui(horizon,64)>0){
             Vector probe=input;fullpass(probe);
             if(!nonzero(probe[*stop])){answer.values=std::move(probe);mpz_set_ui(answer.steps.v,1);answer.first_zero=answer.steps;answer.terminated=true;answer.status=Status::found;return answer;}
@@ -1922,10 +2608,57 @@ struct Program::Impl {
             return run_linear(input,horizon,stop,!termination_only);
         if(mpz_cmp_ui(horizon,64)>=0)if(const auto*plan=extended_plan(termination_only))
             return linear_run(*plan,original,input,horizon,stop,!termination_only,stats);
-        if(next_plan&&mpz_cmp_ui(horizon,64)>=0&&!(try_dynamic&&date_recipe_state))
-            if(auto result=run_next(input,horizon,stop,!termination_only))return std::move(*result);
+        // One short scalar chunk can reuse the packed loop without cooking more facts.
+        bool short_state=false;
+        if(next_plan&&mpz_cmp_ui(horizon,64)>=0&&!(try_dynamic&&date_recipe_state)){
+            const bool mixed=next_plan->stage==3;
+            const bool small=next_plan->stage>=4;
+            short_state=!termination_only&&!stop&&next_plan->kind==3&&(mixed||small)&&
+                n<=16&&original.size()<=32&&mpz_cmp_ui(horizon,128)<=0&&
+                std::all_of(input.begin(),input.end(),[bits=mixed?128u:8u](const Z& value){
+                    return mpz_sizeinbase(value.v,2)<=bits;
+                });
+            if(!short_state){
+                if(auto result=run_next(input,horizon,stop,!termination_only))return std::move(*result);
+                if(!try_dynamic&&allow_dynamic&&date_recipe_state)try_dynamic=take_dynamic(horizon,false,retry);
+            }
+        }
+        if(!warm&&mpz_cmp_ui(horizon,64)>=0){
+            if(auto* branch=guard_branch(input,false))
+                if(auto result=run_guards(*branch,input,horizon,stop,!termination_only))return std::move(*result);
+            if(auto result=run_local(input,horizon,stop,!termination_only))return std::move(*result);
+        }
+        if(stop&&!termination_only&&mpz_cmp_ui(horizon,64)>=0){
+            if(auto date=run_late(input,horizon,*stop)){
+                const bool found=date->status==Status::found;
+                answer=evaluate(input,found?date->steps.v:horizon,std::nullopt,false,allow_dynamic,warm,false);
+                answer.status=date->status;
+                answer.terminated=found;
+                if(found)answer.first_zero=date->steps;
+                return answer;
+            }
+        }
+        struct RememberSlowState {
+            unsigned char* hint;
+            const Statistics& stats;
+            std::size_t literal,bounded;
+            ~RememberSlowState(){
+                if(hint&&(stats.literal_passes-literal>=2048||stats.bounded_passes-bounded>=256))*hint=1;
+            }
+        } remember{long_state&&!long_state_dynamic&&!state_trial?&long_state_dynamic:nullptr,
+                   stats,stats.literal_passes,stats.bounded_passes};
         if(try_dynamic){
             auto out=probe_dynamic(input,horizon,stop,termination_only,false,retry);
+            if(state_trial){
+                const auto minimum=static_cast<unsigned long>(out.literal_passes+1)*32;
+                long_state_dynamic=out.complete&&(out.jumps||out.cycles)&&
+                    mpz_cmp_ui(out.jumped_passes.v,minimum)>=0?1:2;
+            }
+            if(date_recipe_state){
+                const auto useful=std::max(64ul,32ul*static_cast<unsigned long>(out.literal_passes));
+                if(out.complete||mpz_cmp_ui(out.jumped_passes.v,useful)>=0)dynamic_seen&=~failed_date_probe;
+                else dynamic_seen|=failed_date_probe;
+            }
             if(out.complete){
                 answer.status=dynamic_status(out.status);
                 answer.terminated=answer.status==Status::found;
@@ -1937,17 +2670,20 @@ struct Program::Impl {
             }
             Z left;
             mpz_sub(left.v,horizon,out.steps.v);
-            answer=evaluate(out.values,left.v,stop,termination_only,false,out.literal_passes);
+            answer=evaluate(out.values,left.v,stop,termination_only,false,out.literal_passes,cycle_probe);
             mpz_add(answer.steps.v,answer.steps.v,out.steps.v);
             if(answer.terminated)answer.first_zero=answer.steps;
             if(out.status==l0_dynamic::Status::never&&answer.status==Status::up_to)answer.status=Status::never;
             return answer;
         }
         bool phase_tried=false;
-        if(limits.accelerate&&mpz_cmp_ui(horizon,64)>0)ensure_certificate();
-        if(limits.accelerate&&proof.kind==ProofKind::core_bounded&&mpz_cmp_ui(horizon,64)>0)return core_evaluate(input,horizon,stop);
+        if(!short_state&&limits.accelerate&&mpz_cmp_ui(horizon,64)>0)ensure_certificate();
+        if(!short_state&&limits.accelerate&&proof.kind==ProofKind::core_bounded&&mpz_cmp_ui(horizon,64)>0)return core_evaluate(input,horizon,stop);
         Z target;mpz_set(target.v,horizon);
         if(limits.accelerate&&proof.kind!=ProofKind::none&&proof.kind!=ProofKind::core_bounded&&mpz_sizeinbase(horizon,2)>14){
+            if(cycle_probe&&!stop&&!termination_only&&mpz_sizeinbase(horizon,2)>64&&
+               (proof.kind==ProofKind::rate_flow||proof.kind==ProofKind::ladder_flow))
+                if(auto cycle=probe_cycle(input,horizon))return std::move(*cycle);
             auto compact=flow(input,horizon,stop,true);
             if(!nonzero(compact.mask)){answer.values=std::move(compact.values);answer.steps=std::move(compact.steps);answer.terminated=compact.terminated;
                 answer.status=compact.terminated?Status::found:compact.never?Status::never:Status::up_to;if(answer.terminated)answer.first_zero=answer.steps;return answer;}
@@ -1962,16 +2698,18 @@ struct Program::Impl {
             auto room=std::numeric_limits<std::uint64_t>::max();checked=false;
             for(auto value:xs){if(value>room){checked=true;break;}room-=value;}
         }
-        unsigned long credit=limits.probe_after?limits.probe_after:1;
+        unsigned long credit=short_state?mpz_get_ui(horizon):limits.probe_after?limits.probe_after:1;
         Vector cycle_state;std::vector<std::uint64_t> cycle_small;
         bool cycle_active=false,cycle_is_small=false,slice_attempted=false;Z cycle_date;
         // The large-T flow route already used this calendar. Reuse one
         // useful macro on moderate T only after the scalar route struggles.
-        bool calendar_available=limits.accelerate&&n<=16&&has_delta&&proof.kind!=ProofKind::none&&
+        bool calendar_available=!short_state&&limits.accelerate&&n<=16&&has_delta&&proof.kind!=ProofKind::none&&
             proof.kind!=ProofKind::core_bounded&&mpz_cmp_ui(horizon,96)>=0&&mpz_sizeinbase(horizon,2)<=14&&
             (cal_root_count()||calendar_admission());
         std::size_t cycle_power=1,cycle_length=0;
         const auto wait=32-static_cast<unsigned long>(std::min<std::size_t>(warm,32));
+        const auto prior_passes=stats.literal_passes;
+        bool guards_pending=(!termination_only||stop)&&!next_plan&&!local_calendar()&&(!guards_checked||guards);
         while(nonzero(remaining)){
             if(limits.accelerate&&!flat_attempted&&mpz_cmp_ui(answer.steps.v,wait)>=0&&mpz_cmp_ui(remaining.v,256)>=0&&prepare_flat()){auto result=evaluate_flat(input,horizon,stop);if(result)return std::move(*result);}
             if(limits.accelerate&&!credit&&mpz_cmp_ui(remaining.v,1)>0){
@@ -2002,15 +2740,25 @@ struct Program::Impl {
                         credit=limits.probe_after?limits.probe_after:1;continue;
                     }
                 }
+                if(guards_pending&&stats.literal_passes-prior_passes>=wait&&mpz_cmp_ui(remaining.v,32768)>=0){
+                    guards_pending=false;
+                    if(auto* branch=guard_branch(input,true))
+                        if(auto result=run_guards(*branch,input,horizon,stop,!termination_only))return std::move(*result);
+                }
                 if(try_linear(answer.steps,remaining))return run_linear(input,horizon,stop,!termination_only);
                 if(!phase_tried&&!global_bound()&&mpz_cmp_ui(answer.steps.v,wait)>=0&&mpz_cmp_ui(remaining.v,32768)>=0){
                     phase_tried=true;
                     if(prepare_phase(1))if(auto result=run_phase(input,horizon,stop,!termination_only))return std::move(*result);
                 }
-                if(try_extension(answer.steps,remaining,termination_only))
+                ControlScratch scratch;
+                if(try_extension(answer.steps,remaining,termination_only,&scratch))
                     return linear_run(*extended_plan(termination_only),original,input,horizon,stop,!termination_only,stats);
-                if(try_next(answer.steps,remaining))
+                if(try_next(answer.steps,remaining,&scratch))
                     if(auto result=run_next(input,horizon,stop,!termination_only))return std::move(*result);
+                if(try_local(stats.literal_passes-prior_passes>=wait,remaining,&scratch))
+                    if(auto result=run_local(input,horizon,stop,!termination_only))return std::move(*result);
+                if(termination_only&&stop&&stats.literal_passes-prior_passes>=wait&&try_prepare_late(horizon,&scratch))
+                    if(auto result=run_late(input,horizon,*stop))return std::move(*result);
                 credit=std::max<unsigned long>(limits.probe_after,64);
                 if(calendar_available&&mpz_cmp_ui(answer.steps.v,wait)<0&&mpz_cmp_ui(remaining.v,80)>=0)
                     credit=std::max<unsigned long>(limits.probe_after,16);
@@ -2079,13 +2827,6 @@ struct Program::Impl {
         if((consumed[variable]&4)&&global_bound()){
             answer.status=Status::never;answer.certificate=proof.kind;mpz_set(answer.steps.v,horizon);return answer;
         }
-        const bool known_ray=dynamic_ray_period&&mpz_cmp_ui(horizon,16384)>=0;
-        const bool retry=allow_dynamic&&retry_dynamic(horizon,variable,true);
-        const bool try_dynamic=allow_dynamic&&(retry||dynamic_cold()||known_ray)&&take_dynamic(horizon,true,retry);
-        if(!try_dynamic&&!warm&&limits.accelerate&&!proof_classified&&!flat_attempted&&!next_plan&&mpz_cmp_ui(horizon,16)>0){
-            Vector probe=input;fullpass(probe);
-            if(!nonzero(probe[variable])){answer.status=Status::found;mpz_set_ui(answer.steps.v,1);return answer;}
-        }
         if(flat&&mpz_cmp_ui(horizon,64)>=0){
             auto probe=probe_flat(input,horizon,variable,false);answer.certificate=proof.kind;
             if(probe.terminated||probe.fixed){answer.steps=std::move(probe.steps);answer.status=probe.terminated?Status::found:Status::never;return answer;}
@@ -2104,18 +2845,93 @@ struct Program::Impl {
             auto result=run_next(input,horizon,variable,false);
             answer.status=result->status;answer.steps=std::move(result->steps);return answer;
         }
+        if(!warm&&mpz_cmp_ui(horizon,64)>=0){
+            if(auto* branch=guard_branch(input,false))
+                if(auto result=run_guards(*branch,input,horizon,variable,false)){
+                    answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+                }
+            if(auto result=run_local(input,horizon,variable,false)){
+                answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+            }
+            if(auto result=run_late(input,horizon,variable)){
+                answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+            }
+        }
+        const bool known_ray=dynamic_ray_period&&mpz_cmp_ui(horizon,16384)>=0;
+        const bool retry=allow_dynamic&&retry_dynamic(horizon,variable,true);
+        const auto date_bit=allow_dynamic&&n<=64&&mpz_cmp_ui(horizon,16384)>=0?
+            UINT64_C(1)<<variable:UINT64_C(0);
+        const bool date_trial=date_bit&&(!(dates_sampled&date_bit)||(dates_prefer_dynamic&date_bit));
+        const bool usual_probe=retry||dynamic_cold()||known_ray;
+        const bool try_dynamic=allow_dynamic&&(usual_probe||date_trial)&&take_dynamic(horizon,true,retry);
+        if(!try_dynamic&&!warm&&limits.accelerate&&!proof_classified&&!flat_attempted&&!next_plan&&mpz_cmp_ui(horizon,16)>0){
+            if(consumed[variable]&cleared_at_boundary){
+                answer.status=Status::found;mpz_set_ui(answer.steps.v,1);return answer;
+            }
+            Vector probe=input;
+            const auto tail=consumed[variable]>>4;
+            if(tail){
+                const auto cut=original.size()-tail;
+                std::visit([&](const auto& rows){
+                    pass(rows,probe,0,stats,cut);
+                    // Only skip the original suffix on a conclusive STOP.
+                    if(nonzero(probe[variable]))pass(rows,probe,cut,stats);
+                },packed);
+                ++stats.literal_passes;
+            }else fullpass(probe);
+            if(!nonzero(probe[variable])){answer.status=Status::found;mpz_set_ui(answer.steps.v,1);return answer;}
+        }
         if(try_dynamic){
             auto out=probe_dynamic(input,horizon,variable,true,false,retry);
-            if(out.complete){
+            if(date_bit){
+                dates_sampled|=date_bit;
+                if(out.complete&&out.status!=l0_dynamic::Status::up_to&&
+                   (out.jumps||out.polynomial||out.permanent||out.cycles)&&out.literal_passes<=256)
+                    dates_prefer_dynamic|=date_bit;
+                else dates_prefer_dynamic&=~date_bit;
+            }
+            if(out.complete&&(usual_probe||out.status!=l0_dynamic::Status::up_to)){
                 answer.status=dynamic_status(out.status);answer.steps=std::move(out.steps);
                 if(answer.status==Status::never)mpz_set(answer.steps.v,horizon);
                 return answer;
             }
-            Z left;
-            mpz_sub(left.v,horizon,out.steps.v);
-            answer=first_zero(out.values,left.v,variable,false,out.literal_passes);
-            mpz_add(answer.steps.v,answer.steps.v,out.steps.v);
-            return answer;
+            if(usual_probe){
+                Z left;
+                mpz_sub(left.v,horizon,out.steps.v);
+                answer=first_zero(out.values,left.v,variable,false,out.literal_passes);
+                mpz_add(answer.steps.v,answer.steps.v,out.steps.v);
+                return answer;
+            }
+        }
+        if(allow_dynamic&&!try_dynamic&&!warm&&(emission_date||!emission_date_checked)&&
+           proof_classified&&has_delta&&limits.accelerate&&limits.work&&
+           n<=64&&original.size()>=3&&original.size()<=32&&cal_root_count()&&
+           mpz_cmp_ui(horizon,64)>=0&&mpz_cmp_ui(horizon,2048)<=0){
+            if(!emission_date_checked)find_emission_date();
+            const auto stop_bit=UINT64_C(1)<<variable;
+            if(emission_date&&!emission_date->defer(stop_bit)){
+                Vector prefix=input;
+                fullpass(prefix);
+                if(!nonzero(prefix[variable])){
+                    answer.status=Status::found;
+                    mpz_set_ui(answer.steps.v,1);
+                    return answer;
+                }
+                const int date=emission_date->date(prefix,stop_bit);
+                if(date>0){
+                    answer.status=Status::found;
+                    mpz_set_ui(answer.steps.v,static_cast<unsigned long>(date+1));
+                    return answer;
+                }
+                if(date==0){
+                    answer.status=Status::never;
+                    mpz_set(answer.steps.v,horizon);
+                    return answer;
+                }
+                // A declined numeric suffix can make the prefix pure overhead.
+                // Keep this reader on the original route for the session.
+                emission_date->decline(stop_bit);
+            }
         }
         if(mpz_cmp_ui(horizon,16)<=0){auto r=evaluate(input,horizon,variable,true,false,warm);answer.status=r.status;answer.steps=r.steps;return answer;}
         ensure_certificate();answer.certificate=proof.kind;
@@ -2155,6 +2971,11 @@ struct Program::Impl {
         const auto wait=32-static_cast<unsigned long>(std::min<std::size_t>(warm,32));
         while(nonzero(remaining)){
             if(limits.accelerate&&!flat_attempted&&mpz_cmp_ui(answer.steps.v,wait)>=0&&mpz_cmp_ui(remaining.v,256)>=0&&prepare_flat()){auto result=run_flat(input,horizon,variable,false);answer.steps=std::move(result.steps);answer.status=result.terminated?Status::found:result.never?Status::never:Status::up_to;return answer;}
+            if(mpz_cmp_ui(answer.steps.v,wait)>=0&&try_prepare_late(horizon)){
+                if(auto result=run_late(input,horizon,variable)){
+                    answer.steps=std::move(result->steps);answer.status=result->status;return answer;
+                }
+            }
             if(narrow)packed_abstract<false>(small,bits,finite_cap,core);
             else abstract_pass(x,mask,cap,core);
             mpz_add_ui(answer.steps.v,answer.steps.v,1);mpz_sub_ui(remaining.v,remaining.v,1);
@@ -2182,6 +3003,15 @@ std::optional<Zero> Program::first_zero_global_impl(const Vector& input,std::siz
     Z horizon;validate_input(impl->n,input,horizon.v,variable);Zero answer;
     if(!nonzero(input[variable])){answer.status=Status::found;return answer;}
     if(!impl->consumed[variable]){answer.status=Status::never;return answer;}
+    if(!impl->linear&&!impl->extended_plan(true)&&!impl->next_plan){
+        if(auto* branch=impl->guard_branch(input,false))
+            if(auto result=impl->run_guards(*branch,input,nullptr,variable,false)){
+                answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+            }
+        if(auto result=impl->run_local(input,nullptr,variable,false)){
+            answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+        }
+    }
     impl->ensure_certificate();if(!impl->global_bound()){
         if(impl->linear){auto result=impl->run_linear(input,nullptr,variable,false);
             answer.status=result.status;answer.steps=std::move(result.steps);return answer;}
@@ -2209,12 +3039,24 @@ std::optional<Zero> Program::first_zero_global_impl(const Vector& input,std::siz
             auto result=impl->run_linear(input,nullptr,variable,false);
             answer.status=result.status;answer.steps=std::move(result.steps);return answer;
         }
-        if(!impl->prepare_phase(1)&&impl->prepare_graph(0,3)){
+        ControlScratch scratch;
+        if(!impl->prepare_phase(1)&&impl->prepare_graph(0,3,&scratch)){
             auto result=linear_run(*impl->extended_plan(true),impl->original,input,nullptr,variable,false,impl->stats);
             answer.status=result.status;answer.steps=std::move(result.steps);return answer;
         }
         if(!impl->phase_plan&&!impl->prepare_phase(2)){
-            if(!impl->prepare_next()){
+            if(!impl->prepare_next(0,0,&scratch)){
+                if(auto* branch=impl->guard_branch(input,true))
+                    if(auto result=impl->run_guards(*branch,input,nullptr,variable,false)){
+                        answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+                    }
+                if(impl->prepare_composed_face(&scratch)||impl->prepare_history_four(&scratch)){
+                    auto result=impl->run_local(input,nullptr,variable,false);
+                    answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+                }
+                if(impl->prepare_late(&scratch))if(auto result=impl->run_late(input,nullptr,variable)){
+                    answer.status=result->status;answer.steps=std::move(result->steps);return answer;
+                }
                 if(allow_dynamic&&impl->original.size()<=64&&impl->dynamic_admitted(nullptr)){
                     auto out=impl->probe_dynamic(input,nullptr,variable,true,true);
                     if(out.complete&&out.status!=l0_dynamic::Status::up_to){
@@ -2299,23 +3141,48 @@ unsigned Program::extended_depth(unsigned kind)const{
 unsigned Program::prepare_next(unsigned stage,unsigned depth){return impl->prepare_next(stage,depth);}
 unsigned Program::next_stage()const{return impl->next_plan?impl->next_plan->stage:0;}
 unsigned Program::next_depth()const{return impl->next_plan?impl->next_plan->depth:0;}
+unsigned Program::prepare_guards(const Vector& input){
+    const Z horizon;
+    validate_input(impl->n,input,horizon.v,std::nullopt);
+    const auto* branch=impl->guard_branch(input,true);
+    return branch?branch->kind:0;
+}
+unsigned Program::prepare_composed_face(){return impl->prepare_composed_face();}
+unsigned Program::prepare_history_four(){return impl->prepare_history_four();}
+unsigned Program::prepare_late(){return impl->prepare_late();}
+std::optional<Zero> Program::try_late_date(const Vector& input,mpz_srcptr horizon,std::size_t variable){
+    const Z global;
+    validate_input(impl->n,input,horizon?horizon:global.v,variable);
+    auto result=impl->run_late(input,horizon,variable);
+    if(!result)return std::nullopt;
+    return Zero{result->status,std::move(result->steps)};
+}
 std::size_t Program::cache_bytes()const noexcept{
     auto bytes=impl->bytes+impl->cal_bytes+(impl->flat?impl->flat->retained_bytes:0)
         +(impl->linear?impl->linear->retained_bytes:0)+(impl->phase_plan?impl->phase_plan->retained_bytes():0)
         +(impl->next_plan?impl->next_plan->retained_bytes:0);
     for(const auto&plan:impl->extended)if(plan)bytes+=plan->retained_bytes;
+    if(impl->guards)bytes+=impl->guards->bytes+impl->guards->plan_bytes;
+    if(impl->face_plan)bytes+=impl->face_plan->retained_bytes;
+    if(impl->history_plan)bytes+=impl->history_plan->retained_bytes;
+    if(impl->late_plan)bytes+=impl->late_plan->retained_bytes;
+    if(impl->emission_date)bytes+=impl->emission_date->bytes();
     return bytes;
 }
 std::size_t Program::persistence_revision()const noexcept{return impl->revision;}
 Statistics Program::statistics()const{auto s=impl->stats;s.cache_regions=impl->leaves.size();s.cache_bytes=cache_bytes();s.calendar_records=impl->cal_records.size();s.calendar_words=impl->cal_index?impl->cal_index->words.size():0;for(std::size_t j=0;j<impl->cal_records.size();++j)if(impl->cal_records[j].orbit_ident==j)s.calendar_orbits+=impl->cal_records[j].epochs().size();return s;}
 std::size_t Program::retained_bytes()const{return cache_bytes()-impl->shared_proof_bytes;}
-std::string Program::export_state()const{
+std::string Program::export_state()const{return export_state(nullptr);}
+std::string Program::export_state(ReaderSelector* selector)const{
+    if(selector)*selector=impl->next_plan?
+        ReaderSelector{next_stage(),next_depth(),impl->next_plan->kind}:ReaderSelector{};
     std::string out;wire_tuple(out,6);wire_int(out,2);wire_int(out,impl->n);wire_tuple(out,6);
     for(auto n:{impl->limits.regions,impl->limits.cache_bytes,impl->limits.matrix_cells,impl->limits.coefficient_bits,impl->limits.work,impl->limits.cycle_states})wire_int(out,n);
     wire_tuple(out,impl->leaves.size());for(const auto&leaf:impl->leaves){wire_tuple(out,leaf.decisions.size());for(auto b:leaf.decisions)wire_int(out,b);}
     wire_tuple(out,impl->blocked.size());for(const auto&prefix:impl->blocked_prefixes()){wire_tuple(out,prefix.size());for(auto b:prefix)wire_int(out,b);}
     wire_tuple(out,impl->leaves.size());for(const auto&leaf:impl->leaves)wire_int(out,!leaf.tested?0:leaf.failed?2:1);
-    const unsigned version=impl->next_plan?7:impl->phase_plan||impl->extended[0]||impl->extended[1]?6:impl->linear?5:4;
+    const unsigned version=!selector&&impl->next_plan?7:
+        impl->phase_plan||impl->extended[0]||impl->extended[1]?6:impl->linear?5:4;
     std::string wrapped;wire_tuple(wrapped,version+1);wire_int(wrapped,version);wrapped+=out;
     if(!impl->has_delta){wire_tuple(wrapped,4);wire_int(wrapped,2);wire_int(wrapped,0);wire_tuple(wrapped,impl->n);for(std::size_t j=0;j<impl->n;++j)wire_int(wrapped,0);wire_int(wrapped,0);}
     else if(impl->proof.kind==ProofKind::none){wire_tuple(wrapped,1);wire_int(wrapped,impl->proof_classified?1:0);}
@@ -2338,8 +3205,14 @@ std::string Program::export_state()const{
     }
     return wrapped;
 }
+bool Program::valid_reader(const ReaderSelector& selector)const{
+    const auto [stage,depth,kind]=selector;
+    if(!stage||stage>next_stages||!depth||depth>3||!kind||kind>3)return false;
+    Program checked(impl->n,impl->original,impl->limits);
+    return checked.prepare_next(static_cast<unsigned>(stage),static_cast<unsigned>(depth))==kind;
+}
 void Program::import_state(const std::string& data){
-    if(!impl->nodes.empty()||!impl->leaves.empty()||!impl->blocked.empty()||impl->cal_root_count()||!impl->cal_nodes.empty()||!impl->cal_records.empty()||impl->flat||impl->flat_attempted||impl->linear||impl->phase_plan||impl->extended[0]||impl->extended[1]||impl->next_plan||impl->next_declined)throw std::invalid_argument("L0 restore requires an empty store");
+    if(!impl->nodes.empty()||!impl->leaves.empty()||!impl->blocked.empty()||impl->cal_root_count()||!impl->cal_nodes.empty()||!impl->cal_records.empty()||impl->flat||impl->flat_attempted||impl->linear||impl->phase_plan||impl->extended[0]||impl->extended[1]||impl->next_plan||impl->next_declined||impl->guards||impl->face_plan||impl->history_plan||impl->late_plan)throw std::invalid_argument("L0 restore requires an empty store");
     const auto global=impl->ledger;std::shared_ptr<Ledger> overlay;
     std::shared_ptr<Ledger::Impl> base;std::size_t base_nodes=0,base_bytes=0;
     if(global){base=global->impl;base_nodes=base->nodes;base_bytes=base->bytes;overlay=std::make_shared<Ledger>(base->max_nodes,base->max_bytes);overlay->impl->attach(base);}
@@ -2397,8 +3270,9 @@ void Program::import_state_unchecked(const std::string& data){
         if(version==7){
             if(in.tuple()!=3)throw std::invalid_argument("invalid L0 next snapshot");
             const auto stage=in.integer(),depth=in.integer(),kind=in.integer();
-            if(!stage||stage>4||!kind||kind>3||(stage==4?depth!=3:depth<1||depth>2)||
-               ((stage==1||stage==3)&&kind!=3))throw std::invalid_argument("invalid L0 next snapshot recipe");
+            if(!stage||stage>next_stages||!kind||kind>3||
+               (stage==4?depth!=3:depth<1||depth>(stage>=5?3u:2u))||
+               ((stage==1||stage==3||stage>=5)&&kind!=3))throw std::invalid_argument("invalid L0 next snapshot recipe");
             next_stage=static_cast<unsigned>(stage);next_depth=static_cast<unsigned>(depth);
             next_kind=static_cast<unsigned>(kind);
         }
@@ -2449,7 +3323,8 @@ void Program::import_state_unchecked(const std::string& data){
     }
     if(in.at!=data.size())throw std::invalid_argument("trailing L0 cache data");
 }
-std::string Program::merge_state(const std::string& previous)const{
+std::string Program::merge_state(const std::string& previous)const{return merge_state(previous,nullptr);}
+std::string Program::merge_state(const std::string& previous,ReaderSelector* selector)const{
     Program old(impl->n,impl->original,impl->limits);old.import_state(previous);
     std::map<std::vector<unsigned char>,unsigned> choices;
     std::set<std::vector<unsigned char>> declines,prefixes;
@@ -2504,7 +3379,7 @@ std::string Program::merge_state(const std::string& previous)const{
                         std::tie(recipe->stage,recipe->depth,recipe->kind)))recipe=prior;
     if(recipe&&checked.prepare_next(recipe->stage,recipe->depth)!=recipe->kind)
         throw std::invalid_argument("merged L0 next calendar failed");
-    return checked.export_state();
+    return checked.export_state(selector);
 }
 namespace {
 #include "l0_modular_detail.hpp"

@@ -67,6 +67,42 @@ class _PaidClock:
         return None, False
 
 
+_FACTORIALS = (1, 1, 2, 6, 24, 120, 720, 5040, 40320, 362880, 3628800, 39916800, 479001600)
+_MIN_INVERSION_BITS = 64
+
+
+def _positive_crossing(ticks, coefficients, wanted, low, high):
+    """Search within ticks(low) < wanted <= ticks(high), or decline."""
+    from resources import _ceil_root
+
+    best = None
+    # Any positive term alone gives an upper bound. Select by cheap bit
+    # length before invoking the exact root, especially when the leading
+    # coefficient is small compared with a lower-degree term.
+    for degree, coefficient in enumerate(coefficients[1:], 1):
+        if coefficient:
+            needed = (wanted*_FACTORIALS[degree]-1)//coefficient+1
+            exponent = ((needed-1).bit_length()+degree-1)//degree
+            bound = degree-1+(1 << exponent)
+            if best is None or bound < best[0]:
+                best = bound, degree, needed
+    _, degree, needed = best
+    high = min(high, degree-1+_ceil_root(needed, degree))
+    for _ in range(32):
+        if low+1 >= high:
+            return high
+        total = ticks(high)
+        before = ticks(high-1)
+        if before < wanted:
+            return high
+        # Convexity gives P(k)-P(k-s) <= s*(P(k)-P(k-1)). A floor
+        # division thus moves to a point still at or above the threshold.
+        slope = total-before
+        jump = (total-wanted)//slope
+        high-=jump
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class _PolynomialPaidClock:
     coefficients: tuple
@@ -90,6 +126,13 @@ class _PolynomialPaidClock:
                 lower = max(near, horizon-8)
             else:
                 lower, horizon = near, horizon-8
+                coefficients = self.coefficients
+                if (horizon.bit_length() >= _MIN_INVERSION_BITS and
+                        3 < len(coefficients) <= len(_FACTORIALS) and not coefficients[0] and
+                        coefficients[-1] > 0 and all(v >= 0 for v in coefficients)):
+                    date = _positive_crossing(self.ticks, coefficients, wanted, lower, horizon)
+                    if date is not None:
+                        return date
         return _first_sample(self.ticks, wanted, horizon, lower, ceiling)
 
     def sampled(self, orbit, horizon):

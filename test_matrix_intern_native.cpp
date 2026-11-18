@@ -52,6 +52,22 @@ int main() {
     const auto compact=engine.from_matrix(sparse);
     require(compact.active.size()==3);
     require(same(engine.apply(compact.id,x,t.v),literal(sparse,x,9)));
+    // Cached cubic powers can share equal entries, while the public copy owns
+    // every entry independently and remains writable after the cache is used.
+    Matrix cubic;
+    cubic.n=3;
+    for(unsigned long cell:{2ul,1ul,1ul,1ul,1ul,0ul,0ul,0ul,1ul})cubic.a.emplace_back(cell);
+    const auto cubic_plan=engine.from_matrix(cubic);
+    Z long_run(8201ul);
+    const auto expected_power=engine.power(cubic_plan.id,long_run.v);
+    require(mpz_cmp(expected_power.a[1].v,expected_power.a[2].v)==0);
+    auto copy=engine.power(cubic_plan.id,long_run.v);
+    const auto misses=engine.stats().power_misses;
+    for(auto& cell:copy.a)mpz_set_ui(cell.v,77);
+    require(same(engine.power(cubic_plan.id,long_run.v).a,expected_power.a));
+    require(engine.stats().power_misses==misses);
+    require(same(engine.apply(cubic_plan.id,Vector(3,Z(1ul)),long_run.v),
+                 literal(cubic,Vector(3,Z(1ul)),8201)));
     // Huge exponents remain modest exact outputs for N^2=0. Exercise binary
     // cache keys, their final partial machine word, hits and neighbouring keys.
     for(std::size_t n:{std::size_t(4),std::size_t(8),std::size_t(16)}){

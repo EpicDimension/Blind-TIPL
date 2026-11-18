@@ -109,6 +109,97 @@ def stop_slice(rows, width, stop):
     return coordinates, program, indices[stop]
 
 
+class FiniteEmissionDate:
+    """A Boolean STOP suffix after the one-shot unary emissions are exhausted."""
+    __slots__ = ('rows', 'consumed', 'inputs', 'last')
+
+    def __init__(self, rows, consumed, inputs):
+        self.rows, self.consumed, self.inputs = rows, consumed, inputs
+        self.last = None
+
+    @classmethod
+    def find(cls, rows):
+        def mask(variables):
+            return sum(1 << v for v in variables)
+
+        targets = mask({v for _, _, targets in rows for v in targets})
+        written = targets | mask({v for sources, _, _ in rows for v in sources})
+        tail, consumed, inputs = [], 0, 0
+        for sources, guards, targets_row in rows:
+            source, test, output = map(mask, (sources, guards, targets_row))
+            delta = len(sources) == 2
+            if not delta and not (source & targets or test & written):
+                # If the immutable guards were positive, this source was
+                # emptied in the first pass. Otherwise the row stays disabled.
+                continue
+            tail.append((source | test, source, output, delta))
+            consumed |= source
+            inputs |= source | test
+        if len(tail) == len(rows):
+            return None
+        return cls(tuple(tail), consumed, tuple(v for v in range(inputs.bit_length()) if inputs >> v & 1))
+
+    def _suffix(self, mask, stop):
+        rows = self.rows
+        while True:
+            possible = mask
+            for _, _, targets, _ in rows:
+                possible |= targets
+            following = tuple(row for row in rows if row[0] & possible == row[0])
+            if len(following) == len(rows):
+                break
+            rows = following
+        live = stop
+        while True:
+            following = live
+            for required, sources, targets, _ in rows:
+                if live & (sources | targets):
+                    following |= required
+            if following == live:
+                break
+            live = following
+        # Close backwards over every source and guard which can affect STOP.
+        # A delta outside that closure may still change its own variables.
+        code = []
+        for required, sources, targets, delta in rows:
+            if live & (sources | targets):
+                if delta:
+                    return None
+                code.append((required, sources, targets & live))
+        return (live, tuple(code)) if any(sources & stop for _, sources, _ in code) else (0, ())
+
+    def date(self, values, stop):
+        bit = 1 << stop
+        if not self.consumed & bit:
+            return 0
+        initial = sum(1 << v for v in self.inputs if values[v])
+        last = self.last
+        if last is not None and last[0] == initial and last[1] == bit:
+            return last[2]
+        suffix = self._suffix(initial, bit)
+        answer = None
+        if suffix is not None:
+            live, code = suffix
+            answer = 0
+            if code:
+                mask = initial & live
+                seen = {mask}
+                answer = None
+                for at in range(1, 17):
+                    for required, source, targets in code:
+                        if mask & required == required:
+                            mask = (mask ^ source) | targets
+                    if not mask & bit:
+                        answer = at
+                        break
+                    if mask in seen:
+                        answer = 0
+                        break
+                    seen.add(mask)
+        self.last = initial, bit, answer
+        return answer
+
+
 def bounded_date(word, values, steps, stop):
     """Prepare a smaller date evaluator only after a nontrivial first query."""
     original = word.generic()

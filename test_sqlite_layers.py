@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from d0 import Pool
-from pid import Call, Limits
+from pid import Call, Limits, encode
 from test_d0_sqlite import Native, database
 from test_hierarchy import fixture, literal_hierarchy, native_query
 from test_hot_d0 import cases as d0_cases
@@ -113,6 +113,58 @@ class SQLiteLayersTests(unittest.TestCase):
         empty = Pool().load(self.path, programs=[])
         self.assertEqual(empty.stats()['analyses'], 0)
         self.assertEqual(empty.stats()['nodes'], 0)
+
+    def load_selected_tree_once(self, number, slot):
+        import d0_binary as binary
+        import d0_sqlite_selection as selection
+
+        with database(self.path) as db:
+            payload, = db.execute("SELECT value FROM d0_entries WHERE slot=?", (slot,)).fetchone()
+        self.assertGreaterEqual(len(payload), selection._TREE_REUSE_MIN)
+        decodes = []
+        decode_tree = binary.tree_unpack
+
+        def counted(blob):
+            if blob == payload:
+                decodes.append(blob)
+            return decode_tree(blob)
+
+        with patch.object(binary, 'tree_unpack', counted), patch.object(selection, 'tree_unpack', counted):
+            restored = Pool().load(self.path, programs=[number])
+        self.assertEqual(len(decodes), 1)
+        return restored, payload
+
+    def test_selected_guard_tree_reaches_validation_once(self):
+        case = guarded_d0()
+        number = case[0]
+        pool = Pool()
+        self.assert_evaluation(pool.analyze(number), case)
+        pool.save(self.path)
+        restored, payload = self.load_selected_tree_once(number, 80)
+        self.assert_evaluation(restored.analyze(number), case)
+        with database(self.path) as db:
+            db.execute("UPDATE d0_entries SET value=? WHERE slot=80", (payload.hex(),))
+        with self.assertRaises(ValueError):
+            Pool().load(self.path, programs=[number])
+
+    def test_selected_power_tree_reaches_validation_once(self):
+        from d0_binary import tree_pack, tree_unpack
+
+        raw = (((0,), (), (1, 2)), ((1,), (), (0, 3)),
+               ((2,), (), (1, 3)), ((3,), (), (0, 2)))
+        number = encode(raw)[0]
+        pool = Pool()
+        expected = tuple(map(tuple, pool.cook(number).power(4096)))
+        pool.save(self.path)
+        restored, payload = self.load_selected_tree_once(number, 141)
+        self.assertEqual(tuple(map(tuple, restored.cook(number).power(4096))), expected)
+        version, modulus, basis, ladder = tree_unpack(payload)
+        last = ladder[-1]
+        corrupt = version, modulus, basis, ladder[:-1]+((last[0]+1, *last[1:]),)
+        with database(self.path) as db:
+            db.execute("UPDATE d0_entries SET value=? WHERE slot=141", (tree_pack(corrupt),))
+        with self.assertRaises(ValueError):
+            Pool().load(self.path, programs=[number])
 
     def test_external_writer_after_selective_snapshot_keeps_both_sets(self):
         old = guarded_d0()

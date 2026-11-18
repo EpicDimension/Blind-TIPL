@@ -130,7 +130,7 @@ class _Block:
 
     @staticmethod
     def _date(analysis, local, steps, stop):
-        route = None if stop is None else analysis.routes[stop]
+        route = None if stop is None else analysis.recipe._routes[stop]
         if route is None:
             return steps, False, True
         part = analysis.parts[route[0]]
@@ -152,7 +152,7 @@ class _Block:
                     values[stop] == min(values[v] for v in sources))
         analysis, mapping, indices = self.prepare(word)
         variable = indices.get(stop)
-        route = None if variable is None else analysis.routes[variable]
+        route = None if variable is None else analysis.recipe._routes[variable]
         if route is None:
             return False
         part = analysis.parts[route[0]]
@@ -187,7 +187,7 @@ class _Block:
             return None
         analysis, mapping, indices = self.prepare(word)
         variable = indices.get(stop)
-        route = None if variable is None else analysis.routes[variable]
+        route = None if variable is None else analysis.recipe._routes[variable]
         if route is None:
             return None
         part = analysis.parts[route[0]]
@@ -256,15 +256,15 @@ class _Block:
         local_stop = indices.get(stop)
         if dates:
             return self._date(analysis, local, steps, local_stop)
-        if local_stop is not None and analysis.routes[local_stop] is not None:
+        if local_stop is not None and analysis.recipe._routes[local_stop] is not None:
             result = analysis.evaluate(local, steps, stop_variable=local_stop)
             output, elapsed, found = result.values, result.steps, result.terminated
         else:
             output, elapsed, found = analysis.apply(local, steps), steps, False
         for i, v in enumerate(mapping):
-            if analysis.routes[i] is not None:
+            if analysis.recipe._routes[i] is not None:
                 values[v] = output[i]
-        return elapsed, found, stop is not None and (local_stop is None or analysis.routes[local_stop] is None)
+        return elapsed, found, stop is not None and (local_stop is None or analysis.recipe._routes[local_stop] is None)
 
 
 @dataclass(slots=True)
@@ -286,7 +286,7 @@ class _Idle(_Block):
         analysis, mapping, indices = self.probe.prepare(word)
         local = tuple(1 if v == marker else values[v] for v in mapping)
         stop = indices[marker]
-        index, variable = analysis.routes[stop]
+        index, variable = analysis.recipe._routes[stop]
         part = analysis.parts[index]
         body = part.word
         entry = tuple(local[v] for v in part.local_to_global)
@@ -1002,10 +1002,34 @@ class _LevelRun:
                          self.dates, self.scope)
 
 
+
+def _feedback_boundary(group):
+    if len(group.activation) != 1:
+        return None
+    pc, call, _ = group.activation[0]
+    if pc != 1 or call.guard is not None or call.flat is None:
+        return None
+    prefix = group.operations[0].rows
+    if len(prefix) > 3:
+        return None
+    for sources, guards, targets in prefix:
+        if len(sources) == 2 and call.timer in targets:
+            return sources, guards
+    return None
+
+
+def _feedback_branch(control, values):
+    (left, right), guards = control
+    a, b = values[left], values[right]
+    if not a or not b or guards and (not values[guards[0]] or len(guards) == 2 and not values[guards[1]]):
+        return 0
+    return 1 if a < b else 2 if a == b else 3
+
+
 class _GroupRun:
     __slots__ = ('group', 'steps', 'stop', 'at', 'pc', 'call', 'acted', 'reads',
                  'flags', 'observers', 'checkpoint', 'baseline', 'power', 'period', 'never', 'dates', 'inactive',
-                 'wait', 'lower_after_probe', 'scope')
+                 'wait', 'lower_after_probe', 'scope', 'feedback_retry')
 
     def __init__(self, group, values, steps, stop, dates, scope=None):
         self.group, self.steps, self.stop = group, steps, stop
@@ -1017,6 +1041,7 @@ class _GroupRun:
         self.acted = self.never = False
         self.wait = _WAIT_PENDING if group.idle is not None and steps >= _WAIT_MIN else 0
         self.lower_after_probe = 0
+        self.feedback_retry = None
         self.reads = ()
         if steps > 2 and group.reads and (group.reads | group.writes).bit_count() <= 128:
             self.reads = tuple(_bits(group.consumed))
@@ -1173,7 +1198,13 @@ class _GroupRun:
                 lowered = run_bounded_group(word, self.group, values, self.steps, self.stop, self.dates)
                 if lowered is not None:
                     return lowered
+                if self.steps >= 66:
+                    control = _feedback_boundary(self.group)
+                    if control is not None:
+                        self.feedback_retry = control, _feedback_branch(control, values), False
                 feedback = self._feedback(tape, word, values, self.steps)
+                if self.at:
+                    self.feedback_retry = None
                 if feedback is not None:
                     return feedback
         if previous is not None:
@@ -1256,6 +1287,18 @@ class _GroupRun:
                     self.baseline = tuple(map(values.__getitem__, self.observers))
                     self.power = 2*self.period
                     self.period = 0
+            if self.feedback_retry is not None and self.steps-self.at >= 64:
+                control, branch, changed = self.feedback_retry
+                current = _feedback_branch(control, values)
+                if current != branch:
+                    self.feedback_retry = control, current, True
+                elif changed:
+                    self.feedback_retry = None
+                    self.pc, self.acted = 0, False
+                    feedback = self._feedback(tape, word, values, self.steps-self.at)
+                    if feedback is not None:
+                        elapsed, found, never = feedback
+                        return self.at+elapsed, found, never
             if self.at == self.lower_after_probe:
                 remaining = self.steps-self.at
                 lowered = run_autonomous_group(word, self.group, values, remaining, self.stop, self.dates)
@@ -1319,6 +1362,31 @@ def _date_slice(events, width, stop):
     return projected
 
 
+_NO_DATE_DAG_ENTRY = object()
+
+
+def _date_dag_bound(word):
+    if word.width > 128 or len(word.program) > 256:
+        return None
+    pool = word.pool
+    bounds = getattr(pool, '_hierarchy_stop_dag', None)
+    if bounds is None:
+        bounds = pool._hierarchy_stop_dag = {}
+    proof = bounds.get(word, _NO_DATE_DAG_ENTRY)
+    if proof is _NO_DATE_DAG_ENTRY:
+        if len(bounds) >= 256:
+            return None
+        from hierarchy_stop_dag import activation_bound
+
+        passes = activation_bound(word.program)
+        simple = all(end-start == 3 for start, end in word.call_spans)
+        proof = None if passes is None else (passes << 1) | simple
+        bounds[word] = proof
+        if (journal := pool._journal) is not None:
+            journal.retained += 64
+    return proof
+
+
 def _projected_date(word, values, steps, stop):
     if word.width < 4 or len(word.program) > 256 or steps < 64 and max(values) < 4096:
         return None
@@ -1329,15 +1397,28 @@ def _projected_date(word, values, steps, stop):
     plans, rejected = cache
     key = word, stop
     plan = plans.get(key)
-    if plan is None and len(plans) < 64 and key not in rejected:
+    scratch = None
+    if plan is None and key not in rejected:
         events = _date_slice(word.program, word.width, stop)
         if events:
             from components import Analysis, _normalize, _split
 
             local, mapping = _normalize(events)
-            plan = plans[key] = Analysis(pool, _split(pool, local, len(mapping))), mapping, mapping.index(stop)
-            if (journal := pool._journal) is not None:
-                journal.retained += 152+mapping.__sizeof__()
+            variable = mapping.index(stop)
+            if len(plans) < 64:
+                plan = plans[key] = Analysis(pool, _split(pool, local, len(mapping))), mapping, variable
+                if (journal := pool._journal) is not None:
+                    journal.retained += 152+mapping.__sizeof__()
+            else:
+                # The slice can be essential even after its cache is full.
+                from d0 import Pool
+
+                scratch = Pool()
+                try:
+                    plan = Analysis(scratch, _split(scratch, local, len(mapping))), mapping, variable
+                except BaseException:
+                    vars(scratch).clear()
+                    raise
         elif len(rejected) < 128:
             rejected.add(key)
             if (journal := pool._journal) is not None:
@@ -1345,7 +1426,13 @@ def _projected_date(word, values, steps, stop):
     if plan is None:
         return None
     analysis, mapping, variable = plan
-    date = analysis.first_zero_until(tuple(map(values.__getitem__, mapping)), steps, variable)
+    try:
+        date = analysis.first_zero_until(tuple(map(values.__getitem__, mapping)), steps, variable)
+    finally:
+        if scratch is not None:
+            # Only the date escapes a transient projection. Break its pool
+            # ownership cycles immediately, including on an exception.
+            vars(scratch).clear()
     found = date.status == 'FOUND'
     return Result(values, date.steps if found else steps, date.steps if found else None, date.status, {})
 
@@ -1363,10 +1450,156 @@ def _drive(tape, word, state, root):
     return previous
 
 
+_MAX_DEPTH = 4
+_MAX_EVENTS = 64
+_MAX_WIDTH = 32
+_MAX_STEPS = 8
+_MAX_CALL_PASSES = 64
+_ROW_BUDGET = 768
+
+
+def _short_tape(events):
+    """Share original row tuples and group consecutive rows into one pass."""
+    body, rows, stack = [], [], []
+
+    def flush():
+        if rows:
+            body.append((0, tuple(rows)))
+            rows.clear()
+
+    for tag, row in events:
+        if tag == 0:
+            rows.append(row)
+        elif tag == 1:
+            flush()
+            stack.append((body, row))
+            body = []
+        else:
+            flush()
+            child = tuple(body)
+            body, (sources, guards, targets) = stack.pop()
+            leaf = child[0][1] if len(child) == 1 and child[0][0] == 0 and len(child[0][1]) == 1 else None
+            body.append((1, sources[0], guards[0] if guards else -1, targets[0] if targets else -1,
+                         child, leaf))
+    flush()
+    return tuple(body)
+
+
+def _short_pass(tape, state, credits, persistent=False):
+    for op in tape:
+        if not op[0]:
+            one_pass(op[1], state)
+            continue
+        _, timer, guard, counter, body, leaf = op
+        amount = state[timer]
+        if not amount or guard != -1 and not state[guard]:
+            continue
+        if leaf is not None:
+            one_pass(leaf, state)
+            count = 1 if guard != -1 and not state[guard] else amount
+        elif persistent:
+            # T=1 of a sole flat block uses only one_pass. Nested calls
+            # and any other timer need the normal learned evaluation.
+            if amount != 1 or len(body) != 1 or body[0][0]:
+                return False
+            one_pass(body[0][1], state)
+            count = 1
+        else:
+            for count in range(1, amount+1):
+                credits[0] -= 1
+                if credits[0] < 0 or not _short_pass(body, state, credits):
+                    return False
+                if guard != -1 and not state[guard]:
+                    break
+        state[timer] -= count
+        if counter != -1:
+            state[counter] += count
+    return True
+
+
+
+def _run_short(word, events, values, steps, stop, single, persistent=False):
+    cached = word._hierarchy_short
+    code = _short_tape(events) if cached is None else cached[0]
+    state = list(values)
+    budget = [min(_MAX_CALL_PASSES, _ROW_BUDGET//len(events))]
+    for elapsed in range(1, steps+1):
+        if not _short_pass(code, state, budget, persistent):
+            # The fallback starts from the original input and builds its
+            # normal tape, so later requests skip the short attempt.
+            return None
+        if stop is not None and not state[stop]:
+            status, horizon = 'FOUND', elapsed
+            break
+        if single:
+            status, horizon = ('NEVER' if stop is not None else 'UP_TO'), steps
+            break
+    else:
+        status, horizon = 'UP_TO', steps
+    if cached is None:
+        journal = word.pool._journal
+        owner = None
+        if journal is not None:
+            from weakref import ref
+
+            owner = ref(journal)
+        word._hierarchy_short = cached = code, owner
+        if journal is not None:
+            from d0_journal import runtime_bytes
+
+            journal.retained += runtime_bytes(cached, (word, word.pool, *(row for _, row in events)))
+    return Result(tuple(state), horizon, horizon if status == 'FOUND' else None, status, {})
+
+
+def _private_chain(syntax, values, steps, stop=None, *, dates=False):
+    """Timer and counter coordinates are private by the _ChainWord certificate."""
+    depth, counters, leaf = syntax
+    flags = counters.to_bytes((depth+7)//8,'little')
+    state = list(values)
+    timer = 0
+    for at in range(depth):
+        amount = state[timer]
+        if not amount:
+            break
+        counter = flags[at//8] >> (at%8) & 1
+        state[timer] = 0
+        if counter:
+            state[timer+1] += amount
+        timer += 1+counter
+    else:
+        sources, guards, targets = leaf
+        first_guard = timer+sources
+        if not guards or state[first_guard] and (guards == 1 or state[first_guard+1]):
+            amount = state[timer]
+            if sources == 2:
+                amount = min(amount, state[timer+1])
+                state[timer+1] -= amount
+            if amount:
+                state[timer] -= amount
+                first_target = first_guard+guards
+                if targets:
+                    state[first_target] += amount
+                    if targets == 2:
+                        state[first_target+1] += amount
+    found = stop is not None and not state[stop]
+    return Result(values if dates else tuple(state), 1 if found else steps,
+                  1 if found else None,'FOUND' if found else 'NEVER' if stop is not None else 'UP_TO',{})
+
+
 def run_word(word, values, steps, stop=None, *, dates=False):
     """Run a validated call word, observing STOP at its own pass boundaries."""
     if stop is not None and not values[stop]:
         return Result(values, 0, 0, 'FOUND', {})
+    journal = word.pool._journal
+    volatile = journal is not None and not journal.persist
+    if (syntax := getattr(word, 'syntax', None)) is not None:
+        # The general tape learns a reusable child when its body fits the
+        # link limit. Keep doing so in pools that can later be saved.
+        if steps and (volatile or (2*syntax[0]-1 > _CHILD_LINK_EVENTS and
+                                   (word, 0) not in word.pool._child_plans)):
+            return _private_chain(syntax, values, steps, stop, dates=dates)
+        if not steps and not dates:
+            return Result(values, 0, None, 'UP_TO', {})
     if dates and not any(row is not None and stop in row[0] for _, row in word.program):
         return Result(values, steps, None, 'NEVER', {})
     if not steps:
@@ -1376,17 +1609,60 @@ def run_word(word, values, steps, stop=None, *, dates=False):
         timer, guard, _ = word.program[0][1]
         if not values[timer[0]] or guard and not values[guard[0]]:
             return Result(values, steps, None, 'NEVER' if stop is not None else 'UP_TO', {})
-    if dates and not (single and word.calls == 1):
-        result = _projected_date(word, values, steps, stop)
-        if result is not None:
-            return result
     tape = word._hierarchy
+    # A public pool can be saved later. The narrow non-volatile path only
+    # accepts calls that the ordinary engine runs without learning facts.
+    if (tape is None and steps <= _MAX_STEPS and not dates and word.depth <= _MAX_DEPTH and
+            word.width <= _MAX_WIDTH and len(word.program) <= _MAX_EVENTS and
+            (volatile or steps == 1 and word.depth == 1)):
+        if (result := _run_short(word, word.program, values, steps, stop, single, not volatile)) is not None:
+            return result
+    date_bound = False
+    horizon = steps
+    if dates and not (single and word.calls == 1):
+        simple = False
+        if steps >= 8:
+            proof = _date_dag_bound(word)
+            if proof is not None and (proof >> 1) <= steps:
+                date_bound = True
+                simple = proof & 1
+                if simple:
+                    steps = proof >> 1
+        if not simple:
+            # Preserve projection and solver admission at the original T. A
+            # child can form a huge unrelated output in one root pass.
+            result = _projected_date(word, values, steps, stop)
+            if result is not None:
+                if date_bound and not result.terminated:
+                    return Result(values, horizon, None, 'NEVER', result.stats)
+                return result
+    recount = False
     if tape is None:
         tape = word._hierarchy = _tape(word.program)
+        short = word._hierarchy_short
+        word._hierarchy_short = None
         if (journal := word.pool._journal) is not None:
             from d0_journal import runtime_bytes
-            journal.retained += runtime_bytes(tape, (word, word.pool, *(row for _, row in word.program)))
+            detached = (word, word.pool, *(row for _, row in word.program))
+            journal.retained += runtime_bytes(tape, detached)
+            if short:
+                owner = short[1]
+                if owner is not None and owner() is journal:
+                    journal.retained -= runtime_bytes(short, detached)
+                else:
+                    recount = True
     state = list(values)
-    elapsed, found, never = _drive(tape, word, state, _LevelRun(tape[0], steps, stop, dates))
+    root = _LevelRun(tape[0], steps, stop, dates)
+    if recount:
+        from d0_journal import restored_bytes
+
+        try:
+            elapsed, found, never = _drive(tape, word, state, root)
+        finally:
+            journal.retained = restored_bytes(word.pool)
+    else:
+        elapsed, found, never = _drive(tape, word, state, root)
+    if date_bound and not found:
+        elapsed, never = horizon, True
     return Result(tuple(state), elapsed, elapsed if found else None,
                   'FOUND' if found else 'NEVER' if never else 'UP_TO', {})

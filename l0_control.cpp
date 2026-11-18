@@ -1,4 +1,5 @@
 #include "l0_control.hpp"
+#include "l0_dominant.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -82,10 +83,12 @@ Vector eliminate(const Vector&row,const Vector&equality_row,std::size_t pivot){
     for(std::size_t i=0;i<row.size();++i){mpz_mul(out[i].v,factor.v,row[i].v);if(mpz_sgn(equality_row[pivot].v)>0)mpz_submul(out[i].v,row[pivot].v,equality_row[i].v);else mpz_addmul(out[i].v,row[pivot].v,equality_row[i].v);}
     return out;
 }
-bool fm_add(std::map<Vector,bool,ControlRowLess>&rows,Vector row,bool strict){
-    row=normal(std::move(row));if(row.empty())return !strict;
+bool fm_insert(std::map<Vector,bool,ControlRowLess>&rows,Vector row,bool strict){
+    if(row.empty())return !strict;
     auto other=rows.find(neg(row));if(other!=rows.end()&&(strict||other->second))return false;
-    auto found=rows.find(row);if(found==rows.end())rows.emplace(std::move(row),strict);else found->second|=strict;return true;
+    auto found=rows.try_emplace(std::move(row),strict);
+    if(!found.second)found.first->second|=strict;
+    return true;
 }
 int feasible_raw(const Cone&cone,Work&w){
     const auto width=!cone.inequalities.empty()?cone.inequalities.begin()->first.size():!cone.equalities.empty()?cone.equalities.begin()->size():0;
@@ -95,12 +98,28 @@ int feasible_raw(const Cone&cone,Work&w){
     while(!eq.empty()){
         w.charge();std::stable_sort(eq.begin(),eq.end(),[](const Vector&a,const Vector&b){
             auto count=[](const Vector&r){std::size_t k=0;for(const auto&v:r)k+=mpz_sgn(v.v)!=0;return k;};return count(a)<count(b);});
-        auto erow=normal(eq.front());eq.erase(eq.begin());if(erow.empty())continue;
+        auto erow=std::move(eq.front());eq.erase(eq.begin());if(erow.empty())continue;
         std::size_t pivot=0;while(!mpz_sgn(erow[pivot].v))++pivot;
         std::map<Vector,bool,ControlRowLess> fresh;
-        for(const auto&p:rows){w.charge(n);auto row=eliminate(p.first,erow,pivot);if(bits(row)>w.limits.coefficient_bits)return -1;if(!fm_add(fresh,std::move(row),p.second))return 0;}
+        for(const auto&p:rows){
+            w.charge(n);
+            if(!mpz_sgn(p.first[pivot].v)){
+                // Rows with no pivot coefficient are already primitive.
+                if(bits(p.first)>w.limits.coefficient_bits)return -1;
+                if(!fm_insert(fresh,p.first,p.second))return 0;
+                continue;
+            }
+            auto row=eliminate(p.first,erow,pivot);
+            if(bits(row)>w.limits.coefficient_bits)return -1;
+            if(!fm_insert(fresh,normal(std::move(row)),p.second))return 0;
+        }
         rows=std::move(fresh);std::vector<Vector> next;
-        for(const auto&r:eq){w.charge(n);auto row=normal(eliminate(r,erow,pivot));if(bits(row)>w.limits.coefficient_bits)return -1;if(!row.empty())next.push_back(std::move(row));}
+        for(auto&r:eq){
+            w.charge(n);
+            auto row=mpz_sgn(r[pivot].v)?normal(eliminate(r,erow,pivot)):std::move(r);
+            if(bits(row)>w.limits.coefficient_bits)return -1;
+            if(!row.empty())next.push_back(std::move(row));
+        }
         eq=std::move(next);++w.counts["equality_pivots"];
     }
     std::size_t pairs_used=0;
@@ -116,13 +135,21 @@ int feasible_raw(const Cone&cone,Work&w){
         if(!any)return 0;const auto pairs=std::get<0>(choice),pivot=std::get<2>(choice);
         if(pairs>w.limits.pairs-std::min(pairs_used,w.limits.pairs))return -1;
         w.space(times(plus(times(2,rows.size()),pairs),n),plus(times(2,rows.size()),pairs),times(2,w.limits.coefficient_bits));
-        std::vector<std::pair<Vector,bool>> pos,negative;
+        using Item=decltype(rows)::value_type;
+        std::vector<const Item*> pos,negative;
         std::map<Vector,bool,ControlRowLess> fresh;
-        for(const auto&p:rows){auto sign=mpz_sgn(p.first[pivot].v);if(sign>0)pos.push_back(p);else if(sign<0)negative.push_back(p);else fresh.insert(p);}
-        for(const auto&a:pos)for(const auto&b:negative){
+        for(const auto&p:rows){auto sign=mpz_sgn(p.first[pivot].v);if(sign>0)pos.push_back(&p);else if(sign<0)negative.push_back(&p);else fresh.insert(p);}
+        for(const auto*a:pos)for(const auto*b:negative){
             w.charge(n);++pairs_used;Vector row(n);
-            for(std::size_t i=0;i<n;++i){mpz_mul(row[i].v,b.first[pivot].v,a.first[i].v);mpz_neg(row[i].v,row[i].v);mpz_addmul(row[i].v,a.first[pivot].v,b.first[i].v);}
-            if(!fm_add(fresh,std::move(row),a.second||b.second))return 0;
+            for(std::size_t i=0;i<n;++i){
+                if(i==pivot)continue;
+                if(mpz_sgn(a->first[i].v)){
+                    mpz_mul(row[i].v,b->first[pivot].v,a->first[i].v);
+                    mpz_neg(row[i].v,row[i].v);
+                }
+                if(mpz_sgn(b->first[i].v))mpz_addmul(row[i].v,a->first[pivot].v,b->first[i].v);
+            }
+            if(!fm_insert(fresh,normal(std::move(row)),a->second||b->second))return 0;
         }
         rows=std::move(fresh);++w.counts["projection_pivots"];
     }
@@ -215,6 +242,117 @@ bool nonflat_prefix(const Vector& definite){
                 mpz_tstbit(reach[j].v,static_cast<mp_bitcnt_t>(i))&&++inside==2)return true;
     }return false;
 }
+template<bool Canonical>
+bool witness_policy(const std::vector<pid_row>& rows,std::size_t n,
+                    std::array<std::uint64_t,16>& state,std::string& key){
+    // Each original PC can at most double a coefficient. The caller admits
+    // at most 32 PCs, so signed 64-bit forms are exact throughout one pass.
+    using Form=std::array<std::int64_t,16>;
+    std::array<Form,16> forms;
+    const auto nonzero=[&](std::size_t v){
+        return std::any_of(forms[v].begin(),forms[v].end(),[](std::int64_t x){return x!=0;});
+    };
+    if constexpr(Canonical){
+        forms={};
+        for(std::size_t i=0;i<n;++i)forms[i][i]=1;
+    }
+    key.clear();
+    for(const auto& row:rows){
+        const auto a=row.variable[0][0];
+        const auto b=row.size[0]==2?row.variable[0][1]:a;
+        if constexpr(Canonical){
+            if(!nonzero(a)||!nonzero(b))continue;
+        }
+        unsigned failed=0;
+        for(unsigned j=0;j<row.size[1];++j){
+            const auto g=row.variable[1][j];
+            if constexpr(Canonical){
+                if(nonzero(g))key.push_back(state[g]?1:0);
+            }
+            if(!state[g]){failed=j+1;break;}
+        }
+        if(failed){
+            if constexpr(!Canonical)key.push_back(static_cast<char>(failed));
+            continue;
+        }
+        const bool right=state[a]>state[b];
+        const auto selected=right?b:a;
+        const auto amount=state[selected];
+        Form moved;
+        if constexpr(Canonical){
+            if(a!=b&&forms[a]!=forms[b])key.push_back(right?1:0);
+            moved=forms[selected];
+        }else key.push_back(static_cast<char>(3+2*right+(amount!=0)));
+        for(unsigned j=0;j<row.size[0];++j){
+            const auto v=row.variable[0][j];
+            state[v]-=amount;
+            if constexpr(Canonical)for(std::size_t k=0;k<n;++k)forms[v][k]-=moved[k];
+        }
+        for(unsigned j=0;j<row.size[2];++j){
+            const auto v=row.variable[2][j];
+            if(amount>std::numeric_limits<std::uint64_t>::max()-state[v])return false;
+            state[v]+=amount;
+            if constexpr(Canonical)for(std::size_t k=0;k<n;++k)forms[v][k]+=moved[k];
+        }
+    }
+    return true;
+}
+
+template<bool Canonical>
+bool sampled_nonflat(const std::vector<pid_row>& rows,const std::vector<std::size_t>& names,
+                     std::size_t width){
+    constexpr unsigned seeds=3,passes=7;
+    std::array<std::uint32_t,seeds*passes> edges{};
+    std::array<std::string,seeds*passes> policies;
+    std::string key;
+    unsigned count=0;
+    for(unsigned seed=0;seed<seeds;++seed){
+        std::array<std::uint64_t,16> state{};
+        for(std::size_t i=0;i<names.size();++i){
+            const auto v=names[i];
+            state[i]=seed==0?1:seed==1?v+1:width-v;
+        }
+        unsigned previous=0;
+        for(unsigned t=0;t<passes;++t){
+            if(!witness_policy<Canonical>(rows,names.size(),state,key))return false;
+            const auto end=policies.begin()+count;
+            const auto found=std::find(policies.begin(),end,key);
+            const auto here=static_cast<unsigned>(found-policies.begin());
+            if(found==end)policies[count++]=key;
+            if(t)edges[previous]|=std::uint32_t{1}<<here;
+            previous=here;
+        }
+    }
+    auto reach=edges;
+    for(unsigned k=0;k<count;++k)for(unsigned i=0;i<count;++i)
+        if(reach[i]&(std::uint32_t{1}<<k))reach[i]|=reach[k];
+    for(unsigned i=0;i<count;++i){
+        auto successors=edges[i];
+        if(!(successors&(successors-1)))continue;
+        for(unsigned j=0;j<count;++j){
+            const auto bit=std::uint32_t{1}<<j;
+            if(!(reach[j]&(std::uint32_t{1}<<i)))successors&=~bit;
+        }
+        if(successors&(successors-1))return true;
+    }
+    return false;
+}
+
+bool sampled_flat_rejection(const std::vector<pid_row>& rows,const std::vector<std::size_t>& names,
+                            std::size_t width,Work& work){
+    if(width>16||rows.size()<4||rows.size()>32)return false;
+    unsigned branches=0;
+    for(const auto& row:rows)branches+=row.size[1]+(row.size[0]==2);
+    // The cheap nomination cannot reject a word by itself. The second pass
+    // uses the same symbolic decisions as regions(), including trivial tests.
+    constexpr std::size_t scratch_objects=64;
+    constexpr std::size_t sample_work=128u<<10;
+    if(branches<3||work.limits.bytes<128*scratch_objects||work.limits.work<sample_work)return false;
+    const bool rejected=sampled_nonflat<false>(rows,names,width)&&sampled_nonflat<true>(rows,names,width);
+    if(rejected)work.space(0,scratch_objects);
+    return rejected;
+}
+
 Vector edges(const std::vector<Region>&rr,Work&w,bool early_nonflat){
     Vector out;out.reserve(rr.size());
     const bool witness=early_nonflat&&rr.size()>=16&&rr.size()<=128;
@@ -294,6 +432,12 @@ ControlRecipe recipe(const std::vector<Region>&rr,const std::vector<std::size_t>
             w.retained_bytes=plus(w.retained_bytes,cost);w.space();return out;}
     }
     if(!extended)return out;
+    // A quadratic clock has only zero or root-of-unity eigenvalues.
+    // Every positive matrix power then has an absolute trace at most n.
+    Z trace;
+    for(std::size_t i=0;i<n;++i)
+        mpz_add(trace.v,trace.v,powers.back()[i][i].v);
+    if(mpz_cmpabs_ui(trace.v,static_cast<unsigned long>(n))>0)return out;
     for(const std::size_t q:{1,2,3,4,6,8,12}){
         if(!getpower(n+3*q))break;
         const auto&a=powers[n];const auto&b=powers[n+q];const auto&c=powers[n+2*q];const auto&d=powers[n+3*q];
@@ -343,7 +487,10 @@ static ControlReport classify_control_impl(std::size_t width,const std::vector<p
             }
             out.face=true;
         }
-        w.space(times(n,n));out.regions=regions(rows,n,w,original_face?&face:nullptr);
+        w.space(times(n,n));
+        if(early_nonflat&&sampled_flat_rejection(rows,out.names,width,w))
+            throw Deferred("CONTROL_NONFLAT_WITNESS");
+        out.regions=regions(rows,n,w,original_face?&face:nullptr);
         for(const auto&r:out.regions){auto cost=plus(256,matbytes(r.matrix));
             for(const auto&p:r.cone.inequalities)cost=plus(cost,rowbytes(p.first));
             for(const auto&f:r.cone.equalities)cost=plus(cost,rowbytes(f));
@@ -413,10 +560,12 @@ PairControl pair_control(const ControlReport&base){
     return out;
 }
 
-bool pair_recipes(ControlReport&base,PairControl&pairs,bool extended,bool partial){
-    auto&lifted=pairs.graph;
+bool pair_recipes(ControlReport&base,const PairControl&pairs,bool extended,bool partial){
+    const auto&lifted=pairs.graph;
     if(!lifted.flat())return false;
     Work clocks(base.profile);
+    std::vector<ControlRecipe> recipes;
+    recipes.reserve(lifted.cycles.size());
     for(const auto&cycle:lifted.cycles){
         std::vector<std::size_t> policies;
         policies.reserve(cycle.size());
@@ -424,22 +573,14 @@ bool pair_recipes(ControlReport&base,PairControl&pairs,bool extended,bool partia
         auto proved=recipe(base.regions,policies,clocks,extended);
         if(!partial&&!proved.admitted)return false;
         if(extended)proved.terminal=terminal_cycle(lifted.adjacency,cycle);
-        lifted.recipes.push_back(std::move(proved));
+        recipes.push_back(std::move(proved));
     }
     base.label=lifted.label;
-    base.cycles=std::move(lifted.cycles);
-    base.recipes=std::move(lifted.recipes);
+    base.cycles=lifted.cycles;
+    base.recipes=std::move(recipes);
     return true;
 }
 }
 
-std::vector<std::pair<std::size_t,std::size_t>> refine_control_pairs(ControlReport&base,bool extended){
-    if(!base.closed()||base.flat())return {};
-    try{
-        auto pairs=pair_control(base);
-        if(pair_recipes(base,pairs,extended,false))return std::move(pairs.histories);
-    }catch(const Deferred&){}
-    return {};
-}
 #include "l0_control_next_detail.hpp"
 } }

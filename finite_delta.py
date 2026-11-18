@@ -228,7 +228,7 @@ class FiniteDeltaPlan(EventPlan):
             for owner, part in enumerate(background.parts):
                 for local in part.word.owned:
                     coordinate = part.local_to_global[local]
-                    self._routes[mapping[coordinate]] = background.routes[coordinate]
+                    self._routes[mapping[coordinate]] = background._routes[coordinate]
         self._boolean_parts = (() if background is None else tuple(
             (part, tuple((i, mapping[part.local_to_global[i]]) for i in part.word.owned
                          if mapping[part.local_to_global[i]] not in self._qindex))

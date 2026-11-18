@@ -325,6 +325,79 @@ struct RayResult {
     bool complete=false;
 };
 
+constexpr std::size_t affine_phases=8;
+
+template<class Events,class Step>
+std::optional<RayResult> affine_block(const Events& events,const std::vector<std::size_t>& next,
+        const std::array<Vector,affine_phases>& boundaries,std::size_t period,const Vector& end,
+        mpz_srcptr horizon,std::size_t stop,bool dates,const Vector& zeroes,Step& step){
+    const auto p=static_cast<unsigned long>(period);
+    Z count;
+    mpz_fdiv_q_ui(count.v,horizon,p);
+    if(mpz_cmp_ui(count.v,2)<0)return std::nullopt;
+    const auto& origin=boundaries.front();
+    auto slope=end;
+    for(std::size_t v=0;v<slope.size();++v)mpz_sub(slope[v].v,slope[v].v,origin[v].v);
+    mpz_sub_ui(count.v,count.v,1);
+    Replay<Events,Step> proof{events,next,step,origin,slope,std::move(count)};
+    // Each phase has its own observed value and slope over repetitions.
+    std::array<std::pair<Z,Z>,affine_phases> observations;
+    for(std::size_t phase=0;phase<period;++phase){
+        if(!proof.run(0,events.size()))return std::nullopt;
+        const auto& expected=phase+1==period?end:boundaries[phase+1];
+        if(!hierarchy_clock::equal(proof.values,expected))return std::nullopt;
+        if(stop<slope.size())observations[phase]={expected[stop],proof.rates[stop]};
+    }
+    if(!mpz_sgn(proof.last.v)||!hierarchy_clock::equal(proof.rates,slope))return std::nullopt;
+    mpz_add_ui(count.v,proof.last.v,1);
+
+    ExactEvaluation result;
+    Z hit,rest,divisor;
+    for(std::size_t v=0;v<slope.size();++v)if(mpz_sgn(slope[v].v)<0){
+        mpz_set(rest.v,origin[v].v);
+        mpz_addmul(rest.v,slope[v].v,count.v);
+        if(mpz_sgn(rest.v)<0)return std::nullopt;
+    }
+    mpz_mul_ui(result.steps.v,count.v,p);
+    if(stop<slope.size()){
+        for(std::size_t phase=0;phase<period;++phase){
+            const auto& [base,rate]=observations[phase];
+            if(!mpz_sgn(base.v))mpz_set_ui(hit.v,0);
+            else{
+                if(mpz_sgn(rate.v)>=0)continue;
+                mpz_neg(divisor.v,rate.v);
+                mpz_fdiv_qr(hit.v,rest.v,base.v,divisor.v);
+                if(mpz_sgn(rest.v)||mpz_cmp(hit.v,count.v)>=0)continue;
+            }
+            mpz_mul_ui(hit.v,hit.v,p);
+            mpz_add_ui(hit.v,hit.v,static_cast<unsigned long>(phase+1));
+            if(!result.terminated||mpz_cmp(hit.v,result.steps.v)<0){
+                mpz_set(result.steps.v,hit.v);
+                result.terminated=result.has_first_zero=true;
+            }
+        }
+    }
+    const bool complete=result.terminated||mpz_cmp(result.steps.v,horizon)==0;
+    if(result.terminated)result.first_zero=result.steps;
+    if(!dates||!complete){
+        unsigned long phases=0;
+        if(result.terminated){
+            mpz_sub_ui(count.v,result.steps.v,1);
+            phases=mpz_fdiv_q_ui(count.v,count.v,p)+1;
+        }
+        auto landed=origin;
+        for(std::size_t v=0;v<landed.size();++v)mpz_addmul(landed[v].v,slope[v].v,count.v);
+        if(phases){
+            Replay<Events,Step> answer{events,next,step,std::move(landed),zeroes,Z()};
+            for(unsigned long phase=0;phase<phases;++phase)
+                if(!answer.run(0,events.size()))return std::nullopt;
+            landed=std::move(answer.values);
+        }
+        result.values=std::move(landed);
+    }
+    return RayResult{std::move(result),complete};
+}
+
 struct Ledger {
     Vector first,second,payment,payment_rate;
     Z length;
@@ -381,7 +454,10 @@ std::optional<RayResult> affine(const Events& events,const std::vector<std::size
     ExactEvaluation result;
     Z remaining=hierarchy_accel::number(horizon),length,divisor,hit,rest;
     using ReplayType=Replay<Events,std::remove_reference_t<Step>>;
-    for(unsigned piece=0;piece<8;++piece){
+    const bool track=input.size()<=64&&mpz_cmp_ui(horizon,128)>=0;
+    std::array<Vector,affine_phases> boundaries;
+    std::size_t period=0;
+    for(std::size_t piece=0;piece<affine_phases;++piece){
         ReplayType exact{events,next,step,state,zeroes,Z()};
         if(!exact.run(0,events.size()))break;
         auto slope=exact.values;
@@ -403,9 +479,39 @@ std::optional<RayResult> affine(const Events& events,const std::vector<std::size
         }
         mpz_add(result.steps.v,result.steps.v,length.v);
         mpz_sub(remaining.v,remaining.v,length.v);
-        if(mpz_cmp_ui(length.v,1)==0)state=std::move(exact.values);
-        else if(!dates||(!result.terminated&&mpz_sgn(remaining.v)))
-            for(std::size_t v=0;v<state.size();++v)mpz_addmul(state[v].v,slope[v].v,length.v);
+        if(mpz_cmp_ui(length.v,1)==0){
+            if(track&&!result.terminated){
+                boundaries[period++]=std::move(state);
+                if(period>=2&&mpz_cmp_ui(remaining.v,static_cast<unsigned long>(period))>=0){
+                    const auto& origin=boundaries.front();
+                    const auto& first=boundaries[1];
+                    for(std::size_t v=0;v<origin.size();++v){
+                        if(mpz_cmp(origin[v].v,first[v].v)==0||
+                           mpz_cmp(origin[v].v,exact.values[v].v)!=0)continue;
+                        // These are unit passes already paid for by the ray.
+                        const auto passes=static_cast<unsigned long>(period);
+                        Z block_horizon;
+                        mpz_add_ui(block_horizon.v,remaining.v,passes);
+                        auto block=affine_block(events,next,boundaries,period,exact.values,
+                                                block_horizon.v,stop,dates,zeroes,step);
+                        if(block){
+                            auto& answer=block->evaluation;
+                            mpz_sub_ui(result.steps.v,result.steps.v,passes);
+                            mpz_add(answer.steps.v,answer.steps.v,result.steps.v);
+                            if(answer.terminated)answer.first_zero=answer.steps;
+                            return block;
+                        }
+                        break;
+                    }
+                }
+            }
+            state=std::move(exact.values);
+        }else{
+            for(std::size_t phase=0;phase<period;++phase)boundaries[phase].clear();
+            period=0;
+            if(!dates||(!result.terminated&&mpz_sgn(remaining.v)))
+                for(std::size_t v=0;v<state.size();++v)mpz_addmul(state[v].v,slope[v].v,length.v);
+        }
         if(result.terminated||!mpz_sgn(remaining.v)){
             if(result.terminated)result.first_zero=result.steps;
             if(!dates)result.values=std::move(state);

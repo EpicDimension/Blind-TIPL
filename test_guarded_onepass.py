@@ -18,6 +18,53 @@ def make(word):
 
 
 class GuardedOnePassTests(unittest.TestCase):
+    def test_native_short_mapped_state_reuses_shared_guard_parts_after_reopen(self):
+        from pid import decode, encode
+        from test_d0_sqlite import BUILD, Native
+        from test_hierarchy import native_query
+        from test_l0_total_regression import literal as stopped
+
+        rows = (((0,), (5,), (1, 2)), ((1,), (5,), (3,)), ((2,), (5,), (3,)),
+                ((4,), (5,), (6, 7)), ((6,), (5,), (8,)), ((7,), (5,), (8,)),
+                ((9,), (5,), (10, 11)), ((10,), (5,), (12,)), ((11,), (5,), (12, 13)))
+        pid, names = encode(rows, index_to_name=True)
+        rows = decode(pid)
+        values = tuple(tuple(0 if v == 4 else n for v in names)
+                       for n in (2, (1 << 64)-1, 1 << 105))
+        values += (tuple(0 if v == 5 else 1 for v in names),
+                   tuple(0 if v < 9 else v+1 for v in names))
+        index = names.index(9)
+
+        def exercise(native, horizons):
+            analysis = native.request(f'analyze {pid}')
+            self.assertEqual(analysis['width'], 14)
+            for t in horizons:
+                for entry in values:
+                    want = stopped(rows, entry, t, index)
+                    result = native_query(native, 'applyl0', analysis['id'], entry, t)
+                    self.assertEqual(tuple(result['values']), literal(rows, entry, t))
+                    result = native_query(native, 'evaluatel0', analysis['id'], entry, t, index)
+                    self.assertEqual((tuple(result['values']), result['steps'], result['terminated']),
+                                     (want.values, want.steps, want.first_zero is not None))
+
+        with tempfile.TemporaryDirectory(dir=BUILD, prefix='native-mapped-') as folder:
+            path = Path(folder)/'cache.sqlite3'
+            with Native() as native:
+                exercise(native, (1, 1, 0, 2))
+                native.request(f'save "{path.as_posix()}"')
+            restored = Pool().load(path, programs=[pid])
+            for entry in values:
+                self.assertEqual(restored.analyze(pid).apply(entry, 1), literal(rows, entry, 1))
+            restored.save(path)
+            with Native() as native:
+                native.request(f'load "{path.as_posix()}"')
+                exercise(native, (1, 2))
+                stats = native.request('stats')
+                exercise(native, (1, 1, 2))
+                self.assertEqual(native.request('stats')['successor_computations'],
+                                 stats['successor_computations'])
+                self.assertEqual(native.request('stats')['symbolic_states'], stats['symbolic_states'])
+
     def test_native_onepass_open_cache_and_sqlite_continuation(self):
         from pid import Limits, encode
         from test_d0_sqlite import Native

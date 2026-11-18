@@ -7,11 +7,13 @@ import unittest
 from types import SimpleNamespace
 from d0 import Pool
 from finite_returns import Plan, ReturnSpec
+from native_test_paths import native_executable
 from test_finite_returns import monomial_word, literal
 from pid import encode, Limits
 
 HERE = Path(__file__).resolve().parent
-EXE = HERE/'build'/'plan_prefix_activity'/'test_finite_returns_monomial.exe'
+EXE = native_executable('test_finite_returns_monomial',
+                        legacy='plan_prefix_activity/test_finite_returns_monomial')
 
 
 @unittest.skipUnless(EXE.is_file(), 'compile test_finite_returns_monomial.cpp first')

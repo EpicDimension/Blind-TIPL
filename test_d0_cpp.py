@@ -340,6 +340,19 @@ class NativeD0Tests(unittest.TestCase):
         self.request("cook", delta, error=True)
         self.assertEqual(self.apply(handle, (3, 7), 4), (3, 7))
 
+    def test_invalid_word_has_a_complete_response(self):
+        analysis = self.request("analyze", 2420)
+        for command in (("activityfinite", 5), ("supplyfinite", 5, 0),
+                        ("deltaprofile", 5), ("activitycycle", 5, 0)):
+            with self.subTest(command=command):
+                self.assertEqual(self.request(*command, error=True),
+                                 {"error": "unknown word"})
+                self.assertEqual(self.request("analysis", analysis["id"]), analysis)
+        self.assertEqual(self.request("activityfinite", "+-1", error=True),
+                         {"error": "expected nonnegative index"})
+        self.assertEqual(self.request("activityfinite", 1 << 100, error=True),
+                         {"error": "index too large"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,7 +42,7 @@ class _Program:
         from components import Analysis, Part, _split_flat, intern_recipe
 
         index = self.indices[original]
-        pi, variable = self.analysis.recipe.routes[index]
+        pi, variable = self.analysis.recipe._routes[index]
         part = self.analysis.parts[pi]
         word = part.word
         mapping = tuple(self.coordinates[v] for v in part.local_to_global)
@@ -79,7 +79,7 @@ class _Observation:
         return tuple((following >> v) & 1 for v in range(len(entry)))
 
     def known_zero(self, entry):
-        route = self.analysis.recipe.routes[self.variable]
+        route = self.analysis.recipe._routes[self.variable]
         if route is None or self.analysis.parts[route[0]].supported:
             return self.analysis.first_zero_global(entry, self.variable)
         # A finite numeric quotient can still be very large. Use a bounded
@@ -717,7 +717,7 @@ class _Autonomous:
 
     def _controller_zero(self, values, horizon, stop):
         index = self.controller.indices.get(stop)
-        if index is None or self.controller.analysis.recipe.routes[index] is None:
+        if index is None or self.controller.analysis.recipe._routes[index] is None:
             return None, True
         local = self.controller.entry(values)
         result = self.controller.analysis.first_zero_until(local, horizon, index)

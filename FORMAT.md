@@ -150,6 +150,15 @@ L0 PID 343 es `(r(0), r(0))`; su PID canónico ilimitado es 507.
 Con V1, PID n contiene n repeticiones de `r(0)`; materializar esa salida
 cuesta al menos su longitud, aunque el entero de entrada tenga pocos bits.
 
+`decode(pid, max_instructions=N, ...)` en Python y
+`pid decode PID [DEPTH DELTAS VARIABLES CHILDREN] --max-instructions N` en
+la CLI C permiten limitar esa materialización. Cada ordinaria y cada CALL
+cuentan una vez. Los retornos explícitos e implícitos no cuentan. El límite
+es opcional y admite cero. Si el programa lo excede, Python lanza
+`ValueError` y la CLI escribe `null` en su línea de salida, informa del
+error en stderr y devuelve estado distinto de cero. En V1 basta comparar
+el PID con el límite. El límite no forma parte de los espacios de numeración.
+
 Las pruebas finitas contrastan esta definición, pero no sustituyen el argumento
 de totalidad e inversa. Cambiar orden de tipos, selección de variables o cierres
 cambiaría la numeración; optimizar su implementación debe conservarlos.

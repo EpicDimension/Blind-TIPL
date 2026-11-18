@@ -409,6 +409,59 @@ class UniformD0Tests(unittest.TestCase):
         self.assertEqual(growth.apply((7,), 100), (7 << 100,))
         self.assertEqual(growth.apply((0,), 10**1000), (0,))
 
+    def test_uniform_ancestor_stop_shares_support_and_keeps_future_date(self):
+        def shift(width, scale):
+            return tuple(tuple(scale if i and j == i-1 else 0 for j in range(width))
+                         for i in range(width))
+
+        pool = Pool()
+        for width in (5, 64, 65, 130):
+            program = pool.from_matrix(shift(width, 3))
+            other = pool.from_matrix(shift(width, 2))
+            support = program.support
+            self.assertIs(support, other.support)
+            mask = (1 << width)-1
+            self.assertEqual(program.first_zero(mask, width-1), width)
+            if width > 64:
+                # A finite date beyond the ancestor budget uses the exact graph.
+                self.assertEqual(other.first_zero(mask, width-1), width)
+                self.assertEqual(support.zeros[mask, width-1], width)
+            else:
+                self.assertEqual(other.first_zero(mask ^ 2, width-1), width-2)
+                self.assertEqual(support.nodes, {})
+            result = program.evaluate((1,)*width, 1, stop_variable=width-1)
+            self.assertEqual((result.values, result.steps, result.first_zero, result.terminated),
+                             ((0,)+(3,)*(width-1), 1, width, False))
+
+        # A sparse wide support exercises the GMP/integer-mask reader, not the
+        # budget fallback for the wide shifts above.
+        matrix = [list(row) for row in shift(67, 3)]
+        matrix[65][65] = 1
+        wide = pool.from_matrix(matrix)
+        self.assertIsNone(wide.first_zero((1 << 65) | (1 << 66), 66))
+        self.assertEqual(wide.first_zero(1 << 66, 66), 1)
+        self.assertEqual(wide.support.nodes, {})
+
+    def test_uniform_ancestor_cap_preserves_learned_never(self):
+        sizes = (5, 7, 11)
+        width = 1+sum(sizes)
+        matrix = [[0]*width for _ in range(width)]
+        first = 1
+        for size in sizes:
+            matrix[0][first] = 1
+            for i in range(size):
+                matrix[first+(i+1)%size][first+i] = 1
+            first += size
+        pool = Pool()
+        program = pool.from_matrix(matrix)
+        mask = (1 << width)-1
+        self.assertIsNone(program.first_zero(mask, 0))
+        self.assertIn((mask, 0), program.support.zeros)
+        self.assertIsNone(program.support.zeros[mask, 0])
+        before = pool.stats()
+        self.assertIsNone(program.first_zero(mask, 0))
+        self.assertEqual(before['successor_computations'], pool.stats()['successor_computations'])
+
     def test_integer_storage_boundaries_and_overflow(self):
         boundaries = ((0, np.uint8), (255, np.uint8), (256, np.uint16),
                       (65535, np.uint16), (65536, np.uint32),

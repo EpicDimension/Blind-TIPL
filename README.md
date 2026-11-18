@@ -1,12 +1,28 @@
-# 0 PID system
+# PID system
 
-Codec y traductor Python sin dependencias externas. La sintaxis y su
-enumeración están definidas en [FORMAT.md](FORMAT.md).
+El codec y el traductor Python funcionan con la biblioteca estándar. El
+evaluador Python usa NumPy y la versión nativa usa GMP. La sintaxis y su
+enumeración están definidas en [FORMAT.md](FORMAT.md). El [índice de evidencias](EVIDENCIAS.md)
+enlaza las pruebas reproducibles y los informes históricos.
+
+## Intérprete
+
+`python -m compiler ARCHIVO` ejecuta un script de texto con el motor Python.
+El intérprete está disponible desde la raíz del repositorio y al instalar
+`pid-system` con `python -m pip install .`. Para usar GMP, pasa
+`--gmp build/d0.exe` en Windows o `--gmp build/d0` en Linux al ejecutar un
+script. Consulta la [guía del intérprete](compiler/README.md).
 
 ## Consola
 
 Ejecuta `python console.py` o `python -m console`. Para la versión GMP, compila
 con `./build.ps1 -Console` y ejecuta `build/console.exe`. `--db RUTA` activa SQLite.
+
+Con MSVC en Windows, `./build.ps1 -Console -PGO` genera `build/console-pgo.exe`.
+`./build.ps1 -D0 -PGO` genera `build/d0-pgo.exe` para el protocolo del motor.
+La compilación instrumentada se entrena con entradas deterministas de
+`pgo_workload.py`. Los perfiles quedan en un subdirectorio de `build/` y
+la compilación habitual sigue disponible con sus opciones anteriores.
 
 `0>` recibe el PID canónico decimal. El siguiente prompt muestra el número
 de variables. Cada vector ejecuta una pasada raíz con las guardas del PID y
@@ -104,6 +120,25 @@ sesión. El [protocolo JSON del motor](D0.md) pertenece a `d0.exe`.
 de una máscara nueva mientras aumenta el número de PID residentes. Acepta
 `--engine python` o `--engine gmp` y puede comparar con un binario o árbol
 Python anterior mediante `--native` o `--python-source`.
+
+`benchmark_wal.py` mide guardados de las consolas Python y GMP sobre una
+misma base WAL, con escritores en serie o en paralelo y con o sin lector
+fijado. Requiere SQLite con la corrección de concurrencia en ambos motores.
+Guarda las muestras, el tamaño del WAL y el tiempo de drenaje en JSON.
+
+`benchmark_adaptive.py` ejecuta secuencias ordenadas de estado y STOP con un
+intérprete literal como referencia. Separa la primera fecha, la fecha
+caliente, la recuperación desde SQLite y la primera fecha tras recuperar.
+Con un driver GMP ejecuta también las dos direcciones de reapertura cruzada.
+
+```powershell
+.\build.ps1 -BenchmarkPublic
+python -B benchmark_adaptive.py --driver build/benchmark-public.exe --output build/adaptive.json
+```
+
+`--baseline` compara las transiciones de STOP por secuencia entre dos
+ejecuciones con las mismas entradas. `--preserve-never` marca cualquier
+pérdida de un `NEVER` de referencia.
 
 ## Motor de evaluación
 
@@ -472,25 +507,73 @@ Final y Virtual sólo se leen durante las comparaciones de validación.
 
 ## Comprobar
 
-Desde la carpeta padre `src`:
+Usa Python 3.10 o posterior con NumPy. Para compilar en Windows
+necesitas las herramientas C/C++ x64 de Visual Studio y GMP.
+`check.ps1` puede localizar GMP a través de gmpy2 instalado para el mismo
+Python, o recibir `-Include`, `-Library` y `-Runtime`. Ejecuta el script
+desde la carpeta del proyecto o mediante su ruta completa.
 
 ```powershell
-python -B -m unittest discover -s 0_PID_system -v
-python -B 0_PID_system/check_enumeration.py --count 100000
-python -B 0_PID_system/benchmark.py --output 0_PID_system/benchmark_results.json
+python -m pip install ".[dev,gmp]"
+.\check.ps1
 ```
 
-Dentro de esta carpeta, `python -B check_hot_d0.py` comprueba el sistema D0 con
-las cuatro variantes ya compiladas; `python -B validate_hot_d0.py --native`
-ejecuta la auditoría independiente de matrices y programas.
+En Linux, instala GNU Make, un compilador C y C++17 y los paquetes de
+desarrollo de GMP y SQLite. Desde esta carpeta ejecuta:
 
-El comprobador matemático es independiente y valida un alfabeto estructural
-reducido sin operandos. Los tests del codec cubren los operandos reales,
-límites, compatibilidad, traducciones y cierres anidados. El benchmark compara
-la decodificación completa de los mismos PID L0 con `Final_pid_system/codec.py`,
-alternando lotes y conservando el GC normal; sus resultados son locales.
+```sh
+make check-d0
+```
 
-El uso de `-B` impide escribir bytecode en los proyectos de referencia.
+Los dos comandos construyen los binarios en `build/`, ejecutan las
+comprobaciones nativas independientes y descubren toda la suite Python.
+Los tests de retornos finitos regeneran sus fixtures a partir de semillas
+registradas. Cualquier omisión fuera de la lista de métodos esperados hace
+fallar el comando. La lista contempla las dos pruebas con
+pseudoterminal POSIX, las dos comparaciones con fuentes históricas externas
+y, si Python usa una SQLite anterior a la corrección de WAL, cuatro pruebas
+de esa función. `make check` se limita al codec C y `make all SQLITE=0`
+permite compilar los binarios sin persistencia.
+
+El perfil normal usa WinSQLite en el motor Windows y la SQLite del
+intérprete para Python. Para el perfil corregido, apunta a una misma
+distribución SQLite con la corrección de WAL:
+
+```powershell
+.\check.ps1 -SqliteProfile corrected -SqliteInclude C:\sqlite\include `
+    -SqliteLibrary C:\sqlite\lib\sqlite3.lib -SqliteRuntime C:\sqlite\bin\sqlite3.dll
+```
+
+En Linux, elige un intérprete que use esa SQLite y enlaza el motor contra
+la misma biblioteca. `SQLITE_CFLAGS` y `SQLITE_LIBS` permiten pasar las
+rutas de una instalación específica. Usa una compilación limpia al
+cambiar las opciones del toolchain.
+
+```sh
+make check-d0 PYTHON=python3 SQLITE_PROFILE=corrected
+```
+
+El perfil corregido comprueba la identidad de las dos bibliotecas y un
+checkpoint nativo WAL FULL leído después por Python. Las cuatro pruebas
+WAL pasan a ser obligatorias. En Windows, la carga privada se limita a la
+ejecución de pruebas y sus subprocesos.
+
+Para instrumentar el motor y todos los drivers en Linux, pasa las opciones
+de compilación y enlace al mismo comando:
+
+```sh
+make -j2 check-d0 CC=clang CXX=clang++ \
+  CFLAGS='-std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer' \
+  CXXFLAGS='-std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer' \
+  LDFLAGS='-fsanitize=address,undefined'
+```
+
+El comprobador matemático de la numeración usa un modelo independiente
+con alfabeto reducido. Puedes ejecutarlo con
+`python -B check_enumeration.py --count 100000`. Para comparativas
+históricas con el codec de Final y otros bancos, consulta el
+[índice de evidencias](EVIDENCIAS.md). El banco diferencial largo, Ruff y
+los sanitizadores se describen en [Validación](VALIDATION.md).
 
 ## Resultados del codec
 

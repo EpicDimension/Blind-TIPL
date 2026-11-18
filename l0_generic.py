@@ -12,15 +12,19 @@ from sys import getsizeof
 
 from l0_clocks import dot, identity, matvec, matmul, power_apply
 from l0_dynamic import _TRACE_HORIZON, _ray_pivot, _ray_scale
-from l0_words import Limits, Store, validate
+from l0_words import Ledger, Limits, Store, validate
 
 _CORE_BOUND_THRESHOLD = 1 << 4095
 _LINEAR_MIN_REMAINING = 1 << 15
+_NEXT_STAGES = 6
+_NEXT_MASK = (1 << _NEXT_STAGES)-1
 _PHASE_BEFORE_DATE_RECIPE = 1 << 14
 _PHASE_PROVED = 4
 _PHASE_RETRY = 16
 _PHASE_SHORT_CYCLE = 64
 _PHASE_EARLY_RETRY = 256
+_PHASE_DATE_PROBE_FAILED = 1024
+_STOP_PREFIX_TRIED = object()
 _EMPTY_STATS = dict(literal_passes=0, jumped_passes=0, regions=0, proofs=0,
                     hits=0, declined=0, cycle_jumps=0)
 
@@ -103,6 +107,28 @@ def one_pass(program, x):
             if len(targets) == 2:
                 x[targets[1]] += amount
     return acted
+
+
+def _apply_short(program, values, horizon):
+    """A bounded state-only replay of the original tape, without a plan."""
+    x = list(values)
+    if not one_pass(program, x):
+        return values
+    checkpoint = list(values)
+    power = period = 1
+    for at in range(1, horizon):
+        if x == checkpoint:
+            for _ in range((horizon-at) % period):
+                one_pass(program, x)
+            break
+        if period == power:
+            checkpoint = x.copy()
+            power <<= 1
+            period = 0
+        if not one_pass(program, x):
+            break
+        period += 1
+    return tuple(x)
 
 
 def _lower_diagonal(program, width, variables=None):
@@ -261,6 +287,85 @@ def _replay_slice(program, values, period, repetitions, limits, sliced):
     return out
 
 
+class _GuardBranches:
+    __slots__ = ('variables', 'cuts', 'plans', 'bytes', 'budget')
+
+    @classmethod
+    def find(cls, program):
+        written = {v for sources, _, targets in program for v in sources+targets}
+        flags, cuts = {}, {}
+        for pc, (_, guards, _) in enumerate(program):
+            fixed = tuple(v for v in guards if v not in written)
+            if fixed:
+                cuts[pc] = tuple(v for v in guards if v in written)
+                for v in fixed:
+                    flags[v] = flags.get(v, 0) | 1 << pc
+        if not flags:
+            return None
+        return cls(tuple(sorted(flags.items())), cuts)
+
+    def __init__(self, variables, cuts):
+        self.variables, self.cuts = variables, cuts
+        self.plans = {}
+        self.bytes = _retained_size(self)
+
+    def reserve(self, parent, size):
+        if (self.bytes+size > parent.limits.bytes or len(self.plans) >= parent.limits.nodes or
+                not self.budget.reserve(1, size)):
+            return False
+        self.bytes += size
+        parent._record(size, persisted=False)
+        return True
+
+    def get(self, parent, values, cook):
+        disabled = 0
+        for v, cuts in self.variables:
+            if not values[v]:
+                disabled |= cuts
+        known = self.plans.get(disabled)
+        if known is not None:
+            return known
+        if not cook:
+            return None
+        if not self.reserve(parent, 64+getsizeof(disabled)):
+            return None
+        self.plans[disabled] = refused = (0, None)
+        plan_size = 368+16*len(parent.program)
+        if self.bytes+plan_size > parent.limits.bytes:
+            return refused
+        ledger = self.budget
+        budget = ledger.stage()
+        if not budget.reserve(1, plan_size):
+            return refused
+        reduced = tuple((row[0], self.cuts[pc], row[2]) if pc in self.cuts else row
+                        for pc, row in enumerate(parent.program) if not disabled >> pc & 1)
+        child = GenericPlan(reduced, parent.width, pool=parent.pool, ledger=budget, limits=parent.limits)
+        child._guards = False
+        if not any(len(sources) == 2 for sources, _, _ in reduced):
+            kind = 1
+        else:
+            control = child._control_attempt(share_history=True)
+            if child.prepare_linear(_control=control) or child.prepare_extended(kind=2, _control=control):
+                kind = 1
+            elif kind := child.prepare_next(_control=control):
+                kind = 3 if kind == 3 else 1
+            elif child.prepare_extended(kind=3, _control=control):
+                kind = 3
+            elif kind := child.prepare_composed_face(_control=control):
+                kind = 3 if kind == 3 else 1
+        if not kind:
+            return refused
+        added = budget.bytes-ledger.bytes
+        ledger.commit_stage(budget)
+        child._ledger = ledger
+        parent._record(added, persisted=False)
+        child._word, child._runtime_only = parent._word, True
+        self.bytes += plan_size
+        known = kind, child
+        self.plans[disabled] = known
+        return known
+
+
 class GenericPlan:
     dynamic = True
 
@@ -269,10 +374,21 @@ class GenericPlan:
                  'calls', 'literal_passes', 'jumped_passes', '_calendar', '_ledger', '_flat', '_slice',
                  '_linear', '_linear_tried', '_phase', '_phase_tried',
                  '_quadratic', '_geometric', '_extended_tried', '_next', '_next_tried', '_phase_seen', '_ray_hint',
-                 '_word')
+                 '_word', '_guards', '_runtime_only', '_face', '_four', '_late',
+                 '_long_state', '_date_sampled', '_date_prefer', '_emission_date', '_stop_prefix')
 
     def __init__(self, program, width, *, pool=None, ledger=None, limits=None):
-        self.program = validate(program, width)
+        self._init(validate(program, width), width, pool, ledger, limits)
+
+    @classmethod
+    def _from_word(cls, word, ledger):
+        plan = cls.__new__(cls)
+        plan._init(word.program, word.width, word.pool, ledger, None)
+        plan.bind_word(word)
+        return plan
+
+    def _init(self, program, width, pool, ledger, limits):
+        self.program = program
         self.width, self.pool = width, pool
         self.limits = limits or Limits()
         self._store = None
@@ -284,7 +400,14 @@ class GenericPlan:
         self._next, self._next_tried = None, 0
         self._phase_seen = 0
         self._ray_hint = None
+        self._long_state = self._date_sampled = self._date_prefer = 0
+        self._emission_date = None
+        self._stop_prefix = None
         self._word = None
+        self._guards = None
+        self._runtime_only = False
+        self._face = self._four = None
+        self._late = None
         self._slice = None
         self.consumed = tuple(sorted({v for sources, _, _ in self.program for v in sources}))
         selected = set(self.consumed)
@@ -314,7 +437,182 @@ class GenericPlan:
 
     def _record(self, size=0, *, persisted=True):
         if self._word is not None and (journal := self.pool._journal) is not None:
-            journal.generic(self._word, size, persisted=persisted)
+            journal.generic(self._word, size, persisted=persisted and not self._runtime_only)
+
+    def _guard_branch(self, values, cook=True):
+        known = self._guards
+        if known is None and cook:
+            limits = self.limits
+            if (not limits.nodes or not limits.bytes or not limits.cells or not limits.work or
+                    not any(len(sources) == 2 for sources, _, _ in self.program)):
+                self._guards = False
+                return None
+            known = _GuardBranches.find(self.program)
+            if known is None or known.bytes > limits.bytes:
+                self._guards = False
+                return None
+            known.budget = self._ledger if self._ledger is not None else Ledger(limits.nodes, limits.bytes)
+            if not known.budget.reserve(1, known.bytes):
+                self._guards = False
+                return None
+            self._guards = known
+            self._record(known.bytes, persisted=False)
+        return known.get(self, values, cook) if known else None
+
+    def prepare_guards(self, values):
+        """Cook only the selected immutable-guard branch under the shared budget."""
+        values, _, _ = self._input(values, 0, None)
+        branch = self._guard_branch(values)
+        return branch[0] if branch is not None else 0
+
+    def _guard_date(self, child, values, horizon, stop):
+        recipe = child._linear or child._quadratic or child._geometric or child._next or child._face
+        result = (recipe.run_bounded(values, horizon, stop, _prove_never=True) if recipe else
+                  child.run_bounded(values, horizon, stop))
+        if result.status != 'UP_TO' or result.stats.get('future_stop'):
+            return result
+        # A closed calendar may answer only through T even if a cheap
+        # original-pass repetition proves that this STOP is never reached.
+        x, seen = list(values), {child._key(values)}
+        try_dynamic = horizon <= 257 and child._phase_admitted(horizon)
+        first = None
+        for at in range(1, min(horizon, 4)+1):
+            one_pass(child.program, x)
+            key = child._key(x)
+            if key in seen:
+                stats = _merge_stats(result.stats, {'literal_passes': at})
+                return Zero('NEVER', result.steps, 'core-cycle', stats)
+            seen.add(key)
+            if at == 1 and try_dynamic:
+                first = tuple(x)
+        if first is not None:
+            from l0_dynamic import DynamicLimits, advance
+
+            layout = child.consumed, child.outside, child._flags
+            proof = advance(child.program, first, horizon-1, stop, date_only=True, layout=layout,
+                            idle=10, max_period=4, max_degree=3,
+                            limits=DynamicLimits(work=min(child.limits.work, 2048)))
+            if proof.complete and proof.status == 'NEVER':
+                stats = _merge_stats(result.stats, {'literal_passes': 4+proof.stats['literal_passes']})
+                return Zero('NEVER', result.steps, 'dynamic-policy', stats)
+        return result
+
+    def _guard_run(self, values, horizon, stop, dates, *, cook=False):
+        branch = self._guard_branch(values, cook)
+        if branch is None or not branch[0]:
+            return None
+        kind, child = branch
+        if dates:
+            zero = self._guard_date(child, values, horizon, stop)
+            return Result(values, zero.steps, zero.steps if zero.status == 'FOUND' else None,
+                          zero.status, zero.stats)
+        if kind == 1:
+            return child.run(values, horizon, stop)
+        if child._next and horizon >= _PHASE_BEFORE_DATE_RECIPE:
+            return child._next.try_full(values, horizon, stop)
+        return None
+
+    def _after_emission(self, values, horizon, stop):
+        tail = self._emission_date
+        if tail is None:
+            from l0_projection import FiniteEmissionDate
+
+            tail = FiniteEmissionDate.find(self.program)
+            if tail is not None:
+                size = _retained_size(tail)+144  # one cached mask, reader and answer
+                ledger = self._ledger
+                if size > self.limits.bytes or ledger is not None and size+ledger.date_cache_bytes > min(
+                        ledger.max_bytes, 128 << 10):
+                    tail = None
+                else:
+                    if ledger is not None:
+                        ledger.date_cache_bytes += size
+                    self._record(size, persisted=False)
+            self._emission_date = tail or False
+        if tail:
+            date = tail.date(values, stop)
+            if date == 0:
+                return Zero('NEVER', horizon+1, 'finite-emission', {'literal_passes': 1})
+            if date is not None and date <= horizon:
+                return Zero('FOUND', date+1, 'finite-emission', {'literal_passes': 1})
+        return None
+
+    def _prepare_local_calendar(self, slot, _control=None):
+        known = getattr(self, slot)
+        if known is not None:
+            return known.kind if known else 0
+        setattr(self, slot, False)
+        limits = self.limits
+        if (not self._admission() or self.width > 64 or not limits.nodes or not limits.bytes or
+                not limits.cells or not limits.work or not any(len(s) == 2 for s, _, _ in self.program)):
+            return 0
+        from l0_linear import LinearUnavailable
+        if slot == '_face':
+            from l0_linear import cook_composed_face as cook
+        else:
+            from l0_history_four import cook_history_four as cook
+
+        try:
+            scratch = getattr(_control, 'scratch', None)
+            if slot == '_face':
+                prepared = cook(self.program, self.width, _scratch=scratch)
+            else:
+                report = None if _control is None else _control()
+                prepared = cook(self.program, self.width, control=report, _scratch=scratch)
+        except LinearUnavailable:
+            return 0
+        size = _retained_size(prepared, (self.program,))
+        if self._ledger is None:
+            if prepared.node_count > limits.nodes or size > limits.bytes:
+                return 0
+        elif not self._ledger.reserve(prepared.node_count, size):
+            return 0
+        setattr(self, slot, prepared)
+        self._record(size, persisted=False)
+        return prepared.kind
+
+    def prepare_composed_face(self, *, _control=None):
+        """Cook a calendar on a proved invariant face, local to this session."""
+        return self._prepare_local_calendar('_face', _control)
+
+    def prepare_history_four(self, *, _control=None):
+        """Cook a calendar after exact fourth-policy refinement of branching SCCs."""
+        return self._prepare_local_calendar('_four', _control)
+
+    def prepare_late(self, *, _control=None):
+        """Retain a bounded symbolic STOP recipe for this session."""
+        if self._late is not None:
+            return self._late.kind if self._late else 0
+        limits = self.limits
+        self._late = False
+        if (self.width > 16 or len(self.program) > 32 or not limits.nodes or not limits.bytes or
+                not limits.cells or not limits.work or not self._admission() or
+                not any(len(s) == 2 for s, _, _ in self.program)):
+            return 0
+        from l0_late import cook
+        from l0_linear import LinearUnavailable
+
+        try:
+            prepared = cook(self.program, self.width, control=None if _control is None else _control(),
+                            scratch=getattr(_control, 'scratch', None))
+        except LinearUnavailable:
+            return 0
+        size = _retained_size(prepared, (self.program,))
+        nodes = prepared.plan.node_count
+        if not (self._ledger.reserve(nodes, size) if self._ledger is not None else
+                nodes <= limits.nodes and size <= limits.bytes):
+            return 0
+        self._late = prepared
+        self._record(size, persisted=False)
+        return prepared.kind
+
+    def _prepare_structural_suffix(self, _control=None):
+        if self.prepare_composed_face(_control=_control):
+            return self._face
+        return self._four if self.prepare_history_four(_control=_control) else None
+
+    def _structural_pending(self):
+        return self._face is None or self._face is False and self._four is None
 
     def _counters(self):
         store = self._store
@@ -333,7 +631,7 @@ class GenericPlan:
             self._record(0 if self._certificate is None else 128+8*len(self._certificate.weights))
         return self._certificate
 
-    def prepare_flat(self, force=False, *, _control=None):
+    def prepare_flat(self, force=False, *, _control=None, _sample=None):
         """Cold all-input proof, retained only after shared ledger admission."""
         if self._flat is not None and not (force and self._flat is False):
             return self._flat is not False
@@ -345,6 +643,11 @@ class GenericPlan:
         cert = self.certificate()
         if cert is None:
             return False
+        if _sample is not None and not force and self.width <= 16 and len(self.program) <= 32:
+            from l0_classify import _branching_witness
+
+            if _branching_witness(self.program, _sample):
+                return False
         from l0_flat import FlatPlan, FlatUnavailable
         try:
             report = None
@@ -384,7 +687,8 @@ class GenericPlan:
         from l0_linear import LinearFlatPlan, LinearUnavailable
         try:
             prepared = LinearFlatPlan(self.program, self.width, depth=depth,
-                                      control=None if _control is None else _control())
+                                      control=None if _control is None else _control(),
+                                      _scratch=getattr(_control, 'scratch', None))
         except LinearUnavailable:
             return False
         size = _retained_size(prepared, (self.program,)) if self._ledger is not None else 0
@@ -394,7 +698,7 @@ class GenericPlan:
         self._record(size)
         return True
 
-    def _control_attempt(self):
+    def _control_attempt(self, *, share_history=False):
         from l0_classify import classify_control
 
         report = None
@@ -409,11 +713,14 @@ class GenericPlan:
                 report = following
             return following
 
+        if share_history:
+            from l0_linear import _HistoryScratch
+            get.scratch = _HistoryScratch()
         return get
 
-    def _prepare_accelerator(self, allow_linear, date_only=False):
-        control = self._control_attempt() if allow_linear else None
-        if self._flat is None and self.prepare_flat(_control=control):
+    def _prepare_accelerator(self, allow_linear, date_only=False, *, _control=None, _sample=None):
+        control = (self._control_attempt() if _control is None else _control) if allow_linear else None
+        if self._flat is None and self.prepare_flat(_control=control, _sample=_sample):
             return self._flat
         if allow_linear:
             cert = self._certificate
@@ -478,7 +785,8 @@ class GenericPlan:
         try:
             plan = LinearFlatPlan(self.program, self.width, depth=depth,
                                   kind=missing[0] if len(missing) == 1 else None,
-                                  control=None if _control is None else _control())
+                                  control=None if _control is None else _control(),
+                                  _scratch=getattr(_control, 'scratch', None))
         except LinearUnavailable:
             return False
         size = _retained_size(plan, (self.program,)) if self._ledger is not None else 0
@@ -501,13 +809,13 @@ class GenericPlan:
 
     def prepare_next(self, stage=0, depth=0, *, _control=None):
         """Admit one shared recipe in priority order, or recheck a specified recipe."""
-        if (type(stage) is not int or not 0 <= stage <= 4 or
+        if (type(stage) is not int or not 0 <= stage <= _NEXT_STAGES or
                 type(depth) is not int or not 0 <= depth <= 3):
             raise ValueError('invalid L0 next stage or depth')
         if self._next:
             return self._next.kind if ((not stage or stage == self._next.stage) and
                                        (not depth or depth == self._next.depth)) else 0
-        mask = 1 << (stage-1) if stage else 15
+        mask = 1 << (stage-1) if stage else _NEXT_MASK
         limits = self.limits
         if (self._next_tried & mask == mask or not self._admission() or
                 self.width > 64 or not limits.nodes or not limits.bytes or not limits.cells or not limits.work or
@@ -515,13 +823,14 @@ class GenericPlan:
             return 0
         from l0_linear import cook_next, LinearUnavailable
         choices = (stage,) if stage or not self._next_tried else tuple(
-            index for index in range(1, 5) if not self._next_tried >> (index-1) & 1)
+            index for index in range(1, _NEXT_STAGES+1) if not self._next_tried >> (index-1) & 1)
         for choice in choices:
             if not depth:
-                self._next_tried |= 1 << (choice-1) if choice else 15
+                self._next_tried |= 1 << (choice-1) if choice else _NEXT_MASK
             try:
                 report = None if _control is None or choice == 2 else _control()
-                plan = cook_next(self.program, self.width, choice, depth=depth or None, control=report)
+                plan = cook_next(self.program, self.width, choice, depth=depth or None, control=report,
+                                 _scratch=getattr(_control, 'scratch', None))
             except LinearUnavailable:
                 continue
             size = _retained_size(plan, (self.program,)) if self._ledger is not None else 0
@@ -595,11 +904,17 @@ class GenericPlan:
                 (self._certificate is None or not self._certificate.global_bound))
 
     def _accelerated_run(self, plan, values, horizon, stop, termination_only):
-        if termination_only and (plan is self._linear or plan is self._quadratic or plan is self._geometric):
-            zero = plan.run_bounded(values, horizon, stop)
+        if termination_only and (plan is self._linear or plan is self._quadratic or
+                                 plan is self._geometric or plan is self._face or plan is self._four):
+            zero = self._prepared_date(plan, values, horizon, stop)
             return Result(values, zero.steps, zero.steps if zero.status == 'FOUND' else None,
                           zero.status, zero.stats)
         return plan.run(values, horizon, stop)
+
+    def _prepared_date(self, plan, values, horizon, stop):
+        if plan is self._face or plan is self._four:
+            return plan.run_bounded(values, horizon, stop, _prove_never=True)
+        return plan.run_bounded(values, horizon, stop)
 
     def describe(self):
         cert = self.certificate()
@@ -607,9 +922,11 @@ class GenericPlan:
         linear = self._linear
         extended = self._quadratic or self._geometric
         upcoming = self._next
+        late = self._late
         return dict(finite_T=True, global_cell=(cert.kind if cert is not None and cert.global_bound else
                                                'CLOSED_LINEAR' if linear else extended.acceleration if extended else
-                                               'PHASE' if self._phase else upcoming.acceleration if upcoming else 'DEFERRED'),
+                                               'PHASE' if self._phase else upcoming.acceleration if upcoming else
+                                               'late-geometric' if late and late.kind == 3 else 'DEFERRED'),
                     domain=None if cert is None else cert.kind+('' if cert.global_bound else '_T'),
                     certificate=None if cert is None else (cert.kind, cert.weights, cert.method),
                     acceleration=linear.acceleration if linear else self._quadratic.acceleration if self._quadratic else
@@ -624,16 +941,18 @@ class GenericPlan:
                     geometric_depth=self._geometric.depth if self._geometric else 0,
                     next_stage=self.next_stage, next_depth=self.next_depth,
                     next_kind=upcoming.kind if upcoming else 0,
+                    late_kind=late.kind if late else 0,
                     program_bytes=getsizeof(self)+_retained_size((self.program, self.consumed, self.outside, self._flags,
                                                                 self._certificate, self.limits, self._classified,
-                                                                self._slice)),
+                                                                self._slice, self._stop_prefix)),
                     nodes=0 if store is None else len(store.nodes), leaves=0 if store is None else len(store.leaves),
                     cache_bytes=(0 if store is None else store.bytes)+(0 if self._calendar is None else self._calendar.bytes)+
+                    (0 if not self._emission_date else _retained_size(self._emission_date))+
                     (0 if not self._flat else _retained_size(self._flat, (self.program, self._certificate,
                                                                           self.limits, self._ledger)))+
                     (0 if not linear else _retained_size(linear, (self.program,)))+
                     sum(_retained_size(plan, (self.program,)) for plan in
-                        (self._phase, self._quadratic, self._geometric, upcoming) if plan),
+                        (self._phase, self._quadratic, self._geometric, upcoming, late) if plan),
                     calendar_records=0 if self._calendar is None else len(self._calendar.records),
                     blocked=0 if store is None else len(store.blocked))
 
@@ -907,7 +1226,58 @@ class GenericPlan:
                 self._phase_static_cost(result.stats, flag)
         return result
 
-    def _run(self, values, horizon, stop, _termination_only, *, probe=True, warm=0):
+    def _probe_cycle(self, values, horizon):
+        rows = self.program
+        if self.width > 16 or not rows or len(rows) > 64 or horizon.bit_length() > 4096:
+            return None
+        budget = min(2112, min(32768, self.limits.work)//len(rows))
+        if not budget or max(values).bit_length() > 512:
+            return None
+        from d0_small_power import _INTEGER_BITS
+
+        limit = _INTEGER_BITS.get()
+        # A row can increase an output by at most one bit. Bound the
+        # accumulated exterior values before replaying the literal tail.
+        if limit and 513 + horizon.bit_length() + budget*len(rows) > limit:
+            return None
+        state, anchor = list(values), values
+        key = self._key(anchor)
+        period, power = 0, 1
+        for at in range(1, budget+1):
+            one_pass(rows, state)
+            if max(state).bit_length() > 512:
+                break
+            period += 1
+            current = self._key(state)
+            if current == key:
+                repeats, tail = divmod(horizon-at, period)
+                if at+tail > budget:
+                    break
+                # The consumed values repeat exactly. Exterior variables
+                # only accumulate, and future guards see their positivity.
+                for v in self.outside:
+                    state[v] += repeats*(state[v]-anchor[v])
+                for _ in range(tail):
+                    one_pass(rows, state)
+                literal, skipped = at+tail, repeats*period
+                self.literal_passes += literal
+                self.jumped_passes += skipped
+                stats = _EMPTY_STATS.copy()
+                stats.update(literal_passes=literal, jumped_passes=skipped, cycle_jumps=1)
+                return Result(tuple(state), horizon, None, 'UP_TO', stats)
+            if period == power:
+                # A consumed coordinate already beyond one limb that gains
+                # another twelve bits merits the abstract evaluator first.
+                if at <= 127 and any(state[v].bit_length() > max(64, anchor[v].bit_length()+12)
+                                     for v in self.consumed):
+                    break
+                anchor, key = tuple(state), current
+                period, power = 0, power*2
+        # A declined probe has not advanced the caller's exact state.
+        return None
+
+    def _run(self, values, horizon, stop, _termination_only, *, probe=True, warm=0,
+             cycle_probe=True):
         if stop is not None and not values[stop]:
             return Result(values, 0, 0, 'FOUND', _EMPTY_STATS.copy())
         if horizon < 2:
@@ -925,6 +1295,8 @@ class GenericPlan:
                 return Result(output, 1, 1, 'FOUND', stats)
             status = 'NEVER' if not acted or self._key(output) == self._key(values) else 'UP_TO'
             return Result(output, 1, None, status, stats)
+        if 4 <= horizon <= 32:
+            return self._run_short(values, horizon, stop)
         if self._linear and horizon >= 64:
             return self._accelerated_run(self._linear, values, horizon, stop, _termination_only)
         if self._flat and horizon >= 64:
@@ -932,11 +1304,24 @@ class GenericPlan:
         extended = self._quadratic or (self._geometric if _termination_only else None)
         if extended and horizon >= 64:
             return self._accelerated_run(extended, values, horizon, stop, _termination_only)
+        if horizon >= 64 and not self._next:
+            result = self._guard_run(values, horizon, stop, _termination_only and stop is not None)
+            if result is not None:
+                return result
+            local = self._face or self._four
+            if local and (_termination_only or not local.date_only):
+                return self._accelerated_run(local, values, horizon, stop, _termination_only)
         date_recipe_state = (self._next is not None and self._next.date_only and
                              not _termination_only and horizon >= _PHASE_BEFORE_DATE_RECIPE)
+        # After an unproductive proof, offer the same word's calendar the
+        # next state query first. A materialization refusal can still probe.
+        prefer_probe = date_recipe_state and not (self._phase_seen & _PHASE_DATE_PROBE_FAILED)
         retry = self._retry_phase(horizon, 2 if _termination_only else 1)
         known_ray = self._ray_hint is not None and horizon >= _PHASE_BEFORE_DATE_RECIPE
-        try_probe = (probe and (date_recipe_state or known_ray or retry and horizon < _PHASE_BEFORE_DATE_RECIPE or
+        long_state = (probe and stop is None and not _termination_only and horizon >= _PHASE_BEFORE_DATE_RECIPE
+                      and self._phase_admitted(horizon))
+        state_trial = long_state and (self._long_state == 1 or not self._long_state and horizon >= 1 << 32)
+        try_probe = (probe and (state_trial or prefer_probe or known_ray or retry and horizon < _PHASE_BEFORE_DATE_RECIPE or
                                 self._next is None and self._store is None and
                                 self._calendar is None and self._phase is None) and
                      self._take_phase(horizon, _termination_only))
@@ -944,9 +1329,30 @@ class GenericPlan:
             result = self._next_run(values, horizon, stop, _termination_only)
             if result is not None:
                 return result
+            if not try_probe and probe and date_recipe_state:
+                try_probe = self._take_phase(horizon, _termination_only)
+        if stop is not None and not _termination_only and self._late and horizon >= 64:
+            date = self._late.dates(values, horizon, stop)
+            if date is not None:
+                target = date.steps if date.status == 'FOUND' else horizon
+                result = self._run(values, target, None, False, probe=probe, warm=warm,
+                                   cycle_probe=False)
+                return Result(result.values, target, date.steps if date.status == 'FOUND' else None,
+                              date.status, _merge_stats(result.stats, date.stats))
         stats = _EMPTY_STATS.copy()
         if try_probe:
             attempt = self._probe_phase(values, horizon, stop, _termination_only)
+            if state_trial:
+                trace = attempt.stats
+                self._long_state = (1 if attempt.complete and
+                                    (trace.get('dynamic_jumps') or trace.get('dynamic_cycles')) and
+                                    trace['jumped_passes'] >= 32*(trace['literal_passes']+1) else 2)
+            if date_recipe_state:
+                useful = attempt.stats['jumped_passes'] >= max(64, 32*attempt.stats['literal_passes'])
+                if attempt.complete or useful:
+                    self._phase_seen &= ~_PHASE_DATE_PROBE_FAILED
+                else:
+                    self._phase_seen |= _PHASE_DATE_PROBE_FAILED
             if attempt.complete:
                 stats.update(attempt.stats)
                 stats['dynamic_completed'] = 1
@@ -954,7 +1360,7 @@ class GenericPlan:
                 return Result(values if attempt.values is None else attempt.values, at,
                               at if attempt.status == 'FOUND' else None, attempt.status, stats)
             result = self._run(attempt.values, horizon-attempt.steps, stop, _termination_only,
-                               probe=False, warm=attempt.stats['literal_passes'])
+                               probe=False, warm=attempt.stats['literal_passes'], cycle_probe=cycle_probe)
             combined = dict(result.stats)
             for name, amount in attempt.stats.items():
                 combined[name] = combined.get(name, 0)+amount
@@ -967,17 +1373,26 @@ class GenericPlan:
             cert = self.certificate()
             if cert is not None and cert.kind in ('TOTAL_FLOW', 'D0'):
                 calendar_tried = True
+                if (cycle_probe and stop is None and not _termination_only and
+                        horizon.bit_length() > 64 and cert.method in ('rate', 'ladder')):
+                    cycle = self._probe_cycle(values, horizon)
+                    if cycle is not None:
+                        return cycle
                 try:
                     answer, abstract, replay = self._run_abstract(values, horizon, stop, cert, details=True,
                                                                   warm=warm)
                 except _FlatReady as ready:
                     return self._accelerated_run(ready.args[0], values, horizon, stop, _termination_only)
                 if None not in abstract:
+                    if long_state and not self._long_state and answer.stats.get('literal_passes', 0) >= 128:
+                        self._long_state = 1
                     found = answer.steps if answer.status == 'FOUND' else None
                     return Result(abstract, answer.steps, found, answer.status, answer.stats)
                 if replay is not None:
                     origin, matrices, threshold = replay
                     exact = _replay_live(origin, abstract, matrices, threshold)
+                    if long_state and not self._long_state and answer.stats.get('literal_passes', 0) >= 128:
+                        self._long_state = 1
                     found = answer.steps if answer.status == 'FOUND' else None
                     return Result(exact, answer.steps, found, answer.status, answer.stats)
         x, t = list(values), 0
@@ -999,7 +1414,12 @@ class GenericPlan:
         # already-warm local paths until they have demonstrably failed.
         try_phase = horizon >= _LINEAR_MIN_REMAINING and (
             not self._phase_tried & 1 or self._phase is not None and self._phase.kind == 1)
-        try_next = not self._next and self._next_tried != 15 and horizon >= _LINEAR_MIN_REMAINING
+        try_next = (not self._next and (self._next_tried != _NEXT_MASK or self._structural_pending()) and
+                    horizon >= _LINEAR_MIN_REMAINING)
+        try_late = _termination_only and stop is not None and self._late is None and horizon >= 1 << 32
+        control = None
+        try_guards = (not (self._next or self._face or self._four) and self._guards is not False and
+                      horizon >= _LINEAR_MIN_REMAINING)
 
         def update_stats():
             after = self._counters()
@@ -1009,7 +1429,10 @@ class GenericPlan:
             remaining = horizon-t
             if try_accelerator and t+warm >= 32 and remaining >= 256:
                 try_accelerator = False
-                plan = self._prepare_accelerator(remaining >= _LINEAR_MIN_REMAINING, _termination_only)
+                allow_linear = remaining >= _LINEAR_MIN_REMAINING
+                if allow_linear and (try_next or try_late):
+                    control = self._control_attempt(share_history=True)
+                plan = self._prepare_accelerator(allow_linear, _termination_only, _control=control, _sample=values)
                 if plan is not None:
                     return self._accelerated_run(plan, values, horizon, stop, _termination_only)
             if remaining >= 64 and not cooldown:
@@ -1041,6 +1464,12 @@ class GenericPlan:
                     if candidate is not None:
                         count, following, found, scalar_tail = candidate
                         jumped = count, following, found
+                if (jumped is None and try_guards and remaining >= _LINEAR_MIN_REMAINING and
+                        stats['literal_passes']+warm >= 32):
+                    try_guards = False
+                    result = self._guard_run(values, horizon, stop, _termination_only and stop is not None, cook=True)
+                    if result is not None:
+                        return result
                 if (jumped is None and try_phase and remaining >= _LINEAR_MIN_REMAINING and
                         stats['literal_passes']+warm >= 32):
                     try_phase = False
@@ -1059,10 +1488,23 @@ class GenericPlan:
                         stats['literal_passes']+warm >= 32):
                     try_next = False
                     cert = self.certificate()
-                    if (cert is None or not cert.global_bound) and self.prepare_next():
-                        result = self._next_run(values, horizon, stop, _termination_only)
-                        if result is not None:
-                            return result
+                    if cert is None or not cert.global_bound:
+                        if control is None:
+                            control = self._control_attempt(share_history=True)
+                        if self.prepare_next(_control=control):
+                            result = self._next_run(values, horizon, stop, _termination_only)
+                            if result is not None:
+                                return result
+                        elif ((local := self._prepare_structural_suffix(control)) is not None and
+                              (_termination_only or not local.date_only)):
+                            return self._accelerated_run(local, values, horizon, stop, _termination_only)
+                if jumped is None and try_late and stats['literal_passes']+warm >= 32:
+                    try_late = False
+                    if self.prepare_late(_control=control) and (date := self._late.dates(values, horizon, stop)) is not None:
+                        return Result(values, date.steps, date.steps if date.status == 'FOUND' else None,
+                                      date.status, date.stats)
+                if control is not None and not try_next and not try_late:
+                    control = None
                 if jumped is not None:
                     count, following, found = jumped
                     t += count
@@ -1152,9 +1594,86 @@ class GenericPlan:
         update_stats()
         self.literal_passes += stats['literal_passes']
         self.jumped_passes += stats['jumped_passes']
+        if long_state and not self._long_state and stats['literal_passes'] >= 128:
+            self._long_state = 1
         return Result(tuple(x), t, None, status, stats)
 
+    def _run_short(self, values, horizon, stop):
+        # Same exact Brent quotient as the ordinary short fallback. Exterior
+        # coordinates never decrease, and an equal flag sees the same reads.
+        x, checkpoint = list(values), values
+        key = self._key
+        checkpoint_key = key(values)
+        step, period, power = 0, 0, 1
+        stats = _EMPTY_STATS.copy()
+        status = 'UP_TO'
+        while step < horizon:
+            acted = one_pass(self.program, x)
+            step += 1
+            stats['literal_passes'] += 1
+            if stop is not None and not x[stop]:
+                self.literal_passes += stats['literal_passes']
+                self.jumped_passes += stats['jumped_passes']
+                return Result(tuple(x), step, step, 'FOUND', stats)
+            if not acted:
+                stats['jumped_passes'] += horizon-step
+                if stop is not None:
+                    status = 'NEVER'
+                break
+            period += 1
+            state = key(x)
+            if state == checkpoint_key:
+                repeats = (horizon-step)//period
+                if repeats:
+                    for v in self.outside:
+                        x[v] += repeats*(x[v]-checkpoint[v])
+                    skipped = repeats*period
+                    step += skipped
+                    stats['jumped_passes'] += skipped
+                    stats['cycle_jumps'] += 1
+                if stop is not None:
+                    status = 'NEVER'
+                checkpoint, checkpoint_key = tuple(x), state
+                power, period = 1, 0
+            elif period == power:
+                checkpoint, checkpoint_key = tuple(x), state
+                power <<= 1
+                period = 0
+        self.literal_passes += stats['literal_passes']
+        self.jumped_passes += stats['jumped_passes']
+        return Result(tuple(x), horizon, None, status, stats)
+
     evaluate = run
+
+    def _prepare_stop_prefix(self, stop):
+        # Remember at most one reader. A later destination can refill STOP,
+        # so a cut is valid only at or after its last write of any kind.
+        rows = self.program
+        for pc in range(len(rows)-1, -1, -1):
+            sources, guards, targets = rows[pc]
+            if stop in targets:
+                break
+            if stop in sources:
+                if len(sources) == 1 and not guards:
+                    known = stop, None, ()
+                elif pc+2 < len(rows):
+                    known = stop, rows[:pc+1], rows[pc+1:]
+                else:
+                    break
+                size = getsizeof(known)
+                if known[1]:
+                    size += getsizeof(known[1])+getsizeof(known[2])
+                ledger = self._ledger
+                if size <= self.limits.bytes and (ledger is None or size+ledger.date_cache_bytes <= min(
+                        ledger.max_bytes, 128 << 10)):
+                    if ledger is not None:
+                        ledger.date_cache_bytes += size
+                    self._record(size, persisted=False)
+                    self._stop_prefix = known
+                    return known
+                break
+        self._stop_prefix = _STOP_PREFIX_TRIED
+        return _STOP_PREFIX_TRIED
 
     def run_bounded(self, values, horizon, stop, *, _reuse_dynamic=False):
         values, horizon, stop = self._input(values, horizon, stop)
@@ -1175,13 +1694,37 @@ class GenericPlan:
             return extended.run_bounded(values, horizon, stop)
         if self._next and horizon >= 64:
             return self._next.run_bounded(values, horizon, stop)
+        if horizon >= 64:
+            branch = self._guard_branch(values, False)
+            if branch is not None and branch[0]:
+                return self._guard_date(branch[1], values, horizon, stop)
+            if local := self._face or self._four:
+                return local.run_bounded(values, horizon, stop, _prove_never=True)
+            if self._late and (answer := self._late.dates(values, horizon, stop)) is not None:
+                return answer
+        if (horizon >= 1 << 32 and self._late is None and self._next_tried == _NEXT_MASK and
+                not self._structural_pending() and self.prepare_late() and
+                (answer := self._late.dates(values, horizon, stop)) is not None):
+            return answer
         offset = warm = 0
         prefix_stats = None
         if horizon >= 64:
+            prefix, suffix = self.program, ()
+            # This is the original literal probe, after resident readers.
+            # If it stays positive, complete the pass before any learning.
+            known = self._stop_prefix
+            if known is None and 2 <= len(prefix) <= 256:
+                known = self._prepare_stop_prefix(stop)
+            if known is not None and known is not _STOP_PREFIX_TRIED and known[0] == stop:
+                _, prefix, suffix = known
+                if prefix is None:
+                    return Zero('FOUND', 1, 'original-pass', {'literal_passes': 1})
             following = list(values)
-            one_pass(self.program, following)
+            one_pass(prefix, following)
             if not following[stop]:
                 return Zero('FOUND', 1, 'original-pass', {'literal_passes': 1})
+            if suffix:
+                one_pass(suffix, following)
             if self._key(following) == self._key(values):
                 return Zero('NEVER', 1, 'core-cycle', {'literal_passes': 1})
             # Every structural certificate applies to every initial state.
@@ -1190,13 +1733,24 @@ class GenericPlan:
             values, horizon, offset = tuple(following), horizon-1, 1
             prefix_stats = {'literal_passes': 1}
 
-        if ((self._ray_hint is not None and horizon >= _PHASE_BEFORE_DATE_RECIPE or
-                self._retry_phase(horizon, 2) and horizon < _PHASE_BEFORE_DATE_RECIPE or
-                self._phase is None and self._store is None and self._calendar is None) and
-                self._take_phase(horizon, True)):
+        date_bit = 1 << stop if horizon+offset >= _PHASE_BEFORE_DATE_RECIPE and self.width <= 64 else 0
+        trial = date_bit and (not self._date_sampled & date_bit or self._date_prefer & date_bit)
+        usual_probe = (self._ray_hint is not None and horizon >= _PHASE_BEFORE_DATE_RECIPE or
+                       self._retry_phase(horizon, 2) and horizon < _PHASE_BEFORE_DATE_RECIPE or
+                       self._phase is None and self._store is None and self._calendar is None)
+        if (usual_probe or trial) and self._take_phase(horizon, True):
             attempt = self._probe_phase(values, horizon, stop, True)
-            prefix_stats = _merge_stats(prefix_stats, attempt.stats)
-            if attempt.complete:
+            if date_bit:
+                trace = attempt.stats
+                self._date_sampled |= date_bit
+                if (attempt.complete and attempt.status != 'UP_TO' and trace['literal_passes'] <= 256 and
+                        any(trace.get(key) for key in ('dynamic_jumps', 'dynamic_polynomial',
+                                                      'dynamic_permanent', 'dynamic_cycles', 'dynamic_ray'))):
+                    self._date_prefer |= date_bit
+                else:
+                    self._date_prefer &= ~date_bit
+            prefix_stats = _merge_stats(prefix_stats or {}, attempt.stats)
+            if attempt.complete and (usual_probe or attempt.status != 'UP_TO'):
                 if (_reuse_dynamic and attempt.status != 'UP_TO' and
                         self._phase_seen & 2*_PHASE_PROVED):
                     self._phase_seen |= 2*_PHASE_RETRY
@@ -1204,10 +1758,18 @@ class GenericPlan:
                 at = horizon if attempt.status == 'NEVER' else attempt.steps
                 return Zero(attempt.status, offset+at,
                             'dynamic-policy' if attempt.status != 'UP_TO' else None, prefix_stats)
-            offset += attempt.steps
-            horizon -= attempt.steps
-            values = attempt.values
-            warm = prefix_stats.get('literal_passes', 0)
+            if usual_probe:
+                offset += attempt.steps
+                horizon -= attempt.steps
+                values = attempt.values
+                warm = prefix_stats.get('literal_passes', 0)
+
+        if (offset == 1 and not warm and self._classified and self._emission_date is not False and
+                not self._phase_seen & (2*_PHASE_PROVED) and horizon <= 2047 and self.width <= 64 and
+                3 <= len(self.program) <= 32 and self.limits.work and self._calendar is not None):
+            answer = self._after_emission(values, horizon, stop)
+            if answer is not None:
+                return answer
 
         def finish(result):
             if (self._phase_seen & 2*_PHASE_PROVED and not self._phase_seen & 2*_PHASE_RETRY and
@@ -1243,7 +1805,7 @@ class GenericPlan:
             try:
                 return finish(self._run_abstract(values, horizon, stop, cert, warm=warm))
             except _FlatReady as ready:
-                return finish(ready.args[0].run_bounded(values, horizon, stop))
+                return finish(self._prepared_date(ready.args[0], values, horizon, stop))
         self.calls += 1
         result = self._run(values, horizon, stop, True, probe=False, warm=warm)
         proof = ('slice' if result.stats.get('slice_proofs') else
@@ -1273,6 +1835,13 @@ class GenericPlan:
             return extended.first_zero_global(values, variable)
         if self._next:
             return self._next.first_zero_global(values, variable)
+        branch = self._guard_branch(values, False)
+        if branch is not None and branch[0]:
+            return branch[1].first_zero_global(values, variable)
+        if local := self._face or self._four:
+            return local.first_zero_global(values, variable)
+        if self._late and (answer := self._late.dates(values, None, variable)) is not None:
+            return answer
         cert = self.certificate()
         if cert is None:
             return self._new_global(values, variable)
@@ -1351,7 +1920,7 @@ class GenericPlan:
         return answer
 
     def _new_global_static(self, values, stop):
-        control = self._control_attempt()
+        control = self._control_attempt(share_history=True)
         if self.prepare_linear(_control=control):
             solver = self._linear
         elif self.prepare_phase(1):
@@ -1363,7 +1932,13 @@ class GenericPlan:
         elif self.prepare_next(_control=control):
             solver = self._next
         else:
-            return None
+            branch = self._guard_branch(values)
+            if branch is not None and branch[0]:
+                return branch[1].first_zero_global(values, stop)
+            local = self._prepare_structural_suffix(control)
+            if local is not None:
+                return local.first_zero_global(values, stop)
+            return self._late.dates(values, None, stop) if self.prepare_late(_control=control) else None
         del control
         if solver is None:
             return self._phase_answer(values, None, stop)
@@ -1381,9 +1956,13 @@ class GenericPlan:
         stats = Counter()
         previous = ((0, 0, 0) if self._calendar is None else
                     (self._calendar.hits, self._calendar.proof_calls, self._calendar.declined))
-        try_next = (try_accelerator and not self._next and self._next_tried != 15 and
+        try_next = (try_accelerator and not self._next and (self._next_tried != _NEXT_MASK or self._structural_pending()) and
                     not cert.global_bound and horizon >= _LINEAR_MIN_REMAINING)
+        try_guards = (try_accelerator and not (self._next or self._face or self._four) and self._guards is not False and
+                      horizon >= _LINEAR_MIN_REMAINING)
+        try_late = not details and self._late is None and horizon >= 1 << 32
         try_accelerator = try_accelerator and self._accelerator_pending(horizon, not details)
+        control = None
         cooldown = 0
         preferred = 1
         sliced, checkpoint_slice = None, None
@@ -1432,17 +2011,34 @@ class GenericPlan:
             remaining = horizon-at
             if try_accelerator and at+warm >= 32 and remaining >= 256:
                 try_accelerator = False
-                plan = self._prepare_accelerator(remaining >= _LINEAR_MIN_REMAINING, not details)
+                allow_linear = remaining >= _LINEAR_MIN_REMAINING
+                if allow_linear and (try_next or try_late):
+                    control = self._control_attempt(share_history=True)
+                plan = self._prepare_accelerator(allow_linear, not details, _control=control, _sample=values)
                 if plan is not None:
                     raise _FlatReady(plan)
             if try_next and stats['literal_passes'] >= 32 and remaining >= _LINEAR_MIN_REMAINING:
                 try_next = False
-                if self.prepare_next():
+                if control is None:
+                    control = self._control_attempt(share_history=True)
+                if self.prepare_next(_control=control):
                     if not details:
                         raise _FlatReady(self._next)
                     result = self._next_run(values, horizon, stop, False)
                     if result is not None:
                         return Zero(result.status, result.steps, None, result.stats), result.values, None
+                elif (local := self._prepare_structural_suffix(control)) is not None:
+                    if not details:
+                        raise _FlatReady(local)
+                    if not local.date_only:
+                        result = local.run(values, horizon, stop)
+                        return Zero(result.status, result.steps, None, result.stats), result.values, None
+            if try_late and stats['literal_passes']+warm >= 32:
+                try_late = False
+                if self.prepare_late(_control=control) and (answer := self._late.dates(values, horizon, stop)) is not None:
+                    return answer
+            if control is not None and not try_next and not try_late:
+                control = None
             # A scalar small query should not pay symbolic cooking. The core
             # route already discards every irrelevant exterior magnitude.
             if not core and remaining >= 64 and not cooldown and (self._calendar is not None or self._admission()):
@@ -1498,6 +2094,12 @@ class GenericPlan:
                     cooldown = 0 if count > 8 else 32
                     continue
                 cooldown = 32
+            if try_guards and remaining >= _LINEAR_MIN_REMAINING and stats['literal_passes']+warm >= 32:
+                try_guards = False
+                result = self._guard_run(values, horizon, stop, not details, cook=True)
+                if result is not None:
+                    answer = Zero(result.status, result.steps, None, result.stats)
+                    return (answer, result.values, None) if details else answer
             before = abstract
             abstract = abstract_pass(self.program, abstract, threshold, consumed)
             if recipes is not None:
@@ -1595,7 +2197,8 @@ class GenericPlan:
     def load(self, data):
         if ((self._store is not None and (self._store.root or self._store.nodes or self._store.leaves)) or
                 self._calendar is not None or self._flat is not None or self._linear_tried or
-                self._phase_tried or self._extended_tried or self._next or self._next_tried):
+                self._phase_tried or self._extended_tried or self._next or self._next_tried or
+                self._guards or self._face or self._four or self._late):
             raise ValueError('L0 snapshot requires an empty plan')
         ledger = self._ledger
         staged = None if ledger is None else ledger.stage()
@@ -1862,15 +2465,17 @@ def _extensions(data):
 
 
 def _next_recipe(data):
-    if data[0] < 7:
-        return ()
-    recipe = data[7]
+    return _validate_next_recipe(data[7]) if data[0] >= 7 else ()
+
+
+def _validate_next_recipe(recipe):
     if (not isinstance(recipe, (tuple, list)) or len(recipe) != 3 or
             any(type(value) is not int for value in recipe)):
         raise ValueError('invalid L0 next cache state')
     stage, depth, kind = recipe
-    if (stage not in (1, 2, 3, 4) or kind not in (1, 2, 3) or
-            depth not in ((3,) if stage == 4 else (1, 2)) or stage in (1, 3) and kind != 3):
+    if (not 1 <= stage <= _NEXT_STAGES or kind not in (1, 2, 3) or
+            depth not in ((3,) if stage == 4 else (1, 2, 3) if stage >= 5 else (1, 2)) or
+            stage in (1, 3, 5, 6) and kind != 3):
         raise ValueError('invalid L0 next cache recipe')
     return tuple(recipe)
 

@@ -109,7 +109,7 @@ class _Schedule:
         if stop is not None and program is not None:
             observed = stop if alive is None else alive
             index = program.indices.get(observed)
-            if index is not None and program.analysis.recipe.routes[index] is not None:
+            if index is not None and program.analysis.recipe._routes[index] is not None:
                 probe = program.observe(observed)
         result = program, probe, alive
         if len(self.compiled) < 4:

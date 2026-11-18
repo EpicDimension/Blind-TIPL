@@ -171,6 +171,11 @@ def algebra_parameters(a, b):
     return None
 
 
+def clear_algebra_cache():
+    """Release the shared algebraic parameters."""
+    algebra_parameters.cache_clear()
+
+
 def algebra_certificate(matrix, work):
     """Infer and verify M^n (M^2-I)(M^2-aM-bI)=0 over the integers."""
     n = len(matrix)
@@ -245,12 +250,18 @@ def _first_true(lo, hi, test):
     return lo
 
 
-def algebra_date(parameters, values, relation, limit, powers=None):
+ABSENT_EVENT = object()
+
+
+def algebra_date(parameters, values, relation, limit, powers=None, *, prove_absence=False):
     """First failing test or STOP before limit on one parity of a reader."""
     if limit is not None and limit <= 0:
         return None
     u0, u1, u2 = values
+    absent = ABSENT_EVENT if prove_absence else None
     if relation == 'EQ':
+        if not (u0 or u1 or u2):
+            return absent
         return next((i for i, u in enumerate(values[:limit]) if u), None)
     if relation == 'STOP':
         bad = lambda value: not value
@@ -267,7 +278,13 @@ def algebra_date(parameters, values, relation, limit, powers=None):
     constant = u2-trace*u1+product*u0
     w0, w1 = divisor*u0-constant, divisor*u1-constant
     if not (w0 or w1):
-        return None
+        return absent
+    v0, v1 = u1-u0, u2-u1
+    initial_slope = _sign(v0 or v1)
+    final_slope = _radical_sign(2*v1-trace*v0, v0, disc)
+    # Both roots are positive. The slope can change sign at most once.
+    if initial_slope == final_slope == (_sign(u0) if relation == 'STOP' else 1):
+        return absent
     # Nonzero radical coefficients have integer norm. Beyond this bound
     # the dominant term beats both the other root and the constant.
     scale = abs(2*w1-trace*w0)+root*abs(w0)
@@ -277,9 +294,6 @@ def algebra_date(parameters, values, relation, limit, powers=None):
     def value(k):
         return (algebra_power(k, w0, w1, trace, product, powers)+constant)//divisor
 
-    v0, v1 = u1-u0, u2-u1
-    initial_slope = _sign(v0 or v1)
-    final_slope = _radical_sign(2*v1-trace*v0, v0, disc)
     corners = [0]
     if initial_slope != final_slope:
         scale = abs(2*v1-trace*v0)+root*abs(v0)
@@ -307,4 +321,4 @@ def algebra_date(parameters, values, relation, limit, powers=None):
         elif bad(right):
             return _first_true(lo+1, hi, lambda k: bad(value(k)))
         left = right
-    return None
+    return absent if limit is None or bound < limit else None

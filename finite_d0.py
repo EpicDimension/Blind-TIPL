@@ -45,13 +45,13 @@ def validate_background(word, background, mapping, finite):
     inverse = {v: i for i, v in enumerate(mapping)}
     projected = [[] for _ in background.parts]
     for row in rows:
-        route = background.routes[inverse[row[0][0]]]
+        route = background._routes[inverse[row[0][0]]]
         if route is None:
             raise ValueError('finite background source has no owner')
         owner = route[0]
         for role in row:
             for variable in role:
-                other = background.routes[inverse[variable]]
+                other = background._routes[inverse[variable]]
                 if other is not None and other[0] != owner:
                     raise ValueError('finite background splits dependent rows')
         projected[owner].append(tuple(tuple(sorted(role)) for role in row))
@@ -102,7 +102,7 @@ class FinitePlan(EventPlan):
                     part.word._finite_pcs = ()
                 for local in part.word.owned:
                     coordinate = part.local_to_global[local]
-                    self._routes[mapping[coordinate]] = background.routes[coordinate]
+                    self._routes[mapping[coordinate]] = background._routes[coordinate]
         counts = [0]*len(background.parts) if background is not None else []
         self._counts, markers, consumed = {}, [], set()
         produced, unbounded, ordinary = set(), set(), set()

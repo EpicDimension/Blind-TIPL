@@ -351,6 +351,98 @@ class NativeCheckpointTests(CheckpointContract, unittest.TestCase):
                 self.assertEqual((len(flow._states), len(flow.nodes),
                                   restored.stats()['successor_computations']), before)
 
+    def test_confirmed_guard_image_merges_external_changes_after_failed_checkpoint(self):
+        rows = (((0,), (1,), (2,)), ((1,), (), (0,)), ((2,), (), (1,)))
+        pid = encode(rows)[0]
+        native_inputs = ((1, 0, 0), (1, 1, 0), (1, 1, 1))
+        outside = (1, 0, 1)
+        with console_process(self.command, self.path) as (process, stdout, stderr):
+            def visit(values):
+                process.stdin.write(f'{pid}\n'+ ' '.join(map(str, values))+'\n\n')
+                process.stdin.flush()
+
+            visit(native_inputs[0])
+            read_until(stdout, rf'^3> {METRIC.pattern}$')
+            with database(self.path) as connection:
+                connection.execute("CREATE TRIGGER deny_guard BEFORE UPDATE ON d0_entries "
+                                   "WHEN NEW.slot=80 BEGIN SELECT RAISE(ABORT,'guard retry'); END")
+            visit(native_inputs[1])
+            read_until(stderr, 'guard retry')
+            read_until(stdout, rf'^{METRIC.pattern}$')
+            with database(self.path) as connection:
+                connection.execute('DROP TRIGGER deny_guard')
+            process.stdin.write('\n')
+            process.stdin.flush()
+            read_until(stdout, rf'^(?:3> )+{METRIC.pattern}$')
+            other = Pool().load(self.path, programs=[pid])
+            other.analyze(pid).apply(outside)
+            other.save(self.path)
+            visit(native_inputs[2])
+            process.stdin.close()
+            self.assertEqual(process.wait(timeout=12), 0, list(stderr.queue))
+
+        restored = Pool().load(self.path, programs=[pid])
+        analysis = restored.analyze(pid)
+        flow = next(iter(restored._guard_flows.values()))
+        before = len(flow._states), len(flow._resolved)
+        for values in (*native_inputs, outside):
+            self.assertEqual(analysis.apply(values), literal_hierarchy(decode(pid), values, 1)[0])
+        self.assertEqual((len(flow._states), len(flow._resolved)), before)
+
+    def test_reopened_guard_image_requires_live_matrix_reference(self):
+        from d0_binary import fingerprint, matrix_pack, tree_unpack
+
+        width = 5
+        rows = tuple(((i,), (i+width,), (2*width,)) for i in range(width))
+        pid, names = encode(rows, index_to_name=True)
+        program = decode(pid)
+
+        def values(mask):
+            return tuple(int(v < width or width <= v < 2*width and mask & (1 << (v-width)))
+                         for v in names)
+
+        pool = Pool()
+        plan = pool.analyze(pid)
+        for mask in range(16):
+            self.assertEqual(plan.apply(values(mask)), literal_hierarchy(program, values(mask), 1)[0])
+        flow = next(iter(pool._guard_flows.values()))
+        flow._matrix_for(next(iter(flow.resolved)))
+        pool.save(self.path)
+        with database(self.path) as connection:
+            image, = connection.execute('SELECT value FROM d0_entries WHERE slot=80').fetchone()
+            self.assertGreater(len(image), 4096)
+            mid, = {state[5] for state in tree_unpack(image)[4] if state[5] is not None}
+            matrix = connection.execute('SELECT hash,data FROM d0_objects WHERE id=?', (mid,)).fetchone()
+
+        with console_process(self.command, self.path) as (process, stdout, stderr):
+            process.stdin.write(f'{pid}\n'+' '.join(map(str, values(16)))+'\n')
+            process.stdin.flush()
+            read_until(stdout, rf'^0> {METRIC.pattern}$')
+            read_until(stdout, rf'^{METRIC.pattern}$')
+
+            foreign = matrix_pack(((0,)*flow.width,)*flow.width)
+            with database(self.path) as connection:
+                connection.execute('UPDATE d0_objects SET hash=?,data=? WHERE id=?',
+                                   (fingerprint(foreign), foreign, mid))
+            process.stdin.write('\n')
+            process.stdin.flush()
+            read_until(stderr, 'guarded matrix disagrees with rows')
+
+            with database(self.path) as connection:
+                self.assertEqual(connection.execute('SELECT value FROM d0_entries WHERE slot=80').fetchone(), (image,))
+                connection.execute('UPDATE d0_objects SET hash=?,data=? WHERE id=?', (*matrix, mid))
+            process.stdin.write('\n')
+            process.stdin.close()
+            self.assertEqual(process.wait(timeout=12), 0, list(stderr.queue))
+
+        restored = Pool().load(self.path, programs=[pid])
+        plan = restored.analyze(pid)
+        flow = next(iter(restored._guard_flows.values()))
+        learned = len(flow.resolved)
+        for mask in range(17):
+            self.assertEqual(plan.apply(values(mask)), literal_hierarchy(program, values(mask), 1)[0])
+        self.assertEqual(len(flow.resolved), learned)
+
 
 if __name__ == '__main__':
     unittest.main()

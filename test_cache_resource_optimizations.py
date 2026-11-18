@@ -52,6 +52,16 @@ class MatrixKernelWire(unittest.TestCase):
             with self.assertRaises(ValueError):
                 binary.matrix_pack(rows)
 
+    def test_short_binary_matrix_rejects_noncanonical_payloads(self):
+        for data in (b"\0\1", b"\0\2", b"\1\2\0", b"\1\2\1", b"\1\2\2",
+                     b"\2\2\x09", b"\2\2\x10", b"\2\2\x01\0",
+                     b"\x82\0\2\1", b"\x08\2\x01"+b"\0"*7):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                binary.matrix_unpack(data)
+        # A sparse descriptor would tie at this width. Dense wins ties.
+        self.assertEqual(binary.matrix_unpack(b"\x05\2\1\0\0\0"),
+                         ((1, 0, 0, 0, 0),)+((0,)*5,)*4)
+
 
 class ResourceTailSnapshot(unittest.TestCase):
     RAW = (((0, 1), (), (2, 3)), ((2,), (), (0,)),

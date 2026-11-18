@@ -25,6 +25,39 @@ class ZeroCacheTests(unittest.TestCase):
                         self.assertEqual(support.first_zero(mask,v),first_zero_oracle(matrix,mask,v))
                 self.assertTrue(all(answer is None or answer>0 for answer in support.zeros.values()))
 
+    def test_wide_ancestor_cycle_keeps_exact_dates_after_sqlite_reopen(self):
+        width = 68
+        lanes = (range(1, 5), range(31, 35), range(64, 68))
+        rows = [[0]*width for _ in range(width)]
+        for lane in lanes:
+            rows[0][lane[0]] = 1
+            for left, right in zip(lane, (*lane[1:], lane[0])):
+                rows[left][right] = 1
+        matrix = tuple(map(tuple, rows))
+        masks = tuple(1 | sum(1 << v for v in lanes[-1][:length]) for length in range(5))
+        expected = (1, 2, 3, 4, None)
+
+        pool = Pool()
+        prepared = pool.from_matrix(matrix)
+        self.assertEqual(tuple(prepared.first_zero(mask, 0) for mask in masks), expected)
+        self.assertEqual(pool.stats()['successor_computations'], 0)
+        self.assertEqual(len(prepared.support._ancestors[1][0]), 4)
+
+        full = (1 << width)-1
+        prepared.trajectory(full)
+        self.assertIsNone(prepared.first_zero(full, 0))
+        self.assertIn((full, 0), prepared.support.zeros)
+        BUILD.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=BUILD) as folder:
+            path = Path(folder)/'wide_ancestors.sqlite3'
+            pool.save(path)
+            restored = Pool(path)
+            prepared = restored.from_matrix(matrix)
+            self.assertIn((full, 0), prepared.support.zeros)
+            self.assertIsNone(prepared.first_zero(full, 0))
+            self.assertEqual(tuple(prepared.first_zero(mask, 0) for mask in masks), expected)
+            self.assertEqual(restored.stats()['successor_computations'], 0)
+
     def test_legacy_zero_entries_are_kept_through_native_sqlite(self):
         matrix=((0,1,0),(0,0,1),(1,0,0))
         with TemporaryDirectory(dir=BUILD)as folder:

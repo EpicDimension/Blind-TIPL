@@ -73,6 +73,58 @@ def prepared(rows, original, pool=None):
 
 
 class DateOnlyPythonTests(unittest.TestCase):
+    def test_exhausted_unary_emitter_keeps_original_pass_and_stop_boundary(self):
+        rows = (((0,), (1,), (2,)), ((4,), (), (5,)), ((2,), (5,), (3,)),
+                ((5,), (3,), (4,)), ((6, 7), (0,), (2, 8)))
+        values = (1, 0, 1, 0, 1, 0, 1 << 96, 1, 0)
+        plan = GenericPlan(rows, len(values))
+        for _ in range(3):
+            answer = plan.run_bounded(values, 257, 2)
+            self.assertEqual((answer.status, answer.steps), ('FOUND', 2))
+        self.assertEqual(answer.certificate, 'finite-emission')
+
+        # The second input enables the emitter and disables the delta in the
+        # first pass. The original STOP boundary now occurs one pass earlier.
+        changed = (values[0], 1, *values[2:])
+        for initial in (values, changed, (*values[:7], 3, 0)):
+            for stop in plan.consumed:
+                expected, steps, found = literal(rows, initial, 257, stop)
+                result = plan.run_bounded(initial, 257, stop)
+                self.assertEqual(result.status == 'FOUND', found)
+                if found:
+                    self.assertEqual(result.steps, steps)
+                actual = plan.run(initial, 257, stop)
+                self.assertEqual((actual.values, actual.steps, actual.terminated),
+                                 (expected, steps, found))
+
+    def test_literal_prefix_checks_refills_and_keeps_the_original_learning(self):
+        from l0_generic import _STOP_PREFIX_TRIED, one_pass
+
+        delta = (((0, 1), (2,), ()),)
+        tail = (((3,), (0,), (4,)), ((4,), (), (3,)))*24
+        rows = delta+tail
+        width = 6
+        equal = (1 << 96, 1 << 96, 1, 17, 3, 0)
+        dry = (1 << 96, 0, 1, 17, 3, 0)
+        actual, reference = GenericPlan(rows, width), GenericPlan(rows, width)
+        reference._stop_prefix = _STOP_PREFIX_TRIED
+        with patch('l0_generic.one_pass', wraps=one_pass) as executed:
+            self.assertEqual(actual.run_bounded(equal, 64, 0), reference.run_bounded(equal, 64, 0))
+            self.assertEqual([len(call.args[0]) for call in executed.call_args_list], [1, len(rows)])
+        for values, horizon in ((dry, 65), (equal, 128), (dry, 257), (dry, 16384)):
+            self.assertEqual(actual.run_bounded(values, horizon, 0), reference.run_bounded(values, horizon, 0))
+            self.assertEqual((actual._phase_seen, actual._ray_hint, actual._date_prefer, actual.export()),
+                             (reference._phase_seen, reference._ray_hint, reference._date_prefer, reference.export()))
+
+        refill = delta+(((5,), (2,), (0,)),)+tail
+        values = (*equal[:-1], 1)
+        actual = GenericPlan(refill, width)
+        result = actual.run_bounded(values, 64, 0)
+        self.assertEqual(result.status, 'NEVER')
+        self.assertIs(actual._stop_prefix, _STOP_PREFIX_TRIED)
+        full = actual.run(values, 2, 0)
+        self.assertEqual((full.values, full.steps, full.terminated), literal(refill, values, 2, 0))
+
     def test_warm_date_projects_an_original_delta_and_ignores_a_shared_sink(self):
         rows = (((0, 1), (), (2, 3)), ((2,), (), (0,)),
                 ((4,), (), (5, 3)), ((5,), (), (4,)),
@@ -153,7 +205,9 @@ class DateOnlyPythonTests(unittest.TestCase):
             result = analysis.first_zero_until(renamed, 1 << 20000, names[1])
         self.assertEqual((result.status, result.steps), ('FOUND', date))
         self.assertLess(result.stats.get('literal_passes', 0), 64)
-        self.assertIsNone(analysis.first_zero_global(renamed, names[1]))
+        with forbid_giant_power():
+            global_result = analysis.first_zero_global(renamed, names[1])
+        self.assertEqual((global_result.status, global_result.steps), ('FOUND', date))
         self.assertFalse(analysis.complete)
 
     def test_original_pc_oracle_all_stop_coordinates_and_full_state(self):
@@ -235,6 +289,56 @@ def native_batch(commands):
 
 
 class DateOnlyNativeTests(unittest.TestCase):
+    def test_exhausted_emission_then_exact_date_and_numeric_fallback(self):
+        rows = (((0,), (), (1, 2)), ((2, 3), (1, 4), (5,)), ((2, 3), (4,), (0,)),
+                ((1,), (), (3, 5)), ((4,), (6, 7), (1,)), ((0, 5), (3,), (2, 8)))
+        scale = 1 << 96
+        initial = (scale, 3, scale, 7, 1, 7, 1, 3, 1)
+        _, _, pid, names, _ = prepared(rows, initial)
+        setup = f'analyze {pid} 0 - - -'
+        analysis, = native_batch([setup])
+        values = (initial, tuple(v*7 for v in initial), (0, 3, scale, 0, 1, 7, 0, 3, 1))
+
+        def query(operation, original):
+            x = tuple(original[i] for i in sorted(names, key=names.__getitem__))
+            args = ' '.join(map(str, (len(x), *x)))
+            if operation == 'applyl0':
+                return f"{operation} {analysis['id']} 257 {args}"
+            return f"{operation} {analysis['id']} 257 {names[1]} {args}"
+
+        commands = [setup] + [query('applyl0', x) for x in values]
+        commands += [query('firstzerountil', x) for x in values*2]
+        dates = native_batch(commands)[4:]
+        for answer, x in zip(dates, values*2, strict=True):
+            _, steps, found = literal(rows, x, 257, 1)
+            self.assertEqual(answer['status'] == 'FOUND', found)
+            if found:
+                self.assertEqual(int(answer['steps']), steps)
+
+    def test_unconditional_clear_at_boundary_and_later_refill(self):
+        rows = (((0,), (1,), (2, 3)), ((3, 4), (), ()),
+                ((5,), (1,), (0, 3)), ((0, 2), (), (4, 5)),
+                ((3,), (6, 7), (2,)), ((0,), (), (6,)), ((0,), (), ()))
+        initial = (1, 11, 13, 0, 0, 1, 11, 0)
+        for program in (rows, rows+(((6,), (), (0,)),)):
+            _, _, number, names, values = prepared(program, initial)
+            setup = f'analyze {number} 0 - - -'
+            analysis, = native_batch([setup])
+            stop = names[0]
+            vectors = [values, tuple(v << 70 for v in values), values]
+            commands = [setup]
+            for x in vectors:
+                args = ' '.join(map(str, (len(x), *x)))
+                commands.append(f"firstzerountil {analysis['id']} 64 {stop} {args}")
+            answers = native_batch(commands)[1:]
+            for answer, x in zip(answers, vectors, strict=True):
+                original = tuple(x[names[v]] for v in range(len(initial)))
+                _, date, found = literal(program, original, 64, 0)
+                if found:
+                    self.assertEqual(answer, {'status': 'FOUND', 'steps': date})
+                else:
+                    self.assertIn(answer['status'], ('UP_TO', 'NEVER'))
+
     def test_native_huge_dates_and_original_full_pass_boundaries(self):
         with decimal_integers():
             for rows, initial, stop, status, date in (

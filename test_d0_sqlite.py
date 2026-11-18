@@ -19,7 +19,7 @@ from unittest.mock import patch
 import d0
 from d0 import Pool
 from pid import Limits, encode
-from test_d0 import matrix_tuple, repeated
+from test_d0 import first_zero_oracle, matrix_tuple, program_matrix, repeated
 
 
 HERE = Path(__file__).resolve().parent
@@ -31,6 +31,37 @@ CYCLE = ((0, 0, 0, 0), (1, 0, 0, 1), (0, 1, 0, 0), (0, 0, 1, 0))
 RAW = (((0,), (), (1, 2)), ((1,), (), (0,)), ((2,), (), (0,)))
 PID = encode(RAW)[0]
 L0D0 = Limits(max_depth=0, max_deltas=0)
+
+
+class RestoreCatalogTests(unittest.TestCase):
+    def test_selected_restore_uses_the_catalog_from_its_snapshot(self):
+        from contextlib import closing
+        from d0_sqlite import SqliteWindow, load, load_resident
+
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+            path = Path(tmp)/'catalog.sqlite'
+            pool = Pool()
+            expected = pool.analyze(7).evaluate((3, 4), 8, stop_variable=0)
+            pool.save(path)
+            with SqliteWindow(path) as window:
+                connection = window.acquire(path, write=False)
+                queries = []
+                connection.set_trace_callback(queries.append)
+                for learned in (False, True):
+                    restored = load(path, programs=[7], learned=learned, connection=window)
+                    result = restored.analyze(7).evaluate((3, 4), 8, stop_variable=0)
+                    self.assertEqual((result.values, result.first_zero), (expected.values, expected.first_zero))
+                catalogs = [query for query in queries if 'sqlite_master' in query and "type='table'" in query]
+                self.assertEqual(len(catalogs), 2)
+
+                # A subsequent transaction must validate the current metadata,
+                # even though it uses the same connection and schema.
+                with closing(sqlite3.connect(path, isolation_level=None)) as writer:
+                    writer.execute("UPDATE d0_meta SET value='incompatible' WHERE key='enumeration'")
+                with self.assertRaisesRegex(ValueError, 'incompatible D0 cache metadata'):
+                    load_resident(path, (7, Limits()), connection=window)
+                self.assertFalse(connection.in_transaction)
 
 
 def u(value):
@@ -225,6 +256,108 @@ class SQLiteD0Tests(unittest.TestCase):
         for _, hashed, data in objects:
             self.assertEqual(bytes(hashed), fingerprint(bytes(data)))
         self.assertEqual({matrix_blob(m)[1] for m in fixtures}, set(range(9)))
+
+    def test_uniform_ancestor_dates_and_canonical_sqlite_cross_reopen(self):
+        rows = (((0,), (), (1, 2)), ((1,), (), (0, 3)), ((4,), (), (1,)),
+                ((3,), (), (0,)), ((2,), (), (1, 4)))
+        limits = Limits(max_depth=0)
+        pid, _ = encode(rows, limits=limits)
+        matrix = program_matrix(rows)
+        pool = Pool()
+        analysis = pool.analyze(pid, limits)
+        prepared = analysis.parts[0].word.prepare()
+        finite, never = (0, 0, 3, 0, 5), (2, 0, 0, 0, 5)
+        self.assertEqual(first_zero_oracle(matrix, 20, 4), 2)
+        self.assertIsNone(first_zero_oracle(matrix, 17, 4))
+        self.assertEqual(analysis.first_zero(finite, 4), 2)
+        self.assertEqual(analysis.first_zero_until(finite, 1, 4).status, "UP_TO")
+        # Make the never answer a canonical learned fact, alongside one
+        # proof-derived answer with no forward graph.
+        prepared.trajectory(17)
+        self.assertIsNone(prepared.first_zero(17, 4))
+        self.assertIsNone(prepared.support.zeros[17, 4])
+        self.assertEqual(analysis.first_zero_until(never, 1, 4).status, "NEVER")
+        pool.save(self.path)
+        with database(self.path) as sql:
+            self.assertGreater(sql.execute("SELECT count(*) FROM d0_entries WHERE slot=6").fetchone()[0], 0)
+            self.assertFalse(sql.execute("SELECT 1 FROM d0_entries WHERE slot=6 AND key=?",
+                                         (u(4)+n(20),)).fetchone())
+        target = self.path.with_name("native ancestor.sqlite3")
+        with Native() as native:
+            native.request(f"loadselectedlearned 1 {pid} 0 - - - {self.path}")
+            identifier = native.request(f"analyze {pid} 0 - - -")["id"]
+            before = native.request("stats")
+            for mask in range(1 << 5):
+                values = tuple(i+1 if mask & (1 << i) else 0 for i in range(5))
+                args = "5 "+" ".join(map(str, values))
+                date = first_zero_oracle(matrix, mask, 4)
+                global_result = native.request(f"firstzeroglobal {identifier} 4 {args}")
+                self.assertEqual(global_result["status"], "NEVER" if date is None else "FOUND")
+                if date is not None:
+                    self.assertEqual(global_result["steps"], date)
+            self.assertEqual(native.request("stats")["successor_computations"], before["successor_computations"])
+            self.assertEqual(native.request(f"firstzerountil {identifier} 1 4 5 0 0 3 0 5"),
+                             {"status": "UP_TO", "steps": 1})
+            self.assertEqual(native.request(f"firstzerountil {identifier} 2 4 5 0 0 3 0 5"),
+                             {"status": "FOUND", "steps": 2})
+            self.assertEqual(native.request(f"firstzerountil {identifier} 1 4 5 2 0 0 0 5")["status"], "NEVER")
+            result = native.request(f"evaluatel0 {identifier} 1 4 5 0 0 3 0 5")
+            self.assertEqual((result["values"], result["first_zero"], result["terminated"]),
+                             (list(repeated(matrix, finite, 1)), 2, False))
+            native.request(f"save {target}")
+        analysis = Pool(target).analyze(pid, limits)
+        self.assertEqual(analysis.first_zero(finite, 4), 2)
+        self.assertIsNone(analysis.first_zero(never, 4))
+        self.assertIn((17, 4), analysis.parts[0].word.prepared.support.zeros)
+        state = analysis.evaluate(finite, 1, stop_variable=4)
+        self.assertEqual((state.first_zero, state.terminated), (2, False))
+
+    def test_guarded_stop_bounds_survive_sqlite_without_fake_facts(self):
+        from test_d0_guarded import BOUND_CASES
+
+        limits = Limits(max_depth=0)
+        pool = Pool()
+        requests = []
+        for pid, mask, stop, date in BOUND_CASES:
+            a = pool.analyze(pid, limits)
+            values = tuple(1 if mask & (1 << v) else 0 for v in range(a.width))
+            before = a.first_zero_until(values, 1 << 96, stop)
+            self.assertEqual(before.status, "NEVER" if date is None else "FOUND")
+            if date is not None:
+                self.assertEqual(before.steps, date)
+            self.assertEqual(a.parts[0].word.prepared.support.zeros, {})
+            requests.append((pid, values, stop, date))
+        pool.save(self.path)
+        native_path = self.path.with_name("guard bounds native.sqlite3")
+        with Native() as native:
+            native.request(f"load {self.path}")
+            before = native.request("stats")
+            for pid, values, stop, date in requests:
+                identifier = native.request(f"analyze {pid} 0 - - -")["id"]
+                args = " ".join(map(str, (len(values), *values)))
+                result = native.request(f"firstzerountil {identifier} {1 << 96} {stop} {args}")
+                self.assertEqual(result["status"], "NEVER" if date is None else "FOUND")
+                if date is not None:
+                    self.assertEqual(result["steps"], date)
+            self.assertEqual(native.request("stats")["nodes"], before["nodes"])
+            native.request(f"save {native_path}")
+        reopened = Pool(native_path)
+        for pid, values, stop, date in requests:
+            result = reopened.analyze(pid, limits).first_zero_until(values, 1 << 96, stop)
+            self.assertEqual(result.status, "NEVER" if date is None else "FOUND")
+            if date is not None:
+                self.assertEqual(result.steps, date)
+
+    def test_native_uniform_wide_stop_reads_predecessors(self):
+        width = 68
+        rows = [[0]*width for _ in range(width)]
+        for v in range(1,width):
+            rows[v][v] = 1
+        rows[0][65] = 1
+        with Native() as native:
+            handle = native.matrix(rows)
+            for mask, date in ((1, 1), (1 | (1 << 65), None), ((1 << width)-1, None)):
+                self.assertEqual(native.request(f"firstzero {handle} {mask} 0"), {"step": date})
 
     def test_recovery_in_new_process_forbids_recomputation(self):
         warm(Pool()).save(self.path)
@@ -449,6 +582,70 @@ with patch.object(d0,"_events",forbidden), patch.object(d0.Support,"successor",f
             after = validate(recovered)
             self.assertEqual(after["successor_computations"], before["successor_computations"])
             self.assertEqual(after["matrix_products"], before["matrix_products"])
+
+    def test_cpp_restores_power_target_also_used_as_a_base(self):
+        from d0_binary import Reader
+
+        # The square is referenced as a power before SQLite restoration
+        # also promotes it to the base of its own cached powers.
+        rows = ((1, 2, 4), (0, 1, 1), (1, 0, 0))
+        values = (2, 3, 5)
+        pool = Pool()
+        matrix = pool.from_matrix(rows).kernel
+        square = matrix.product(matrix)
+        matrix.powers = {1: matrix, 2: square}
+        square.power(3)
+        pool.save(self.path)
+        with database(self.path) as connection:
+            owner, target = connection.execute(
+                "SELECT owner,value FROM d0_entries WHERE slot=1 AND key=?", (n(2),)
+            ).fetchone()
+            target = Reader(target).u()
+            self.assertLess(owner, target)
+            self.assertIsNotNone(connection.execute(
+                "SELECT 1 FROM d0_entries WHERE owner=? AND slot=1 AND key=?", (target, n(1))
+            ).fetchone())
+        restored = self.path.with_name('native.sqlite3')
+        with Native() as native:
+            native.request('load '+json.dumps(self.path.as_posix()))
+            handle = native.matrix(rows)
+            self.assertEqual(native.apply(handle, values, 6), repeated(rows, values, 6))
+            square_handle = native.matrix(tuple(map(tuple, square.array)))
+            self.assertEqual(native.apply(square_handle, values, 3), repeated(rows, values, 6))
+            native.request('save '+json.dumps(restored.as_posix()))
+        self.assertEqual(Pool().load(restored).from_matrix(rows).apply(values, 6),
+                         repeated(rows, values, 6))
+
+    def test_cpp_restores_explicit_power_shared_with_a_binary_square(self):
+        from d0_binary import Reader, uint
+
+        rows = (((1 << 640)+1, 1, 1), (1, 1, 0), (0, 0, 1))
+        pool = Pool()
+        matrix = pool.from_matrix(rows).kernel
+        square = matrix.product(matrix)
+        matrix.powers = {1: matrix, 2: square}
+        matrix.squares = [matrix, square]
+        pool.save(self.path)
+        with database(self.path) as connection:
+            owner, target = connection.execute(
+                'SELECT owner,value FROM d0_entries WHERE slot=1 AND key=?', (n(2),)
+            ).fetchone()
+            self.assertEqual(connection.execute(
+                'SELECT value FROM d0_entries WHERE owner=? AND slot=2 AND key=?', (owner, uint(1))
+            ).fetchone(), (target,))
+            # Leave the shared target as a cache object, without an independent
+            # record that causes it to be loaded as a base matrix.
+            connection.execute('DELETE FROM d0_entries WHERE owner=?', (Reader(target).u(),))
+        with Native() as native:
+            native.request('load '+json.dumps(self.path.as_posix()))
+            identifier = native.matrix(rows)
+            before = native.request('stats')['power_misses']
+            self.assertEqual(matrix_tuple(native.request(f'power {identifier} 2')['matrix']),
+                             matrix_tuple(square.array))
+            self.assertEqual(native.request('stats')['power_misses'], before)
+            native.request('save '+json.dumps(self.path.as_posix()))
+        self.assertEqual(Pool().load(self.path).from_matrix(rows).apply((2, 3, 5), 2),
+                         repeated(rows, (2, 3, 5), 2))
 
     def test_binary_square_indices_above_255_cross_backends(self):
         # ULEB128 byte order is not numeric order: U(256) sorts before U(129).

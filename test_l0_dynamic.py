@@ -15,7 +15,7 @@ from l0_words import Ledger, Limits as CacheLimits
 from pid import Call, Limits, decode, encode
 from test_d0_sqlite import BUILD, HERE, Native
 from test_hierarchy import literal_hierarchy
-from test_l0_date_only import native_batch
+from test_l0_date_only import decimal_integers, native_batch
 from test_l0_total_regression import literal
 
 
@@ -190,6 +190,25 @@ def wide_python_public():
 
 
 class DynamicPhaseTests(unittest.TestCase):
+    def test_state_warming_keeps_the_date_probe_available(self):
+        pid = 18446744073705162587
+        rows = decode(pid, limits=L0)
+        pool = Pool()
+        analysis = pool.analyze(pid, L0)
+        horizon = 16385
+        fixtures = ((9, 9, 0, 10, fuel, 1, 0, 0, 0, 0) for fuel in (16385, 16386))
+        request = analyze(pid)
+        identifier = native_batch([request])[0]['id']
+        commands = [request]
+        for entry in fixtures:
+            self.assertEqual(analysis.apply(entry, horizon), literal(rows, entry, horizon).values)
+            self.assertEqual(analysis.first_zero_until(entry, horizon, 0).status, 'NEVER')
+            commands.append(command(identifier, 'applyl0', entry, horizon))
+            commands.append(command(identifier, 'firstzerountil', entry, horizon, 0))
+        with decimal_integers():
+            replies = native_batch(commands)
+        self.assertEqual([row['status'] for row in replies[2::2]], ['NEVER', 'NEVER'])
+
     def test_python_bounded_state_skips_far_future_policy_exit(self):
         from l0_dynamic import DynamicLimits, advance
 

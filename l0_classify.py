@@ -257,6 +257,60 @@ def project_control(program):
     return rows, names
 
 
+def _branching_witness(program, values):
+    """Prove a branching SCC using concrete transitions on canonical leaves."""
+    from l0_dynamic import policy_pass
+    from l0_words import compile_leaf
+
+    projected, names = project_control(program)
+    width = len(names)
+    if not width:
+        return False
+    increasing = tuple(range(1, width+1))
+    samples = ((1,)*width, increasing, increasing[::-1])
+    start = tuple(values[i] for i in names)
+    if max(start).bit_length() <= 128 and start not in samples:
+        samples = (start, *samples)
+
+    def branching(paths):
+        ids, adjacency = {}, []
+        for path in paths:
+            previous = None
+            for key in path:
+                node = ids.get(key)
+                if node is None:
+                    node = ids[key] = len(adjacency)
+                    adjacency.append(0)
+                if previous is not None:
+                    adjacency[previous] |= 1 << node
+                previous = node
+        return any(row & (row-1) for row in adjacency) and bool(graph_class(adjacency)[3])
+
+    paths, states = [], []
+    for sample in samples:
+        path, trace = [], []
+        x = list(sample)
+        for _ in range(7):
+            trace.append(tuple(x))
+            path.append(policy_pass(projected, x))
+        paths.append(path)
+        states.append(trace)
+    if not branching(paths):
+        return False
+
+    # Numeric policies nominate a witness. A zero that occurs only on a
+    # particular input may distinguish numeric policies but not Flat leaves.
+    decisions = {}
+
+    def leaf(x):
+        key = decisions.get(x)
+        if key is None:
+            key = decisions[x] = compile_leaf(projected, width, x).decisions
+        return key
+
+    return branching(map(leaf, trace) for trace in states)
+
+
 def _regions(program, width, work, initial=None):
     basis = identity(width)
     zero = (0,)*width
@@ -421,7 +475,44 @@ def _edges(regions, work, reject_nonflat=False):
     return tuple(adjacency)
 
 
-def graph_class(adjacency):
+def _linear_graph_class(adjacency):
+    from l0_topology import _components
+
+    outgoing = []
+    for row in adjacency:
+        targets = []
+        while row:
+            bit = row & -row
+            targets.append(bit.bit_length()-1)
+            row ^= bit
+        outgoing.append(tuple(targets))
+    labels, components, _ = _components(outgoing)
+    cycles, complex_cycles = [], []
+    for component, members in enumerate(components):
+        first = members[0]
+        if len(members) == 1 and not adjacency[first] >> first & 1:
+            continue
+        following = {}
+        for node in members:
+            targets = tuple(target for target in outgoing[node] if labels[target] == component)
+            if len(targets) != 1:
+                complex_cycles.append(members)
+                break
+            following[node] = targets[0]
+        else:
+            # Every vertex in this SCC has one internal outgoing edge.
+            # Strong connectivity makes those edges one simple cycle.
+            cycle, node = [first], first
+            for _ in range(len(members)-1):
+                node = following[node]
+                cycle.append(node)
+            cycles.append(tuple(cycle))
+    label = ('CLOSED_NONFLAT' if complex_cycles else
+             'CLOSED_FLAT' if cycles else 'CLOSED_ACYCLIC')
+    return label, components, tuple(cycles), tuple(complex_cycles)
+
+
+def _bitset_graph_class(adjacency):
     n = len(adjacency)
     reach = [mask | (1 << i) for i, mask in enumerate(adjacency)]
     for k in range(n):
@@ -451,6 +542,15 @@ def graph_class(adjacency):
     label = ('CLOSED_NONFLAT' if complex_cycles else
              'CLOSED_FLAT' if cycles else 'CLOSED_ACYCLIC')
     return label, tuple(components), tuple(cycles), tuple(complex_cycles)
+
+
+def graph_class(adjacency):
+    n = len(adjacency)
+    # Wide sparse policy histories benefit from linear SCC traversal. Keep
+    # the bitset closure for small or dense reports and partial witnesses.
+    if n >= 64 and sum(row.bit_count() for row in adjacency) <= 12*n:
+        return _linear_graph_class(adjacency)
+    return _bitset_graph_class(adjacency)
 
 
 @dataclass(frozen=True, slots=True)

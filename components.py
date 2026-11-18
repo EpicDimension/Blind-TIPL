@@ -4,8 +4,11 @@ A call is one atom at its caller's clock.  Inspecting its body never evaluates
 the call or identifies body passes with caller passes.  Strict nonrenewable
 deltas have a separate event evaluator.  All syntax keeps the PID language.
 """
+from bisect import bisect_left
 from collections import deque
 from dataclasses import dataclass
+from functools import lru_cache
+from sys import getsizeof
 from threading import local as thread_local
 from time import perf_counter_ns
 
@@ -102,6 +105,37 @@ def _metadata(program, kind, width):
     return program, owned, tuple(sorted(mentioned-written)), deltas, calls, tuple(spans), depth
 
 
+def _decoded_metadata(program, kind, width):
+    """Derive structure from private decoder rows and their normalized subsets."""
+    written, spans = set(), []
+    deltas = calls = level = depth = start = 0
+    if kind == 8:
+        for pc, (tag, row) in enumerate(program):
+            if tag == 2:
+                level -= 1
+                if not level:
+                    spans.append((start, pc+1))
+                continue
+            sources, _, targets = row
+            written.update(sources+targets)
+            if tag == 1:
+                if not level:
+                    start = pc
+                level += 1
+                depth = max(depth, level)
+                calls += 1
+            else:
+                deltas += len(sources) == 2
+    else:
+        for sources, _, targets in program:
+            written.update(sources+targets)
+            deltas += len(sources) == 2
+    if len(written) == width:
+        return program, tuple(range(width)), (), deltas, calls, tuple(spans), depth
+    return (program, tuple(sorted(written)), tuple(v for v in range(width) if v not in written),
+            deltas, calls, tuple(spans), depth)
+
+
 def _d0_walk(code, mask, steps, bit, projection=-1):
     checkpoint, period, edge = mask & projection, 1, 1
     for at in range(1, steps+1):
@@ -123,13 +157,22 @@ def _d0_walk(code, mask, steps, bit, projection=-1):
 class Word:
     __slots__ = ('pool', 'kind', 'width', 'program', 'owned', 'parameters',
                  'deltas', 'calls', 'prepared', 'call_spans', 'depth', 'supported', '_finite_pcs',
-                 '_strategy', '_reduction', '_hierarchy', '_phase_tried', '_mask_code')
+                 '_strategy', '_reduction', '_hierarchy', '_hierarchy_short', '_phase_tried', '_mask_code')
 
     def __init__(self, pool, kind, width, program, prepared=None):
         width = _natural(width, 'width')
         if kind not in (5, 6, 8) or not width:
             raise ValueError('invalid component word kind/width')
-        values = _metadata(program, kind, width)
+        self._init(pool, kind, width, _metadata(program, kind, width), prepared)
+
+    @classmethod
+    def _from_decoder(cls, pool, kind, width, program, prepared):
+        word = cls.__new__(cls)
+        word._init(pool, kind, width, _decoded_metadata(program, kind, width), prepared,
+                   decoded=True)
+        return word
+
+    def _init(self, pool, kind, width, values, prepared, *, decoded=False):
         self.pool, self.kind, self.width = pool, kind, width
         self.program, self.owned, self.parameters, self.deltas, self.calls, self.call_spans, self.depth = values
         flow = None
@@ -148,7 +191,7 @@ class Word:
                           'nonrenewable' if self.supported else 'pending')
         self._reduction = None
         self._finite_pcs = None
-        self._hierarchy = None
+        self._hierarchy = self._hierarchy_short = None
         self._phase_tried = False
         self._mask_code = None
         if not self.supported and not self.calls:
@@ -182,8 +225,9 @@ class Word:
             key = self.program, width
             flow = pool._guard_flows.get(key)
             if flow is None:
-                flow = pool._retain_flow(Flow(pool, self.program, width, len(pool._guard_flows)),
-                                         self.program)
+                make_flow = Flow._from_word if decoded else Flow
+                flow = make_flow(pool, self.program, width, len(pool._guard_flows))
+                pool._retain_flow(flow, self.program)
             self.prepared = GuardedD0(pool, flow)
             self.program = flow.program
 
@@ -209,6 +253,25 @@ class Word:
         from l0_generic import Zero
 
         bit = 1 << variable
+        if steps == 1 and self._mask_code is None and len(self.program) >= 8:
+            # A single Boolean pass needs no retained packed copy. As in the
+            # cached reader, an exact fixed support proves NEVER.
+            following = mask
+            consumed = False
+            for (source,), guards, targets in self.program:
+                consumed |= source == variable
+                source_bit = 1 << source
+                if (following & source_bit and
+                        (not guards or following >> guards[0] & 1 and
+                         (len(guards) == 1 or following >> guards[1] & 1))):
+                    following ^= source_bit
+                    for v in targets:
+                        following |= 1 << v
+            if not consumed:
+                return Zero('NEVER', 0, 'nonconsumed-positive', {})
+            if not following & bit:
+                return Zero('FOUND', 1, 'D0-mask', {})
+            return Zero('NEVER' if following == mask else 'UP_TO', 1, 'D0-mask', {})
         if self._mask_code is None:
             self._mask_code = mask_code(self.program)
         consumed, code = self._mask_code
@@ -268,8 +331,7 @@ class Word:
             ledger = getattr(self.pool, '_l0_ledger', None)
             if ledger is None:
                 ledger = self.pool._l0_ledger = Ledger()
-            plan = plans[self] = GenericPlan(self.program, self.width, pool=self.pool, ledger=ledger)
-            plan.bind_word(self)
+            plan = plans[self] = GenericPlan._from_word(self, ledger)
             if (journal := self.pool._journal) is not None:
                 from d0_journal import runtime_bytes
 
@@ -375,9 +437,11 @@ class Word:
 
 
 _PACKED_CHAIN_DEPTH = 8
+_SPINE_EVENTS = 127
+_SPINE_RUNS = 8
 
 
-def _chain_syntax(program, width):
+def _chain_syntax(program, width, *, decoded=False):
     depth, remainder = divmod(len(program), 2)
     if depth < _PACKED_CHAIN_DEPTH or not remainder:
         return None
@@ -390,13 +454,13 @@ def _chain_syntax(program, width):
         start, end = program[at], program[-1-at]
         if not tagged(start, 1) or not tagged(end, 2) or end[1] is not None:
             return None
-        sources, guards, targets = _event_row(start[1], True)
+        sources, guards, targets = start[1] if decoded else _event_row(start[1], True)
         if sources != (coordinate,) or guards or targets not in ((), (coordinate+1,)):
             return None
         if targets:
             counters[at//8] |= 1 << (at%8)
         coordinate += 1+len(targets)
-    leaf = _event_row(program[depth][1])
+    leaf = program[depth][1] if decoded else _event_row(program[depth][1])
     for v in sum(leaf, ()):
         if v != coordinate:
             return None
@@ -438,7 +502,7 @@ class _ChainWord(Word):
         self.owned = self.identity[:guard]+self.identity[guard+guards:] if guards else self.identity
         self.call_spans = ((0, 2*self.calls+1),)
         self.supported, self._strategy = False, 'pending'
-        self.prepared = self._finite_pcs = self._reduction = self._hierarchy = self._mask_code = None
+        self.prepared = self._finite_pcs = self._reduction = self._hierarchy = self._hierarchy_short = self._mask_code = None
         self._phase_tried = False
 
     @property
@@ -464,6 +528,118 @@ class _ChainWord(Word):
         return (depth-1, counters >> 1, leaf), range(offset, self.width)
 
 
+class _SpineEvents:
+    """A slice of an ancestor tape, in the canonical coordinates of a child."""
+    __slots__ = ('tape', 'lo', 'hi', 'runs', 'fingerprint', 'header')
+
+    def __init__(self, tape, lo, hi, runs, fingerprint, header):
+        self.tape, self.lo, self.hi, self.runs = tape, lo, hi, runs
+        self.fingerprint, self.header = fingerprint, header
+
+    def __hash__(self):
+        return self.fingerprint
+
+    def __eq__(self, other):
+        if isinstance(other, _SpineEvents):
+            if (self.tape is other.tape and self.lo == other.lo and self.hi == other.hi and
+                    self.runs == other.runs):
+                return True
+            if self.fingerprint != other.fingerprint or self.hi-self.lo != other.hi-other.lo:
+                return False
+            other = other.materialize()
+        if isinstance(other, tuple):
+            return len(other) == self.hi-self.lo and self.materialize() == other
+        return NotImplemented
+
+    def backing_coordinates(self):
+        for run in self.runs:
+            yield from run
+
+    def materialize(self):
+        local = {v: i for i, v in enumerate(self.backing_coordinates())}
+        events = [(1, self.header)]
+        for tag, row in self.tape[self.lo+1:self.hi]:
+            if row is None:
+                events.append((2, None))
+                continue
+            roles = []
+            for role in row:
+                if not role:
+                    roles.append(())
+                elif len(role) == 1:
+                    roles.append((local[role[0]],))
+                else:
+                    a, b = local[role[0]], local[role[1]]
+                    roles.append((a, b) if a < b else (b, a))
+            events.append((tag, tuple(roles)))
+        return tuple(events)
+
+    def child(self, lo, hi, mapping, events, coordinates):
+        return _spine_slice(self.tape, self.lo+lo, self.lo+hi,
+                            (coordinates[v] for v in mapping), events)
+
+
+def _spine_slice(tape, lo, hi, coordinates, events):
+    runs = []
+    first = previous = -2
+    for v in coordinates:
+        if v != previous+1:
+            if first >= 0:
+                runs.append(range(first, previous+1))
+                if len(runs) == _SPINE_RUNS:
+                    return None
+            first = v
+        previous = v
+    runs.append(range(first, previous+1))
+    return _SpineEvents(tape, lo, hi, tuple(runs), hash(events), events[0][1])
+
+
+class _SpineWord(Word):
+    __slots__ = ('_view',)
+
+    def __init__(self, pool, width, metadata, view):
+        # The ordinary metadata scan has already established that this is
+        # exactly one complete root call with canonical, decoded roles.
+        self.pool, self.kind, self.width, self._view = pool, 8, width, view
+        _, self.owned, self.parameters, self.deltas, self.calls, self.call_spans, self.depth = metadata
+        self.supported, self._strategy = False, 'pending'
+        self.prepared = self._finite_pcs = self._reduction = self._hierarchy = self._hierarchy_short = self._mask_code = None
+        self._phase_tried = False
+
+    @property
+    def program(self):
+        try:
+            return Word.program.__get__(self)
+        except AttributeError:
+            program = self._view.materialize()
+            Word.program.__set__(self, program)
+            if (journal := self.pool._journal) is not None:
+                from d0_journal import runtime_bytes
+
+                journal.retained += runtime_bytes(program)
+            return program
+
+    @property
+    def object_identity(self):
+        try:
+            program = Word.program.__get__(self)
+        except AttributeError:
+            program = self._view.materialize()
+        return 1, self.width, program
+
+
+def _intern_spine(pool, width, metadata, view):
+    key = 8, width, view
+    word = pool._words.get(key)
+    if word is None:
+        word = pool._words[key] = _SpineWord(pool, width, metadata, view)
+        if (journal := pool._journal) is not None:
+            from d0_journal import runtime_bytes
+
+            journal.add(8, word, runtime_bytes(view, (view.tape,)))
+    return word
+
+
 def _intern_chain(pool, width, syntax):
     key = 8, width, syntax
     known = pool._words.get(key)
@@ -475,15 +651,21 @@ def _intern_chain(pool, width, syntax):
 
 
 def intern_word(pool, kind, width, program, prepared=None):
-    if kind == 8 and prepared is None:
-        width = _natural(width, 'width')
-        syntax = _chain_syntax(program, width)
+    return _intern_word(pool, kind, width, program, prepared)
+
+
+def _intern_word(pool, kind, width, program, prepared=None, *, decoded=False, chain_checked=False):
+    if kind == 8 and prepared is None and not chain_checked:
+        if not decoded:
+            width = _natural(width, 'width')
+        syntax = _chain_syntax(program, width, decoded=decoded)
         if syntax is not None:
             return _intern_chain(pool, width, syntax)
     key = kind, width, program
     known = pool._words.get(key)
     if known is None:
-        known = Word(pool, kind, width, program, prepared)
+        known = (Word._from_decoder(pool, kind, width, program, prepared) if decoded else
+                 Word(pool, kind, width, program, prepared))
         pool._words[kind, width, known.program] = known
         if (journal := pool._journal) is not None:
             journal.add(kind if kind != 5 else None, known, known.program.__sizeof__())
@@ -503,6 +685,11 @@ def remember_flat(pool, program, width, prepared):
     program = tuple(program)
     kind = 5 if any(row[1] for row in program) else 6
     return intern_word(pool, kind, width, program, prepared)
+
+
+def _remember_decoded_flat(pool, program, width, prepared):
+    kind = 5 if hasattr(prepared, 'flow') else 6
+    return _intern_word(pool, kind, width, program, prepared, decoded=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,23 +724,44 @@ class Part:
         return self.word.solver()
 
 
-class _ChainRoutes:
-    __slots__ = ('width', 'guards')
+_OWNER_ZERO = tuple((0, i) for i in range(16))
+_IDENTITY_ROUTES = tuple(_OWNER_ZERO[:width] for width in range(17))
 
-    def __init__(self, width, guards):
-        self.width, self.guards = width, guards
+
+@lru_cache(maxsize=128)
+def _small_identity_routes(width, parameters):
+    return tuple(None if i in parameters else _OWNER_ZERO[i] for i in range(width))
+
+
+class _IdentityRoutes:
+    __slots__ = ('width', 'parameters')
+
+    def __init__(self, width, parameters):
+        self.width, self.parameters = width, parameters
 
     def __getitem__(self, i):
         if not 0 <= i < self.width:
             raise IndexError(i)
-        return None if i in self.guards else (0, i)
+        parameters = self.parameters
+        at = bisect_left(parameters, i)
+        return None if at < len(parameters) and parameters[at] == i else (0, i)
 
     def __len__(self):
         return self.width
 
+    def __iter__(self):
+        parameters = iter(self.parameters)
+        following = next(parameters, self.width)
+        for i in range(self.width):
+            if i == following:
+                yield None
+                following = next(parameters, self.width)
+            else:
+                yield 0, i
+
 
 class Recipe:
-    __slots__ = ('width', 'parts', 'routes', 'parameters', 'complete', 'indices',
+    __slots__ = ('width', 'parts', '_routes', 'parameters', 'complete', 'indices',
                  'known_indices', 'd0_complete', 'has_calls', '_identity', '_known_identity',
                  '_execution', '_repeated')
 
@@ -561,14 +769,24 @@ class Recipe:
         self.width, self.parts = _natural(width, 'width'), tuple(parts)
         if len(self.parts) == 1:
             part = self.parts[0]
-            mapping = part.local_to_global
-            if (isinstance(part.word, _ChainWord) and mapping is part.word.identity and
-                    part.word.width == self.width):
-                self.parameters = part.word.parameters
-                self.routes = _ChainRoutes(self.width, self.parameters)
-                self.indices = self.known_indices = self.parameters
-                self.complete = self.d0_complete = self._identity = self._known_identity = False
-                self.has_calls, self._execution, self._repeated = True, None, 0
+            word, mapping = part.word, part.local_to_global
+            if (type(word) in (Word, _ChainWord, _SpineWord) and word.width == self.width and
+                    type(mapping) is tuple and len(mapping) == self.width and
+                    (isinstance(word, _ChainWord) and mapping is word.identity or
+                     all(type(v) is int and i == v for i, v in enumerate(mapping)))):
+                self.parameters = word.parameters
+                if self.width <= 16 and type(word) is Word:
+                    # A small bounded index shares immutable route tuples
+                    # across pools, including individually restored roots.
+                    self._routes = (_small_identity_routes(self.width, self.parameters)
+                                    if self.parameters else _IDENTITY_ROUTES[self.width])
+                else:
+                    self._routes = _IdentityRoutes(self.width, self.parameters)
+                self.complete = self._known_identity = word.supported
+                self.d0_complete = self._identity = word.family == 'D0'
+                self.indices = mapping if self._identity else self.parameters
+                self.known_indices = mapping if self._known_identity else self.parameters
+                self.has_calls, self._execution, self._repeated = bool(word.calls), None, 0
                 return
         routes, parameters, mentioned, previous = [None]*width, set(), set(), -1
         for index, part in enumerate(self.parts):
@@ -593,7 +811,7 @@ class Recipe:
         if (not self.parts or mentioned != set(range(width)) or
                 any(routes[v] is not None for v in parameters)):
             raise ValueError('missing coordinates or a shared parameter is written')
-        self.routes, self.parameters = tuple(routes), tuple(sorted(parameters))
+        self._routes, self.parameters = tuple(routes), tuple(sorted(parameters))
         self.complete = all(part.supported for part in self.parts)
         self.d0_complete = all(part.family == 'D0' for part in self.parts)
         self.has_calls = any(part.word.calls for part in self.parts)
@@ -606,6 +824,13 @@ class Recipe:
         self._known_identity = (self.complete and len(self.parts) == 1 and
                                self.parts[0].local_to_global == tuple(range(width)))
         self._execution, self._repeated = None, 0
+
+    @property
+    def routes(self):
+        routes = self._routes
+        if isinstance(routes, _IdentityRoutes) and not isinstance(self.parts[0].word, _ChainWord):
+            return tuple(routes)
+        return routes
 
     def _prepare(self):
         """Derive execution groups from exact operators, never regional leaves."""
@@ -727,6 +952,10 @@ def _execute_part(part, values, steps):
     if not part.supported:
         if steps == 1:
             return _apply_one_pass(word, values)
+        if 4 <= steps <= 32:
+            from l0_generic import _apply_short
+
+            return _apply_short(word.program, values, steps)
         return word.generic().run(values, steps).values
     if steps == 1 and word._strategy in ('prefix', 'pair', 'return'):
         return _apply_one_pass(word, values)
@@ -815,7 +1044,14 @@ def intern_recipe(pool, width, parts):
     if known is None:
         known = pool._recipes[key] = Recipe(width, parts)
         if (journal := pool._journal) is not None:
-            journal.add(7, known, parts.__sizeof__()+len(parts)*112+width*16)
+            routes = known._routes
+            if isinstance(routes, _IdentityRoutes):
+                route_bytes = getsizeof(routes)
+            elif len(parts) == 1 and known.parameters is parts[0].word.parameters and width <= 16:
+                route_bytes = 0  # Interned route atoms are shared by all pools.
+            else:
+                route_bytes = width*16
+            journal.add(7, known, parts.__sizeof__()+len(parts)*112+route_bytes)
     return known
 
 
@@ -894,8 +1130,8 @@ class Analysis:
 
     @property
     def routes(self):
-        routes = self.recipe.routes
-        return tuple(routes) if isinstance(routes, _ChainRoutes) else routes
+        routes = self.recipe._routes
+        return tuple(routes) if isinstance(routes, _IdentityRoutes) else routes
 
     @property
     def parameters(self):
@@ -925,7 +1161,7 @@ class Analysis:
     def _first_zero(self, values, variable):
         if not values[variable]:
             return 0
-        route = self.recipe.routes[variable]
+        route = self.recipe._routes[variable]
         if route is None:
             return None
         component, local = route
@@ -957,7 +1193,7 @@ class Analysis:
         from l0_generic import Zero
         if not values[variable]:
             return Zero('FOUND', 0, 'initial-zero', {})
-        route = self.recipe.routes[variable]
+        route = self.recipe._routes[variable]
         if route is None:
             return Zero('NEVER', 0, 'immutable-positive', {})
         index, local = route
@@ -979,7 +1215,7 @@ class Analysis:
         from l0_generic import Zero
         if not values[variable]:
             return Zero('FOUND', 0, 'initial-zero', {})
-        route = self.recipe.routes[variable]
+        route = self.recipe._routes[variable]
         if route is None:
             return Zero('NEVER', 0, 'immutable-positive', {})
         if not steps:
@@ -1006,6 +1242,12 @@ class Analysis:
                     if date <= steps:
                         return Zero('FOUND', date, 'D0-support', {})
                     return Zero('UP_TO', steps, 'D0-support', {})
+                if not support.columns and (steps > 1 or support._ancestors):
+                    date = support._stop_bound(mask, local, future=steps > 1)
+                    if date is None:
+                        return Zero('NEVER', 0, 'D0-bounds', {})
+                    if date is not support:
+                        return Zero('FOUND', date, 'D0-bounds', {})
             return part.word._d0_date(mask, steps, local)
         projected = tuple(values[v] for v in part.local_to_global)
         if part.word.calls:
@@ -1023,14 +1265,14 @@ class Analysis:
         variable = _natural(variable, 'variable')
         if variable >= self.width:
             raise ValueError('variable outside recipe')
-        route = self.recipe.routes[variable]
+        route = self.recipe._routes[variable]
         return route is None or self.parts[route[0]].word.supply_finite(route[1])
 
     def last_supply(self, mask, variable):
         mask, variable = _natural(mask, 'mask'), _natural(variable, 'variable')
         if mask.bit_length() > self.width or variable >= self.width:
             raise ValueError('mask or variable outside recipe')
-        route = self.recipe.routes[variable]
+        route = self.recipe._routes[variable]
         if route is None:
             return 0, -1, -1
         component, local = route
@@ -1049,10 +1291,13 @@ class Analysis:
             if not values[stop_variable]:
                 return Evaluation(values, 0, 0, True)
             if steps == 1:
-                route = self.recipe.routes[stop_variable]
+                route = self.recipe._routes[stop_variable]
                 if route is not None:
                     index, local = route
                     part = self.parts[index]
+                    word = part.word
+                    if self.recipe._identity:
+                        return word.prepare()._evaluate_one_pass(values, local)
                     if not part.supported and not part.word.calls:
                         projected = tuple(map(values.__getitem__, part.local_to_global))
                         result = _apply_one_pass(part.word, projected)
@@ -1063,7 +1308,7 @@ class Analysis:
             if not steps:
                 return Evaluation(values, 0, None, False)
             actual, evaluated = steps, None
-            route = None if stop_variable is None else self.recipe.routes[stop_variable]
+            route = None if stop_variable is None else self.recipe._routes[stop_variable]
             if route is not None:
                 index, local = route
                 part = self.parts[index]
@@ -1082,13 +1327,13 @@ class Analysis:
             return Evaluation(result, actual, first, first is not None)
         if not self.complete:
             if not steps:
-                route = None if stop_variable is None else self.recipe.routes[stop_variable]
+                route = None if stop_variable is None else self.recipe._routes[stop_variable]
                 if stop_variable is not None and (route is None or self.parts[route[0]].supported):
                     first = self._first_zero(values, stop_variable)
                 return Evaluation(values, 0, first, False)
             evaluated = None
             if stop_variable is not None:
-                route = self.recipe.routes[stop_variable]
+                route = self.recipe._routes[stop_variable]
                 if route is not None and not self.parts[route[0]].supported:
                     index, local = route
                     part = self.parts[index]
@@ -1153,10 +1398,19 @@ class Analysis:
         start, _ = word.call_spans[call_index]
         if isinstance(word, _ChainWord):
             row = (0,), (), (1,) if word.syntax[1] & 1 else ()
+        elif isinstance(word, _SpineWord):
+            row = word._view.header
         else:
             row = word.program[start][1]
-        header = tuple(tuple(part.local_to_global[v] for v in role) for role in row)
-        coordinates = tuple(part.local_to_global[v] for v in mapping)
+        caller_map = part.local_to_global
+        if type(self.recipe._routes) is _IdentityRoutes:
+            # Large single-part recipes already certified the caller map as identity.
+            # A packed chain keeps its child map as a range internally.
+            coordinates = mapping if type(mapping) is tuple else caller_map[mapping.start:mapping.stop]
+            header = row
+        else:
+            coordinates = tuple(caller_map[v] for v in mapping)
+            header = tuple(tuple(caller_map[v] for v in role) for role in row)
         return Child(Analysis(self.pool, recipe), coordinates, header, self.width)
 
     def prepare_children(self, max_links=128):
@@ -1217,7 +1471,7 @@ def _remember_body(pool, key, recipe, flat):
     pool._child_bodies = cache, rows+length
 
 
-def _body_recipe(pool, events, width, *, flat=False):
+def _body_recipe(pool, events, width, *, flat=False, decoded=False, view=None):
     flat = flat or all(tag == 0 for tag, _ in events)
     key = _body_key(events, width, flat)
     cache = getattr(pool, '_child_bodies', (None, 0))[0]
@@ -1225,7 +1479,13 @@ def _body_recipe(pool, events, width, *, flat=False):
         known = cache.get(key)
         if known is not None:
             return known
-    recipe = _split_flat(pool, key[1], width) if flat else _split(pool, events, width, canonical=True)
+    if view is not None:
+        metadata = _decoded_metadata(events, 8, width)
+        if metadata[5] == ((0, len(events)),) and _chain_syntax(events, width, decoded=True) is None:
+            word = _intern_spine(pool, width, metadata, view)
+            return intern_recipe(pool, width, (Part(word, tuple(range(width))),))
+    recipe = (_split_flat(pool, key[1], width, decoded=decoded) if flat else
+              _split(pool, events, width, canonical=True, decoded=decoded))
     _remember_body(pool, key, recipe, flat)
     return recipe
 
@@ -1276,32 +1536,132 @@ def _child_link(word, index):
                 part = Part(child, child.identity)
                 recipe = intern_recipe(pool, width, (part,))
             else:
-                recipe = _body_recipe(pool, tuple(_chain_program(syntax)), width)
+                recipe = _body_recipe(pool, tuple(_chain_program(syntax)), width, decoded=True)
         else:
             start, end = word.call_spans[index]
-            events, mapping = _normalize(word.program[start+1:end-1])
-            recipe = _body_recipe(pool, events, len(mapping))
+            view = None
+            if isinstance(word, _SpineWord):
+                tape = word._view
+                backing = tuple(tape.backing_coordinates())
+                events, mapping = _normalize(tape.tape[tape.lo+start+1:tape.lo+end-1], backing)
+                if len(events) >= _SPINE_EVENTS and events[0][0] == 1:
+                    view = tape.child(start+1, end-1, mapping, events, backing)
+            else:
+                tape = word.program
+                events, mapping = _normalize(tape[start+1:end-1])
+                if len(events) >= _SPINE_EVENTS and events[0][0] == 1:
+                    view = _spine_slice(tape, start+1, end-1, mapping, events)
+            recipe = _body_recipe(pool, events, len(mapping), decoded=True, view=view)
         found = pool._child_plans[key] = recipe, mapping
         if (journal := pool._journal) is not None:
             journal.child(word, index, mapping)
     return found
 
 
-def _normalize(events):
+def _normalize(events, backing=None):
     names, output = {}, []
+    # A view orders fresh roles in the immediate parent's coordinates,
+    # even if the ancestor tape introduced the same pair in reverse order.
+    order = None if backing is None else {v: i for i, v in enumerate(backing)}
     for tag, row in events:
         if tag == 2:
             output.append((2, None))
             continue
         groups = []
         for role in row:
-            known = sorted(names[v] for v in role if v in names)
-            fresh = sorted(v for v in role if v not in names)
-            for v in fresh:
-                names[v] = len(names)
-            groups.append(tuple(known+[names[v] for v in fresh]))
+            if not role:
+                groups.append(())
+            elif len(role) == 1:
+                v, = role
+                local = names.get(v)
+                if local is None:
+                    names[v] = local = len(names)
+                groups.append(role if order is None and v == local else (local,))
+            elif len(role) == 2:
+                a, b = role
+                if (a > b if order is None else order[a] > order[b]):
+                    a, b = b, a
+                left, right = names.get(a), names.get(b)
+                if left is None:
+                    names[a] = left = len(names)
+                if right is None:
+                    names[b] = right = len(names)
+                local = (left, right) if left < right else (right, left)
+                groups.append(role if local == role else local)
+            else:
+                known = sorted(names[v] for v in role if v in names)
+                fresh = sorted((v for v in role if v not in names),
+                               key=None if order is None else order.__getitem__)
+                for v in fresh:
+                    names[v] = len(names)
+                groups.append(tuple(known+[names[v] for v in fresh]))
         output.append((tag, tuple(groups)))
-    return tuple(output), tuple(names)
+    return tuple(output), tuple(names if order is None else map(order.__getitem__, names))
+
+
+def restore_spine_views(pool, words, recipes):
+    """Compact validated saved children using the same parent coordinate maps."""
+    # For every child, links from wider parents have already been processed.
+    # The caller installs the replacement words and recipes before publishing
+    # the pool or restoring learned evaluator state.
+    candidates = [(word, index, recipe, mapping)
+                  for (word, index), (recipe, mapping) in pool._child_plans.items()
+                  if word.call_spans[index][1]-word.call_spans[index][0]-2 >= _SPINE_EVENTS]
+    views = {}
+    for word, index, recipe, mapping in sorted(candidates, key=lambda link: -link[0].width):
+        start, end = word.call_spans[index]
+        if len(recipe.parts) != 1:
+            continue
+        part, = recipe.parts
+        child = part.word
+        if (type(child) is not Word or child in views or
+                child.call_spans != ((0, end-start-2),) or
+                not isinstance(recipe._routes, _IdentityRoutes)):
+            continue
+        child_program = child.program
+        # Validation proved set-wise equality at every role. Check order
+        # too for the only roles whose wire could differ after projection.
+        if any(len(role) == 2 and role[0] > role[1]
+               for tag, row in child_program if tag == 0 for role in row):
+            continue
+        parent_view = views.get(word)
+        if parent_view is None:
+            view = _spine_slice(word.program, start+1, end-1, mapping, child_program)
+        else:
+            backing = tuple(parent_view.backing_coordinates())
+            view = parent_view.child(start+1, end-1, mapping, child_program, backing)
+        if view is not None:
+            views[child] = view
+    if not views:
+        return
+    replacements = {}
+    for word, view in views.items():
+        original = word.program
+        # A saved object can be referenced by multiple recipes. Reuse its
+        # identity and replace its backing only after every link was checked.
+        key = 8, word.width, original
+        del pool._words[key]
+        metadata = None, word.owned, word.parameters, word.deltas, word.calls, word.call_spans, word.depth
+        replacements[word] = _intern_spine(pool, word.width, metadata, view)
+    for owner, word in words.items():
+        words[owner] = replacements.get(word, word)
+    updated = {}
+    for owner, recipe in recipes.items():
+        if not any(part.word in replacements for part in recipe.parts):
+            continue
+        if recipe not in updated:
+            del pool._recipes[recipe.width, tuple((part.word, part.local_to_global) for part in recipe.parts)]
+            updated[recipe] = intern_recipe(pool, recipe.width, tuple(
+                Part(replacements.get(part.word, part.word), part.local_to_global)
+                for part in recipe.parts))
+        recipes[owner] = updated[recipe]
+    pool._child_plans = {
+        (replacements.get(word, word), index): (updated.get(recipe, recipe), mapping)
+        for (word, index), (recipe, mapping) in pool._child_plans.items()}
+    if (bodies := getattr(pool, '_child_bodies', None)) is not None:
+        cache, _ = bodies
+        for key, recipe in cache.items():
+            cache[key] = updated.get(recipe, recipe)
 
 
 def _atoms(events):
@@ -1357,56 +1717,56 @@ def _partition(width, written, links):
     return find
 
 
-def _flat_part(pool, program, mapping):
+def _flat_part(pool, program, mapping, *, decoded=False):
     deltas = any(len(row[0]) == 2 for row in program)
     kind = 5 if not deltas and any(row[1] for row in program) else 6
-    return Part(intern_word(pool, kind, len(mapping), program), mapping)
+    return Part(_intern_word(pool, kind, len(mapping), program, decoded=decoded), mapping)
 
 
-def _split_flat(pool, rows, width):
+def _split_flat(pool, rows, width, *, decoded=False):
     written = {v for sources, _, targets in rows for v in sources+targets}
     find = _partition(width, written, ((s[0], s[1:]+t+g) for s, g, t in rows))
     buckets = {}
     for row in rows:
         buckets.setdefault(find(row[0][0]), []).append(row)
     if len(buckets) == 1:
-        return intern_recipe(pool, width, (_flat_part(pool, rows, tuple(range(width))),))
+        return intern_recipe(pool, width, (_flat_part(pool, rows, tuple(range(width)),
+                                                     decoded=decoded),))
     parts = []
     for body in buckets.values():
         local, mapping = _normalize((0, row) for row in body)
-        parts.append(_flat_part(pool, tuple(row for _, row in local), mapping))
+        parts.append(_flat_part(pool, tuple(row for _, row in local), mapping, decoded=decoded))
     parts.sort(key=lambda part: min(part.owned))
     return intern_recipe(pool, width, parts)
 
 
-def _split(pool, events, width, *, canonical=False):
-    syntax = _chain_syntax(events, width)
+def _split(pool, events, width, *, canonical=False, decoded=False):
+    syntax = _chain_syntax(events, width, decoded=decoded)
     if syntax is not None:
         word = _intern_chain(pool, width, syntax)
         part = Part(word, word.identity)
         return intern_recipe(pool, width, (part,))
     atoms, written = _atoms(events)
     if len(atoms) == 1:
-        local, mapping = (events, tuple(range(width))) if canonical else _normalize(events)
-        if local[0][0] == 1:
-            part = Part(intern_word(pool, 8, len(mapping), local), mapping)
-        else:
-            part = _flat_part(pool, (local[0][1],), mapping)
-        return intern_recipe(pool, width, (part,))
-    find = _partition(width, written, ((min(writes), touched) for _, touched, writes in atoms))
-    buckets = {}
-    for atom, _, writes in atoms:
-        buckets.setdefault(find(min(writes)), []).extend(atom)
+        groups = (events,)
+    else:
+        find = _partition(width, written, ((min(writes), touched) for _, touched, writes in atoms))
+        buckets = {}
+        for atom, _, writes in atoms:
+            buckets.setdefault(find(min(writes)), []).extend(atom)
+        groups = buckets.values()
     parts = []
-    for body in buckets.values():
-        local, mapping = _normalize(body)
+    for body in groups:
+        identity = canonical and len(groups) == 1
+        local, mapping = (events, tuple(range(width))) if identity else _normalize(body)
         calls = any(tag == 1 for tag, _ in local)
         if calls:
-            word = intern_word(pool, 8, len(mapping), local)
+            word = _intern_word(pool, 8, len(mapping), local, decoded=decoded,
+                                chain_checked=identity)
             parts.append(Part(word, mapping))
         else:
             program = tuple(row for _, row in local)
-            parts.append(_flat_part(pool, program, mapping))
+            parts.append(_flat_part(pool, program, mapping, decoded=decoded))
     parts.sort(key=lambda part: min(part.owned))
     return intern_recipe(pool, width, parts)
 
@@ -1423,7 +1783,7 @@ def analyze(pool, pid, limits=None):
     if _flat(limits):
         rows = _decode_flat(pid, limits)
         width = 1+max(v for row in rows for role in row for v in role)
-        recipe = _split_flat(pool, rows, width)
+        recipe = _split_flat(pool, rows, width, decoded=True)
         known = pool._analyses[key] = Analysis(pool, recipe, pid, limits)
         if (journal := pool._journal) is not None:
             journal.binding('l0_programs', key, known)
@@ -1435,10 +1795,12 @@ def analyze(pool, pid, limits=None):
             events.append((2, None))
         else:
             events.append((kind, row))
-            width = max(width, 1+max(sum(row, ())))
+            sources, guards, targets = row
+            width = max(width, sources[-1]+1, guards[-1]+1 if guards else 0,
+                        targets[-1]+1 if targets else 0)
             depth += kind == 1
     events.extend((2, None) for _ in range(depth))
-    recipe = _split(pool, tuple(events), width)
+    recipe = _split(pool, tuple(events), width, canonical=True, decoded=True)
     known = pool._analyses[key] = Analysis(pool, recipe, pid, limits)
     if (journal := pool._journal) is not None:
         journal.binding('l0_programs', key, known)

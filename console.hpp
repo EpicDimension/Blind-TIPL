@@ -85,9 +85,18 @@ struct History {
 
 using Clock=std::chrono::steady_clock;
 
-inline void metrics(std::size_t bytes,Clock::duration elapsed={}){
+struct BatchOutput {
+    explicit BatchOutput(bool enabled):enabled(enabled){}
+    bool enabled;
+    std::size_t lines=0;
+    void flush(){std::cout.flush();lines=0;}
+    void line(){if(!enabled||++lines==32)flush();}
+};
+
+inline void metrics(BatchOutput& output,std::size_t bytes,Clock::duration elapsed={}){
     std::cout<<std::fixed<<std::setprecision(4)<<static_cast<double>(bytes)/1000.0
-             <<" KB, "<<std::chrono::duration<double,std::milli>(elapsed).count()<<" ms\n"<<std::flush;
+             <<" KB, "<<std::chrono::duration<double,std::milli>(elapsed).count()<<" ms\n";
+    output.line();
 }
 
 inline std::size_t growth(Engine& engine,std::size_t& retained){
@@ -96,7 +105,7 @@ inline std::size_t growth(Engine& engine,std::size_t& retained){
     return retained>before?retained-before:0;
 }
 
-inline void print_state(const Vector& values,const std::vector<bool>& marked){
+inline void print_state(const Vector& values,const std::vector<bool>& marked,BatchOutput& output){
     std::size_t remaining=numeric_limit::console_bits;
     for(const auto& value:values){
         const auto bits=mpz_sizeinbase(value.v,2);
@@ -109,10 +118,11 @@ inline void print_state(const Vector& values,const std::vector<bool>& marked){
         std::cout<<values[i].str();
         if(marked[i])std::cout<<')';
     }
-    std::cout<<'\n'<<std::flush;
+    std::cout<<'\n';
+    output.line();
 }
 
-inline bool evaluate(Engine& engine,const Analysis& analysis,Input& input,std::size_t& retained){
+inline bool evaluate(Engine& engine,const Analysis& analysis,Input& input,std::size_t& retained,BatchOutput& output){
     Clock::duration elapsed{};
     const Z one(1ul);
     const bool sweep=input.sweep<input.values.size();
@@ -126,21 +136,25 @@ inline bool evaluate(Engine& engine,const Analysis& analysis,Input& input,std::s
         const auto start=Clock::now();
         const auto result=engine.apply_analyzed(analysis.id,input.values,one.v);
         elapsed+=Clock::now()-start;
-        print_state(result,input.marked);
+        print_state(result,input.marked,output);
         ran=true;
         if(!sweep||mpz_cmp(input.values[input.sweep].v,input.upper.v)>=0)break;
         mpz_add_ui(input.values[input.sweep].v,input.values[input.sweep].v,1);
     }
-    if(ran)metrics(growth(engine,retained),elapsed);
+    if(ran)metrics(output,growth(engine,retained),elapsed);
+    if(output.enabled)output.flush();
     return ran;
 }
 
-inline bool checkpoint(Engine& engine,const std::string& path,const ProgramRequest& request){
-    if(path.empty()){metrics(0);return true;}
+inline bool checkpoint(Engine& engine,const std::string& path,const ProgramRequest& request,
+                       BatchOutput& output,SqliteWindow* window=nullptr,bool final=false){
+    if(path.empty()){metrics(output,0);if(output.enabled)output.flush();return true;}
     try{
         const auto start=Clock::now();
-        const auto bytes=engine.checkpoint_console(path,request);
-        metrics(bytes,Clock::now()-start);
+        const auto bytes=engine.checkpoint_console(path,request,window);
+        if(window)window->finish_batch_pid(final);
+        metrics(output,bytes,Clock::now()-start);
+        if(output.enabled)output.flush();
         return true;
     }catch(const std::exception& error){
         std::cerr<<"SQLite: "<<error.what()<<'\n';return false;
@@ -151,7 +165,7 @@ struct BatchInput {
     std::istream& stream;
     bool first_line=true;
 
-    std::optional<std::string> read(const std::string& prompt){
+    std::optional<std::string> read(const std::string& prompt,BatchOutput& output){
         std::string line;
         if(!std::getline(stream,line))return std::nullopt;
         if(first_line){
@@ -162,14 +176,16 @@ struct BatchInput {
             }
         }
         if(!line.empty()&&line.back()=='\r')line.pop_back();
-        std::cout<<prompt<<line<<'\n'<<std::flush;
+        std::cout<<prompt<<line<<'\n';
+        output.line();
         return line;
     }
 };
 
 enum class SessionExit {done,failed,restart};
 
-inline SessionExit run_session(const std::string& path,bool tty,BatchInput* batch,bool& restart_allowed){
+inline SessionExit run_session(const std::string& path,bool tty,BatchInput* batch,bool& restart_allowed,
+                               SqliteWindow* window){
     Engine engine;
     engine.track_console_cache(!path.empty());
     auto retained=engine.console_retained_bytes();
@@ -177,27 +193,34 @@ inline SessionExit run_session(const std::string& path,bool tty,BatchInput* batc
     std::string program;
     ProgramRequest request;
     Analysis analysis;
+    BatchOutput output(batch!=nullptr);
+    const auto save=[&](bool final=false){
+        return checkpoint(engine,path,request,output,window,final);
+    };
     for(;;){
         const auto prompt=program.empty()?"0> ":std::to_string(analysis.width)+"> ";
-        const auto input=batch?batch->read(prompt):
+        const auto input=batch?batch->read(prompt,output):
             read_line(prompt,tty?history.lines(program.empty()):std::vector<const std::string*>{},tty);
         if(!input){
             if(batch&&(batch->stream.bad()||!batch->stream.eof())){
-                if(!program.empty())checkpoint(engine,path,request);
+                output.flush();
+                if(!program.empty())save(true);
+                output.flush();
                 std::cerr<<"Cannot read batch file\n";
                 return SessionExit::failed;
             }
-            if(batch)std::cout<<prompt<<'\n'<<std::flush;
+            if(batch){std::cout<<prompt<<'\n';output.flush();}
             if(!program.empty()){
-                if(!checkpoint(engine,path,request))return SessionExit::failed;
-                if(batch)std::cout<<"0> \n"<<std::flush;
+                if(!save(true))return SessionExit::failed;
+                if(batch){std::cout<<"0> \n";output.flush();}
             }
             return SessionExit::done;
         }
         const auto text=trim(*input);
         if(text.empty()||text=="0"){
+            if(batch)output.flush();
             if(!program.empty()){
-                if(checkpoint(engine,path,request))program.clear();
+                if(save())program.clear();
             }else if(!batch)return SessionExit::done;
             else if(restart_allowed){
                 restart_allowed=false;
@@ -210,20 +233,23 @@ inline SessionExit run_session(const std::string& path,bool tty,BatchInput* batc
                 if(!decimal(text))continue;
                 Z pid{std::string(text)};
                 if(mpz_sgn(pid.v)==0)continue;
+                if(batch)output.flush();
                 ResolveSource source;
                 const auto start=Clock::now();
-                analysis=engine.resolve(pid.v,nullptr,path,true,&source);
+                analysis=engine.resolve(pid.v,nullptr,path,true,&source,window);
                 const auto elapsed=Clock::now()-start;
                 const auto bytes=source==ResolveSource::ram?0:growth(engine,retained);
                 request.pid=std::move(pid);
                 program=request.pid.str();
                 history.pid(program);
                 restart_allowed=true;
-                metrics(bytes,elapsed);
+                metrics(output,bytes,elapsed);
+                if(batch)output.flush();
             }else if(auto entry=parse_input(text,analysis.width)){
-                if(evaluate(engine,analysis,*entry,retained))history.state(text);
+                if(evaluate(engine,analysis,*entry,retained,output))history.state(text);
             }
         }catch(const std::exception& error){
+            if(batch)output.flush();
             try{retained=engine.console_retained_bytes();}catch(const std::bad_alloc&){}
             if(program.empty()&&!path.empty())std::cerr<<"SQLite: ";
             std::cerr<<error.what()<<'\n';
@@ -234,7 +260,13 @@ inline SessionExit run_session(const std::string& path,bool tty,BatchInput* batc
 inline int run(const std::string& path,bool tty,BatchInput* batch=nullptr){
     bool restart_allowed=true;
     for(;;){
-        const auto status=run_session(path,tty,batch,restart_allowed);
+        std::optional<SqliteWindow> window;
+        if(batch&&!path.empty())window.emplace(path);
+        const auto status=run_session(path,tty,batch,restart_allowed,window?&*window:nullptr);
+        if(window){
+            try{window->close();}
+            catch(const std::exception& error){std::cerr<<"SQLite: "<<error.what()<<'\n';return 1;}
+        }
         if(status!=SessionExit::restart)return status==SessionExit::done?0:1;
         std::cout<<"> console.exe";
         if(!path.empty()){

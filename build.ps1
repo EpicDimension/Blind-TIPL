@@ -10,9 +10,15 @@ Examples:
   .\build.ps1 -ApiTest -OutputName test-api.exe
   .\build.ps1 -Console
   .\build.ps1 -D0
+  .\build.ps1 -BenchmarkPublic
+  .\build.ps1 -TestSuite
   .\build.ps1 -D0 -NoSqlite
   .\build.ps1 -D0 -OptimizeSize -OutputName d0-small.exe
+  .\build.ps1 -D0 -PGO
+  .\build.ps1 -Console -PGO
   .\build.ps1 -D0 -Compiler clang -Sanitize -OutputName d0-asan.exe
+  .\build.ps1 -D0 -SqliteInclude C:\sqlite -SqliteLibrary C:\sqlite\sqlite3.lib `
+      -SqliteRuntime C:\sqlite\sqlite3.dll
   .\build.ps1 -Include C:\gmp\include -Library C:\gmp\lib\gmp.lib `
       -Runtime C:\gmp\bin\libgmp-10.dll
 #>
@@ -24,27 +30,67 @@ param(
     [switch]$ApiTest,
     [switch]$D0,
     [switch]$Console,
+    [switch]$BenchmarkPublic,
+    [switch]$TestSuite,
     [switch]$NoSqlite,
     [switch]$OptimizeSize,
+    [switch]$PGO,
     [string]$Include,
     [string]$Library,
     [string]$Runtime,
-    [string]$VcVars
+    [string]$VcVars,
+    [string]$SqliteInclude,
+    [string]$SqliteLibrary,
+    [string]$SqliteRuntime,
+    [string]$Python = 'python'
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'build_tools.ps1')
+if ($TestSuite) {
+    if ($ApiTest -or $Console -or $BenchmarkPublic -or $NoSqlite -or $PGO -or
+        $PSBoundParameters.ContainsKey('OutputName')) {
+        throw '-TestSuite builds fixed targets with SQLite and is incompatible with a custom output, PGO or a standalone target.'
+    }
+    $D0 = $true
+}
 if ($Sanitize -and $Compiler -ne 'clang') {
     throw '-Sanitize requires -Compiler clang.'
 }
 if ($Console) { $D0 = $true }
+if ($BenchmarkPublic) {
+    if ($Console -or $PGO) { throw '-BenchmarkPublic cannot be combined with -Console or -PGO.' }
+    $D0 = $true
+}
 if ($D0 -and $ApiTest) { throw '-D0 or -Console cannot be combined with -ApiTest.' }
+$externalSqlite = $SqliteInclude -or $SqliteLibrary -or $SqliteRuntime
+if ($externalSqlite) {
+    if (!$D0 -or $NoSqlite -or !$SqliteInclude -or !$SqliteLibrary -or !$SqliteRuntime) {
+        throw 'External SQLite requires -D0 or -Console, plus -SqliteInclude, -SqliteLibrary and -SqliteRuntime.'
+    }
+    foreach ($dependency in @((Join-Path $SqliteInclude 'sqlite3.h'), $SqliteLibrary, $SqliteRuntime)) {
+        if (!(Test-Path -LiteralPath $dependency -PathType Leaf)) {
+            throw "SQLite header, import library or runtime missing: $dependency"
+        }
+    }
+    $SqliteInclude = (Resolve-Path -LiteralPath $SqliteInclude).Path
+    $SqliteLibrary = (Resolve-Path -LiteralPath $SqliteLibrary).Path
+    $SqliteRuntime = (Resolve-Path -LiteralPath $SqliteRuntime).Path
+}
+if ($PGO -and (!$D0 -or $Compiler -ne 'cl' -or $OptimizeSize)) {
+    throw '-PGO requires -D0 or -Console with MSVC and its default optimization level.'
+}
 if ($D0 -and !$PSBoundParameters.ContainsKey('OutputName')) {
-    $OutputName = if ($Console) { 'console.exe' } else { 'd0.exe' }
+    $OutputName = if ($Console) { 'console.exe' } elseif ($BenchmarkPublic) { 'benchmark-public.exe' } else { 'd0.exe' }
+    if ($PGO) { $OutputName = $OutputName.Replace('.exe', '-pgo.exe') }
 }
 $projectDir = $PSScriptRoot
 $buildDir = Join-Path $projectDir 'build'
 $entryPoint = if ($ApiTest) { 'test_api.c' } else { 'main.c' }
-$sourceNames = if ($D0) { @('pid.c', 'd0.cpp', 'l0_control.cpp', 'l0_topology.cpp', 'l0_generic.cpp', 'd0_main.cpp') } else { @('pid.c', $entryPoint) }
+$sourceNames = if ($D0) {
+    $main = if ($BenchmarkPublic) { 'benchmark_public.cpp' } else { 'd0_main.cpp' }
+    @('pid.c', 'd0.cpp', 'l0_control.cpp', 'l0_topology.cpp', 'l0_generic.cpp', $main)
+} else { @('pid.c', $entryPoint) }
 $sources = @($sourceNames | ForEach-Object { Join-Path $projectDir $_ })
 foreach ($source in $sources) {
     if (!(Test-Path -LiteralPath $source -PathType Leaf)) {
@@ -62,7 +108,7 @@ s=importlib.util.find_spec("gmpy2")
 p=pathlib.Path(s.origin).parent if s else None
 print(json.dumps({"include":str(p),"library":str(p.parent/"gmpy2.libs"/"gmp.lib"),"runtime":str(p.parent/"gmpy2.libs"/"libgmp-10.dll")} if p else {}))
 '@
-    $gmpPaths = $gmpDiscovery | & python -B -
+    $gmpPaths = $gmpDiscovery | & $Python -B -
     if ($LASTEXITCODE -ne 0) { throw 'GMP discovery failed; pass -Include, -Library and -Runtime.' }
     $gmpPaths = $gmpPaths | ConvertFrom-Json
     if (!$Include) { $Include = $gmpPaths.include }
@@ -80,6 +126,9 @@ foreach ($dependency in @($Library, $Runtime)) {
 $Include = (Resolve-Path -LiteralPath $Include).Path
 $Library = (Resolve-Path -LiteralPath $Library).Path
 $Runtime = (Resolve-Path -LiteralPath $Runtime).Path
+if ($externalSqlite -and (Split-Path -Leaf $Runtime) -eq (Split-Path -Leaf $SqliteRuntime)) {
+    throw 'GMP and SQLite runtimes must use different file names.'
+}
 
 if (!$VcVars) {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -96,20 +145,13 @@ if (!$VcVars) {
 if (!(Test-Path -LiteralPath $VcVars -PathType Leaf)) {
     throw 'Visual Studio C tools missing; pass -VcVars with the path to vcvars64.bat.'
 }
-$VcVars = (Resolve-Path -LiteralPath $VcVars).Path
-# Only this validated batch-file path passes through cmd; compiler arguments
-# are passed as a PowerShell argument array, including paths containing spaces.
-if ($VcVars -match '[%"\r\n]') { throw 'Unsupported character in the vcvars64.bat path.' }
-$setupEnvironment = & $env:ComSpec /d /c "call `"$VcVars`" >nul && set"
-if ($LASTEXITCODE -ne 0) { throw 'Visual Studio environment setup failed.' }
+$setupEnvironment = Get-NativeBuildEnvironment -VcVars $VcVars
 
 $savedEnvironment = @{}
 try {
-    foreach ($line in $setupEnvironment) {
-        $pair = $line -split '=', 2
-        if ($pair.Count -ne 2 -or !$pair[0]) { continue }
-        $savedEnvironment[$pair[0]] = [Environment]::GetEnvironmentVariable($pair[0], 'Process')
-        [Environment]::SetEnvironmentVariable($pair[0], $pair[1], 'Process')
+    foreach ($name in $setupEnvironment.Keys) {
+        $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $setupEnvironment[$name], 'Process')
     }
     if ($Compiler -eq 'clang') {
         $compilerExe = Join-Path $env:VCINSTALLDIR 'Tools\Llvm\x64\bin\clang-cl.exe'
@@ -133,13 +175,19 @@ try {
     if (Test-Path -LiteralPath $buildDir) {
         $buildItem = Get-Item -LiteralPath $buildDir
         if (!$buildItem.PSIsContainer -or ($buildItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'build must be a normal directory inside 0_PID_system.'
+            throw 'build must be a normal directory inside this checkout.'
         }
     } else {
         New-Item -ItemType Directory -Path $buildDir | Out-Null
     }
-    # All object, executable and PDB outputs use this local working directory.
-    Push-Location -LiteralPath $buildDir
+    $outputDir = $buildDir
+    if ($PGO) {
+        # Isolate profiles and instrumented executables from installed binaries.
+        $outputDir = (New-Item -ItemType Directory -Path (Join-Path $buildDir ("pgo-" + [Guid]::NewGuid().ToString('N').Substring(0,12)))).FullName
+        Copy-Item -LiteralPath $Runtime -Destination $outputDir
+        if ($externalSqlite) { Copy-Item -LiteralPath $SqliteRuntime -Destination $outputDir }
+    }
+    Push-Location -LiteralPath $outputDir
     try {
         $outputStem = [IO.Path]::GetFileNameWithoutExtension($OutputName)
         # Keep warnings strict for our sources; GMP is an external dependency.
@@ -148,13 +196,66 @@ try {
             '/D_CRT_SECURE_NO_WARNINGS', "/external:I$Include", '/external:W0') + $sanitizerArgs
         $sqliteLibraries = @()
         if ($D0 -and !$NoSqlite) {
-            # SQLite is supplied by Windows 10+ and the Windows SDK; no
-            # downloaded amalgamation or Python runtime dependency is needed.
-            $commonArgs += @('/DD0_SQLITE', '/DD0_WINSQLITE')
-            $sqliteLibraries = @('winsqlite3.lib')
+            $commonArgs += '/DD0_SQLITE'
+            if ($externalSqlite) {
+                $commonArgs += "/external:I$SqliteInclude"
+                $sqliteLibraries = @($SqliteLibrary)
+            } else {
+                $commonArgs += '/DD0_WINSQLITE'
+                $sqliteLibraries = @('winsqlite3.lib')
+            }
         }
         Write-Host "Compiler: $compilerExe"
-        if ($D0) {
+        if ($TestSuite) {
+            # Build each common translation unit once. Drivers which include
+            # l0_generic.cpp directly link only the control core.
+            $engine = @('pid', 'd0', 'l0_control', 'l0_topology', 'l0_generic')
+            $targets = [ordered]@{
+                pid                         = @('main','pid')
+                test_api                    = @('test_api','pid')
+                d0                          = @('d0_main') + $engine
+                console                     = @('console_main') + $engine
+                census_l0                   = @('census_l0')
+                test_l0_generic             = @('test_l0_generic_native','l0_control','l0_generic')
+                test_l0_control_native      = @('test_l0_control_native','l0_control')
+                test_l0_topology_native     = @('test_l0_topology_native','l0_topology')
+                benchmark_l0_clocks_native  = @('benchmark_l0_clocks_native','l0_control')
+                test_small_power_native     = @('test_small_power_native')
+                test_finite_returns_monomial = @('test_finite_returns_monomial')
+                test_finite_returns_native  = @('test_finite_returns_native')
+                test_finite_returns_sqlite  = @('test_finite_returns_sqlite')
+                test_positive_fir_native    = @('test_positive_fir_native')
+                test_plan_prefix_activity   = @('test_plan_prefix_activity')
+                test_cubic_convolution_native = @('test_cubic_convolution_native')
+                test_jordan3_native         = @('test_jordan3_native')
+                test_l0_core_bound          = @('test_l0_core_bound')
+                test_matrix_intern_native   = @('test_matrix_intern_native') + $engine
+                test_l0_lower_reader        = @('test_l0_lower_reader','l0_control')
+                test_l0_orbit_lifetimes     = @('test_l0_orbit_lifetimes','l0_control')
+                test_l0_orbit_restore       = @('test_l0_orbit_restore','l0_control')
+                test_sqlite_profile         = @('test_sqlite_profile') + $engine
+            }
+            $built = @{}
+            foreach ($target in $targets.Keys) {
+                foreach ($stem in $targets[$target]) {
+                    if ($built.ContainsKey($stem)) { continue }
+                    $c = $stem -in @('pid', 'main', 'test_api')
+                    $source = if ($stem -eq 'console_main') { 'd0_main.cpp' } elseif ($c) { "$stem.c" } else { "$stem.cpp" }
+                    $options = if ($c) { @('/std:c11', '/TC') } else { @('/std:c++17', '/EHsc', '/TP') }
+                    if ($stem -eq 'd0' -and $Compiler -eq 'cl') { $options += '/bigobj' }
+                    if ($stem -eq 'console_main') { $options += '/DD0_INTERACTIVE_DEFAULT' }
+                    $optimize = if ($OptimizeSize) { '/O1' } else { '/O2' }
+                    $object = "check-$stem.obj"
+                    & $compilerExe @commonArgs @options $optimize /c (Join-Path $projectDir $source) "/Fo:$object"
+                    if ($LASTEXITCODE -ne 0) { throw "Compilation failed for $source (exit $LASTEXITCODE)." }
+                    $built[$stem] = $object
+                }
+                $objects = @($targets[$target] | ForEach-Object { $built[$_] })
+                $libraries = @(if ($targets[$target] -contains 'd0') { $sqliteLibraries })
+                & $compilerExe /nologo /MD @sanitizerArgs @objects @libraries $Library "/Fe:$target.exe"
+                if ($LASTEXITCODE -ne 0) { throw "Link failed for $target (exit $LASTEXITCODE)." }
+            }
+        } elseif ($D0) {
             # Compile the public decoder as C; only the numerical engine and
             # its CLI use C++. Unique object names keep compiler variants apart.
             $objects = @()
@@ -166,16 +267,28 @@ try {
                 } else { @('/std:c++17', '/EHsc', '/TP') }
                 if ($Compiler -eq 'cl' -and $sourceStem -eq 'd0') { $languageArgs += '/bigobj' }
                 if ($Console -and $sourceStem -eq 'd0_main') { $languageArgs += '/DD0_INTERACTIVE_DEFAULT' }
-                $optimizationArgs = if ($OptimizeSize) { @('/O1', '/Gy', '/Gw') } else { @('/O2') }
+                $optimizationArgs = @(if ($OptimizeSize) { '/O1', '/Gy', '/Gw' } else { '/O2' })
+                if ($PGO) { $optimizationArgs += '/GL' }
                 $compilerArgs = $commonArgs + $languageArgs + $optimizationArgs + @('/c', $source,
                     "/Fo:$object", "/Fd:$outputStem.pdb")
                 & $compilerExe @compilerArgs
                 if ($LASTEXITCODE -ne 0) { throw "Compilation failed for $source (exit $LASTEXITCODE)." }
                 $objects += $object
             }
-            $linkArgs = @('/nologo', '/MD') + $sanitizerArgs + $objects + $sqliteLibraries +
-                @("/Fe:$OutputName", $Library, '/link', "/PDB:$outputStem-link.pdb")
-            & $compilerExe @linkArgs
+            $linkArgs = @('/nologo', '/MD') + $sanitizerArgs + $objects + $sqliteLibraries + @($Library)
+            if ($PGO) {
+                $profileLink = @('/link', '/LTCG', '/OPT:REF', '/OPT:ICF')
+                & $compilerExe @linkArgs /Fe:profile.exe @profileLink '/GENPROFILE:COUNTER32,PGD=workload.pgd'
+                if ($LASTEXITCODE -ne 0) { throw 'PGO instrumented link failed.' }
+                $trainingArgs = @()
+                if ($Console) { $trainingArgs += '--console' }
+                if (!$NoSqlite) { $trainingArgs += '--sqlite' }
+                & $Python -B (Join-Path $projectDir 'pgo_workload.py') (Join-Path $outputDir 'profile.exe') @trainingArgs
+                if ($LASTEXITCODE -ne 0) { throw 'PGO training failed.' }
+                & $compilerExe @linkArgs "/Fe:$OutputName" @profileLink '/USEPROFILE:PGD=workload.pgd'
+            } else {
+                & $compilerExe @linkArgs "/Fe:$OutputName" '/link' "/PDB:$outputStem-link.pdb"
+            }
             if ($LASTEXITCODE -ne 0) { throw "C++ linking failed (exit $LASTEXITCODE)." }
         } else {
             $compilerArgs = $commonArgs + @('/std:c11', '/O1') + $sources +
@@ -183,18 +296,26 @@ try {
             & $compilerExe @compilerArgs
             if ($LASTEXITCODE -ne 0) { throw "C compilation failed (exit $LASTEXITCODE)." }
         }
-        $runtimeTarget = Join-Path $buildDir (Split-Path -Leaf $Runtime)
         # Parallel test processes can hold the existing DLL open on Windows.
         # Identical runtime bytes already satisfy the build dependency.
-        if (!(Test-Path -LiteralPath $runtimeTarget -PathType Leaf) -or
-                (Get-FileHash -LiteralPath $Runtime -Algorithm SHA256).Hash -ne
-                (Get-FileHash -LiteralPath $runtimeTarget -Algorithm SHA256).Hash) {
-            Copy-Item -LiteralPath $Runtime -Destination $runtimeTarget -Force
+        $runtimes = @($Runtime)
+        if ($externalSqlite) { $runtimes += $SqliteRuntime }
+        foreach ($runtimeSource in $runtimes) {
+            $runtimeTarget = Join-Path $buildDir (Split-Path -Leaf $runtimeSource)
+            if (!(Test-Path -LiteralPath $runtimeTarget -PathType Leaf) -or
+                    (Get-FileHash -LiteralPath $runtimeSource -Algorithm SHA256).Hash -ne
+                    (Get-FileHash -LiteralPath $runtimeTarget -Algorithm SHA256).Hash) {
+                Copy-Item -LiteralPath $runtimeSource -Destination $runtimeTarget -Force
+            }
         }
         if ($sanitizerRuntime) {
             Copy-Item -LiteralPath $sanitizerRuntime -Destination (Join-Path $buildDir (Split-Path -Leaf $sanitizerRuntime)) -Force
         }
-        Write-Host "Built: $(Join-Path $buildDir $OutputName)"
+        if ($PGO) {
+            Copy-Item -LiteralPath $OutputName -Destination (Join-Path $buildDir $OutputName) -Force
+        }
+        if ($TestSuite) { Write-Host "Built test suite in $buildDir" }
+        else { Write-Host "Built: $(Join-Path $buildDir $OutputName)" }
     } finally {
         Pop-Location
     }

@@ -14,6 +14,7 @@ import numpy as np
 
 from d0_binary import matrix_pack, matrix_unpack
 from d0_small_power import (_INTEGER_BITS, LIMIT_ERROR,
+                            Binomial as _Binomial,
                             weighted_functional_power as _functional_power,
                             scalar_power as _scalar_power, selected as _small_power_selected,
                             fibonacci_coefficients as _fibonacci_coefficients,
@@ -28,6 +29,12 @@ from pid import Limits, _decode_flat, _events, _flat, _integer
 
 _EMPTY_MATRIX_CACHE = MappingProxyType({})
 _MPZ_ARRAY = None
+
+
+def clear_matrix_backend_cache():
+    """Release the lazily created GMP array converter."""
+    global _MPZ_ARRAY
+    _MPZ_ARRAY = None
 
 
 def _dtype(maximum):
@@ -226,11 +233,12 @@ class Trajectory:
 
 
 class Support:
-    __slots__ = ("pool", "columns", "width", "identity", "nodes", "zeros")
+    __slots__ = ("pool", "columns", "width", "identity", "nodes", "zeros", "_ancestors")
 
     def __init__(self, pool, columns, identity):
         self.pool, self.columns, self.width = pool, columns, len(columns)
         self.identity, self.nodes, self.zeros = identity, {}, {}
+        self._ancestors = None
 
     def _mask(self, mask):
         mask = _natural(mask, "mask")
@@ -287,20 +295,102 @@ class Support:
             journal.paths(self, path, new_cycle, prefix)
         return child
 
+    def _ancestor_tests(self, variable):
+        """Return ancestor masks in time order, or an empty tuple on decline."""
+        if self.width > 256:
+            return ()
+        cached = self._ancestors
+        if cached is None:
+            if self.width > 64 and sum(column.bit_count() for column in self.columns) > 4096:
+                self._ancestors = ()
+                return ()
+            rows = [0]*self.width
+            for i, column in enumerate(self.columns):
+                while column:
+                    low = column & -column
+                    rows[low.bit_length()-1] |= 1 << i
+                    column ^= low
+            cached = self._ancestors = tuple(rows), {}
+            if (journal := self.pool._journal) is not None:
+                from d0_journal import runtime_bytes
+                journal.retained += runtime_bytes(cached)
+        if not cached:
+            return ()
+        rows, readers = cached
+        tests = readers.get(variable)
+        if tests is None:
+            start = current = 1 << variable
+            history = []
+            for _ in range(min(64, 2*self.width)):
+                following = _next_support(rows, current)
+                # Inclusion is preserved by the Boolean map. Every later
+                # ancestor set contains a set in this earlier prefix.
+                dominated = False
+                if not start & following:
+                    for old in history:
+                        if old & following == old:
+                            dominated = True
+                            break
+                if start & following or dominated:
+                    tests = tuple(history)
+                    break
+                history.append(following)
+                if not following:
+                    tests = tuple(history)
+                    break
+                # Long multi-source prefixes can have large cyclic periods.
+                # Keep the proof work small before returning to the graph.
+                if len(history) >= 8 and following.bit_count() > 2:
+                    tests = ()
+                    break
+                current = following
+            else:
+                tests = ()
+            readers[variable] = tests
+            if (journal := self.pool._journal) is not None:
+                from d0_journal import runtime_bytes
+                journal.retained += 32 + (runtime_bytes(tests, rows) if tests else 0)
+        return tests
+
+    @staticmethod
+    def _read_ancestors(tests, mask):
+        for elapsed, ancestors in enumerate(tests, 1):
+            if not ancestors & mask:
+                return elapsed
+        return None
+
     def first_zero(self, mask, variable):
-        mask = self._mask(mask)
+        mask = _natural(mask, "mask")
+        if mask.bit_length() > self.width:
+            raise ValueError("mask outside matrix")
         variable = _natural(variable, "variable")
         if variable >= self.width:
             raise ValueError("variable outside matrix")
         bit = 1 << variable
         if not mask & bit:
             return 0
-        if self.columns[variable] & bit if self.columns else self._never_zero(variable):
+        columns = self.columns
+        if columns[variable] & bit if columns else self._never_zero(variable):
             return None
-        key = (mask, variable)
-        known = self.zeros.get(key, self)
-        if known is not self:
-            return known
+        # An ancestral certificate is an exact global answer for every mask.
+        # Existing learned dates stay authoritative; disjoint RAM-only readers
+        # need no orbit lookup until one is actually present.
+        if self.zeros:
+            known = self.zeros.get((mask, variable), self)
+            if known is not self:
+                return known
+        if columns and (not self.nodes or mask not in self.nodes):
+            cached = self._ancestors
+            tests = cached[1].get(variable) if cached else None
+            if tests is None:
+                tests = self._ancestor_tests(variable)
+            if tests:
+                # Most D0 readers settle after their first ancestor row.
+                if not mask & tests[0]:
+                    return 1
+                if len(tests) == 1:
+                    return None
+                return self._read_ancestors(tests, mask)
         node = self._populate(mask)
         path, state, answer = [], mask, None
         zeros, nodes = self.zeros, self.nodes
@@ -792,6 +882,9 @@ class _Matrix:
         elif (4 <= self.size <= 16 and steps >= 64 and
               (result := _functional_power(self, steps)) is not None):
             pass
+        elif (5 <= self.size <= 64 and steps >= 1 << 64 and
+              (result := self._binomial_power(steps)) is not None):
+            pass
         elif _small_power_selected(self, steps):
             if len(self.squares) == 1:
                 self.squares.append(self.product(self))
@@ -832,6 +925,19 @@ class _Matrix:
         self.powers[steps] = result
         self._learn(1, steps, 64)
         return result
+
+    def _binomial_power(self, steps):
+        binomial = self.binomial
+        if binomial is None:
+            binomial = self.binomial = _Binomial.cook(self)
+            if binomial and (journal := self.pool._journal) is not None:
+                from d0_journal import runtime_bytes
+                rows = self.scalar_rows
+                shared = (pair for row in rows for pair in row) if rows is not None else ()
+                journal.retained += runtime_bytes(binomial, shared)
+        if binomial:
+            return binomial.power(self, steps)
+        return None
 
     def project(self, values):
         mask = 0
@@ -902,8 +1008,8 @@ class _Matrix:
             return values
         if self.is_zero or not any(values):
             return (0,)*self.size
-        if self.binomial is not None:
-            rows, square = self.binomial
+        if type(binomial := self.binomial) is tuple:
+            rows, square = binomial
             first = []
             for row in rows:
                 total = 0
@@ -1256,8 +1362,23 @@ class D0:
         self.support._mask(mask)
         return self.power(steps)
 
+    def _evaluate_one_pass(self, values, variable):
+        if not values[variable]:
+            return Evaluation(values, 0, 0, True)
+        mask = sum(1 << i for i, value in enumerate(values) if value)
+        output = self._apply(values, 1, mask)
+        if not output[variable]:
+            return Evaluation(output, 1, 1, True)
+        first = self.first_zero(mask, variable)
+        return Evaluation(output, 1, first, False)
+
     def evaluate(self, values, steps=1, *, stop_variable=None):
         values, steps = _vector(values, self.width), _natural(steps, "steps")
+        if steps == 1 and stop_variable is not None:
+            variable = _natural(stop_variable, "variable")
+            if variable >= self.width:
+                raise ValueError("variable outside matrix")
+            return self._evaluate_one_pass(values, variable)
         first, mask = None, None
         if stop_variable is not None:
             mask = 0
@@ -1482,15 +1603,15 @@ class Pool:
             self._stats["cook_hits"] += 1
             return known
         if _flat(limits):
-            known = self._cook_rows(_decode_flat(pid, limits), pid=pid)
+            known = self._cook_rows(_decode_flat(pid, limits), pid=pid, decoded=True)
         else:
-            known = self._cook_rows(_events(pid, limits), pid=pid, events=True)
+            known = self._cook_rows(_events(pid, limits), pid=pid, events=True, decoded=True)
         self._programs[key] = known
         if (journal := self._journal) is not None:
             journal.binding('d0_guard_programs' if hasattr(known, 'flow') else 'd0_programs', key, known)
         return known
 
-    def _cook_rows(self, program, width=None, *, pid=None, events=False):
+    def _cook_rows(self, program, width=None, *, pid=None, events=False, decoded=False):
         """One D0 compiler for decoder events and trusted component words."""
         rows, instructions, first_guard = [], [], None
         for instruction in program:
@@ -1501,15 +1622,17 @@ class Pool:
             if len(instruction[0]) != 1:
                 raise ValueError("expected L0-D0")
             instructions.append(instruction)
-            source = instruction[0][0]
-            following = max((v for group in instruction for v in group), default=-1)+1
+            sources, guards, targets = instruction
+            source = sources[0]
+            following = (max(source, guards[-1] if guards else 0, targets[-1] if targets else 0)+1
+                         if decoded else max((v for group in instruction for v in group), default=-1)+1)
             rows.extend({i: 1} for i in range(len(rows), following))
-            if first_guard is None and instruction[1]:
+            if first_guard is None and guards:
                 first_guard = len(instructions)-1
             if first_guard is not None:
                 continue
             amount, rows[source] = rows[source], {}
-            for destination in instruction[2]:
+            for destination in targets:
                 for column, coefficient in amount.items():
                     rows[destination][column] = rows[destination].get(column, 0)+coefficient
         if width is not None:
@@ -1525,14 +1648,19 @@ class Pool:
             flow = self._guard_flows.get(flow_key)
             if flow is None:
                 prefix = first_guard, tuple(tuple(sorted(row.items())) for row in rows)
-                flow = self._retain_flow(Flow(self, program, width=width,
-                    identity=len(self._guard_flows), prefix=prefix))
+                make_flow = Flow._from_word if decoded else Flow
+                flow = self._retain_flow(make_flow(self, program, width,
+                    len(self._guard_flows), prefix))
             known = GuardedD0(self, flow, pid)
             program = flow.program
         # The word index joins future component occurrences to this same data.
         # It is outside the hot PID-cache path and never changes coordinates.
-        from components import remember_flat
-        remember_flat(self, program, width, known)
+        if decoded:
+            from components import _remember_decoded_flat
+            _remember_decoded_flat(self, program, width, known)
+        else:
+            from components import remember_flat
+            remember_flat(self, program, width, known)
         return known
 
     def analyze(self, pid, limits=None):

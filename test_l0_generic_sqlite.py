@@ -48,6 +48,103 @@ def admit_negative(ledger, factor):
 
 class SessionTests(unittest.TestCase):
     @static_routes
+    def test_resident_proof_index_reuses_base_and_publishes_after_commit(self):
+        from sys import getsizeof
+        from d0_journal import Journal, runtime_bytes
+        from d0_sqlite import _ResidentProofs, _WriteImages, checkpoint, load_resident
+        from l0_words import _pack_proofs, _proof_records
+
+        with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+            path = Path(folder)/'shared-writer.sqlite3'
+            seed, (a, b) = seed_proof_roots(path)
+            for factor in range(26, 225):
+                admit_negative(seed._l0_ledger, factor)
+            seed.save(path)
+            nodes, size, records = _proof_records(seed._l0_ledger.snapshot())
+            cache, images = _ResidentProofs(), _WriteImages()
+            first = load_resident(path, (a, L0), _proof_cache=cache, _images=images)
+            second = load_resident(path, (b, L0), _proof_cache=cache, _images=images)
+            self.assertIs(first._l0_ledger.base, second._l0_ledger.base)
+            self.assertIs(images.proof[2].base, cache.base)
+            self.assertIs(images.proof[1], cache.key[2])
+            self.assertEqual(cache.retained_bytes_with(images), cache.retained_bytes +
+                             images.retained_bytes - runtime_bytes(cache.base) -
+                             sum(map(getsizeof, cache.key[1:])) - cache.tail.retained_bytes())
+            initial = images.proof
+            self.assertIs(initial[3], cache.tail)
+
+            for pool in (first, second):
+                pool._journal = Journal(True)
+                pool._journal.database = pool._checkpoint_database
+                pool._journal.runtime_saved = True
+            key = admit_negative(first._l0_ledger, 300)
+            records[key] = ()
+            expected = tree_pack(_pack_proofs(nodes, size, records))
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TRIGGER reject_proof BEFORE INSERT ON l0_runtime "
+                           "WHEN NEW.key='proofs' BEGIN SELECT RAISE(ABORT,'test rollback'); END")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'test rollback'):
+                checkpoint(first, path, _images=images)
+            self.assertIs(images.proof, initial)
+            self.assertEqual(initial[2].records, {})
+            self.assertEqual(first._journal.proofs_saved, 0)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('DROP TRIGGER reject_proof')
+            from l0_words import _ProofIndex
+            with patch.object(_ProofIndex, 'snapshot', side_effect=AssertionError('expected v2 tail append')):
+                with patch('l0_words._proof_records', wraps=_proof_records) as parse:
+                    checkpoint(first, path, _images=images)
+                    self.assertEqual(parse.call_count, 1)
+            self.assertEqual(images.proof[1], expected)
+            self.assertIs(images.proof[2].base, cache.base)
+            self.assertEqual(images.proof[2].records, {key: ()})
+
+            next_key = admit_negative(first._l0_ledger, 303)
+            records[next_key] = ()
+            with patch.object(_ProofIndex, 'snapshot', side_effect=AssertionError('expected v2 tail append')):
+                with patch('l0_words._proof_records', wraps=_proof_records) as parse:
+                    checkpoint(first, path, _images=images)
+                    self.assertEqual(parse.call_count, 1)
+            self.assertIs(images.proof[2].base, cache.base)
+            self.assertEqual(images.proof[2].records, {key: (), next_key: ()})
+            self.assertIs(images.proof[0], cache.key[1])
+            self.assertEqual(images.proof[1], tree_pack(_pack_proofs(nodes, size, records)))
+            self.assertEqual(images.retained_bytes, images.retained_bytes_with(cache.base) +
+                             runtime_bytes(cache.base))
+            confirmed = images.proof
+
+            other = admit_negative(second._l0_ledger, 301)
+            records[other] = ()
+            foreign = admit_negative(seed._l0_ledger, 302)
+            records[foreign] = ()
+            _, _, foreign_records = _proof_records(seed._l0_ledger.snapshot())
+            foreign_records[key] = foreign_records[next_key] = ()
+            conflict = {**foreign_records, other: (0, 1, 1, ((1, 1),), ((0, 0),))}
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE l0_runtime SET value=? WHERE key='proofs'",
+                           (tree_pack(_pack_proofs(nodes, size, conflict)),))
+            with self.assertRaisesRegex(ValueError, 'conflicting shared L0 clock proofs'):
+                checkpoint(second, path, _images=images)
+            self.assertIs(images.proof, confirmed)
+            self.assertEqual(second._journal.proofs_saved, 0)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE l0_runtime SET value=? WHERE key='proofs'",
+                           (tree_pack(_pack_proofs(nodes, size, foreign_records)),))
+            with patch('l0_words._proof_records', wraps=_proof_records) as parse:
+                checkpoint(second, path, _images=images)
+                self.assertEqual(parse.call_count, 2)
+            expected = tree_pack(_pack_proofs(nodes, size, records))
+            self.assertEqual(images.proof[1], expected)
+            self.assertIsNone(images.proof[2].base)
+            reopened = load_resident(path, (b, L0), _proof_cache=cache, _images=images)
+            self.assertEqual(reopened._l0_ledger.snapshot(), tree_unpack(expected))
+            self.assertIs(images.proof[2].base, reopened._l0_ledger.base)
+            self.assertEqual(images.proof[2].records, {})
+            for stop in (None, 0, 2):
+                self.assertEqual(reopened.analyze(b, L0).evaluate((7, 3, 0), 1000, stop_variable=stop),
+                                 seed.analyze(b, L0).evaluate((7, 3, 0), 1000, stop_variable=stop))
+
+    @static_routes
     def test_selected_roots_share_validated_proof_base_and_own_admissions(self):
         from d0_journal import restored_bytes
         from d0_sqlite import _ResidentProofs, load_resident
@@ -96,25 +193,34 @@ class SessionTests(unittest.TestCase):
     @static_routes
     def test_selected_roots_revalidate_changes_and_keep_previous_base_after_error(self):
         from d0_sqlite import _ResidentProofs, load_resident
-        from l0_words import Ledger, _proof_records
+        from l0_clocks import certify
+        from l0_words import _proof_records
 
         with tempfile.TemporaryDirectory(dir=BUILD) as folder:
             path = Path(folder)/'revisions.sqlite3'
             seed, (a, b) = seed_proof_roots(path)
             cache = _ResidentProofs()
             first = load_resident(path, (a, L0), _proof_cache=cache)
+            original = first._l0_ledger.base
             key = admit_negative(seed._l0_ledger, 100)
+            removed = (((25, 0), (0, 26)), (1, 1), 64)
+            self.assertIn(removed, original.proofs)
             nodes, size, proofs = _proof_records(seed._l0_ledger.snapshot())
+            del proofs[removed]
             legacy = (1, nodes, size, tuple((*k, v) for k, v in proofs.items()))
             with closing(sqlite3.connect(path)) as db, db:
                 db.execute("UPDATE l0_runtime SET value=? WHERE key='proofs'", (tree_pack(legacy),))
-            with patch.object(Ledger, 'restore_snapshot', autospec=True,
-                              side_effect=Ledger.restore_snapshot) as verify:
+            with patch('l0_words.certify', wraps=certify) as verify:
                 second = load_resident(path, (b, L0), _proof_cache=cache)
-                self.assertEqual(verify.call_count, 1)
-            self.assertIsNot(first._l0_ledger.base, second._l0_ledger.base)
-            self.assertNotIn(key, first._l0_ledger.proofs)
-            self.assertIsNone(second._l0_ledger.proofs[key])
+                verify.assert_called_once_with(*key[:2], max_bits=key[2])
+            refreshed = second._l0_ledger.base
+            self.assertIsNot(original, refreshed)
+            self.assertNotIn(key, original.proofs)
+            self.assertIsNone(refreshed.proofs[key])
+            self.assertNotIn(removed, refreshed.proofs)
+            for retained, proof in original.proofs.items():
+                if retained != removed:
+                    self.assertIs(refreshed.proofs[retained], proof)
             stable = cache.key, cache.base
             replacement = Path(folder)/'replacement.sqlite3'
             copyfile(path, replacement)
@@ -129,12 +235,123 @@ class SessionTests(unittest.TestCase):
             self.assertEqual((cache.key, cache.base), stable)
 
             replacement.replace(path)
-            with patch.object(Ledger, 'restore_snapshot', autospec=True,
-                              side_effect=Ledger.restore_snapshot) as verify:
+            with patch('l0_words.certify', wraps=certify) as verify:
                 third = load_resident(path, (a, L0), _proof_cache=cache)
-                self.assertEqual(verify.call_count, 1)
+                self.assertGreater(verify.call_count, 20)
             self.assertEqual(cache.key[1:], stable[0][1:])
             self.assertIsNot(third._l0_ledger.base, second._l0_ledger.base)
+
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executemany("UPDATE l0_runtime SET value=? WHERE key=?", (
+                    (tree_pack((1, nodes, size+1)), 'ledger'),
+                    (tree_pack((1, nodes, size+1, legacy[3])), 'proofs'),
+                ))
+            with patch('l0_words.certify', wraps=certify) as verify:
+                changed_profile = load_resident(path, (a, L0), _proof_cache=cache)
+                self.assertGreater(verify.call_count, 20)
+            self.assertEqual(changed_profile._l0_ledger.max_bytes, size+1)
+
+    @static_routes
+    def test_proof_generations_share_one_bounded_delta(self):
+        from d0_journal import restored_bytes
+        from d0_sqlite import _ResidentProofs, load_resident
+        from l0_clocks import certify
+        from l0_words import Ledger
+        from test_d0_sqlite import Native
+
+        with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+            path = Path(folder)/'generations.sqlite3'
+            seed, (a, b) = seed_proof_roots(path)
+            for factor in range(26, 280):
+                admit_negative(seed._l0_ledger, factor)
+            seed.save(path)
+            cache = _ResidentProofs()
+            first = load_resident(path, (a, L0), _proof_cache=cache)
+            anchor = first._l0_ledger.base
+            shared = {}
+            initial_bytes = restored_bytes(first, shared)
+
+            def publish():
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute("UPDATE l0_runtime SET value=? WHERE key='proofs'",
+                               (tree_pack(seed._l0_ledger.snapshot()),))
+                return load_resident(path, (b, L0), _proof_cache=cache)
+
+            key = admit_negative(seed._l0_ledger, 280)
+            with patch('l0_words.certify', wraps=certify) as verify:
+                second = publish()
+                verify.assert_called_once_with(*key[:2], max_bits=key[2])
+            generation = second._l0_ledger.base
+            self.assertIs(generation.anchor, anchor)
+            self.assertIs(generation.proofs.anchor, anchor.proofs)
+            self.assertNotIn(key, anchor.proofs)
+            self.assertIn(key, generation.proofs)
+            self.assertLess(restored_bytes(second, shared), initial_bytes//3)
+            self.assertEqual(second._l0_ledger.snapshot(), seed._l0_ledger.snapshot())
+            with Native() as native:
+                native.request('load '+str(path))
+                identifier = native.request(f'analyze {b} 0 - - -')['id']
+                answer = native.request(f'evaluatel0 {identifier} 1000 2 3 7 3 0')
+            want = second.analyze(b, L0).evaluate((7, 3, 0), 1000, stop_variable=2)
+            self.assertEqual((tuple(answer['values']), answer['steps'], answer['first_zero']),
+                             (want.values, want.steps, want.first_zero))
+
+            for factor in range(281, 312):
+                admit_negative(seed._l0_ledger, factor)
+            third = publish()
+            self.assertIs(third._l0_ledger.base.anchor, anchor)
+            self.assertEqual(len(third._l0_ledger.base.proofs)-len(anchor.proofs), 32)
+            self.assertEqual(len(generation.proofs)-len(anchor.proofs), 1)
+            restored_bytes(third, shared)
+            self.assertEqual(len(shared), 3)
+
+            # A fresh anchor replaces the full layer rather than adding
+            # a second parent lookup after enough additions.
+            admit_negative(seed._l0_ledger, 312)
+            fourth = publish()
+            self.assertIsNone(fourth._l0_ledger.base.anchor)
+            self.assertEqual(fourth._l0_ledger.snapshot(), seed._l0_ledger.snapshot())
+
+            # The loaded profile counts the whole union, not just new proofs.
+            snapshot = seed._l0_ledger.snapshot()
+            size = fourth._l0_ledger.base.bytes-1
+            previous = Ledger.validate_base(snapshot[1], size,
+                                            (snapshot[0], snapshot[1], size, *third._l0_ledger.snapshot()[3:]))
+            with self.assertRaisesRegex(ValueError, 'shared L0 proofs exceed memory budget'):
+                Ledger.validate_base(snapshot[1], size, (snapshot[0], snapshot[1], size, *snapshot[3:]), previous)
+
+    @static_routes
+    def test_historical_gmp_budget_miss_reopens_and_resaves(self):
+        from l0_clocks import certify
+        from l0_words import _pack_proofs, _proof_records
+        from test_d0_sqlite import Native
+
+        with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+            path = Path(folder)/'historical.sqlite3'
+            seed, (pid, _) = seed_proof_roots(path)
+            original = seed.analyze(pid, L0).evaluate((7, 3, 0), 1000, stop_variable=2)
+            nodes, size, records = _proof_records(seed._l0_ledger.snapshot())
+            for factor, budget in ((590, 64), (1 << 70, 2048)):
+                matrix = tuple(tuple((factor if j == 0 else 1) if i == j else 0 for j in range(6))
+                               for i in range(6))
+                reader = (1, 0, 0, 0, 0, 0)
+                self.assertIsNotNone(certify(matrix, reader, max_bits=budget))
+                records[matrix, reader, budget] = ()
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE l0_runtime SET value=? WHERE key='proofs'",
+                           (tree_pack(_pack_proofs(nodes, size, records)),))
+            restored = Pool(path)
+            self.assertEqual(_proof_records(restored._l0_ledger.snapshot())[2], records)
+            self.assertEqual(restored.analyze(pid, L0).evaluate((7, 3, 0), 1000, stop_variable=2), original)
+            restored.save(path)
+            with Native() as native:
+                native.request('load '+str(path))
+                identifier = native.request(f'analyze {pid} 0 - - -')['id']
+                answer = native.request(f'evaluatel0 {identifier} 1000 2 3 7 3 0')
+                self.assertEqual((tuple(answer['values']), answer['steps'], answer['first_zero']),
+                                 (original.values, original.steps, original.first_zero))
+                native.request('save '+str(path))
+            self.assertEqual(_proof_records(Pool(path)._l0_ledger.snapshot())[2], records)
 
     def test_bounded_d0_reuses_the_existing_support_before_and_after_load(self):
         rows = (((1,), (), (2,)), ((0,), (), (1,)))

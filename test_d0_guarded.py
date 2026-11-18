@@ -8,6 +8,7 @@ symbolic compiler, Boolean successor, matrix product or fact simplifier.
 from itertools import product
 import random
 import unittest
+from unittest.mock import patch
 
 from d0 import Pool
 from pid import Limits, decode, encode
@@ -26,6 +27,7 @@ DOUBLE_RAW = (((0,), (4, 5), (1,)), ((2,), (4,), (3,)))
 REFILL_RAW = (((0,), (2,), (1,)), ((3,), (), (2,)))
 WITNESS_RAW = (((0,), (2,), (1,)), ((3,), (), (0,)),
                ((0,), (2,), (1,)))
+BOUND_CASES = ((2841358311571677606493, 1, 0, 1), (715176517203704982051, 4, 2, None))
 
 
 def width(program):
@@ -163,6 +165,25 @@ def sample_programs():
 
 
 class GuardedD0Tests(unittest.TestCase):
+    def test_public_stop_bounds_and_learned_dates(self):
+        for pid, mask, variable, expected in BOUND_CASES:
+            with self.subTest(pid=pid):
+                pool = Pool()
+                analysis = pool.analyze(pid, Limits(max_depth=0))
+                prepared = analysis.parts[0].word.prepared
+                flow = prepared.flow
+                values = tuple(2 if mask & (1 << i) else 0 for i in range(analysis.width))
+                self.assertEqual(first_zero(flow.program, mask, variable), expected)
+                date = analysis.first_zero_until(values, 1 << 96, variable)
+                self.assertEqual(date.status, "NEVER" if expected is None else "FOUND")
+                self.assertEqual(date.certificate, "D0-bounds")
+                self.assertEqual(flow.nodes, {})
+                self.assertEqual(flow.zeros, {})
+                self.assertEqual(analysis.first_zero(values, variable), expected)
+                self.assertIn((mask, variable), flow.zeros)
+                with patch.object(type(flow), "_stop_bound", side_effect=AssertionError("known date reclassified")):
+                    self.assertEqual(analysis.first_zero(values, variable), expected)
+                    self.assertEqual(analysis.first_zero_until(values, 1, variable).status, date.status)
     def assert_path(self, engine, program, mask):
         states, prefix = orbit(program, mask)
         view = engine.trajectory(mask)
@@ -323,6 +344,57 @@ class GuardedD0Tests(unittest.TestCase):
         self.assertEqual(len(engine.flow._states), dag_before)
         for name in ("nodes", "successor_computations", "matrix_products"):
             self.assertEqual(after[name], before[name], name)
+
+    def test_one_pass_learns_a_sparse_face_used_by_the_matrix_reader(self):
+        pool = Pool()
+        engine, program, labels = cook_raw(pool, CYCLE_RAW)
+        values = remap((1 << 220, 0, 0, 1, 0, 0), labels)
+        mask = mask_of(values)
+        with patch.object(Pool, '_matrix', side_effect=AssertionError('materialized a cold leaf')):
+            self.assertEqual(engine.apply(values, 1), literal(program, values))
+            leaf = engine.flow._numeric_leaf(mask)
+            self.assertIsNone(leaf._matrix)
+            self.assertEqual(engine.apply(values, 1), literal(program, values))
+        revision = len(engine.flow._states)
+        self.assertEqual(on_face(matrix_tuple(engine.matrix_for(mask)), mask),
+                         on_face(selected_matrix(program, mask), mask))
+        self.assertIsNotNone(leaf._matrix)
+        self.assertEqual(len(engine.flow._states), revision)
+        self.assertEqual(engine.apply(values, 37), literal(program, values, 37))
+        self.assertEqual(engine.apply(values, 1), literal(program, values))
+
+    def test_repeated_dense_face_uses_its_matrix_dot(self):
+        width = 12
+        a, b, guard = width, width+1, width+2
+        raw = tuple(((i,), (guard,), (a,)) for i in range(width)) + tuple(
+            (((a if i % 2 == 0 else b),), (), (b if i % 2 == 0 else a, i))
+            for i in range(width))
+        engine, program, labels = cook_raw(Pool(), raw)
+        values = remap((1,)*width+(0, 0, 1), labels)
+        self.assertEqual(engine.apply(values, 1), literal(program, values))
+        leaf = engine.flow._numeric_leaf(mask_of(values))
+        self.assertIsNone(leaf._matrix)
+        self.assertEqual(engine.apply(values, 1), literal(program, values))
+        self.assertIsNotNone(leaf._matrix)
+
+    def test_one_pass_stop_does_not_open_an_orbit_and_keeps_future_dates(self):
+        raw = (((0,), (2,), (1,)), ((2,), (), (0,)))
+        engine, program, labels = cook_raw(Pool(), raw)
+        values = remap((3, 1, 1), labels)
+        stop_now = labels[2]
+        with patch.object(type(engine), 'first_zero', side_effect=AssertionError('opened orbit')):
+            stopped = engine.evaluate(values, 1, stop_variable=stop_now)
+        self.assertEqual((stopped.values, stopped.steps, stopped.first_zero, stopped.terminated),
+                         (literal(program, values), 1, 1, True))
+        # After this pass coordinate 0 stays positive, so use a transfer chain
+        # to check a different program whose first zero is exactly the second pass.
+        raw = (((0,), (2,), (1,)), ((3,), (), (0,)))
+        engine, program, labels = cook_raw(Pool(), raw)
+        values = remap((3, 1, 1, 1), labels)
+        stop_later = labels[0]
+        result = engine.evaluate(values, 1, stop_variable=stop_later)
+        self.assertEqual((result.values, result.steps, result.first_zero, result.terminated),
+                         (literal(program, values), 1, 2, False))
 
     def test_same_leaves_do_not_identify_different_selectors(self):
         pool = Pool()

@@ -1,4 +1,6 @@
 #include "l0_generic.hpp"
+#include "l0_control.hpp"
+#include "l0_dominant.hpp"
 #include "l0_dynamic.hpp"
 #include <iostream>
 #include <algorithm>
@@ -11,6 +13,13 @@
 #include <windows.h>
 #include <psapi.h>
 #endif
+
+namespace {
+constexpr d0::l0_dominant::OrderFive large_date_bound{{},{},2,64,3,false};
+constexpr auto index_max=std::numeric_limits<std::uint32_t>::max();
+static_assert(d0::l0_dominant::cutoff_from_bits(large_date_bound,index_max,index_max)==index_max);
+static_assert(d0::l0_dominant::search_end(index_max,true,std::optional<std::uint32_t>(64))==64);
+}
 
 static std::size_t gmp_live=0,gmp_peak=0;
 static void* tracked_alloc(std::size_t n){void*p=std::malloc(n?n:1);if(!p)std::abort();gmp_live+=n;gmp_peak=std::max(gmp_peak,gmp_live);return p;}
@@ -43,6 +52,55 @@ static Vector oracle(const std::vector<pid_row>& rows,Vector x,unsigned long t,s
         for(unsigned j=0;j<r.size[0];++j)mpz_sub(x[r.variable[0][j]].v,x[r.variable[0][j]].v,q.v);
         for(unsigned j=0;j<r.size[2];++j)mpz_add(x[r.variable[2][j]].v,x[r.variable[2][j]].v,q.v);
     }++steps;if(stop<x.size()&&!mpz_sgn(x[stop].v))break;}return x;
+}
+static void dominant_wide_date_selftest(){
+    using namespace d0::l0_dominant;
+    const auto proof=certify(Factor{1,-1,-1,-1});
+    require(static_cast<bool>(proof),"wide-date test needs the tribonacci proof");
+    for(unsigned long date:{40ul,300ul}){
+        Z a,b(1),c(1),next;
+        for(unsigned long k=2;k<date;++k){
+            mpz_add(next.v,a.v,b.v);
+            mpz_add(next.v,next.v,c.v);
+            mpz_swap(a.v,b.v);
+            mpz_swap(b.v,c.v);
+            mpz_swap(c.v,next.v);
+        }
+        Seeds seeds;
+        const unsigned long offsets[]={0,1,1,2,4};
+        for(std::size_t j=0;j<seeds.size();++j)mpz_sub_ui(seeds[j].v,c.v,offsets[j]);
+        const Z exclusive(date),inclusive(date+1),narrow(8);
+        require(!first<std::uint8_t>(*proof,seeds,3,narrow.v),"narrow date crossed a finite horizon");
+        require(!first<std::uint8_t>(*proof,seeds,3,exclusive.v),"wide date crossed a finite horizon");
+        for(mpz_srcptr limit:{static_cast<mpz_srcptr>(nullptr),static_cast<mpz_srcptr>(inclusive.v)}){
+            const auto answer=first<std::uint8_t>(*proof,seeds,3,limit);
+            require(answer&&mpz_cmp_ui(answer->v,date)==0,"wide date lost an exact STOP");
+        }
+    }
+    const auto quartic=certify(QuarticFactor{1,0,-30,-3,1});
+    require(static_cast<bool>(quartic),"wide-date test needs the quartic proof");
+    Seeds seeds{Z(4),Z(5),Z(4),Z(4),Z(4)};
+    for(auto& seed:seeds)mpz_mul_2exp(seed.v,seed.v,17000000);
+    const auto bound=tail_bits(*quartic,seeds);
+    require(cutoff_from_bits(*quartic,clipped_index<std::uint32_t>(bound.delta),
+                            clipped_index<std::uint32_t>(bound.initial))==index_max,
+            "portable quartic witness did not exceed the 32-bit cutoff");
+    Z limit;
+    mpz_setbit(limit.v,40);
+    const auto scaled=first<std::uint32_t>(*quartic,seeds,3,limit.v);
+    require(scaled&&mpz_cmp_ui(scaled->v,5)==0,"scaling lost the first post-seed STOP");
+    // This adjustment preserves the zero at 5 and leaves the seeds coprime.
+    mpz_add_ui(seeds[0].v,seeds[0].v,4);
+    mpz_add_ui(seeds[1].v,seeds[1].v,1);
+    const auto answer=first<std::uint32_t>(*quartic,seeds,3,limit.v);
+    require(answer&&mpz_cmp_ui(answer->v,5)==0,"32-bit cutoff lost the first post-seed STOP");
+
+    const auto cubic=certify(Factor{1,-5,6,-1});
+    require(cubic&&cubic->growth==3,"mixed STOP needs the ratio-two proof");
+    const Seeds mixed{Z("-28"),Z(1),Z("-27"),Z(3),Z("-23")};
+    const auto zero=first(*cubic,mixed,3,limit.v);
+    require(!stop_absent(*cubic,mixed)&&zero&&mpz_cmp_ui(zero->v,6)==0,
+            "ratio-two proof skipped a mixed-sign STOP");
 }
 static std::vector<pid_row> cubic_debit() {
     return {{{1,0,2},{{0},{},{1,2}}}, {{1,0,1},{{1},{},{0}}},
@@ -167,6 +225,81 @@ static void dynamic_retry_selftest() {
             second.status==Status::found&&mpz_cmp_ui(second.steps.v,9997)==0&&
             cheap.statistics().dynamic_queries==1,"short phase displaced a reusable clock");
 }
+static void stop_prefix_selftest(){
+    using namespace d0::l0;
+    const Z horizon(64);
+    const pid_row delta{{2,1,0},{{0,1},{2},{}}};
+    const pid_row suffix{{1,1,1},{{3},{0},{4}}};
+    std::vector<pid_row> rows(21,suffix);
+    rows.front()=delta;
+    Limits limits;
+    limits.work=0;  // Keep the existing literal probe ahead of classification.
+    Vector input{Z(1),Z(1),Z(1),Z(17),Z(),Z(1)};
+    mpz_mul_2exp(input[0].v,input[0].v,96);
+    input[1]=input[0];
+    Program program(input.size(),rows,limits);
+    const auto before=program.export_state();
+    const auto zero=program.first_zero(input,horizon.v,0);
+    require(zero.status==Status::found&&mpz_cmp_ui(zero.steps.v,1)==0&&
+            program.statistics().literal_passes==1&&program.statistics().row_visits==6&&
+            program.export_state()==before,"STOP prefix changed the answer, work or proof state");
+
+    rows.back()=pid_row{{1,1,1},{{5},{2},{0}}};
+    Program refill(input.size(),rows,limits);
+    unsigned long at;
+    const auto expected=oracle(rows,input,64,0,at);
+    const auto date=refill.first_zero(input,horizon.v,0);
+    require(date.status!=Status::found&&refill.statistics().row_visits>=rows.size(),
+            "STOP prefix skipped a refill later in its pass");
+    const auto full=refill.evaluate(input,horizon.v,0);
+    require(same(full.values,expected)&&mpz_cmp_ui(full.steps.v,at)==0,
+            "STOP prefix changed the full pass state");
+}
+static void failed_date_state_probe_selftest(){
+    using namespace d0::l0;
+    const Z horizon(16384);
+    const std::vector<pid_row> crossing{
+        {{2,0,2},{{0,1},{},{2,3}}},
+        {{1,0,1},{{2},{},{0}}},
+        {{1,0,1},{{3},{},{0}}}
+    };
+    Vector inputs{Z(1),Z(),Z(),Z()};
+    mpz_setbit(inputs[1].v,8000);
+    mpz_sub_ui(inputs[1].v,inputs[1].v,2);
+    Limits limits;
+    limits.work=14;
+    Program resolved(inputs.size(),crossing,limits);
+    require(resolved.prepare_next(1,1)==3,"backoff test needs a crossing calendar");
+    unsigned long steps;
+    const auto expected=oracle(crossing,inputs,16384,inputs.size(),steps);
+    for(unsigned run=0;run<2;++run){
+        const auto result=resolved.evaluate(inputs,horizon.v);
+        require(same(result.values,expected)&&mpz_cmp_ui(result.steps.v,steps)==0&&
+                resolved.statistics().dynamic_queries==1,"repeated date-state probe was not avoided");
+    }
+
+    const std::vector<pid_row> face{
+        {{1,1,2},{{0},{1},{2,3}}},
+        {{1,0,2},{{3},{},{2,4}}},
+        {{2,0,2},{{1,2},{},{0,3}}},
+        {{2,2,0},{{4,5},{1,2},{}}},
+        {{1,0,0},{{2},{},{}}},
+        {{1,1,2},{{0},{3},{4,5}}},
+        {{1,0,2},{{4},{},{1,6}}}
+    };
+    inputs.assign(7,Z(1));
+    limits.work=28;
+    Program fallback(inputs.size(),face,limits);
+    require(fallback.prepare_next(2,1)==3,"backoff test needs a date-only face");
+    const auto full=oracle(face,inputs,16384,inputs.size(),steps);
+    const auto first=fallback.evaluate(inputs,horizon.v);
+    require(same(first.values,full)&&mpz_cmp_ui(first.steps.v,steps)==0&&
+            fallback.statistics().dynamic_queries==1,"initial declined probe changed the state");
+    const auto stopped=oracle(face,inputs,16384,0,steps);
+    const auto result=fallback.evaluate(inputs,horizon.v,0);
+    require(same(result.values,stopped)&&result.status==Status::found&&mpz_cmp_ui(result.steps.v,steps)==0&&
+            fallback.statistics().dynamic_queries==2,"declined calendar blocked the fallback probe");
+}
 static void stable_core_selftest(){
     auto row=[](std::initializer_list<unsigned long>s,std::initializer_list<unsigned long>g,std::initializer_list<unsigned long>t){pid_row r{};unsigned j=0;for(auto v:s)r.variable[0][j++]=v;r.size[0]=j;j=0;for(auto v:g)r.variable[1][j++]=v;r.size[1]=j;j=0;for(auto v:t)r.variable[2][j++]=v;r.size[2]=j;return r;};
 
@@ -240,6 +373,9 @@ static void selftest(){
     dynamic_state_horizon_selftest();
     dynamic_trace_selftest();
     dynamic_retry_selftest();
+    stop_prefix_selftest();
+    failed_date_state_probe_selftest();
+    dominant_wide_date_selftest();
     std::mt19937_64 rng(20261021);std::size_t queries=0,bounded=0,promotions=0;
     for(std::size_t trial=0;trial<12000;++trial){
         std::size_t n=1+static_cast<std::size_t>(rng()%12),m=static_cast<std::size_t>(rng()%14);
@@ -430,13 +566,49 @@ static void session(bool profiled=false){
             std::cout<<"{\"stage\":"<<restored.next_stage()<<",\"depth\":"<<restored.next_depth()<<"}\n";
             std::cout.flush();continue;
         }
+        if(command=="G"||command=="J"||command=="H"){
+            Vector values;
+            if(command=="G"){
+                values.resize(n);
+                for(auto& value:values){
+                    std::string token;
+                    if(!(std::cin>>token)||mpz_set_str(value.v,token.c_str(),10))
+                        throw std::invalid_argument("invalid guard preparation input");
+                }
+            }
+            const auto live=gmp_live;
+            gmp_peak=live;
+            began=std::chrono::steady_clock::now();
+            const auto kind=command=="G"?p.prepare_guards(values):
+                            command=="J"?p.prepare_composed_face():p.prepare_history_four();
+            const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-began).count();
+            std::cout<<"{\"kind\":"<<kind<<",\"ns\":"<<elapsed<<",\"ledger_nodes\":"<<ledger->nodes()
+                     <<",\"ledger_bytes\":"<<ledger->bytes()<<",\"gmp_peak_delta\":"<<(gmp_peak-live)<<"}\n";
+            std::cout.flush();continue;
+        }
+        if(command=="Y"){
+            const auto live=gmp_live;gmp_peak=live;began=std::chrono::steady_clock::now();
+            const auto kind=p.prepare_late();
+            const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();
+            std::cout<<"{\"kind\":"<<kind<<",\"ns\":"<<elapsed<<",\"ledger_bytes\":"<<ledger->bytes()
+                     <<",\"gmp_peak_delta\":"<<(gmp_peak-live)<<"}\n";std::cout.flush();continue;
+        }
         if(command=="S"){stats_json(p,ledger);std::cout.flush();continue;}
         if(command=="I"){std::cout<<"{\"constructor_ns\":"<<cooked<<"}\n";std::cout.flush();continue;}
         if(command=="K"){unsigned long repeats;std::cin>>repeats;if(!repeats)throw std::invalid_argument("zero constructor repeats");std::size_t checksum=0;began=std::chrono::steady_clock::now();for(unsigned long j=0;j<repeats;++j){d0::l0::Program instance(n,rows,d0::l0::Limits(),ledger);checksum+=instance.width();}const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();std::cout<<"{\"ns\":"<<elapsed<<",\"repeats\":"<<repeats<<",\"checksum\":"<<checksum<<"}\n";std::cout.flush();continue;}
         if(command=="X"||command=="P"){const auto state=command=="X"?p.export_state():ledger->export_state();const char*digits="0123456789abcdef";for(unsigned char c:state)std::cout<<digits[c>>4]<<digits[c&15];std::cout<<'\n';std::cout.flush();continue;}
-        if(command!="R"&&command!="B")throw std::invalid_argument("unknown session command");
+        if(command!="R"&&command!="B"&&command!="Z")throw std::invalid_argument("unknown session command");
         unsigned long repeats=1;if(command=="B")std::cin>>repeats;std::string ts;long long stop=-1;unsigned mode=0;std::cin>>ts>>stop>>mode;Z t(ts);Vector x(n);for(auto&z:x){std::string s;std::cin>>s;if(mpz_set_str(z.v,s.c_str(),10))throw std::invalid_argument("integer");}
         if(!repeats)throw std::invalid_argument("zero benchmark repeats");const auto observed=stop<0?std::nullopt:std::optional<std::size_t>(static_cast<std::size_t>(stop));gmp_peak=gmp_live;const auto initial_memory=gmp_live;began=std::chrono::steady_clock::now();Z checksum;unsigned status=0;
+        if(command=="Z"){
+            if(!observed||(mode!=1&&mode!=2))throw std::invalid_argument("invalid late date request");
+            const auto answer=p.try_late_date(x,mode==1?t.v:nullptr,*observed);
+            const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();
+            std::cout<<(answer?static_cast<unsigned>(answer->status):3u)<<' '
+                     <<(answer?answer->steps.str():"0")<<' '<<(gmp_peak-initial_memory)<<' '<<elapsed<<'\n';
+            std::cout.flush();continue;
+        }
         if(mode==1){if(!observed)throw std::invalid_argument("missing stop");d0::l0::Zero last;for(unsigned long j=0;j<repeats;++j)last=p.first_zero(x,t.v,*observed);const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();checksum=last.steps;status=static_cast<unsigned>(last.status);
             if(command=="R")std::cout<<status<<' '<<last.steps.str()<<'\n';else std::cout<<"{\"ns\":"<<elapsed<<",\"repeats\":"<<repeats<<",\"status\":"<<status<<",\"checksum\":"<<mpz_fdiv_ui(checksum.v,1000000007)<<",\"gmp_peak_delta\":"<<(gmp_peak-initial_memory)<<"}\n";
         }else if(mode==2){if(!observed)throw std::invalid_argument("missing global session stop");std::optional<d0::l0::Zero> last;for(unsigned long j=0;j<repeats;++j)last=p.first_zero_global(x,*observed);const auto elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-began).count();if(last){checksum=last->steps;status=static_cast<unsigned>(last->status);}else status=3;
@@ -469,7 +641,93 @@ static void batch(bool profiled=false,bool admissions=false){
     }
 }
 static std::string unhex(const std::string&hex){if(hex.size()%2)throw std::invalid_argument("odd cache hex");auto digit=[](char c)->unsigned{if(c>='0'&&c<='9')return static_cast<unsigned>(c-'0');if(c>='a'&&c<='f')return static_cast<unsigned>(c-'a'+10);throw std::invalid_argument("invalid cache hex");};std::string data;data.reserve(hex.size()/2);for(std::size_t j=0;j<hex.size();j+=2)data.push_back(static_cast<char>(16*digit(hex[j])+digit(hex[j+1])));return data;}
-static void ledger_protocol(){std::string command,hex;while(std::cin>>command>>hex){std::string result;if(command=="I"){d0::l0::Ledger ledger;ledger.import_state(unhex(hex));result=ledger.export_state();}else if(command=="M"){std::string right;std::cin>>right;result=d0::l0::Ledger::merge_states(unhex(hex),unhex(right));}else throw std::invalid_argument("unknown ledger command");const char*digits="0123456789abcdef";for(unsigned char c:result)std::cout<<digits[c>>4]<<digits[c&15];std::cout<<'\n';std::cout.flush();}}
+static void ledger_protocol(){
+    using d0::l0::Ledger;
+    std::string command,hex;
+    while(std::cin>>command>>hex){
+        auto input=unhex(hex);
+        std::string result;
+        if(command=="I"){
+            Ledger ledger;
+            ledger.import_state(input);
+            result=ledger.export_state();
+        }else if(command=="M"||command=="R"){
+            std::string right;
+            std::cin>>right;
+            if(command=="M")result=Ledger::merge_states(input,unhex(right));
+            else{
+                const Ledger profile;
+                const auto prior=Ledger::validated_base(input,profile.max_nodes(),profile.max_bytes());
+                const auto old=prior->export_state();
+                const auto refreshed=Ledger::validated_base(unhex(right),profile.max_nodes(),profile.max_bytes(),prior.get());
+                require(prior->export_state()==old,"L0 refresh changed the previous proof base");
+                result=refreshed->mount()->export_state();
+            }
+        }else throw std::invalid_argument("unknown ledger command");
+        const char*digits="0123456789abcdef";
+        for(unsigned char c:result)std::cout<<digits[c>>4]<<digits[c&15];
+        std::cout<<'\n';
+        std::cout.flush();
+    }
+}
 #include "l0_four_census_test.hpp"
 #include "l0_next_census_test.hpp"
-int main(int argc,char**argv){mp_set_memory_functions(tracked_alloc,tracked_realloc,tracked_free);try{if(argc>1&&std::string(argv[1])=="--protocol")protocol();else if(argc>1&&std::string(argv[1])=="--session")session();else if(argc>1&&std::string(argv[1])=="--session-profile")session(true);else if(argc>1&&std::string(argv[1])=="--batch")batch();else if(argc>1&&std::string(argv[1])=="--batch-profile")batch(true);else if(argc>1&&std::string(argv[1])=="--linear-census")batch(true,true);else if(argc>1&&std::string(argv[1])=="--four-census")four_census();else if(argc>1&&std::string(argv[1])=="--next-census")next_census();else if(argc>1&&std::string(argv[1])=="--ledger")ledger_protocol();else if(argc>1&&std::string(argv[1])=="--stable-core")stable_core_selftest();else if(argc>1&&std::string(argv[1])=="--bounded-ray")bounded_ray_selftest();else selftest();return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+#include "l0_structure_census_test.hpp"
+static void sampled_flat_selftest(){
+    using namespace d0::l0;
+    const auto make=[](std::initializer_list<unsigned long> sources,
+                       std::initializer_list<unsigned long> guards,
+                       std::initializer_list<unsigned long> targets){
+        pid_row row{};
+        unsigned role=0;
+        for(auto list:{sources,guards,targets}){
+            for(auto v:list)row.variable[role][row.size[role]++]=v;
+            ++role;
+        }
+        return row;
+    };
+    const auto delta=make({0,1},{},{2});
+    const auto refill=make({2},{},{0,1});
+    const std::vector<pid_row> flat={delta,refill,delta,refill};
+    const std::vector<pid_row> branching={
+        make({0},{1,2},{3,4}),make({1,5},{},{4,6}),make({3,4},{},{0,5}),
+        make({5},{4},{3,7}),make({5,6},{0},{1,2}),make({0,8},{9},{})
+    };
+    const auto flat_base=classify_control(3,flat);
+    const auto flat_candidate=classify_flat_candidate(3,flat);
+    require(flat_base.flat()&&flat_base.label==flat_candidate.label&&flat_candidate.all_clocks(),
+            "sampled witness declined a flat original tape");
+    const auto rejected=classify_flat_candidate(10,branching);
+    require(rejected.reason=="CONTROL_NONFLAT_WITNESS"&&rejected.regions.empty()&&
+            !rejected.counters.count("queries"),"sampled witness did not avoid graph compilation");
+    const auto full=classify_control(10,branching);
+    require(!full.flat()&&full.counters.count("queries"),"sampled witness replaced the full classifier");
+}
+
+int main(int argc,char**argv){
+    mp_set_memory_functions(tracked_alloc,tracked_realloc,tracked_free);
+    try{
+        const std::string mode=argc>1?argv[1]:"";
+        if(mode=="--protocol")protocol();
+        else if(mode=="--session")session();
+        else if(mode=="--session-profile")session(true);
+        else if(mode=="--batch")batch();
+        else if(mode=="--batch-profile")batch(true);
+        else if(mode=="--linear-census")batch(true,true);
+        else if(mode=="--four-census")four_census();
+        else if(mode=="--next-census")next_census();
+        else if(mode=="--guard-census")structure_census(StructureRoute::guards);
+        else if(mode=="--face-census")structure_census(StructureRoute::face);
+        else if(mode=="--history-four-census")structure_census(StructureRoute::history_four);
+        else if(mode=="--late-census")structure_census(StructureRoute::late);
+        else if(mode=="--ledger")ledger_protocol();
+        else if(mode=="--stable-core")stable_core_selftest();
+        else if(mode=="--bounded-ray")bounded_ray_selftest();
+        else if(mode=="--sampled-flat")sampled_flat_selftest();
+        else selftest();
+        return 0;
+    }catch(const std::exception& e){
+        std::cerr<<e.what()<<'\n';
+        return 1;
+    }
+}

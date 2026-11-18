@@ -1,7 +1,7 @@
-"""Signed polynomial coefficients for shared positive matrices of width 4..16.
+"""Exact polynomial powers for shared nonnegative matrices.
 
-The owner keeps materialized powers in its existing cache. This plan retains
-only the characteristic reduction, shared low powers, and a scalar ladder.
+The owner keeps materialized powers in its existing cache. The general plan
+retains a characteristic reduction, shared low powers, and a scalar ladder.
 """
 from operator import index
 from math import comb, gcd
@@ -27,6 +27,12 @@ def optional_mpz():
         else:
             _MPZ = mpz
     return _MPZ
+
+
+def clear_gmp_cache():
+    """Reset detection of the optional GMP integer type."""
+    global _MPZ
+    _MPZ = None
 
 
 def dag_degree(owner):
@@ -813,6 +819,72 @@ def fibonacci_coefficients(modulus, steps, ladder, reverse_pair=False):
                 result = previous-gamma, following-gamma, gamma
         bit, steps = bit+1, steps >> 1
     return result
+
+
+class Binomial:
+    """Sparse nilpotent part of a matrix of the form I+N."""
+    __slots__ = ('rows', 'degree')
+
+    def __init__(self, rows, degree):
+        self.rows, self.degree = rows, degree
+
+    @classmethod
+    def cook(cls, owner):
+        array, width = owner.array, owner.size
+        if any(array[i, i] != 1 for i in range(width)):
+            return False
+        if owner.scalar_rows is None:
+            rows = tuple(tuple((j, int(c)) for j, c in enumerate(row) if j != i and c)
+                         for i, row in enumerate(array))
+        else:
+            rows = tuple(tuple(pair for pair in row if pair[0] != i)
+                         for i, row in enumerate(owner.scalar_rows))
+        pending = list(map(len, rows))
+        if sum(pending) > 8*width:
+            return False
+        outgoing = [[] for _ in rows]
+        for i, row in enumerate(rows):
+            for j, _ in row:
+                outgoing[j].append(i)
+        order = [i for i, count in enumerate(pending) if not count]
+        height = [0]*width
+        for j in order:
+            next_height = height[j]+1
+            for i in outgoing[j]:
+                if next_height > height[i]:
+                    height[i] = next_height
+                pending[i] -= 1
+                if not pending[i]:
+                    order.append(i)
+        if len(order) != width:
+            return False
+        degree = max(height)
+        return cls(rows, degree) if degree else False
+
+    def power(self, owner, steps):
+        limit = _INTEGER_BITS.get()
+        if limit and (self.degree*(steps.bit_length()+owner.row_sum_bound.bit_length()) +
+                      self.degree.bit_length()+1 > limit):
+            return None
+        width = owner.size
+        current = tuple(map(dict, self.rows))
+        result = [[int(i == j) for j in range(width)] for i in range(width)]
+        coefficient = steps
+        degree = min(steps, self.degree)
+        for k in range(1, degree+1):
+            for out, row in zip(result, current):
+                for j, value in row.items():
+                    out[j] += coefficient*value
+            if k == degree:
+                break
+            following = [{} for _ in self.rows]
+            for out, row in zip(following, self.rows):
+                for i, scale in row:
+                    for j, value in current[i].items():
+                        out[j] = out.get(j, 0)+scale*value
+            current = following
+            coefficient = coefficient*(steps-k)//(k+1)
+        return owner.pool._matrix(tuple(map(tuple, result)))
 
 
 class Plan:

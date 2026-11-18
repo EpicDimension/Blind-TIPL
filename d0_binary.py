@@ -175,6 +175,24 @@ def matrix_pack(rows):
 
 
 def matrix_unpack(blob):
+    # Up to 64 cells, every sparse gap and count takes one byte.
+    if type(blob) is bytes and len(blob) >= 2 and blob[0] <= 8:
+        n, code = blob[0], blob[1]
+        if len(blob) == 2:
+            if code == 0:
+                return ((0,)*n,)*n
+            if code == 1 and n:
+                return tuple((0,)*i+(1,)+(0,)*(n-i-1) for i in range(n))
+        if code == 2 and n and len(blob) == 2+(n*n+7)//8:
+            bits = int.from_bytes(blob[2:], "little")
+            if bits.bit_length() > n*n:
+                raise ValueError("nonzero cache padding")
+            # Diagonal cells are a geometric series with stride n+1.
+            diagonal = ((1 << (n*(n+1)))-1)//((1 << (n+1))-1)
+            if not bits or bits == diagonal or 1+3*bits.bit_count() < len(blob)-2:
+                raise ValueError("noncanonical D0 matrix encoding")
+            return tuple(tuple(bits >> j & 1 for j in range(i, i+n))
+                         for i in range(0, n*n, n))
     reader = Reader(blob)
     n, code = reader.u(), reader.u()
     cells = n*n
@@ -316,26 +334,83 @@ def read_vector(reader):
 
 def tree_pack(value):
     """Declarative integers/tuples/None; iterative even for very deep DAGs."""
-    out, pending = bytearray(), [value]
-    while pending:
-        item = pending.pop()
-        if item is None:
-            out.append(0)
-        elif isinstance(item, int):
-            out.append(1 if item >= 0 else 2)
-            out.extend(natural(item if item >= 0 else -item-1))
-        elif isinstance(item, tuple):
-            out.append(3)
-            out.extend(uint(len(item)))
-            pending.extend(reversed(item))
-        else:
-            raise TypeError("a D0 tree contains only integers, tuples and None")
+    out = bytearray()
+    _write_trees(out, [value])
     return bytes(out)
 
 
+def _write_trees(out, pending):
+    append, extend = out.append, out.extend
+    while pending:
+        item = pending.pop()
+        kind = type(item)
+        if kind is int:
+            if item >= 0:
+                append(1)
+            else:
+                append(2)
+                item = -item-1
+            if not item:
+                append(0)
+            elif item < 256:
+                append(1)
+                append(item)
+            elif item < 65536:
+                append(2)
+                append(item & 255)
+                append(item >> 8)
+            else:
+                extend(natural(item))
+        elif item is None:
+            append(0)
+        elif kind is not tuple and isinstance(item, int):
+            append(1 if item >= 0 else 2)
+            extend(natural(item if item >= 0 else -item-1))
+        elif kind is tuple or isinstance(item, tuple):
+            append(3)
+            count = len(item)
+            if count < 128:
+                append(count)
+            else:
+                extend(uint(count))
+            pending.extend(reversed(item))
+        else:
+            raise TypeError("a D0 tree contains only integers, tuples and None")
+
+
 def tree_unpack(data):
-    position, length, stack = 0, len(data), []
+    value, position = _read_tree(data, 0, len(data))
+    if position != len(data):
+        raise ValueError("trailing D0 cache data")
+    return value
+
+
+def tree_fields(data, count):
+    """Decode a fixed top-level tuple and return the ends of its fields."""
+    reader = Reader(data)
+    if reader.u() != 3 or reader.u() != count:
+        raise ValueError("invalid D0 tree tuple")
+    position, length = reader.position, len(data)
+    values, ends = [], [position]
+    for _ in range(count):
+        value, position = _read_tree(data, position, length)
+        values.append(value)
+        ends.append(position)
+    if position != length:
+        raise ValueError("trailing D0 cache data")
+    return tuple(values), ends
+
+
+def _read_tree(data, position, length, *, offsets=None):
+    stack = []
+    if offsets is not None:
+        index, start, stride = offsets
+        counter = 0
     while True:
+        if offsets is not None and len(stack) == 1:
+            if counter % stride == 0:
+                index.append(position-start)
+            counter += 1
         if position >= length:
             raise ValueError("truncated D0 tree")
         tag = data[position]
@@ -392,9 +467,7 @@ def tree_unpack(data):
             value = tuple(frame[1])
             stack.pop()
         else:
-            if position != length:
-                raise ValueError("trailing D0 cache data")
-            return value
+            return value, position
 
 
 def fingerprint(data):

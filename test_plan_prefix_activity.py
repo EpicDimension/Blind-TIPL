@@ -1,12 +1,18 @@
 """Independent numeric and support oracles for optional structural calendars."""
-from itertools import combinations, product
+from functools import reduce
+from itertools import combinations
+import json
+from operator import or_
 from pathlib import Path
 import random
+import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
 import coexistence
 from d0 import Pool
-from d0_activity import ActivityQueries, event_graph, finite_pcs
+from d0_activity import ActivityQueries, finite_pcs
+from native_test_paths import native_executable
 
 
 def literal(program, values):
@@ -36,6 +42,21 @@ def route(program,mask,n):
         values,bits=literal(program,tuple(int(mask>>v&1) for v in range(n)))
         activity.append(bits);mask=sum(1<<v for v,value in enumerate(values) if value)
     return path,positions[mask],activity
+
+
+def supply_from_route(program, prefix, activity, width):
+    cycle = reduce(or_, activity[prefix:], 0)
+    answers = [(0, -1)] * width
+    for step, active in enumerate(activity[:prefix], 1):
+        for pc, (_, _, targets) in enumerate(program):
+            if active >> pc & 1:
+                for v in targets:
+                    answers[v] = step, pc
+    for pc, (_, _, targets) in enumerate(program):
+        if cycle >> pc & 1:
+            for v in targets:
+                answers[v] = None
+    return cycle, answers
 
 
 class PrefixTests(unittest.TestCase):
@@ -112,17 +133,11 @@ class ActivityTests(unittest.TestCase):
             all_infinite=0
             for mask in range(1<<n):
                 prepared.trajectory(mask)
-                path,prefix,bits=route(program,mask,n);cycle=0
-                for value in bits[prefix:]:cycle|=value
+                _,prefix,bits=route(program,mask,n)
+                cycle,answers=supply_from_route(program,prefix,bits,n)
                 all_infinite|=cycle
                 self.assertEqual(query.cycle_activity(mask),cycle)
-                for v in range(n):
-                    if any(cycle>>pc&1 and v in row[2] for pc,row in enumerate(program)):expected=None
-                    else:
-                        expected=(0,-1)
-                        for t,active in enumerate(bits[:prefix],1):
-                            for pc,row in enumerate(program):
-                                if active>>pc&1 and v in row[2]:expected=t,pc
+                for v,expected in enumerate(answers):
                     self.assertEqual(query.last_supply(mask,v),expected,(program,mask,v))
             finite=set(finite_pcs(program));actual={pc for pc in range(len(program)) if not all_infinite>>pc&1}
             self.assertLessEqual(finite,actual)
@@ -145,6 +160,73 @@ class ActivityTests(unittest.TestCase):
         self.assertIsNone(q1.last_supply(1,0));self.assertEqual(q2.last_supply(1,0),(0,-1))
         saved=q1.snapshot()
         with self.assertRaises(ValueError):ActivityQueries.restore(words[p1],(1,((1,0),),saved[2]))
+
+
+class NativePrefixActivity(unittest.TestCase):
+    def test_standalone_headers(self):
+        executable = native_executable(
+            'test_plan_prefix_activity', legacy='plan_prefix_activity/test_plan_prefix_activity')
+        if not executable.is_file():
+            self.skipTest('compile test_plan_prefix_activity first')
+
+        rng = random.Random(202610215)
+        prefixes = list(generated(rng, 6, 28))
+        prefixes.append(prefixes[0] + tuple(((v,), (), ()) for v in range(6, 76)))
+        prefixes.append(tuple(tuple(tuple(1_000_000_000 + 17*v for v in role)
+                                     for role in row) for row in prefixes[0]))
+        activities = [*generated(rng, 5, 16, False),
+                      (((0,), (2,), (1,)), ((1,), (), (0,)), ((3,), (), (4,)))]
+        unguarded = tuple(tuple((source, (), targets) for source, _, targets in program)
+                          for program in activities)
+
+        lines = []
+
+        def write_case(kind, program, *header):
+            lines.append(' '.join(map(str, (kind, len(program), *header))))
+            lines.extend(' '.join(str(v) for role in row for v in (len(role), *role))
+                         for row in program)
+
+        for program in prefixes:
+            proof = coexistence.cook(program)
+            write_case('P', program, proof.steps, proof.keep)
+        width = 5
+        masks = range(1 << width)
+        for program in activities:
+            write_case('A', program, width, len(masks))
+            for mask in masks:
+                _, prefix, activity = route(program, mask, width)
+                cycle, answers = supply_from_route(program, prefix, activity, width)
+                encoded = (v for answer in answers for v in (answer or (-1, -1)))
+                lines.append(' '.join(map(str, (mask, cycle, *encoded))))
+        for program in unguarded:
+            # On unguarded D0, all-input finite activity is exactly the
+            # complement of the instructions found on any support cycle.
+            infinite = 0
+            for mask in masks:
+                _, prefix, activity = route(program, mask, width)
+                infinite |= reduce(or_, activity[prefix:], 0)
+            write_case('G', program, ((1 << len(program))-1) ^ infinite)
+        # Guarded-only consumers with no producers cannot be recurrent.
+        guarded = (((0,), (1,), ()),) * 128
+        write_case('G', guarded, (1 << len(guarded))-1)
+
+        build = executable.parent
+        with TemporaryDirectory(dir=build, prefix='prefix-fixture-') as temp:
+            fixture = Path(temp) / 'activity.txt'
+            report_path = Path(temp) / 'report.json'
+            fixture.write_text('\n'.join(lines)+'\n', encoding='ascii')
+            result = subprocess.run([str(executable), str(fixture), str(report_path), '--check'],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            report = json.loads(report_path.read_text(encoding='ascii'))
+        self.assertEqual(report['status'], 'PASS')
+        self.assertEqual(report['prefix_programs'], len(prefixes))
+        self.assertEqual(report['activity_programs'], len(activities))
+        self.assertEqual(report['activity_queries'], len(activities)*len(masks)*width)
+        self.assertEqual(report['snapshots'], len(activities))
+        self.assertEqual(report['compact_event_programs'], len(unguarded)+1)
+        self.assertEqual(report['max_event_nodes'], 2*len(guarded))
+        self.assertEqual(report['generic_large_alphabets'], 1)
 
 
 if __name__=='__main__':unittest.main()

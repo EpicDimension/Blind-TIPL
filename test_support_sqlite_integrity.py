@@ -26,7 +26,11 @@ class SupportCertificateTests(unittest.TestCase):
         self.folder = Path(self.temporary.name)
         self.good = self.folder/'valid.sqlite3'
         pool = Pool()
-        self.assertEqual(pool.from_matrix(CHAIN).first_zero(7, 2), 3)
+        prepared = pool.from_matrix(CHAIN)
+        # Exercise the persisted trajectory and its local date certificates.
+        # The ancestral reader can answer a cold query without creating them.
+        prepared.trajectory(7)
+        self.assertEqual(prepared.first_zero(7, 2), 3)
         pool.save(self.good)
 
     def tearDown(self):
@@ -61,20 +65,24 @@ class SupportCertificateTests(unittest.TestCase):
         for name, value in (('wrong-date', b'\1'+n(2)), ('false-never', b'\0')):
             path = self.copy(name)
             with database(path) as db:
-                db.execute('UPDATE d0_entries SET value=? WHERE slot=6 AND key=?',
-                           (value, u(2)+n(7)))
+                changed = db.execute('UPDATE d0_entries SET value=? WHERE slot=6 AND key=?',
+                                     (value, u(2)+n(7)))
+                self.assertEqual(changed.rowcount, 1)
             cases.append(path)
         path = self.copy('missing-positive-suffix')
         with database(path) as db:
-            db.execute('DELETE FROM d0_entries WHERE slot=6 AND key=?', (u(2)+n(6),))
+            changed = db.execute('DELETE FROM d0_entries WHERE slot=6 AND key=?', (u(2)+n(6),))
+            self.assertEqual(changed.rowcount, 1)
         cases.append(path)
         path = self.copy('positive-without-node')
         with database(path) as db:
-            db.execute('DELETE FROM d0_entries WHERE slot=5 AND key=?', (n(7),))
+            changed = db.execute('DELETE FROM d0_entries WHERE slot=5 AND key=?', (n(7),))
+            self.assertEqual(changed.rowcount, 1)
         cases.append(path)
         path = self.copy('false-never-entire-positive-chain')
         with database(path) as db:
-            db.execute('UPDATE d0_entries SET value=? WHERE slot=6', (b'\0',))
+            changed = db.execute('UPDATE d0_entries SET value=? WHERE slot=6', (b'\0',))
+            self.assertGreater(changed.rowcount, 1)
         cases.append(path)
         return cases
 

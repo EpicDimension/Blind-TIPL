@@ -253,7 +253,7 @@ class _Ordered:
                 program = _Program.prepare(self.pool, ((0, row) for row in rows))
                 observed = alive if monitored else stop
                 index = program.indices.get(observed)
-                probe = (None if index is None or program.analysis.recipe.routes[index] is None
+                probe = (None if index is None or program.analysis.recipe._routes[index] is None
                          else program.observe(observed))
                 compiled = program, probe
             if len(self.expanded) < 8:

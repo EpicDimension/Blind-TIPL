@@ -6,6 +6,8 @@ values, horizons and concrete trajectories do not belong to the shared cache.
 """
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import chain
+from sys import getsizeof
 from l0_clocks import identity, matvec, dot, normalize, certify, Clock, rowmul
 
 
@@ -45,7 +47,7 @@ class Limits:
                 self.work, self.cycle_states)
 
 
-def _proof_records(data):
+def _proof_records(data, prior_forms=None, *, order=None):
     """Decode durable proof tables, without trusting their clock identities."""
     if (not isinstance(data, tuple) or len(data) not in (4, 7) or
             type(data[0]) is not int or data[0] not in (1, 2) or
@@ -53,12 +55,13 @@ def _proof_records(data):
             (len(data) == 4) != (data[0] == 1)):
         raise ValueError('invalid shared L0 proof snapshot')
     rows, matrices, clocks = {}, {}, {}
+    lookup = None if prior_forms is None else prior_forms.get
 
     def row(values):
         if (not isinstance(values, tuple) or
                 any(type(v) is not int for v in values)):
             raise ValueError('invalid shared L0 clock row')
-        return rows.setdefault(values, values)
+        return rows.setdefault(values, values if lookup is None else lookup(values, values))
 
     def matrix(values):
         if not isinstance(values, tuple):
@@ -66,7 +69,7 @@ def _proof_records(data):
         values = tuple(row(values) for values in values)
         if any(len(values) != len(r) for r in values):
             raise ValueError('invalid shared L0 clock dimensions')
-        return matrices.setdefault(values, values)
+        return matrices.setdefault(values, values if lookup is None else lookup(values, values))
 
     def clock(encoded, n):
         if encoded == () and isinstance(encoded, tuple):
@@ -128,15 +131,44 @@ def _proof_records(data):
         if len(set(cs)) != len(cs):
             raise ValueError('duplicate shared L0 clock')
         source = []
+        previous = None
+        next_form = next_matrix = 0
+        next_clock = 1
+
+        def see_row(i):
+            nonlocal order, next_form
+            if i > next_form:
+                order = None
+            elif i == next_form:
+                next_form += 1
+
         for record in raw_records:
             if not isinstance(record, tuple) or len(record) != 4:
                 raise ValueError('invalid shared L0 proof record')
             mid, rid, bits, cid = record
             if type(cid) is not int or not 0 <= cid <= len(cs):
                 raise ValueError('invalid shared L0 clock reference')
-            source.append((ref(ms, mid, used_matrices),
-                           ref(forms, rid, used_rows), bits,
-                           ref(cs, cid-1, used_clocks) if cid else ()))
+            m, r = ref(ms, mid, used_matrices), ref(forms, rid, used_rows)
+            source.append((m, r, bits, ref(cs, cid-1, used_clocks) if cid else ()))
+            if order is not None:
+                # The canonical writer assigns IDs on first use in sorted key order.
+                key = m, r, bits
+                if mid > next_matrix or cid > next_clock or type(bits) is not int or (
+                        previous is not None and key <= previous):
+                    order = None
+                    continue
+                if mid == next_matrix:
+                    next_matrix += 1
+                    for i in raw_matrices[mid]:
+                        see_row(i)
+                see_row(rid)
+                if cid == next_clock:
+                    next_clock += 1
+                    for i in chain(*raw_clocks[cid-1][-2:]):
+                        see_row(i)
+                previous = key
+        if order is not None and previous is not None:
+            order.append(previous)
         if (len(used_rows) != len(forms) or len(used_matrices) != len(ms) or
                 len(used_clocks) != len(cs)):
             raise ValueError('unused shared L0 proof table entry')
@@ -161,6 +193,15 @@ def _proof_records(data):
 
 
 def _pack_proofs(nodes, size, records):
+    return _pack_proof_items(nodes, size, records.items())
+
+
+def _proof_encoding(proof):
+    return () if proof is None else (proof.warm, proof.period, proof.factor,
+                                     proof.bases, proof.drifts)
+
+
+def _pack_proof_items(nodes, size, items):
     forms, matrices, clocks = {}, {}, {}
 
     def form(row):
@@ -169,11 +210,13 @@ def _pack_proofs(nodes, size, records):
         return forms[row]
 
     result = []
-    for (matrix, reader, bits), encoded in sorted(records.items()):
+    for (matrix, reader, bits), encoded in sorted(items):
         if matrix not in matrices:
             matrices[matrix] = len(matrices), tuple(map(form, matrix))
         rid, cid = form(reader), 0
         if encoded:
+            if isinstance(encoded, Clock):
+                encoded = _proof_encoding(encoded)
             if encoded not in clocks:
                 h, q, factor, bases, drifts = encoded
                 clocks[encoded] = (len(clocks)+1,
@@ -192,6 +235,80 @@ def normalize_proof_snapshot(data):
     return _pack_proofs(nodes, size, records)
 
 
+def _proof_record_cost(key, encoded):
+    return proof_cost(Clock(*encoded) if encoded else None, key[1])
+
+
+class _ProofIndex:
+    """Validated structural records and cost for one exact SQLite image."""
+    __slots__ = ('base', 'records', 'cost', 'weight')
+
+    def __init__(self, snapshot):
+        self.base = None
+        _, _, self.records = _proof_records(snapshot)
+        self.cost = sum(_proof_record_cost(key, value) for key, value in self.records.items())
+        self.weight = None
+
+    @classmethod
+    def from_base(cls, base):
+        # The resident ledger already owns the validated keys, clocks and cost.
+        # Keep only the records written after that exact SQLite snapshot.
+        index = cls.__new__(cls)
+        index.base, index.records = base, {}
+        index.cost, index.weight = base.bytes, getsizeof(index.records)
+        return index
+
+    def merge(self, snapshot, max_bytes, *, owned=False, additions=None):
+        _, _, incoming = _proof_records(snapshot, None if self.base is None else self.base.intern)
+        size = self.cost
+        added = []
+        for key, value in incoming.items():
+            previous = self.records.get(key, _MISSING)
+            if previous is _MISSING and self.base is not None:
+                proof = self.base.proofs.get(key, _MISSING)
+                if proof is not _MISSING:
+                    previous = _proof_encoding(proof)
+            if previous is _MISSING:
+                added.append((key, value))
+                size += _proof_record_cost(key, value)
+            elif previous != value:
+                raise ValueError('conflicting shared L0 clock proofs')
+        if size > max_bytes:
+            raise ValueError('shared L0 proof union exceeds memory budget')
+        if additions is not None:
+            additions.extend(added)
+        if not added:
+            return self
+        if owned:
+            self.records.update(added)
+            self.cost, self.weight = size, None
+            return self
+        records = self.records.copy()
+        records.update(added)
+        result = self.__class__.__new__(self.__class__)
+        result.base = self.base
+        result.records, result.cost = records, size
+        if self.weight is None:
+            result.weight = None
+        else:
+            from d0_journal import runtime_bytes
+            # Charge the new graph independently. Shared rows can only make
+            # this overestimate, and the old dictionary storage is replaced.
+            result.weight = (self.weight+runtime_bytes(added)+getsizeof(records)-getsizeof(self.records))
+        return result
+
+    def measured_weight(self):
+        if self.weight is None:
+            from d0_journal import runtime_bytes
+            self.weight = runtime_bytes(self.records)
+        return self.weight
+
+    def snapshot(self, nodes, size):
+        if self.base is None:
+            return _pack_proofs(nodes, size, self.records)
+        return _pack_proof_items(nodes, size, chain(self.base.proofs.items(), self.records.items()))
+
+
 def merge_proof_snapshots(left, right, profile=None):
     """Lossless shared-proof union, keeping incompatible records explicit."""
     ln, lb, records = _proof_records(left)
@@ -208,8 +325,7 @@ def merge_proof_snapshots(left, right, profile=None):
         if len(profile) != 2 or any(type(v) is not int or v < 0 for v in profile):
             raise ValueError('invalid shared L0 proof profile')
         nodes, size = profile
-    if sum(proof_cost(Clock(*encoded) if encoded else None, key[1])
-           for key, encoded in records.items()) > size:
+    if sum(_proof_record_cost(key, value) for key, value in records.items()) > size:
         raise ValueError('shared L0 proof union exceeds memory budget')
     return _pack_proofs(nodes, size, records)
 
@@ -241,6 +357,38 @@ class _ProofMap(Mapping):
 
 
 _MISSING = object()
+
+
+class _ProofDeltaMap(_ProofMap):
+    """One immutable, small set of additions over a full proof index."""
+    __slots__ = ('anchor', '_anchor_get')
+
+    def __init__(self, anchor, records):
+        super().__init__(records)
+        self.anchor = anchor
+        self._anchor_get = anchor.get
+
+    def __getitem__(self, key):
+        value = self.get(key, _MISSING)
+        if value is _MISSING:
+            raise KeyError(key)
+        return value
+
+    def __iter__(self):
+        return chain(self.anchor, self._records)
+
+    def __len__(self):
+        return len(self.anchor)+len(self._records)
+
+    def get(self, key, default=None):
+        value = self._anchor_get(key, _MISSING)
+        return self._records.get(key, default) if value is _MISSING else value
+
+    def items(self):
+        return chain(self.anchor.items(), self._records.items())
+
+    def values(self):
+        return chain(self.anchor.values(), self._records.values())
 
 
 class _ProofOverlay(Mapping):
@@ -287,17 +435,20 @@ class ProofBase:
     bytes: int
     proofs: _ProofMap
     intern: _ProofMap
+    anchor: 'ProofBase | None' = None
 
 
 class Ledger:
     """Optional knowledge admission shared by every plan; accepted data stay."""
-    __slots__ = ('max_nodes', 'max_bytes', 'nodes', 'bytes', 'proofs', '_intern', 'base', '_staged', '_new_proofs')
+    __slots__ = ('max_nodes', 'max_bytes', 'nodes', 'bytes', 'proofs', '_intern', 'base', '_staged',
+                 '_new_proofs', 'date_cache_bytes')
 
     def __init__(self, nodes=65536, bytes=8 << 20):
         if type(nodes) is not int or type(bytes) is not int or min(nodes, bytes) < 0:
             raise ValueError('invalid L0 global cache budget')
         self.max_nodes, self.max_bytes = nodes, bytes
         self.nodes = self.bytes = 0
+        self.date_cache_bytes = 0
         self.proofs = {}
         self._intern = {}
         self.base = None
@@ -313,11 +464,55 @@ class Ledger:
         return ledger
 
     @classmethod
-    def validate_base(cls, nodes, size, data):
+    def validate_base(cls, nodes, size, data, previous=None, *, share=True, order=None):
         ledger = cls(nodes, size)
         if data is not None:
-            ledger.restore_snapshot(data)
+            if (share and previous is not None and len(previous.proofs) >= 256 and
+                    (nodes, size) == (previous.max_nodes, previous.max_bytes)):
+                decoded = _proof_records(data, previous.intern, order=order)
+                if decoded[:2] != (nodes, size):
+                    raise ValueError('incompatible shared L0 proof cache')
+                extended = ledger._extend_base(decoded[2], previous)
+                if extended is not None:
+                    return extended
+                ledger._restore_proof_records(decoded, previous)
+            else:
+                ledger.restore_snapshot(data, previous=previous, order=order)
         return ProofBase(nodes, size, ledger.bytes, _ProofMap(ledger.proofs), _ProofMap(ledger._intern))
+
+    def _extend_base(self, records, previous):
+        # An existing immutable anchor is safe only for exact supersets.
+        # Use one flat delta regardless of the number of intermediate roots.
+        if len(records) < len(previous.proofs) or len(records)-len(previous.proofs) > 32:
+            return None
+        additions = {}
+        for key, encoded in records.items():
+            known = previous.proofs.get(key, _MISSING)
+            if known is _MISSING:
+                additions[key] = encoded
+            elif encoded != _proof_encoding(known):
+                return None
+        if len(records)-len(additions) != len(previous.proofs):
+            return None
+        if not additions:
+            return previous
+        anchor = previous.anchor or previous
+        if len(records)-len(anchor.proofs) > 32:
+            return None
+        added_cost = sum(_proof_record_cost(key, value) for key, value in additions.items())
+        total = previous.bytes+added_cost
+        if total > self.max_bytes:
+            raise ValueError('shared L0 proofs exceed memory budget')
+        if total-anchor.bytes > 64 << 10:
+            return None
+        self._restore_proof_records((self.max_nodes, self.max_bytes, additions), previous)
+        forms = {key: value for key, value in self._intern.items()
+                 if previous.intern.get(key, _MISSING) is _MISSING}
+        if previous.anchor is not None:
+            forms = {**previous.intern._records, **forms}
+            self.proofs = {**previous.proofs._records, **self.proofs}
+        return ProofBase(self.max_nodes, self.max_bytes, total, _ProofDeltaMap(anchor.proofs, self.proofs),
+                         _ProofDeltaMap(anchor.intern, forms), anchor)
 
     @property
     def local_proofs(self):
@@ -357,29 +552,45 @@ class Ledger:
         return True
 
     def snapshot(self, *, start=None):
-        records = {}
         items = (self.proofs.items() if start is None else
                  ((key, self.local_proofs[key]) for key in self._new_proofs[start:]))
-        for (matrix, row, bits), proof in items:
-            encoded = () if proof is None else (proof.warm, proof.period, proof.factor,
-                                                proof.bases, proof.drifts)
-            records[matrix, row, bits] = encoded
-        return _pack_proofs(self.max_nodes, self.max_bytes, records)
+        return _pack_proofs(self.max_nodes, self.max_bytes,
+                            {key: _proof_encoding(proof) for key, proof in items})
 
-    def restore_snapshot(self, data):
-        nodes, limit, records = _proof_records(data)
+    def restore_snapshot(self, data, *, previous=None, order=None):
+        if previous is not None and (self.max_nodes, self.max_bytes) != (previous.max_nodes, previous.max_bytes):
+            previous = None
+        prior_forms = None if previous is None else previous.intern
+        return self._restore_proof_records(_proof_records(data, prior_forms, order=order), previous)
+
+    def _restore_proof_records(self, decoded, previous):
+        nodes, limit, records = decoded
+        prior_forms = None if previous is None else previous.intern
         if ((nodes, limit) != (self.max_nodes, self.max_bytes) or self.base is not None or
                 self._staged or self.nodes or self.bytes or self.proofs):
             raise ValueError('incompatible shared L0 proof cache')
         prepared, size = {}, 0
         shared_clocks = {}
-        for (matrix, reader, bits), encoded in records.items():
-            n = len(reader)
-            key = matrix, reader, bits
-            if not encoded:
+        for key, encoded in records.items():
+            matrix, reader, bits = key
+            known = _MISSING if previous is None else previous.proofs.get(key, _MISSING)
+            known_encoding = _MISSING if known is _MISSING else _proof_encoding(known)
+            if encoded == known_encoding:
+                proof = known
+            elif not encoded:
                 proof = certify(matrix, reader, max_bits=bits)
                 if proof is not None:
-                    raise ValueError('invalid negative L0 clock record')
+                    # Older GMP versions required the full n+24 Krylov prefix
+                    # to fit even when an earlier positive identity sufficed.
+                    # Keep a historical miss as a miss so it can be saved back.
+                    form = reader
+                    for _ in range(len(reader)+24):
+                        form = rowmul(form, matrix)
+                        if any(v.bit_length() > bits for v in form):
+                            proof = None
+                            break
+                    else:
+                        raise ValueError('invalid negative L0 clock record')
             else:
                 h, q, factor, bases, drifts = encoded
                 row = reader
@@ -403,20 +614,28 @@ class Ledger:
             raise ValueError('shared L0 proofs exceed memory budget')
         canonical = self._intern.setdefault
         for (matrix, row, bits), proof in prepared.items():
-            matrix = tuple(canonical(form, form) for form in matrix)
-            matrix = canonical(matrix, matrix)
-            row = canonical(row, row)
-            self.proofs[matrix, row, bits] = _share_clock(proof, self._intern)
+            for form in matrix:
+                canonical(form, form)
+            canonical(matrix, matrix)
+            canonical(row, row)
+            self.proofs[matrix, row, bits] = _share_clock(proof, self._intern, prior_forms)
         return self
 
 
-def _share_clock(proof, table):
+def _share_clock(proof, table, prior=None):
     if proof is None:
         return None
     known = table.get(proof)
     if known is not None:
         return known
     canonical = table.setdefault
+    previous = None if prior is None else prior.get(proof)
+    if previous is not None:
+        for rows in (previous.bases, previous.drifts):
+            for row in rows:
+                canonical(row, row)
+            canonical(rows, rows)
+        return canonical(previous, previous)
     bases = tuple(canonical(row, row) for row in proof.bases)
     drifts = tuple(canonical(row, row) for row in proof.drifts)
     bases, drifts = canonical(bases, bases), canonical(drifts, drifts)

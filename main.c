@@ -26,57 +26,172 @@ static int limits(pid_limits *l, char **args)
     return 1;
 }
 
+enum { REQUEST_ERROR = 1, OUTPUT_ERROR };
+
+typedef struct {
+    FILE *spill;
+    size_t used;
+    mpz_ptr remaining;
+    const char *error;
+    char bytes[8192];
+} DecodeOutput;
+
+static int reject(const char *message)
+{
+    fprintf(stderr, "%s\n", message);
+    puts("null");
+    return fflush(stdout) == EOF || ferror(stdout) ? OUTPUT_ERROR : REQUEST_ERROR;
+}
+
+static char *variable_json(char *out, unsigned long value)
+{
+    char digits[sizeof(value) * CHAR_BIT];
+    char *end = digits + sizeof(digits), *start = end;
+    size_t length;
+    do {
+        *--start = (char)('0' + value % 10);
+        value /= 10;
+    } while (value);
+    length = (size_t)(end - start);
+    memcpy(out, start, length);
+    return out + length;
+}
+
 static int event(int kind, const pid_row *row, void *context)
 {
-    int *first = context;
+    DecodeOutput *output = context;
+    /* A row has at most six variable indices, plus delimiters. */
+    char data[20 + 6 * sizeof(unsigned long) * CHAR_BIT], *end = data;
+    size_t length;
     unsigned role, i;
-    if (!*first) putchar(',');
-    *first = 0;
-    if (kind == -1) fputs("[-1,null]", stdout);
-    else {
-        printf("[%d,[", kind);
-        for (role = 0; role < 3; ++role) {
-            if (role) putchar(',');
-            putchar('[');
-            for (i = 0; i < row->size[role]; ++i) {
-                if (i) putchar(',');
-                printf("%lu", row->variable[role][i]);
-            }
-            putchar(']');
+    if (kind >= 0 && output->remaining) {
+        if (!mpz_sgn(output->remaining)) {
+            output->error = "instruction limit exceeded";
+            return 1;
         }
-        fputs("]]", stdout);
+        mpz_sub_ui(output->remaining, output->remaining, 1);
     }
-    return ferror(stdout) != 0;
+    /* Each flush is followed by a row, so zero used bytes means the first row. */
+    if (output->used) *end++ = ',';
+    if (kind == -1) {
+        memcpy(end, "[-1,null]", sizeof("[-1,null]") - 1);
+        end += sizeof("[-1,null]") - 1;
+    } else {
+        *end++ = '[';
+        *end++ = (char)('0' + kind);
+        *end++ = ',';
+        *end++ = '[';
+        for (role = 0; role < 3; ++role) {
+            if (role) *end++ = ',';
+            *end++ = '[';
+            for (i = 0; i < row->size[role]; ++i) {
+                if (i) *end++ = ',';
+                end = variable_json(end, row->variable[role][i]);
+            }
+            *end++ = ']';
+        }
+        *end++ = ']';
+        *end++ = ']';
+    }
+    length = (size_t)(end - data);
+    if (output->used + length > sizeof(output->bytes)) {
+        if (!output->spill) output->spill = tmpfile();
+        if (!output->spill ||
+                fwrite(output->bytes, 1, output->used, output->spill) != output->used) {
+            output->error = "could not stage decode output";
+            return 1;
+        }
+        output->used = 0;
+    }
+    memcpy(output->bytes + output->used, data, length);
+    output->used += length;
+    return 0;
+}
+
+static int publish(DecodeOutput *output)
+{
+    FILE *spill = output->spill;
+    size_t count;
+    if (spill && (fwrite(output->bytes, 1, output->used, spill) != output->used
+                  || fflush(spill) == EOF || fseek(spill, 0, SEEK_SET))) {
+        return reject("could not stage decode output");
+    }
+    if (putchar('[') == EOF) return OUTPUT_ERROR;
+    if (spill) {
+        count = fread(output->bytes, 1, sizeof(output->bytes), spill);
+        while (count) {
+            if (fwrite(output->bytes, 1, count, stdout) != count) return OUTPUT_ERROR;
+            count = fread(output->bytes, 1, sizeof(output->bytes), spill);
+        }
+        if (ferror(spill)) {
+            fputs("could not read staged decode output\n", stderr);
+            putchar('\n');
+            return OUTPUT_ERROR;
+        }
+    } else if (fwrite(output->bytes, 1, output->used, stdout) != output->used) {
+        return OUTPUT_ERROR;
+    }
+    return puts("]") == EOF ? OUTPUT_ERROR : 0;
+}
+
+static int decode_request(const mpz_t pid, const pid_limits *source, mpz_ptr limit)
+{
+    DecodeOutput output;
+    int status;
+    /* In V1 the PID is the instruction count, even with L/D/H bounds. */
+    if (limit && (source->mask & (1u << PID_VARIABLES)) &&
+            source->value[PID_VARIABLES] == 1) {
+        if (mpz_cmp(pid, limit) > 0) return reject("instruction limit exceeded");
+        limit = NULL;
+    }
+    output.spill = NULL;
+    output.used = 0;
+    output.remaining = limit;
+    output.error = NULL;
+    status = pid_decode(pid, source, event, &output);
+    if (status) status = reject(output.error ? output.error : pid_error(status));
+    else status = publish(&output);
+    if (output.spill) fclose(output.spill);
+    return status;
 }
 
 static int request(int argc, char **argv)
 {
     pid_limits source = {{0, 0, 0, 0}, 0}, target = {{0, 0, 0, 0}, 0};
+    const char *limit = NULL;
     mpz_t n, result;
-    int translate, status, first = 1;
+    int translate, status;
     translate = argc && !strcmp(argv[0], "translate");
+    if (argc >= 4 && !strcmp(argv[0], "decode")
+            && !strcmp(argv[argc - 2], "--max-instructions")) {
+        limit = argv[argc - 1];
+        argc -= 2;
+    }
     if (argc < 2 || (!translate && strcmp(argv[0], "decode"))
             || (argc != 2 && argc != 6 && !(translate && argc == 10))
             || !decimal(argv[1]) || (argc >= 6 && !limits(&source, argv + 2))
-            || (argc == 10 && !limits(&target, argv + 6))) {
-        fputs("invalid command or limits\n", stderr); puts("null"); return 1;
+            || (argc == 10 && !limits(&target, argv + 6))
+            || (limit && !decimal(limit))) {
+        return reject("invalid command or limits");
     }
     mpz_init(n); mpz_init(result);
-    status = mpz_set_str(n, argv[1], 10) || mpz_sgn(n) <= 0 ? PID_INVALID : PID_OK;
-    if (!status && translate) {
+    if (mpz_set_str(n, argv[1], 10) || mpz_sgn(n) <= 0) {
+        status = reject(pid_error(PID_INVALID));
+    } else if (translate) {
         status = pid_translate(result, n, &source, &target);
-        if (!status) { mpz_out_str(stdout, 10, result); putchar('\n'); }
-    } else if (!status) {
-        putchar('[');
-        status = pid_decode(n, &source, event, &first);
-        puts("]");
-    }
-    if (status) {
-        fprintf(stderr, "%s\n", pid_error(status));
-        if (translate || mpz_sgn(n) <= 0) puts("null");
+        if (status) status = reject(pid_error(status));
+        else if (!mpz_out_str(stdout, 10, result) || putchar('\n') == EOF) status = OUTPUT_ERROR;
+    } else {
+        if (limit) mpz_set_str(result, limit, 10);
+        status = decode_request(n, &source, limit ? result : NULL);
     }
     mpz_clear(n); mpz_clear(result);
-    return status || fflush(stdout) == EOF ? 1 : 0;
+    if (status == REQUEST_ERROR) return status;
+    if (fflush(stdout) == EOF || ferror(stdout) || status == OUTPUT_ERROR) {
+        fputs("could not write output\n", stderr);
+        return OUTPUT_ERROR;
+    }
+    return status;
 }
 
 static int batch(void)
@@ -97,12 +212,19 @@ static int batch(void)
             }
             line[used++] = (char)ch;
         } else if (used) {
-            char *args[11], *token;
+            char *args[10], *token;
             int count = 0;
             line[used] = 0;
             token = strtok(line, " \t\r");
-            while (token && count < 11) { args[count++] = token; token = strtok(NULL, " \t\r"); }
-            if (count) failed |= request(count, args);
+            while (token && count < 10) {
+                args[count++] = token;
+                token = strtok(NULL, " \t\r");
+            }
+            if (count) {
+                int status = token ? reject("invalid command or limits") : request(count, args);
+                if (status == OUTPUT_ERROR) { failed = 1; break; }
+                failed |= status;
+            }
             used = 0;
         }
     } while (ch != EOF);
@@ -114,10 +236,11 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--batch")) return batch();
     if (argc < 2 || !strcmp(argv[1], "--help")) {
-        fputs("pid decode PID [DEPTH DELTAS VARIABLES CHILDREN]\n"
+        fputs("pid decode PID [DEPTH DELTAS VARIABLES CHILDREN] [--max-instructions N]\n"
               "pid translate PID [SRC4 [DST4]]\n"
-              "pid --batch\nUse - for an unlimited bound. Output: JSON events or decimal PID.\n", stdout);
+              "pid --batch\nUse - for an unlimited bound. Output: JSON events or decimal PID.\n"
+              "An instruction limit counts ordinary rows and CALLs, without RETURNs.\n", stdout);
         return argc < 2 ? 1 : 0;
     }
-    return request(argc - 1, argv + 1);
+    return request(argc - 1, argv + 1) != 0;
 }

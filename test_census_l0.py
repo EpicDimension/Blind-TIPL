@@ -9,11 +9,12 @@ import tempfile
 import unittest
 
 import census_l0 as census
+from native_test_paths import native_executable
 from pid import Limits, decode, encode
 
 
 HERE = Path(__file__).resolve().parent
-NATIVE = HERE/"build/census_l0.exe"
+NATIVE = native_executable('census_l0')
 
 
 def literal(program, values, steps):
@@ -29,7 +30,7 @@ def literal(program, values, steps):
     return tuple(values)
 
 
-@unittest.skipUnless(NATIVE.exists(), "build/census_l0.exe not compiled")
+@unittest.skipUnless(NATIVE.is_file(), "census_l0 native driver not compiled")
 class CensusTests(unittest.TestCase):
     def test_known_families_and_boundary(self):
         pids = [1, 1771, 1879, 2402, 2420, 4693, 5990, 145609,

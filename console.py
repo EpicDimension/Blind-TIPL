@@ -16,7 +16,7 @@ import d0
 import d0_small_power
 from components import analyze
 from d0_journal import Journal, restored_bytes
-from pid import Limits, _alphabet
+from pid import Limits, clear_alphabet_cache
 
 
 _SPACE = ' \t\n\r\v\f'
@@ -147,8 +147,38 @@ class _Terminal:
             shown = len(line)
 
 
-def _report(size, elapsed):
-    print(f'{max(0, size)/1000:.4f} KB, {elapsed/1_000_000:.4f} ms', flush=True)
+class _BatchOutput:
+    __slots__ = ('lines', 'size')
+
+    def __init__(self):
+        self.lines, self.size = [], 0
+
+    def write(self, line):
+        size = len(line)+1
+        if self.size+size > 16384:
+            self.flush()
+            if size > 16384:
+                print(line, flush=True)
+                return
+        self.lines.append(line+'\n')
+        self.size += size
+        if len(self.lines) == 32:
+            self.flush()
+
+    def flush(self):
+        if self.lines:
+            sys.stdout.write(''.join(self.lines))
+            sys.stdout.flush()
+            self.lines.clear()
+            self.size = 0
+
+
+def _report(size, elapsed, output=None):
+    line = f'{max(0, size)/1000:.4f} KB, {elapsed/1_000_000:.4f} ms'
+    if output is None:
+        print(line, flush=True)
+    else:
+        output.write(line)
 
 
 @contextmanager
@@ -190,7 +220,7 @@ def _console_interrupt(stop, enabled):
 
 
 class _Session:
-    def __init__(self, path):
+    def __init__(self, path, *, batch=False):
         self.pool = d0.Pool()
         self.pool._journal = Journal(path is not None)
         self.current_pool = None
@@ -199,11 +229,15 @@ class _Session:
         self.resident = {}
         self.selection_bytes = 0
         self.hydrated = None
+        self.connection = None
         if path is not None:
-            from d0_sqlite import _ResidentProofs, load_resident
+            from d0_sqlite import _CacheConnection, _ResidentProofs, _WriteImages, load_resident
             self.load_resident = load_resident
             self.proof_cache = _ResidentProofs()
             self.shared_proofs = {}
+            self.write_images = _WriteImages()
+            if batch:
+                self.connection = _CacheConnection(path)
 
     def select(self, pid):
         self.selection_bytes, self.hydrated = 0, None
@@ -213,8 +247,13 @@ class _Session:
             self.current_pool, analysis = known
             return analysis
         if self.path is not None:
-            before = self.proof_cache.retained_bytes
-            candidate = self.load_resident(self.path, key, _proof_cache=self.proof_cache)
+            before = self.proof_cache.retained_bytes_with(self.write_images, self.shared_proofs)
+            try:
+                candidate = self.load_resident(self.path, key, _proof_cache=self.proof_cache,
+                                               connection=self.connection, _images=self.write_images)
+            except BaseException:
+                self.close()
+                raise
         else:
             candidate = None
         if candidate is not None:
@@ -228,7 +267,8 @@ class _Session:
                 candidate._journal.database = candidate._checkpoint_database
                 candidate._journal.runtime_saved = getattr(candidate, '_checkpoint_runtime', False)
                 self.hydrated = candidate
-                self.selection_bytes = self.proof_cache.retained_bytes-before
+                self.selection_bytes = self.proof_cache.retained_bytes_with(
+                    self.write_images, self.shared_proofs)-before
                 return result
         journal = self.pool._journal
         before = journal.begin_measurement()
@@ -250,17 +290,28 @@ class _Session:
             return max(0, size+self.selection_bytes)
         return self.selection_bytes
 
-    def leave(self):
+    def leave(self, *, final=False):
         if self.path is None:
             print(_ZERO, flush=True)
         else:
             from d0_sqlite import checkpoint
             start = perf_counter_ns()
-            saved = checkpoint(self.current_pool, self.path)['written_bytes']
+            try:
+                saved = checkpoint(self.current_pool, self.path, connection=self.connection,
+                                   _images=self.write_images)['written_bytes']
+                if self.connection is not None:
+                    self.connection.finish_batch_pid(final=final)
+            except BaseException:
+                self.close()
+                raise
             _report(saved, perf_counter_ns()-start)
 
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
 
-def _evaluate(analysis, parsed):
+
+def _evaluate(analysis, parsed, output=None):
     values, marked, sweep = parsed
     elapsed = 0
     interrupted = ran = False
@@ -286,7 +337,11 @@ def _evaluate(analysis, parsed):
                 elapsed += perf_counter_ns()-start
                 if sum(v.bit_length() or 1 for v in result) > d0_small_power.CONSOLE_BITS:
                     raise RuntimeError(d0_small_power.LIMIT_ERROR)
-                print(' '.join(f'({v})' if i in marked else str(v) for i, v in enumerate(result)), flush=True)
+                line = ' '.join(f'({v})' if i in marked else str(v) for i, v in enumerate(result))
+                if output is None:
+                    print(line, flush=True)
+                else:
+                    output.write(line)
                 del result
                 ran = True
             if sweep is not None:
@@ -296,7 +351,9 @@ def _evaluate(analysis, parsed):
         d0_small_power._INTEGER_BITS.reset(limit)
         signal.signal(signal.SIGINT, previous)
     if ran:
-        _report(growth, elapsed)
+        _report(growth, elapsed, output)
+    if output is not None:
+        output.flush()
     return ran
 
 
@@ -309,17 +366,29 @@ def _remember(history, entry):
 
 
 def _clear_runtime_caches():
-    _alphabet.cache_clear()
+    clear_alphabet_cache()
     if (extended := sys.modules.get('l0_extended')) is not None:
-        extended.algebra_parameters.cache_clear()
-    d0._MPZ_ARRAY = None
-    d0_small_power._MPZ = None
+        extended.clear_algebra_cache()
+    d0.clear_matrix_backend_cache()
+    d0_small_power.clear_gmp_cache()
     # Cached analyses and matrices can hold references back to their pool.
     gc.collect()
 
 
 def _run_session(path, terminal, batch, can_restart):
-    session = _Session(path)
+    session = _Session(path, batch=batch is not None)
+    output = _BatchOutput() if batch is not None else None
+    try:
+        return _run_session_loop(session, terminal, batch, can_restart, output)
+    finally:
+        try:
+            if output is not None:
+                output.flush()
+        finally:
+            session.close()
+
+
+def _run_session_loop(session, terminal, batch, can_restart, output):
     pids, entries = deque(maxlen=64), deque(maxlen=32)
     active = None
     while True:
@@ -331,12 +400,16 @@ def _run_session(path, terminal, batch, can_restart):
                 raw = batch.readline() or None
                 if raw is not None:
                     raw = raw.removesuffix('\n').removesuffix('\r')
-                print(prompt+(raw or ''), flush=True)
+                output.write(prompt+(raw or ''))
         except KeyboardInterrupt:
+            if output is not None:
+                output.flush()
             print(flush=True)
             continue
         line = '' if raw is None else raw.strip(_SPACE)
         if not line or line == '0':
+            if output is not None:
+                output.flush()
             if active is None:
                 if batch is None or raw is None:
                     return 0
@@ -344,7 +417,7 @@ def _run_session(path, terminal, batch, can_restart):
                     return _RESTART
                 continue
             try:
-                session.leave()
+                session.leave(final=raw is None)
             except KeyboardInterrupt:
                 print('SQLite: guardado interrumpido', file=sys.stderr, flush=True)
                 if raw is None:
@@ -362,6 +435,8 @@ def _run_session(path, terminal, batch, can_restart):
         if active is None:
             if _NUMBER.fullmatch(line) is None or not (selected := int(line)):
                 continue
+            if output is not None:
+                output.flush()
             start = perf_counter_ns()
             try:
                 active = session.select(selected)
@@ -379,9 +454,11 @@ def _run_session(path, terminal, batch, can_restart):
         if parsed is None:
             continue
         try:
-            if _evaluate(active, parsed):
+            if _evaluate(active, parsed, output):
                 _remember(entries, line)
         except (OSError, ValueError, RuntimeError) as error:
+            if output is not None:
+                output.flush()
             print(str(error), file=sys.stderr, flush=True)
         finally:
             del parsed

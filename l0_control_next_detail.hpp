@@ -158,30 +158,76 @@ bool algebraic_recipe(ControlRecipe&recipe,Work&work){
     return true;
 }
 
+#include "l0_affine_control_detail.hpp"
+
+bool dominant_recipe(ControlRecipe& recipe,Work& work){
+    const auto n=recipe.matrix.size(),cells=times(n,n);
+    struct CoefficientsTooLarge {};
+    const auto multiply=[&](const Mat& left,const Mat& right){
+        work.charge(times(n,cells));
+        work.space(times(8,cells),0,work.limits.clock_bits);
+        auto matrix=matmul(left,right);
+        if(bits(matrix)>work.limits.clock_bits)throw CoefficientsTooLarge();
+        return matrix;
+    };
+    try{
+        auto proof=l0_dominant::infer(recipe.matrix,multiply);
+        if(!proof)return false;
+        work.charge(times(4,cells));
+        work.retained_bytes=plus(work.retained_bytes,sizeof(l0_dominant::OrderFive));
+        work.space();
+        recipe.warm=n;
+        recipe.period=1;
+        recipe.dominant=std::make_shared<l0_dominant::OrderFive>(std::move(*proof));
+        recipe.admitted=true;
+        return true;
+    }catch(const CoefficientsTooLarge&){return false;}
+}
+
 bool geometric_recipe(const ControlRecipe&recipe){
     return !recipe.quadratic&&std::any_of(recipe.clocks.begin(),recipe.clocks.end(),
         [](const auto&clock){return mpz_cmp_ui(clock.factor.v,1)>0;});
 }
 
-unsigned next_kind(ControlReport&report,unsigned stage){
-    bool quadratic=false,geometric=false,crossing=false,algebra=false;
+unsigned next_kind(ControlReport&report,unsigned stage,bool composed_readers=false,
+                   bool stationary_exit=false,bool late=false){
+    bool quadratic=false,geometric=false,crossing=false,algebra=false,affine=false,dominant=false;
     Work work(report.profile);
-    for(auto&recipe:report.recipes){
+    Work geometry(report.profile);
+    std::vector<std::pair<std::size_t,ControlRecipe>> learned;
+    std::vector<std::size_t> late_cycles;
+    for(std::size_t i=0;i<report.recipes.size();++i){
+        const auto& recipe=report.recipes[i];
         if(!recipe.admitted){
-            if(stage!=3||!algebraic_recipe(recipe,work))return 0;
-            algebra=true;
+            if(stage<3&&!composed_readers)return 0;
+            auto& candidate=learned.emplace_back(i,recipe).second;
+            if(algebraic_recipe(candidate,work))algebra=true;
+            else if(stage>=5&&affine_geometric_recipe(candidate,work)){
+                if(!candidate.terminal&&!early_affine_geometric(candidate,geometry)){
+                    if(!late)return 0;
+                    late_cycles.push_back(i);
+                }
+                affine=true;
+            }else if(stage==6&&dominant_recipe(candidate,work))dominant=true;
+            else return 0;
         }else if(geometric_recipe(recipe)){
             geometric=true;
             if(!recipe.terminal){
                 crossing=true;
-                if(stage==1){if(!early_geometric(report,recipe,work))return 0;}
-                else if(stage!=3||!stationary_affine_guards(recipe))return 0;
+                if((stage==3||stage>=5||stationary_exit)&&stationary_affine_guards(recipe))continue;
+                if((stage==2&&!composed_readers)||!early_geometric(report,recipe,stage>=5?geometry:work)){
+                    if(!late)return 0;
+                    late_cycles.push_back(i);
+                }
             }
         }
         quadratic|=recipe.quadratic;
     }
-    if((stage==1&&!crossing)||(stage==3&&!algebra))return 0;
-    return geometric||algebra?3:quadratic?2:1;
+    if(late?late_cycles.empty():
+       ((stage==1&&!crossing)||(stage==3&&!algebra)||(stage==5&&!affine)||(stage==6&&!dominant)))return 0;
+    for(auto& entry:learned)report.recipes[entry.first]=std::move(entry.second);
+    for(auto i:late_cycles)report.recipes[i].late_exit=true;
+    return geometric||algebra||affine||dominant?3:quadratic?2:1;
 }
 
 using Face=std::pair<std::size_t,std::vector<long>>;
@@ -206,9 +252,10 @@ Face mask_face(std::size_t width,const std::vector<pid_row>&program){
     return {prefix,std::move(reps)};
 }
 
-std::optional<Face> symbolic_face(std::size_t width,const std::vector<pid_row>&program){
+std::optional<Face> symbolic_face(std::size_t width,const std::vector<pid_row>&program,
+                                  std::size_t work_limit){
     const auto size=plus(width,program.size());
-    if(times(times(size,program.size()),width+1)>ControlLimits().work)return std::nullopt;
+    if(times(times(size,program.size()),width+1)>work_limit)return std::nullopt;
     std::vector<long> reps;
     for(std::size_t j=0;j<width;++j)reps.push_back(static_cast<long>(j));
     std::set<std::vector<long>> seen{reps};
@@ -253,7 +300,12 @@ std::optional<Face> symbolic_face(std::size_t width,const std::vector<pid_row>&p
     return std::nullopt;
 }
 
-bool triples(ControlReport&base,const PairControl&pairs){
+struct TripleControl {
+    ControlReport graph;
+    std::vector<ControlHistory> histories;
+};
+
+std::optional<TripleControl> triple_control(const ControlReport&base,const PairControl&pairs){
     constexpr std::size_t max_triples=1536,max_arcs=131072;
     const auto count=pairs.histories.size();
     std::vector<std::vector<std::size_t>> outgoing(count);
@@ -262,11 +314,12 @@ bool triples(ControlReport&base,const PairControl&pairs){
         const auto&row=pairs.graph.adjacency[i];
         for(auto j=mpz_scan1(row.v,0);j<count;j=mpz_scan1(row.v,j+1))outgoing[i].push_back(j);
         offset[i+1]=offset[i]+outgoing[i].size();
-        if(offset[i+1]>max_triples)return false;
+        if(offset[i+1]>max_triples)return std::nullopt;
     }
-    ControlReport lifted;
+    TripleControl result;
+    auto& lifted=result.graph;
+    auto& history=result.histories;
     lifted.adjacency.resize(offset.back());
-    std::vector<std::array<std::size_t,3>> history;
     history.reserve(offset.back());
     Work work(base.profile);
     work.retained_bytes=times(offset.back(),64);
@@ -275,19 +328,19 @@ bool triples(ControlReport&base,const PairControl&pairs){
         if(outgoing[i].empty())continue;
         const auto a=pairs.histories[i].first,b=pairs.histories[i].second;
         auto prefix=base.regions[a].cone;
-        if(!append_region(prefix,base.regions[b],base.regions[a].matrix))return false;
+        if(!append_region(prefix,base.regions[b],base.regions[a].matrix))return std::nullopt;
         const auto second=matmul(base.regions[b].matrix,base.regions[a].matrix);
         for(std::size_t index=0;index<outgoing[i].size();++index){
             const auto j=outgoing[i][index],c=pairs.histories[j].second;
             history.push_back({a,b,c});
             auto cone=prefix;
-            if(!append_region(cone,base.regions[c],second))return false;
+            if(!append_region(cone,base.regions[c],second))return std::nullopt;
             const auto third=matmul(base.regions[c].matrix,second);
             for(std::size_t k=0;k<outgoing[j].size();++k){
                 auto step=cone;
                 const auto d=pairs.histories[outgoing[j][k]].second;
                 if(append_region(step,base.regions[d],third)&&work.feasible(step)!=0){
-                    if(++arcs>max_arcs)return false;
+                    if(++arcs>max_arcs)return std::nullopt;
                     work.retained_bytes=plus(work.retained_bytes,sizeof(std::size_t));
                     mpz_setbit(lifted.adjacency[offset[i]+index].v,static_cast<mp_bitcnt_t>(offset[j]+k));
                 }
@@ -295,58 +348,380 @@ bool triples(ControlReport&base,const PairControl&pairs){
         }
     }
     graph_class(lifted);
+    return result;
+}
+
+bool triple_recipes(ControlReport&base,const TripleControl& result){
+    const auto& lifted=result.graph;
+    const auto& history=result.histories;
     if(!lifted.flat())return false;
     Work clocks(base.profile);
+    std::vector<ControlRecipe> recipes;
+    recipes.reserve(lifted.cycles.size());
     for(const auto&cycle:lifted.cycles){
         std::vector<std::size_t> policies;
         for(auto id:cycle)policies.push_back(history[id][2]);
         auto proved=recipe(base.regions,policies,clocks,true);
-        if(!proved.admitted)return false;
         proved.terminal=terminal_cycle(lifted.adjacency,cycle);
-        lifted.recipes.push_back(std::move(proved));
+        recipes.push_back(std::move(proved));
     }
-    base.label=std::move(lifted.label);
-    base.cycles=std::move(lifted.cycles);
-    base.recipes=std::move(lifted.recipes);
-    base.histories=std::move(history);
+    base.label=lifted.label;
+    base.cycles=lifted.cycles;
+    base.recipes=std::move(recipes);
+    base.histories=history;
     base.depth=3;
     return true;
 }
 
-bool finish_pairs(ControlReport&report,PairControl&pairs,bool partial){
+bool triples(ControlReport& base,const PairControl& pairs){
+    const auto result=triple_control(base,pairs);
+    return result&&triple_recipes(base,*result);
+}
+
+struct HistoryPath {
+    Cone cone;
+    Mat transfer;
+    bool live=true;
+};
+
+void append_history(HistoryPath& path,const Region& region){
+    if(!path.live)return;
+    path.live=append_region(path.cone,region,path.transfer);
+    if(path.live)path.transfer=matmul(region.matrix,path.transfer);
+}
+
+HistoryPath history_path(const ControlReport& base,const ControlHistory& history,std::size_t length=4){
+    const auto& initial=base.regions[history[0]];
+    HistoryPath path{initial.cone,initial.matrix};
+    for(std::size_t i=1;i<length&&path.live;++i)append_history(path,base.regions[history[i]]);
+    return path;
+}
+
+bool history_allows(const ControlReport& base,const HistoryPath& path,std::size_t target,Work& work){
+    if(!path.live)return false;
+    auto cone=path.cone;
+    return append_region(cone,base.regions[target],path.transfer)&&work.feasible(cone)!=0;
+}
+
+struct FourControl {
+    ControlReport graph;
+    std::vector<ControlHistory> histories;
+    std::vector<std::pair<std::size_t,std::size_t>> projection;
+    std::vector<std::size_t> branch;
+
+    bool relevant(std::size_t i,std::size_t j,std::size_t k)const{
+        return branch[i]!=std::numeric_limits<std::size_t>::max()&&
+               branch[i]==branch[j]&&branch[j]==branch[k];
+    }
+};
+
+std::optional<FourControl> four_control(const ControlReport& base,const TripleControl& triple){
+    constexpr std::size_t first_tier=512,max_states=1024,max_arcs=131072;
+    const auto count=triple.histories.size();
+    std::vector<std::vector<std::size_t>> outgoing(count);
+    std::vector<std::size_t> offset(count+1);
+    auto state_limit=first_tier;
+    for(std::size_t i=0;i<count;++i){
+        const auto& row=triple.graph.adjacency[i];
+        for(auto j=mpz_scan1(row.v,0);j<count;j=mpz_scan1(row.v,j+1))outgoing[i].push_back(j);
+        offset[i+1]=offset[i]+outgoing[i].size();
+        if(offset[i+1]>state_limit){
+            if(offset[i+1]>max_states)return std::nullopt;
+            state_limit=max_states;
+        }
+    }
+    const auto states=offset.back();
+    Work work(base.profile);
+    work.retained_bytes=times(states,128);
+    work.space();
+    FourControl result;
+    result.graph.adjacency.resize(states);
+    result.histories.reserve(states);
+    result.projection.reserve(states);
+    result.branch.assign(count,std::numeric_limits<std::size_t>::max());
+    for(std::size_t group=0;group<triple.graph.complex_cycles.size();++group)
+        for(const auto node:triple.graph.complex_cycles[group])result.branch[node]=group;
+
+    std::size_t arcs=0;
+    for(std::size_t i=0;i<count;++i){
+        std::optional<HistoryPath> prefix;
+        for(std::size_t index=0;index<outgoing[i].size();++index){
+            const auto j=outgoing[i][index],node=offset[i]+index;
+            auto trace=triple.histories[i];
+            trace.back()=triple.histories[j][2];
+            result.histories.push_back(trace);
+            result.projection.emplace_back(i,j);
+            std::optional<HistoryPath> path;
+            for(std::size_t k=0;k<outgoing[j].size();++k){
+                const auto target=outgoing[j][k];
+                if(result.relevant(i,j,target)){
+                    if(!path){
+                        if(!prefix)prefix=history_path(base,trace,3);
+                        path=prefix;
+                        append_history(*path,base.regions[trace.back()]);
+                    }
+                    if(!history_allows(base,*path,triple.histories[target][2],work))continue;
+                }
+                // Outside a branched SCC the old transitions are conservative.
+                if(++arcs>max_arcs)return std::nullopt;
+                work.retained_bytes=plus(work.retained_bytes,sizeof(std::size_t));
+                mpz_setbit(result.graph.adjacency[node].v,static_cast<mp_bitcnt_t>(offset[j]+k));
+            }
+            work.space();
+        }
+    }
+    graph_class(result.graph);
+    return result;
+}
+
+bool four_terminal(const ControlReport& base,const FourControl& four,
+                   const std::vector<std::size_t>& cycle,Work& work){
+    const auto count=four.histories.size();
+    for(std::size_t i=0;i<cycle.size();++i){
+        const auto node=cycle[i],following=cycle[(i+1)%cycle.size()];
+        const auto& edge=four.graph.adjacency[node];
+        const auto projection=four.projection[node];
+        std::optional<HistoryPath> path;
+        for(auto alt=mpz_scan1(edge.v,0);alt<count;alt=mpz_scan1(edge.v,alt+1)){
+            if(alt==following)continue;
+            if(four.relevant(projection.first,projection.second,four.projection[alt].second))
+                return false;
+            if(!path)path=history_path(base,four.histories[node]);
+            if(history_allows(base,*path,four.histories[alt].back(),work))return false;
+        }
+    }
+    return true;
+}
+
+bool finish_pairs(ControlReport&report,const PairControl&pairs,bool partial){
     if(!pair_recipes(report,pairs,true,partial))return false;
     for(const auto&pair:pairs.histories)report.histories.push_back({pair.first,pair.second,0});
     report.depth=2;
     return true;
 }
 
-ControlReport invariant_control(std::size_t width,const std::vector<pid_row>&program,unsigned depth){
-    std::vector<std::size_t> names;
-    project(width,program,names); // validate the original roles before symbolic indexing
+bool late_terminal_suffixes(ControlReport& report,const Vector& graph){
+    const auto missing=report.recipes.size();
+    std::vector<std::size_t> cycle_of(graph.size(),missing);
+    for(std::size_t i=0;i<report.cycles.size();++i)
+        for(auto node:report.cycles[i])cycle_of[node]=i;
+    std::vector<bool> visited(graph.size());
+    std::vector<std::size_t> pending;
+    const auto edges=[&](std::size_t node,std::size_t except){
+        for(auto j=mpz_scan1(graph[node].v,0);j<graph.size();j=mpz_scan1(graph[node].v,j+1))
+            if(!visited[j]&&(except==missing||cycle_of[j]!=except)){
+                visited[j]=true;
+                pending.push_back(j);
+            }
+    };
+    std::vector<std::size_t> symbolic;
+    for(std::size_t i=0;i<report.recipes.size();++i){
+        const auto& source=report.recipes[i];
+        if(source.algebra_a||source.dominant)return false;
+        if(source.terminal)continue;
+        if(!source.affine_geometric&&!geometric_recipe(source))continue;
+        symbolic.push_back(i);
+        const Z* gain=nullptr;
+        for(const auto& output:source.matrix){
+            const auto form=std::find_if(source.forms.begin(),source.forms.end(),
+                [&](const auto& v){return !ControlRowLess()(v,output)&&!ControlRowLess()(output,v);});
+            if(form==source.forms.end())return false;
+            const auto& clock=source.clocks[static_cast<std::size_t>(form-source.forms.begin())];
+            const auto& growth=source.affine_geometric?clock.seconds:clock.drifts;
+            if(mpz_cmp_ui(clock.factor.v,1)<=0||!std::any_of(growth.begin(),growth.end(),nz))continue;
+            if(gain&&mpz_cmp(gain->v,clock.factor.v))return false;
+            gain=&clock.factor;
+        }
+        for(auto node:report.cycles[i])edges(node,i);
+    }
+    bool sink=false;
+    for(std::size_t at=0;at<pending.size();++at){
+        const auto node=pending[at],id=cycle_of[node];
+        if(id==missing){edges(node,missing);continue;}
+        const auto& target=report.recipes[id];
+        if(!target.terminal||target.quadratic||target.algebra_a||target.affine_geometric||target.dominant)return false;
+        sink=true;
+    }
+    if(!sink)return false;
+    for(auto i:symbolic)report.recipes[i].late_exit=true;
+    return true;
+}
+
+std::vector<Face> invariant_faces(std::size_t width,const std::vector<pid_row>& program,
+                                  std::size_t symbolic_work){
     std::vector<Face> candidates{mask_face(width,program)};
-    if(auto face=symbolic_face(width,program)){
+    if(auto face=symbolic_face(width,program,symbolic_work)){
         auto zeros=*face;
         for(std::size_t j=0;j<width;++j)if(zeros.second[j]>=0)zeros.second[j]=static_cast<long>(j);
         if(zeros.second!=candidates.back().second)candidates.push_back(std::move(zeros));
         if(face->second!=candidates.back().second)candidates.push_back(std::move(*face));
     }
-    for(const auto&candidate:candidates){
+    return candidates;
+}
+}
+
+struct ControlScratch::Data {
+    const std::vector<pid_row>* tape=nullptr;
+    std::size_t width=0,bytes=0;
+    std::optional<ControlReport> base;
+    std::optional<PairControl> pairs;
+    std::optional<TripleControl> triples;
+    bool pair_declined=false,triple_declined=false;
+    std::vector<Face> faces;
+    std::size_t face_work=0;
+    std::size_t face_bytes=0;
+    std::array<std::optional<ControlReport>,3> face_reports;
+
+    // Only immutable adjacency and histories are kept between candidates.
+    // Refined recipes, GMP matrices and Fourier-Motzkin tables aren't copied.
+    static constexpr std::size_t max_graph_bytes=96u<<10;
+    static constexpr std::size_t max_report_bytes=256u<<10;
+
+    static std::size_t report_cost(const ControlReport& report){
+        if(!report.closed())return 1024;
+        const auto found=report.counters.find("peak_temp_bytes_bound");
+        // The classifier's byte bound includes the retained rows and its
+        // scratch. Large reports are allowed to die before another candidate.
+        return found==report.counters.end()?max_report_bytes:found->second;
+    }
+    template<class Lift> bool remember(const Lift& lift){
+        const auto& graph=lift.graph;
+        auto cost=times(lift.histories.capacity(),sizeof(lift.histories.front()));
+        cost=plus(cost,times(graph.adjacency.capacity(),sizeof(Z)));
+        for(const auto& mask:graph.adjacency)
+            cost=plus(cost,times(mpz_size(mask.v)+1,2*sizeof(mp_limb_t)));
+        for(const auto* groups:{&graph.components,&graph.cycles,&graph.complex_cycles}){
+            cost=plus(cost,times(groups->capacity(),sizeof(groups->front())));
+            for(const auto& group:*groups)cost=plus(cost,times(group.capacity(),sizeof(group.front())));
+        }
+        if(cost>max_graph_bytes-bytes)return false;
+        bytes+=cost;
+        return true;
+    }
+};
+
+ControlScratch::ControlScratch()=default;
+ControlScratch::~ControlScratch()=default;
+
+namespace {
+ControlScratch::Data* scratch_for(ControlScratch* scratch,std::size_t width,
+                                  const std::vector<pid_row>& tape){
+    if(!scratch)return nullptr;
+    if(!scratch->data||scratch->data->tape!=&tape||scratch->data->width!=width){
+        scratch->data=std::make_unique<ControlScratch::Data>();
+        scratch->data->tape=&tape;
+        scratch->data->width=width;
+    }
+    return scratch->data.get();
+}
+
+const PairControl& pairs_for(const ControlReport& base,ControlScratch::Data* cache,
+                             std::optional<PairControl>& local){
+    if(cache){
+        if(cache->pairs)return *cache->pairs;
+        if(cache->pair_declined)throw Deferred("HISTORY_PAIR_BUDGET");
+    }
+    try{local.emplace(pair_control(base));}
+    catch(const Deferred&){if(cache)cache->pair_declined=true;throw;}
+    if(cache&&cache->remember(*local)){
+        cache->pairs.emplace(std::move(*local));
+        return *cache->pairs;
+    }
+    return *local;
+}
+
+const TripleControl* triples_for(const ControlReport& base,const PairControl& pairs,
+                                 ControlScratch::Data* cache,std::optional<TripleControl>& local){
+    if(cache){
+        if(cache->triples)return &*cache->triples;
+        if(cache->triple_declined)return nullptr;
+    }
+    try{local=triple_control(base,pairs);}
+    catch(const Deferred&){if(cache)cache->triple_declined=true;throw;}
+    if(!local){if(cache)cache->triple_declined=true;return nullptr;}
+    if(cache&&cache->remember(*local)){
+        cache->triples.emplace(std::move(*local));
+        return &*cache->triples;
+    }
+    return &*local;
+}
+
+// When a lift loses admission, restore the original report in place so the
+// following classifier can take it without copying its regions or GMP forms.
+struct UnrefinedShape {
+    std::string label;
+    std::vector<std::vector<std::size_t>> cycles;
+    void save(ControlReport& report){
+        if(!label.empty())return;
+        label=report.label;
+        cycles=std::move(report.cycles);
+    }
+    void restore(ControlReport& report){
+        if(label.empty())return;
+        report.label=std::move(label);
+        report.cycles=std::move(cycles);
+        std::vector<ControlRecipe>().swap(report.recipes);
+        std::vector<ControlHistory>().swap(report.histories);
+        report.depth=1;
+    }
+};
+
+ControlReport invariant_control(std::size_t width,const std::vector<pid_row>& program,unsigned depth,
+                                const ControlLimits& limits=ControlLimits(),bool composed=false,
+                                ControlScratch::Data* cache=nullptr){
+    std::vector<std::size_t> names;
+    project(width,program,names); // validate the original roles before symbolic indexing
+    const auto symbolic_cells=times(width,plus(width,program.size()));
+    const auto symbolic_work=!composed||symbolic_cells<=limits.cells?limits.work:0;
+    std::vector<Face> local;
+    if(cache){
+        if(cache->faces.empty()||cache->face_work!=symbolic_work){
+            cache->faces=invariant_faces(width,program,symbolic_work);
+            cache->face_work=symbolic_work;
+            cache->face_bytes=0;
+            for(auto& report:cache->face_reports)report.reset();
+        }
+    }else local=invariant_faces(width,program,symbolic_work);
+    const auto& candidates=cache?cache->faces:local;
+    for(std::size_t i=0;i<candidates.size();++i){
+        const auto& candidate=candidates[i];
         std::set<long> seen;
         bool restricted=false;
         for(auto v:names){const auto rep=candidate.second[v];if(rep<0||!seen.insert(rep).second){restricted=true;break;}}
         if(!restricted)continue;
         try{
-            auto report=classify_control_impl(width,program,ControlLimits(),false,true,&candidate.second);
-            if(!report.closed())continue;
-            const unsigned actual=report.flat()?1u:2u;
-            if(depth&&depth!=actual)continue;
-            if(!report.flat()){
-                auto pairs=pair_control(report);
-                if(!finish_pairs(report,pairs,false))continue;
+            auto* saved=cache?&cache->face_reports[i]:nullptr;
+            if(saved&&*saved)cache->face_bytes-=ControlScratch::Data::report_cost(**saved);
+            auto report=saved&&*saved?std::move(**saved):
+                classify_control_impl(width,program,limits,false,true,&candidate.second);
+            if(saved)saved->reset();
+            if(!report.closed()){
+                const auto cost=ControlScratch::Data::report_cost(report);
+                if(saved&&!composed&&cost<=ControlScratch::Data::max_report_bytes-cache->face_bytes){
+                    cache->face_bytes+=cost;
+                    saved->emplace(std::move(report));
+                }
+                continue;
             }
-            if(const auto kind=next_kind(report,2)){
+            const bool original_flat=report.flat();
+            if(!report.flat()){
+                if(depth==1)continue;
+                auto pairs=pair_control(report);
+                if(pairs.graph.flat()){
+                    if(depth==3||!finish_pairs(report,pairs,composed))continue;
+                }else if(!composed||depth==2||!triples(report,pairs))continue;
+            }
+            if(depth&&depth!=report.depth)continue;
+            if(const auto kind=next_kind(report,2,composed)){
                 report.stage=2;report.kind=kind;report.prefix=candidate.first;
                 return report;
+            }
+            // A composed face can use readers not admitted by Next. Share
+            // only the unchanged candidate, with its original limits.
+            const auto cost=ControlScratch::Data::report_cost(report);
+            if(saved&&!composed&&original_flat&&cost<=ControlScratch::Data::max_report_bytes-cache->face_bytes){
+                cache->face_bytes+=cost;
+                saved->emplace(std::move(report));
             }
         }catch(const Deferred&){}
     }
@@ -354,15 +729,104 @@ ControlReport invariant_control(std::size_t width,const std::vector<pid_row>&pro
 }
 }
 
+ControlReport take_extended_control(std::size_t width,const std::vector<pid_row>& program,ControlScratch* scratch){
+    auto* cache=scratch_for(scratch,width,program);
+    if(!cache||!cache->base)return classify_extended_control(width,program);
+    auto report=std::move(*cache->base);
+    cache->base.reset();
+    return report;
+}
+
+void keep_extended_control(ControlScratch* scratch,ControlReport&& report){
+    if(scratch&&scratch->data&&ControlScratch::Data::report_cost(report)<=ControlScratch::Data::max_report_bytes)
+        scratch->data->base.emplace(std::move(report));
+}
+
+std::vector<std::pair<std::size_t,std::size_t>> refine_control_pairs(ControlReport& base,bool extended,
+                                                                    ControlScratch* scratch){
+    if(!base.closed()||base.flat())return {};
+    try{
+        std::optional<PairControl> local;
+        const auto& pairs=pairs_for(base,scratch?scratch->data.get():nullptr,local);
+        if(pair_recipes(base,pairs,extended,false))return pairs.histories;
+    }catch(const Deferred&){}
+    return {};
+}
+
+ControlReport classify_composed_face(std::size_t width,const std::vector<pid_row>&program,
+                                     const ControlLimits&limits,ControlScratch* scratch){
+    if(width>64||program.empty()||!limits.leaves||!limits.cells||!limits.bytes||
+       times(width+1,program.size())>limits.work)return {};
+    return invariant_control(width,program,0,limits,true,scratch_for(scratch,width,program));
+}
+
+namespace {
+bool history_four(ControlReport& report,ControlScratch::Data* cache){
+    if(!report.closed()||report.flat()||report.face||report.depth!=1||
+       report.stage||report.prefix||!report.histories.empty())return false;
+    const auto limits=report.profile;
+    try{
+        std::optional<PairControl> local_pairs;
+        const auto& pairs=pairs_for(report,cache,local_pairs);
+        if(pairs.graph.flat())return false;
+        std::optional<TripleControl> local_triples;
+        const auto* triple=triples_for(report,pairs,cache,local_triples);
+        if(!triple||triple->graph.flat())return false;
+        auto four=four_control(report,*triple);
+        if(!four||!four->graph.flat())return false;
+        Work readers(limits),exits(limits);
+        for(const auto& cycle:four->graph.cycles){
+            std::vector<std::size_t> policies;
+            policies.reserve(cycle.size());
+            for(const auto node:cycle)policies.push_back(four->histories[node].back());
+            auto proved=recipe(report.regions,policies,readers,true);
+            proved.terminal=proved.admitted&&geometric_recipe(proved)&&four_terminal(report,*four,cycle,exits);
+            report.recipes.push_back(std::move(proved));
+        }
+        if(const auto kind=next_kind(report,4,true,true)){
+            report.label=std::move(four->graph.label);
+            report.cycles=std::move(four->graph.cycles);
+            report.histories=std::move(four->histories);
+            report.depth=report.stage=4;
+            report.kind=kind;
+            return true;
+        }
+    }catch(const Deferred&){}
+    report.recipes.clear(); // The original nonflat report has no recipes.
+    return false;
+}
+}
+
+ControlReport classify_history_four(std::size_t width,const std::vector<pid_row>& program,
+                                    const ControlLimits& limits){
+    if(width>64||program.empty())return {};
+    auto report=classify_control_impl(width,program,limits,false,true);
+    return history_four(report,nullptr)?std::move(report):ControlReport{};
+}
+
+ControlReport classify_history_four(std::size_t width,const std::vector<pid_row>& program,
+                                    ControlScratch* scratch){
+    if(width>64||program.empty())return {};
+    auto report=take_extended_control(width,program,scratch);
+    if(history_four(report,scratch?scratch->data.get():nullptr))return report;
+    keep_extended_control(scratch,std::move(report));
+    return {};
+}
+
 ControlReport classify_next_control(std::size_t width,const std::vector<pid_row>&program,
-                                    unsigned stage,unsigned depth){
-    if(width>64||stage>4||depth>3)return {};
-    if(stage==2)return depth==3?ControlReport():invariant_control(width,program,depth);
-    auto report=classify_extended_control(width,program);
-    std::optional<PairControl> pairs;
+                                    unsigned stage,unsigned depth,ControlScratch* scratch){
+    if(width>64||stage>next_stages||depth>3)return {};
+    if(stage==2)return depth==3?ControlReport():invariant_control(width,program,depth,ControlLimits(),false,
+                                                                 scratch_for(scratch,width,program));
+    auto report=take_extended_control(width,program,scratch);
+    auto* cache=scratch?scratch->data.get():nullptr;
+    UnrefinedShape original;
+    std::optional<PairControl> local_pairs;
+    const PairControl* pairs=nullptr;
     if(report.closed()&&!report.flat()){
-        try{pairs=pair_control(report);}catch(const Deferred&){}
+        try{pairs=&pairs_for(report,cache,local_pairs);}catch(const Deferred&){}
         if(pairs&&pairs->graph.flat()&&stage!=4){
+            if(cache)original.save(report);
             try{finish_pairs(report,*pairs,true);}catch(const Deferred&){}
         }
     }
@@ -370,16 +834,62 @@ ControlReport classify_next_control(std::size_t width,const std::vector<pid_row>
         try{if(const auto kind=next_kind(report,1)){report.stage=1;report.kind=kind;return report;}}catch(const Deferred&){}
     }
     if(!stage&&depth!=3){
-        auto face=invariant_control(width,program,depth);
+        auto face=invariant_control(width,program,depth,ControlLimits(),false,cache);
         if(face.stage)return face;
     }
     if((!stage||stage==3)&&(!depth||depth==report.depth)&&report.flat()){
         try{if(const auto kind=next_kind(report,3)){report.stage=3;report.kind=kind;return report;}}catch(const Deferred&){}
     }
-    if((!stage||stage==4)&&(!depth||depth==3)&&pairs&&!pairs->graph.flat()){
-        try{if(triples(report,*pairs))if(const auto kind=next_kind(report,4)){
-            report.stage=4;report.kind=kind;return report;
-        }}catch(const Deferred&){}
+    if((!stage||stage>=4)&&(!depth||depth==3)&&pairs&&!pairs->graph.flat()){
+        try{
+            std::optional<TripleControl> local_triples;
+            const auto* triple=triples_for(report,*pairs,cache,local_triples);
+            if(cache&&triple&&triple->graph.flat())original.save(report);
+            if(triple&&triple_recipes(report,*triple)&&(!stage||stage==4))if(const auto kind=next_kind(report,4)){
+                report.stage=4;report.kind=kind;return report;
+            }
+        }catch(const Deferred&){}
     }
+    if((!depth||depth==report.depth)&&report.flat())for(unsigned choice=5;choice<=next_stages;++choice){
+        if(stage&&stage!=choice)continue;
+        try{if(const auto kind=next_kind(report,choice)){report.stage=choice;report.kind=kind;return report;}}catch(const Deferred&){}
+    }
+    original.restore(report);
+    keep_extended_control(scratch,std::move(report));
+    return {};
+}
+
+ControlReport classify_next_control(std::size_t width,const std::vector<pid_row>&program,
+                                    unsigned stage,unsigned depth){
+    return classify_next_control(width,program,stage,depth,nullptr);
+}
+
+ControlReport classify_late_control(std::size_t width,const std::vector<pid_row>& program,ControlScratch* scratch){
+    if(width>16||program.empty()||program.size()>32)return {};
+    auto report=take_extended_control(width,program,scratch);
+    if(!report.closed())return {};
+    try{
+        const auto* graph=&report.adjacency;
+        auto* cache=scratch?scratch->data.get():nullptr;
+        std::optional<PairControl> local_pairs;
+        std::optional<TripleControl> local_triples;
+        if(!report.flat()){
+            const auto& pairs=pairs_for(report,cache,local_pairs);
+            if(pairs.graph.flat()){
+                if(!finish_pairs(report,pairs,true))return {};
+                graph=&pairs.graph.adjacency;
+            }else{
+                const auto* triple=triples_for(report,pairs,cache,local_triples);
+                if(!triple||!triple_recipes(report,*triple))return {};
+                graph=&triple->graph.adjacency;
+            }
+        }
+        if(next_kind(report,5,true,false,true)){
+            report.stage=5;
+            report.kind=3;
+            report.late_universal=late_terminal_suffixes(report,graph->empty()?report.adjacency:*graph);
+            return report;
+        }
+    }catch(const Deferred&){}
     return {};
 }

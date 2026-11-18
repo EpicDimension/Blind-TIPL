@@ -72,6 +72,11 @@ def _alphabet(capacity, deltas, calls):
     return ordinary
 
 
+def clear_alphabet_cache():
+    """Release the shared tables used by the codec."""
+    _alphabet.cache_clear()
+
+
 def _select(rank, blocked, previous):
     for variable in previous:
         if variable - bisect_left(blocked, variable) > rank:
@@ -195,15 +200,36 @@ def _events(cursor, limits):
             yield 1, row
 
 
+def _bounded_events(events, max_instructions):
+    for kind, row in events:
+        if kind != -1:
+            if not max_instructions:
+                raise ValueError("instruction limit exceeded")
+            max_instructions -= 1
+        yield kind, row
+
+
 def decode(pid, *, limits=None, max_depth=None, max_deltas=None,
-           max_variables=None, max_children=None):
-    """Return a tuple of ordinary triples and Call(header, body) nodes."""
+           max_variables=None, max_children=None, max_instructions=None):
+    """Return ordinary triples and Call nodes, optionally bounding their count.
+
+    Each ordinary instruction and each Call counts once. Returns do not count.
+    Raise ValueError when the decoded program exceeds max_instructions.
+    """
     cursor = _integer(pid, "pid", 1)
     limits = _limits(limits, max_depth, max_deltas, max_variables, max_children)
-    if _flat(limits):
+    if max_instructions is not None:
+        max_instructions = _integer(max_instructions, "max_instructions")
+        if not max_instructions or (limits.max_variables == 1
+                                    and cursor > max_instructions):
+            raise ValueError("instruction limit exceeded")
+    if _flat(limits) and (max_instructions is None or limits.max_variables == 1):
         return _decode_flat(cursor, limits)
+    events = _events(cursor, limits)
+    if max_instructions is not None:
+        events = _bounded_events(events, max_instructions)
     bodies, headers = [[]], []
-    for kind, row in _events(cursor, limits):
+    for kind, row in events:
         if kind == 0:
             bodies[-1].append(row)
         elif kind == 1:

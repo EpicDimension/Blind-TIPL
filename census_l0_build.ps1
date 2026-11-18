@@ -8,6 +8,7 @@ param(
     [string]$VcVars
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'build_tools.ps1')
 $buildDir = Join-Path $PSScriptRoot 'build'
 if (!(Test-Path -LiteralPath $buildDir)) {
     New-Item -ItemType Directory -Path $buildDir | Out-Null
@@ -30,15 +31,12 @@ if (!$VcVars -or !(Test-Path -LiteralPath $VcVars -PathType Leaf)) {
 }
 $VcVars = (Resolve-Path -LiteralPath $VcVars).Path
 if ($VcVars -match '[%"\r\n]') { throw 'Unsupported character in the vcvars64.bat path.' }
-$setupEnvironment = & $env:ComSpec /d /c "call `"$VcVars`" >nul && set"
-if ($LASTEXITCODE -ne 0) { throw 'Visual Studio environment setup failed.' }
+$setupEnvironment = Get-NativeBuildEnvironment -VcVars $VcVars
 $savedEnvironment = @{}
 try {
-    foreach ($line in $setupEnvironment) {
-        $pair = $line -split '=', 2
-        if ($pair.Count -ne 2 -or !$pair[0]) { continue }
-        $savedEnvironment[$pair[0]] = [Environment]::GetEnvironmentVariable($pair[0], 'Process')
-        [Environment]::SetEnvironmentVariable($pair[0], $pair[1], 'Process')
+    foreach ($name in $setupEnvironment.Keys) {
+        $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $setupEnvironment[$name], 'Process')
     }
     $compilerExe = if ($Compiler -eq 'clang') {
         Join-Path $env:VCINSTALLDIR 'Tools\Llvm\x64\bin\clang-cl.exe'

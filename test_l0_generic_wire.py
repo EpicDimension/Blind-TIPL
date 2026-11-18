@@ -1,24 +1,18 @@
 """Direct Python/C++ original-PC cache interoperability, including BIG orbits."""
 import json
-import os
-from pathlib import Path
 from random import Random
 import subprocess
 import unittest
 
 from d0_binary import tree_pack, tree_unpack
 from l0_generic import GenericPlan
-
-BUILD = Path(__file__).resolve().parent/'build'
-
+from native_test_paths import native_executable
 
 def require_native_driver():
-    configured = os.environ.get('L0_GENERIC_EXE')
-    candidates = (Path(configured),) if configured else (
-        BUILD/'l0_generic_native/test_l0_generic_native.exe', BUILD/'test_l0_generic')
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate.resolve())
+    path = native_executable('test_l0_generic', variable='L0_GENERIC_EXE',
+                             legacy='l0_generic_native/test_l0_generic_native')
+    if path.is_file():
+        return str(path)
     raise unittest.SkipTest('build the native L0 driver or set L0_GENERIC_EXE')
 
 
@@ -215,6 +209,13 @@ class GenericWire(unittest.TestCase):
         left = legacy[:3]+(legacy[3][:middle],)
         right = legacy[:3]+(legacy[3][middle:],)
         self.assertEqual(convert('M', left, right), merge_proof_snapshots(left, right))
+        self.assertEqual(convert('R', left, snapshot), snapshot)
+        self.assertEqual(convert('R', snapshot, right), normalize_proof_snapshot(right))
+        key, encoded = next((key, clock) for key, clock in records.items()
+                            if clock and any(clock[4][0]))
+        invalid = (*key, (encoded[0], encoded[1], encoded[2]+1, *encoded[3:]))
+        with self.assertRaisesRegex(AssertionError, 'global clock identity fails'):
+            convert('R', snapshot, (1, nodes, size, (invalid,)))
         malformed = list(snapshot)
         malformed[3] += ((-123456,),)
         process = subprocess.run([self.executable, '--ledger'], input='I '+tree_pack(tuple(malformed)).hex()+'\n',

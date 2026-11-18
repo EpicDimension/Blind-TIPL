@@ -1,0 +1,127 @@
+"""Run the canonical native self-tests and Python discovery with strict skips."""
+
+import argparse
+from contextlib import closing
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from native_test_paths import BUILD, native_executable
+
+
+ROOT = BUILD.parent
+DRIVERS = {
+    'PID_C_EXE': 'pid',
+    'D0_CPP_EXE': 'd0',
+    'D0_ENGINE_EXE': 'd0',
+    'D0_CONSOLE_EXE': 'console',
+    'L0_CONTROL_EXE': 'test_l0_control_native',
+    'L0_GENERIC_EXE': 'test_l0_generic',
+    'L0_CLOCK_EXE': 'benchmark_l0_clocks_native',
+}
+SELF_TESTS = (
+    ('test_api',),
+    ('test_cubic_convolution_native',),
+    ('test_jordan3_native',),
+    ('test_l0_core_bound',),
+    ('test_l0_generic',),
+    ('test_l0_generic', '--stable-core'),
+    ('test_l0_generic', '--bounded-ray'),
+    ('test_matrix_intern_native',),
+    ('test_l0_lower_reader',),
+    ('test_l0_orbit_lifetimes',),
+    ('test_l0_orbit_restore',),
+)
+DISCOVERED_DRIVERS = (
+    'census_l0', 'test_l0_topology_native', 'test_small_power_native',
+    'test_finite_returns_monomial', 'test_finite_returns_native',
+    'test_finite_returns_sqlite', 'test_positive_fir_native', 'test_plan_prefix_activity',
+)
+WAL_TESTS = (
+    'test_wal_full_checkpoints_are_durable_and_drain_on_close',
+    'test_wal_full_close_preserves_commits_with_pinned_reader',
+    'test_batch_keeps_existing_wal_for_64_exits_and_preserves_it_at_eof',
+    'test_batch_wal_byte_threshold_drains_and_tolerates_a_pinned_reader',
+)
+
+
+def allowed_skips(wal_available):
+    skips = {}
+    if not hasattr(os, 'openpty'):
+        for name in ('NativeReplTests', 'PythonReplTests'):
+            skips[f'test_repl.{name}.test_terminal_history_is_global_and_preserves_editing'] = (
+                'requires an accessible POSIX pseudo-terminal')
+    if not wal_available:
+        for name in WAL_TESTS:
+            skips[f'test_sqlite_connections.CacheConnectionTests.{name}'] = 'requires corrected SQLite'
+    old = ROOT.parent
+    if not ((old/'Final_pid_system'/'codec.py').is_file() and
+            (old/'Virtual_pid_system'/'L3'/'codec.py').is_file()):
+        for name in ('test_final_compatibility', 'test_virtual_bounded_l0_compatibility'):
+            skips[f'test_codec.CodecTests.{name}'] = 'historical source files are unavailable'
+    return skips
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sqlite-profile', choices=('normal', 'corrected'), default='normal')
+    args = parser.parse_args()
+
+    from d0_sqlite import SqliteWindow
+
+    os.chdir(ROOT)
+    python_wal = SqliteWindow.wal_full_available()
+    if args.sqlite_profile == 'corrected' and not python_wal:
+        parser.exit(1, f'Corrected profile requires corrected Python SQLite (loaded {sqlite3.sqlite_version}).\n')
+    print(f'Python SQLite {sqlite3.sqlite_version} ({args.sqlite_profile} profile)', flush=True)
+
+    for variable, name in DRIVERS.items():
+        path = native_executable(name)
+        if not path.is_file():
+            parser.exit(1, f'Missing test binary {path}\n')
+        os.environ[variable] = str(path)
+
+    for name in sorted({*DRIVERS.values(), *DISCOVERED_DRIVERS, *(row[0] for row in SELF_TESTS),
+                        'test_sqlite_profile'}):
+        if not (path := native_executable(name)).is_file():
+            parser.exit(1, f'Missing test binary {path}\n')
+    with TemporaryDirectory(dir=BUILD, prefix='sqlite-profile-') as folder:
+        native = native_executable('test_sqlite_profile')
+        path = Path(folder) / 'wal.sqlite'
+        corrected = args.sqlite_profile == 'corrected'
+        arguments = (str(path),) if corrected else ()
+        probe = subprocess.run((native, args.sqlite_profile, *arguments), cwd=ROOT,
+                               check=True, stdout=subprocess.PIPE, text=True)
+        print(f'Native SQLite {probe.stdout.strip()}', flush=True)
+        if corrected:
+            with closing(sqlite3.connect(path)) as db:
+                source = db.execute('SELECT sqlite_source_id()').fetchone()[0]
+                bindings = db.execute('SELECT count(*) FROM l0_programs').fetchone()[0]
+                integrity = db.execute('PRAGMA quick_check').fetchone()[0]
+            if probe.stdout.strip() != source:
+                parser.exit(1, 'Corrected profile requires matching native and Python SQLite sources.\n')
+            if (bindings, integrity) != (1, 'ok'):
+                parser.exit(1, 'Python could not read the native WAL FULL checkpoint.\n')
+    for name, *arguments in SELF_TESTS:
+        path = native_executable(name)
+        print(f'Native self-test {path.name} {" ".join(arguments)}'.rstrip(), flush=True)
+        subprocess.run((path, *arguments), cwd=ROOT, check=True)
+
+    result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(
+        unittest.defaultTestLoader.discover(str(ROOT), top_level_dir=str(ROOT)))
+    allowed = allowed_skips(python_wal)
+    unexpected = [(test.id(), reason) for test, reason in result.skipped
+                  if allowed.get(test.id()) != reason]
+    for test, reason in unexpected:
+        print(f'Unexpected skip: {test}: {reason}', file=sys.stderr)
+    if not result.testsRun:
+        print('No Python tests discovered', file=sys.stderr)
+    return 0 if result.testsRun and result.wasSuccessful() and not unexpected else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -1,4 +1,56 @@
 /* Included inside Engine::Checkpoint. Both writers use the same owner records. */
+
+    struct ReturnStoredTopology {
+        std::unordered_map<Blob,Blob> nodes,segments;
+
+        bool contains(const Tree& path,const Tree& signs,const std::string& state,const ReturnNative::Node& node){
+            if(nodes.empty())return false;
+            const auto mask=pid_finite_returns::detail::unkey(state);
+            const auto prior=nodes.find(tree_blob(tuple({path,signs,Tree(mask)})));
+            if(prior==nodes.end())return false;
+            const auto saved=read_tree(prior->second);
+            const auto& v=fields(saved,7);
+            const auto& cycle=node.cycle->states.front();
+            if(mpz_cmp(natural_tree(v[0]).v,node.successor.v)||tree_size(v[1])!=node.distance||
+               mpz_cmp(natural_tree(v[2]).v,cycle.v)||tree_size(v[3])!=node.phase)
+                throw std::invalid_argument("conflicting return graph node");
+
+            const auto offset=tree_size(v[5]);
+            if(!node.distance){
+                if(v[4].kind||offset||v[6].kind)throw std::invalid_argument("invalid stored return cycle node");
+                return true;
+            }
+            auto segment_key=tree_blob(tuple({path,signs,v[4]}));
+            auto segment=decoded.find(segment_key);
+            if(segment==decoded.end()){
+                const auto encoded=segments.find(segment_key);
+                if(encoded==segments.end())throw std::invalid_argument("missing stored return segment");
+                auto descriptor=read_tree(encoded->second);
+                const auto& parts=fields(descriptor,2);
+                const auto& states=fields(parts[0]);
+                if(states.empty()||mpz_cmp(natural_tree(states.front()).v,natural_tree(v[4]).v))
+                    throw std::invalid_argument("invalid stored return segment head");
+                const auto join=nodes.find(tree_blob(tuple({path,signs,parts[1]})));
+                if(join==nodes.end())throw std::invalid_argument("missing stored return segment join");
+                auto anchor=read_tree(join->second);
+                segment=decoded.emplace(std::move(segment_key),
+                                        Segment{std::move(descriptor),std::move(anchor)}).first;
+            }
+            const auto& parts=fields(segment->second.descriptor,2);
+            const auto& states=fields(parts[0]);
+            const auto& anchor=fields(segment->second.anchor,7);
+            if(offset>=states.size()||mpz_cmp(natural_tree(states[offset]).v,mask.v)||
+               mpz_cmp(natural_tree(parts[1]).v,natural_tree(v[6]).v)||
+               mpz_cmp(natural_tree(offset+1<states.size()?states[offset+1]:parts[1]).v,node.successor.v)||
+               states.size()-offset>node.distance||node.distance-(states.size()-offset)!=tree_size(anchor[1])||
+               mpz_cmp(natural_tree(anchor[2]).v,cycle.v)||tree_size(anchor[3])!=node.phase)
+                throw std::invalid_argument("invalid stored return prefix attachment");
+            return true;
+        }
+    private:
+        struct Segment {Tree descriptor,anchor;};
+        std::unordered_map<Blob,Segment> decoded;
+    };
     template<class WordId,class RecipeId>
     sqlite3_int64 event_owner(const EventPlan& plan,const WordId& word_id,const RecipeId& recipe_id){
         std::vector<Tree> fields{Tree(std::size_t(1)),Tree(static_cast<std::size_t>(word_id(*plan.word))),

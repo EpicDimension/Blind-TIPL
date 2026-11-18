@@ -143,13 +143,15 @@ class LowerReaderTests(unittest.TestCase):
                     self.assertEqual(result.stats.get('literal_passes'), 0)
                 initial_zero = (0,)+initial[1:]
                 self.assertEqual(plan.first_zero_global(initial_zero, 0).status, 'FOUND')
-            # Isolate the lower-reader gate from the independent linear proof.
+            # Isolate the lower-reader gate from the independent proofs.
             from l0_bounds import Certificate
             plan._certificate = Certificate('TOTAL_FLOW', (1,)*width, 'rate')
             with patch.object(GenericPlan, 'prepare_linear', return_value=False), \
                     patch.object(GenericPlan, 'prepare_phase', return_value=False), \
                     patch.object(GenericPlan, 'prepare_extended', return_value=False), \
-                    patch.object(GenericPlan, 'prepare_next', return_value=False):
+                    patch.object(GenericPlan, 'prepare_next', return_value=False), \
+                    patch.object(GenericPlan, 'prepare_composed_face', return_value=False), \
+                    patch.object(GenericPlan, 'prepare_history_four', return_value=False):
                 self.assertIsNone(plan.first_zero_global(initial, 0))
 
     def test_small_scoped_unknown_and_unclassified_loads_do_not_build_readers(self):

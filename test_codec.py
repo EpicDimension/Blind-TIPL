@@ -332,6 +332,25 @@ class CodecTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 encode((Call(((0,), (1,), (2,)), (U(control),)),))
 
+    def test_decode_instruction_limit(self):
+        cases = ((343, Limits(max_depth=0), 2),
+                 (7, Limits(max_variables=1), 7),
+                 (415, Limits(), 3),          # two implicit returns
+                 (5633207, Limits(), 4))      # two explicit returns
+        for pid, limits, count in cases:
+            with self.subTest(pid=pid, limits=limits):
+                self.assertEqual(decode(pid, limits=limits, max_instructions=count),
+                                 decode(pid, limits=limits))
+                with self.assertRaisesRegex(ValueError, "instruction limit exceeded"):
+                    decode(pid, limits=limits, max_instructions=count - 1)
+        with self.assertRaisesRegex(ValueError, "instruction limit exceeded"):
+            decode(1 << 200, max_variables=1, max_instructions=100)
+        with self.assertRaisesRegex(ValueError, "instruction limit exceeded"):
+            decode(1, max_instructions=0)
+        for limit, error in ((True, TypeError), (1.5, TypeError), (-1, ValueError)):
+            with self.assertRaises(error):
+                decode(1, max_instructions=limit)
+
     def test_invalid_values_and_syntax(self):
         for pid in (0, -1, True, False, 1.0, "1"):
             with self.assertRaises((TypeError, ValueError)):

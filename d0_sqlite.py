@@ -1,11 +1,13 @@
 """Transactional D0/component/nonrenewable snapshots shared with C++."""
 
-from itertools import islice
+from collections import OrderedDict
+from itertools import chain, islice
 from pathlib import Path
 import sqlite3
+from sys import getsizeof
 
 import d0_binary as binary
-from d0_sqlite_selection import prepare_plan_owner_index
+from d0_sqlite_selection import _GUARD_IMAGE_MIN, _SelectedTree, _query_ids, prepare_plan_owner_index
 
 
 _META = {"format": "pid-d0-sqlite-v1", "enumeration": "pid-tree-v1"}
@@ -19,14 +21,128 @@ _DDL = (
 _GUARD_DDL = "CREATE TABLE IF NOT EXISTS d0_guard_programs(key BLOB PRIMARY KEY,value INTEGER NOT NULL) WITHOUT ROWID"
 _COMPONENT_DDL = "CREATE TABLE IF NOT EXISTS l0_programs(key BLOB PRIMARY KEY,value INTEGER NOT NULL) WITHOUT ROWID"
 _RUNTIME_DDL = "CREATE TABLE IF NOT EXISTS l0_runtime(key TEXT PRIMARY KEY,value BLOB NOT NULL) WITHOUT ROWID"
+_READER_PREFIX = 'reader:v1:'
+_GUARD_IMAGE_BYTES = 256 << 10
+_PROOF_IMAGE_MIN = 4096
+_PROOF_IMAGE_BLOB_BYTES = 512 << 10
+_PROOF_IMAGE_BYTES = 3 << 20
 
 
-def _merge_l0_proofs(left, right, profile):
-    from l0_words import merge_proof_snapshots
-    return merge_proof_snapshots(left, right, profile=profile)
+class _GuardImages:
+    """Bounded exact images for one writer or a pending transaction."""
+    __slots__ = ('items', 'size')
+
+    def __init__(self):
+        self.items = OrderedDict()
+        self.size = 0
+
+    def put(self, flow, owner, blob, refs, bounds, tables):
+        if len(blob) < _GUARD_IMAGE_MIN:
+            return
+        weight = getsizeof(blob)+getsizeof(refs)+160+sum(map(getsizeof, refs.values()))
+        # Rows and facts are immutable and already owned by this flow's pool.
+        weight += getsizeof(bounds)+sum(map(getsizeof, bounds))+getsizeof(tables)+sum(map(getsizeof, tables))
+        if weight > _GUARD_IMAGE_BYTES:
+            return
+        self._remember(flow, (owner, blob, refs, bounds, tables, weight))
+
+    def _remember(self, flow, image):
+        weight = image[-1]
+        prior = self.items.pop(flow, None)
+        if prior is not None:
+            self.size -= prior[-1]
+        while self.size+weight > _GUARD_IMAGE_BYTES:
+            _, prior = self.items.popitem(last=False)
+            self.size -= prior[-1]
+        self.items[flow] = image
+        self.size += weight
+
+    def matching(self, flow, owner, blob, refs):
+        known = self.items.get(flow)
+        if (known is not None and known[0] == owner and known[1] == blob and
+                all(refs.get(matrix) == mid for matrix, mid in known[2].items())):
+            return known
+
+    def update(self, staged):
+        for flow, image in staged.items.items():
+            self._remember(flow, image)
 
 
-def _write_l0_runtime(connection, ledger, counters, *, start=None):
+def _guard_blob(snapshot, fact_values, known):
+    """Emit slot 80 with the same IDs and tuple encoding as tree_pack."""
+    write = binary._write_trees
+    out = bytearray(b'\x03\x0b')
+    write(out, [snapshot[1], snapshot[0]])
+    bounds = [len(out)]
+    prior = None if known is None else memoryview(known[1])
+    for index, (table, values) in enumerate(zip(snapshot[2:4], (snapshot[2], fact_values))):
+        old = () if known is None else known[4][index]
+        n = len(old)
+        if n and n <= len(values) and all(a is b for a, b in zip(old, values)):
+            start, end = known[3][index:index+2]
+            if n == len(values):
+                out.extend(prior[start:end])
+            else:
+                out.append(3)
+                out.extend(binary.uint(len(values)))
+                out.extend(prior[start+1+len(binary.uint(n)):end])
+                write(out, list(reversed(table[n:])))
+        else:
+            write(out, [table])
+        bounds.append(len(out))
+    write(out, list(reversed(snapshot[4:])))
+    return bytes(out), tuple(bounds)
+
+
+class _WriteImages:
+    """Images owned by one database session and published only after commit."""
+    __slots__ = ('database', 'guards', 'proof')
+
+    def __init__(self):
+        self.database = self.proof = None
+        self.guards = _GuardImages()
+
+    def publish(self, database, guards=None, proof=None, *, proof_written=False):
+        if self.database != database:
+            self.database, self.proof = database, None
+            self.guards = _GuardImages()
+        if guards is not None:
+            self.guards.update(guards)
+        if proof_written:
+            self.proof = proof
+
+    def reuse_proofs(self, profile, blob, base, tail):
+        if profile is None or blob is None or not _PROOF_IMAGE_MIN <= len(blob) <= _PROOF_IMAGE_BLOB_BYTES:
+            self.proof = None
+            return
+        if self.proof is not None and self.proof[1] is blob and self.proof[2].base is base:
+            return
+        from l0_words import _ProofIndex
+        index = _ProofIndex.from_base(base)
+        image = (profile, blob, index, tail)
+        self.proof = image if _proof_image_weight(*image) <= _PROOF_IMAGE_BYTES else None
+
+    @property
+    def retained_bytes(self):
+        return self.retained_bytes_with()
+
+    def retained_bytes_with(self, base=None, shared=()):
+        size = self.guards.size
+        if self.proof is not None:
+            size += _proof_image_weight(*self.proof)
+            owner = self.proof[2].base
+            if owner is not None and owner is not base and owner not in shared:
+                from d0_journal import runtime_bytes
+                size += runtime_bytes(owner)
+        return size
+
+
+def _proof_image_weight(profile, blob, index, tail=None):
+    return (index.measured_weight()+getsizeof(profile)+getsizeof(blob)+128+
+            (0 if tail is None else tail.retained_bytes()))
+
+
+def _write_l0_runtime(connection, ledger, counters, *, start=None, known=None, remember=False):
     connection.execute(_RUNTIME_DDL)
     previous = dict(connection.execute("SELECT key,value FROM l0_runtime WHERE key IN ('ledger','proofs')"))
     old_profile, old_proofs = previous.get('ledger'), previous.get('proofs')
@@ -37,18 +153,104 @@ def _write_l0_runtime(connection, ledger, counters, *, start=None):
             raise ValueError('invalid L0 ledger profile')
         profile = (1, max(old[1], profile[1]), max(old[2], profile[2]))
     profile_blob = binary.tree_pack(profile)
+    if known is not None and known[0] == profile_blob:
+        profile_blob = known[0]
     if start == ledger.proof_count and old_proofs is not None and old_profile == profile_blob:
-        return
+        return known if known is not None and known[:2] == (profile_blob, old_proofs) else None
     proofs = ledger.snapshot(start=start if old_proofs is not None else None)
+    image = tail = proof_blob = None
     if old_proofs is not None:
-        proofs = _merge_l0_proofs(binary.tree_unpack(_blob(old_proofs)), proofs, profile)
+        matching = known is not None and known[:2] == (old_profile, old_proofs)
+        if matching or remember and _PROOF_IMAGE_MIN <= len(old_proofs) <= _PROOF_IMAGE_BLOB_BYTES:
+            from l0_words import _ProofIndex
+            before = known[2] if matching else _ProofIndex(binary.tree_unpack(_blob(old_proofs)))
+            tail = known[3] if matching else None
+            additions = [] if tail is not None else None
+            image = before.merge(proofs, profile[2], owned=not matching, additions=additions)
+            if tail is not None:
+                if not additions and profile_blob == old_profile:
+                    proof_blob = known[1]
+                else:
+                    appended = tail.append(known[1], *profile[1:], additions)
+                    if appended is not None:
+                        proof_blob, tail = appended
+            if proof_blob is None:
+                proofs = image.snapshot(*profile[1:])
+        else:
+            from l0_words import merge_proof_snapshots
+            proofs = merge_proof_snapshots(binary.tree_unpack(_blob(old_proofs)), proofs, profile)
     elif proofs[1:3] != profile[1:3]:
         proofs = (proofs[0], *profile[1:3], *proofs[3:])
-    for key, value in (('ledger', profile_blob), ('proofs', binary.tree_pack(proofs))):
+    if proof_blob is None:
+        tail = None
+        if remember and len(proofs[-1]) >= 64:
+            from l0_proof_tail import AppendImage, pack
+            proof_blob, sections = pack(proofs)
+            if _PROOF_IMAGE_MIN <= len(proof_blob) <= _PROOF_IMAGE_BLOB_BYTES:
+                rows, matrices, _, records = proofs[3:]
+                mid, rid, bits, _ = records[-1]
+                tail = AppendImage((tuple(rows[i] for i in matrices[mid]), rows[rid], bits), sections)
+        else:
+            proof_blob = binary.tree_pack(proofs)
+    for key, value in (('ledger', profile_blob), ('proofs', proof_blob)):
         if previous.get(key) != value:
             connection.execute('INSERT OR REPLACE INTO l0_runtime VALUES(?,?)', (key, value))
             counters['written_bytes'] += len(key)+len(value)
+    if remember and _PROOF_IMAGE_MIN <= len(proof_blob) <= _PROOF_IMAGE_BLOB_BYTES:
+        if image is None:
+            from l0_words import _ProofIndex
+            image = _ProofIndex(proofs)
+        result = profile_blob, proof_blob, image, tail
+        if _proof_image_weight(*result) <= _PROOF_IMAGE_BYTES:
+            return result
+    return None
 
+
+def _split_l0_reader(snapshot):
+    if snapshot[0] != 7:
+        return snapshot, ()
+    # Keep the last canonical version without a reader selector in slot 140.
+    phase, _, _, quadratic, geometric = snapshot[6]
+    version = 6 if phase or quadratic or geometric else 5 if snapshot[5][0] else 4
+    return (version, *snapshot[1:version+1]), snapshot[7]
+
+
+def _unpack_l0_reader(blob):
+    from l0_generic import _validate_next_recipe
+
+    return _validate_next_recipe(binary.tree_unpack(_blob(blob)))
+
+def _write_l0_reader(connection, owner, plan, live, recipe, counters):
+    key = f'{_READER_PREFIX}{owner}'
+    row = connection.execute('SELECT value FROM l0_runtime WHERE key=?', (key,)).fetchone()
+    prior = _unpack_l0_reader(row[0]) if row is not None else ()
+    winner = min(prior, recipe) if prior else recipe
+    if winner != live:
+        from l0_generic import GenericPlan
+
+        stage, depth, kind = winner
+        check = GenericPlan(plan.program, plan.width, limits=plan.limits)
+        if check.prepare_next(stage, depth) != kind:
+            raise ValueError('uncertified SQLite L0 reader selector')
+    if winner != prior:
+        value = binary.tree_pack(winner)
+        connection.execute('INSERT OR REPLACE INTO l0_runtime VALUES(?,?)', (key, value))
+        counters['written_bytes'] += len(key)+len(value)
+
+
+def _attach_l0_reader(snapshot, blob):
+    from l0_generic import _next_recipe, _version3
+
+    snapshot = _version3(snapshot)
+    recipe = _unpack_l0_reader(blob)
+    legacy = _next_recipe(snapshot)
+    if legacy and legacy <= recipe:
+        return snapshot
+    if snapshot[0] == 4:
+        snapshot = (*snapshot, (0,))
+    if snapshot[0] <= 5:
+        snapshot = (*snapshot, (0, 0, (), 0, 0))
+    return (7, *snapshot[1:7], recipe)
 
 def _merge_activity(previous, current):
     left, right = binary.tree_unpack(previous), binary.tree_unpack(current)
@@ -132,14 +334,14 @@ def _metadata(connection, create=False, *, accept_empty=False):
         connection.executemany("INSERT INTO d0_meta VALUES(?,?)", _META.items())
         return
     if not names and accept_empty:
-        return False
+        return names
     if not {"d0_meta", "d0_objects", "d0_entries", "d0_programs"} <= names:
         raise ValueError("not a D0 SQLite cache")
     values = dict(connection.execute("SELECT key,value FROM d0_meta"))
     if (values.get('enumeration') != _META['enumeration'] or
             values.get('format') not in (_META['format'], 'pid-d0-sqlite-v2', 'pid-d0-sqlite-v3')):
         raise ValueError("incompatible D0 cache metadata")
-    return True
+    return names
 
 
 def _blob(value):
@@ -200,11 +402,9 @@ def contains_program(path, pid, limits):
     connection = sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True, isolation_level=None)
     try:
         connection.execute('BEGIN')
-        tables = {row[0] for row in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        tables = _metadata(connection, accept_empty=True)
         if not tables:
             return False
-        _metadata(connection)
         key = _program_key(pid, limits)
         return any(connection.execute(f'SELECT 1 FROM {table} WHERE key=?', (key,)).fetchone()
                    for table in ('l0_programs', 'd0_programs', 'd0_guard_programs') if table in tables)
@@ -439,7 +639,8 @@ def _small_power_value(plan, matrix_id, representative):
     return binary.tree_pack(snapshot)
 
 
-def _write_journal(connection, pool, journal, object_id, entry, bind, matrix_by_sql, counters):
+def _write_journal(connection, pool, journal, object_id, entry, guard_entry, generic_entry,
+                   bind, matrix_by_sql, counters):
     """Encode only pending facts and the objects referenced by those facts."""
     identifiers = {}
 
@@ -619,7 +820,8 @@ def _write_journal(connection, pool, journal, object_id, entry, bind, matrix_by_
     if guarded or journal.bindings.get('d0_guard_programs'):
         connection.execute(_GUARD_DDL)
     for flow in guarded:
-        fact(flow_id(flow), 80, b'', binary.tree_pack(flow.snapshot(matrix_id)))
+        counters['facts_visited'] += 1
+        guard_entry(flow_id(flow), flow, matrix_id)
     for left, right in journal.products:
         result = pool._products[left.identity, right.identity]
         fact(matrix_id(left), 7, binary.uint(matrix_id(right)), binary.uint(matrix_id(result)))
@@ -630,7 +832,8 @@ def _write_journal(connection, pool, journal, object_id, entry, bind, matrix_by_
             records.append((index, recipe_id(recipe), tuple(mapping)))
         fact(word_id(word), 82, b'', binary.tree_pack((1, tuple(records))))
     for word in journal.generic_words:
-        fact(word_id(word), 140, b'', binary.tree_pack(pool._l0_generic[word].export()))
+        counters['facts_visited'] += 1
+        generic_entry(word_id(word), pool._l0_generic[word])
     for word in journal.extension_words:
         plan = pool._extension_plans[word]
         owner = object_for(16, plan, lambda p: _extension_identity(p, word_id, recipe_id))
@@ -659,8 +862,165 @@ def _database_identity(path):
     return status.st_dev, status.st_ino
 
 
-def checkpoint(pool, path, *, force=False):
-    """Commit the interactive journal and keep it intact after a failed write."""
+def _wal_reset_fixed():
+    version = sqlite3.sqlite_version_info
+    return (version >= (3, 51, 3) or (3, 50, 7) <= version < (3, 51, 0) or
+            (3, 44, 6) <= version < (3, 45, 0))
+
+
+def _sqlite_busy(error):
+    code = getattr(error, 'sqlite_errorcode', None)
+    if code is None:
+        return str(error) == 'database is locked'
+    return (code & 0xff) == sqlite3.SQLITE_BUSY
+
+
+class SqliteWindow:
+    """Own a SQLite handle for a caller-delimited series of transactions."""
+
+    __slots__ = ('path', '_identity', '_connection', '_readonly', '_legacy_wal',
+                 '_wal_full', '_restore_delete', '_wal_path', '_batch_pids', '_wal_retry_pid')
+
+    _BATCH_WAL_BYTES = 4 << 20
+
+    def __init__(self, path, *, wal_full=False):
+        """Opt into WAL only when every client uses a corrected SQLite."""
+        self.path = Path(path).absolute()
+        self._identity = self._connection = self._legacy_wal = None
+        self._readonly = False
+        self._wal_full = wal_full
+        self._restore_delete = False
+        self._wal_path = None
+        self._batch_pids = self._wal_retry_pid = 0
+
+    @staticmethod
+    def wal_full_available():
+        return _wal_reset_fixed()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _exc_type, error, _traceback):
+        try:
+            self.close()
+        except (sqlite3.Error, OSError) as cleanup:
+            if error is None:
+                raise
+            if hasattr(error, 'add_note'):
+                error.add_note(f'SQLite window close failed: {cleanup}')
+
+    def close(self):
+        handle, identity = self._connection, self._identity
+        restore, self._restore_delete = self._restore_delete, False
+        self._connection = self._identity = self._legacy_wal = None
+        self._wal_path = None
+        self._batch_pids = self._wal_retry_pid = 0
+        if handle is None:
+            return
+        try:
+            if restore and _database_identity(self.path) == identity:
+                handle.rollback()
+                handle.execute('PRAGMA busy_timeout=0')
+                if not handle.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
+                    # Another connection may take the lock after the drain.
+                    try:
+                        handle.execute('PRAGMA journal_mode=DELETE').fetchone()
+                    except sqlite3.OperationalError as error:
+                        if not _sqlite_busy(error):
+                            raise
+        finally:
+            handle.close()
+
+    def finish_batch_pid(self, *, final=False):
+        """Limit a reused handle after a completed PID, outside its transaction."""
+        handle = self._connection
+        if handle is not None and handle.in_transaction:
+            raise RuntimeError('SQLite cache connection already has a transaction')
+        self._batch_pids += 1
+        wal = self._wal_path
+        if wal is not None and not self._readonly and self._batch_pids >= self._wal_retry_pid:
+            try:
+                over_budget = wal.stat().st_size >= self._BATCH_WAL_BYTES
+            except OSError:
+                over_budget = False
+            if over_budget and _database_identity(self.path) == self._identity:
+                timeout, = handle.execute('PRAGMA busy_timeout').fetchone()
+                handle.execute('PRAGMA busy_timeout=0')
+                try:
+                    busy, _, _ = handle.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+                finally:
+                    handle.execute(f'PRAGMA busy_timeout={timeout}')
+                if busy:
+                    # A pinned reader can keep the log above budget. Keep the
+                    # handle and delay the next attempt instead of reopening.
+                    self._wal_retry_pid = self._batch_pids+16
+        if final or self._batch_pids >= (64 if wal is not None else 32):
+            self.close()
+
+    def acquire(self, path, *, write):
+        if Path(path).absolute() != self.path:
+            raise ValueError('SQLite connection belongs to a different cache file')
+        before = _database_identity(self.path)
+        if before is not None and before == self._legacy_wal:
+            return None
+        handle = self._connection
+        if handle is not None:
+            if handle.in_transaction:
+                raise RuntimeError('SQLite cache connection already has a transaction')
+            if self._identity == before and not (write and self._readonly):
+                return handle
+            self.close()
+        readonly = False
+        if write:
+            handle = sqlite3.connect(self.path, isolation_level=None)
+        else:
+            uri = self.path.resolve().as_uri()
+            try:
+                handle = sqlite3.connect(uri+'?mode=rw', uri=True, isolation_level=None)
+            except sqlite3.OperationalError as error:
+                try:
+                    handle = sqlite3.connect(uri+'?mode=ro', uri=True, isolation_level=None)
+                except sqlite3.OperationalError:
+                    raise error from None
+                readonly = True
+        try:
+            opened = _database_identity(self.path)
+            if opened is None or before is not None and opened != before:
+                raise RuntimeError('SQLite file changed during connection open')
+            # Keep the old per-operation handle lifetime for a WAL file on an
+            # SQLite version affected by the concurrent WAL-reset race.
+            journal, = handle.execute('PRAGMA journal_mode').fetchone()
+            if journal == 'wal':
+                if not self.wal_full_available():
+                    handle.close()
+                    self._legacy_wal = opened
+                    return None
+                handle.execute('PRAGMA synchronous=FULL')
+            elif self._wal_full and journal == 'delete' and not readonly and self.wal_full_available():
+                handle.execute('PRAGMA synchronous=FULL')
+                try:
+                    self._restore_delete = handle.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
+                except sqlite3.OperationalError as error:
+                    if not _sqlite_busy(error):
+                        raise
+            if journal == 'wal' or self._restore_delete:
+                _, _, filename = handle.execute('PRAGMA database_list').fetchone()
+                self._wal_path = Path(filename+'-wal')
+        except BaseException:
+            handle.close()
+            raise
+        self._connection, self._identity, self._readonly = handle, opened, readonly
+        return handle
+
+
+_CacheConnection = SqliteWindow
+
+
+def checkpoint(pool, path, *, force=False, connection=None, _images=None):
+    """Commit the journal and keep it intact after a failed write.
+
+    A borrowed cache connection is kept open. Each call owns its transaction.
+    """
     journal = pool._journal
     if journal is None:
         raise ValueError('interactive checkpoint requires a journal')
@@ -669,26 +1029,32 @@ def checkpoint(pool, path, *, force=False):
     ledger = getattr(pool, '_l0_ledger', None)
     if not journal and not force and (ledger is None or ledger.proof_count == journal.proofs_saved):
         return dict(written_bytes=0, objects_visited=0, facts_visited=0, fallback=False)
-    counters = save(pool, path, _journal=journal, _force=force, _expected_file=before)
+    counters = save(pool, path, connection=connection, _journal=journal, _force=force,
+                    _expected_file=before, _images=_images)
     journal.clear()
     return counters
 
 
-def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
+def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_file=None, _images=None):
     """Merge an explicit snapshot, committing all objects and facts atomically."""
-    connection = sqlite3.connect(path, isolation_level=None)
+    borrowed = connection
+    connection = None if borrowed is None else borrowed.acquire(path, write=True)
+    if connection is None:
+        borrowed = None
+        connection = sqlite3.connect(path, isolation_level=None)
     counters = dict(inserted_objects=0, written_entries=0, written_programs=0, written_bytes=0)
     if _journal is not None:
         counters.update(objects_visited=0, facts_visited=0, fallback=_force or _journal.full)
     try:
         opened = None
-        if _journal is not None:
+        if _journal is not None or borrowed is not None or _images is not None:
             opened = _database_identity(path)
-            if opened is None or (_expected_file is not None and opened != _expected_file):
+            if (opened is None or (_expected_file is not None and opened != _expected_file) or
+                    borrowed is not None and opened != borrowed._identity):
                 raise RuntimeError('SQLite file changed during checkpoint')
 
         def verify_file():
-            if _journal is not None and _database_identity(path) != opened:
+            if opened is not None and _database_identity(path) != opened:
                 raise RuntimeError('SQLite file changed during checkpoint')
 
         connection.execute("BEGIN IMMEDIATE")
@@ -698,7 +1064,14 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
         activities = getattr(pool, '_activities', {})
         generic = getattr(pool, '_l0_generic', {})
         ledger = getattr(pool, '_l0_ledger', None) if generic else None
+        same_image_database = _images is not None and opened == _images.database
+        guards = _images.guards if same_image_database else None
+        proof = _images.proof if same_image_database else None
+        staged_guards = _GuardImages() if _images is not None else None
+        pending_guards = {}
         runtime_written = False
+        reader_table_ready = False
+        pending_readers = {}
         small_powers = getattr(pool, '_small_powers', {})
         if generic or small_powers:
             connection.execute("UPDATE d0_meta SET value='pid-d0-sqlite-v3' WHERE key='format' "
@@ -724,16 +1097,43 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
             counters['written_bytes'] += len(digest)+len(data)
             return identifier
 
-        def merged(owner, slot, value, previous):
+        def merged(owner, slot, value, previous, known_guard=None):
+            nonlocal reader_table_ready
+            if slot == 80:
+                flow, snapshot, refs, fact_values = pending_guards.pop(owner)
+                if fact_values is None:
+                    source, bounds = binary.tree_pack(snapshot), None
+                else:
+                    source, bounds = _guard_blob(snapshot, fact_values, known_guard)
+                if previous is not None and previous != source and known_guard is None:
+                    from d0_guarded import merge_snapshots
+                    value = binary.tree_pack(merge_snapshots(binary.tree_unpack(previous), snapshot))
+                    if value != source:
+                        return value
+                if bounds is not None:
+                    staged_guards.put(flow, owner, source, refs, bounds, (snapshot[2], tuple(fact_values)))
+                return source
+            if slot == 140:
+                plan, live = pending_readers.pop(owner)
+                recipe = live
+                if previous is not None and previous != value:
+                    from l0_generic import merge_snapshots
+                    snapshot, legacy = _split_l0_reader(merge_snapshots(
+                        binary.tree_unpack(previous), binary.tree_unpack(value)))
+                    value = binary.tree_pack(snapshot)
+                    if legacy:
+                        recipe = min(recipe, legacy) if recipe else legacy
+                if recipe:
+                    if not runtime_written and not reader_table_ready:
+                        connection.execute(_RUNTIME_DDL)
+                        reader_table_ready = True
+                    _write_l0_reader(connection, owner, plan, live, recipe, counters)
+                return value
             if previous is not None:
                 if previous == value:
                     return previous
                 if slot == 3:
                     value = _merge_coefficients(matrix_by_sql[owner], previous, value)
-                elif slot == 80:
-                    from d0_guarded import merge_snapshots
-                    value = binary.tree_pack(merge_snapshots(
-                        binary.tree_unpack(previous), binary.tree_unpack(value)))
                 elif slot == 82:
                     value = _merge_children(previous, value)
                 elif slot in (83, 85, 95):
@@ -744,15 +1144,11 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
                     value = _merge_scatter(previous, value)
                 elif slot == 112:
                     value = _merge_activity(previous, value)
-                elif slot == 140:
-                    from l0_generic import merge_snapshots
-                    value = binary.tree_pack(merge_snapshots(
-                        binary.tree_unpack(previous), binary.tree_unpack(value)))
                 elif slot == 141:
                     from d0_small_power import merge_snapshots
                     value = binary.tree_pack(merge_snapshots(
                         binary.tree_unpack(previous), binary.tree_unpack(value)))
-                if previous != value and slot not in (3, 80, 82, 83, 85, 90, 95, 99, 112, 140, 141):
+                if previous != value and slot not in (3, 80, 82, 83, 85, 90, 95, 99, 112, 141):
                     raise ValueError("conflicting D0 cache knowledge")
             return value
 
@@ -763,6 +1159,7 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
             if not pending_entries:
                 return
             owner = pending_owner
+            known_guard = None
             if first_writes is not None and owner not in first_writes:
                 first_writes.add(owner)
                 if len(first_writes) == 4096:
@@ -772,7 +1169,17 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
                 slot, key, _ = pending_entries[0]
                 row = connection.execute("SELECT value FROM d0_entries WHERE owner=? AND slot=? AND key=?",
                                          (owner, slot, key)).fetchone()
-                old = {} if row is None else {(slot, key): _blob(row[0])}
+                if row is None:
+                    old = {}
+                else:
+                    previous = _blob(row[0])
+                    if slot == 80 and guards is not None:
+                        flow, _, refs, _ = pending_guards[owner]
+                        known_guard = guards.matching(flow, owner, previous, refs)
+                        if known_guard is not None:
+                            previous = known_guard[1]
+                    old = {(slot, key): previous}
+                    del row
             else:
                 wanted = dict.fromkeys((slot, key) for slot, key, _ in pending_entries)
                 placeholders = ','.join(['(?,?)']*len(wanted))
@@ -785,7 +1192,7 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
             for slot, key, value in pending_entries:
                 index = slot, key
                 previous = changes.get(index, old.get(index))
-                value = merged(owner, slot, value, previous)
+                value = merged(owner, slot, value, previous, known_guard)
                 if value != previous:
                     changes[index] = value
             if changes:
@@ -806,6 +1213,34 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
             pending_bytes += size
             if _journal is not None and counters['fallback']:
                 counters['facts_visited'] += 1
+
+        def guard_entry(owner, flow, matrix_id):
+            nonlocal pending_owner, pending_bytes
+            # Bound the lifetime of the deferred tree and keep preceding
+            # entries visible before looking up the prior image.
+            flush_entries()
+            refs = {}
+
+            def remember_matrix(matrix):
+                if matrix not in refs:
+                    refs[matrix] = matrix_id(matrix)
+                return refs[matrix]
+
+            fact_values = [] if staged_guards is not None else None
+            snapshot = flow.snapshot(remember_matrix if staged_guards is not None else matrix_id,
+                                     fact_values=fact_values)
+            pending_guards[owner] = flow, snapshot, refs, fact_values
+            # Give the pending batch its normal byte limit until this guard
+            # is encoded against the slot value read by flush_entries.
+            pending_owner, pending_bytes = owner, 1 << 20
+            pending_entries.append((80, b'', None))
+            if _journal is not None and counters['fallback']:
+                counters['facts_visited'] += 1
+
+        def generic_entry(owner, plan):
+            snapshot, recipe = _split_l0_reader(plan.export())
+            pending_readers[owner] = plan, recipe
+            entry(owner, 140, b'', binary.tree_pack(snapshot))
 
         def bind(table, records):
             records = iter(records)
@@ -830,8 +1265,11 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
                 prepare_plan_owner_index(connection)
             verify_file()
             connection.commit()
-            if _journal is not None:
+            if opened is not None:
                 verify_file()
+            if _images is not None:
+                _images.publish(opened, staged_guards, proof, proof_written=runtime_written)
+            if _journal is not None:
                 _journal.database = opened
                 if runtime_written:
                     _journal.proofs_saved = ledger.proof_count
@@ -840,9 +1278,11 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
         if _journal is not None and not counters['fallback']:
             matrix_by_sql = {}
             if ledger is not None and (not _journal.runtime_saved or ledger.proof_count != _journal.proofs_saved):
-                _write_l0_runtime(connection, ledger, counters, start=_journal.proofs_saved)
+                proof = _write_l0_runtime(connection, ledger, counters, start=_journal.proofs_saved,
+                                          known=proof, remember=_images is not None)
                 runtime_written = True
-            _write_journal(connection, pool, _journal, object_id, entry, bind, matrix_by_sql, counters)
+            _write_journal(connection, pool, _journal, object_id, entry, guard_entry, generic_entry,
+                           bind, matrix_by_sql, counters)
             flush_entries()
             commit()
             return counters
@@ -853,11 +1293,13 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
             if token not in matrix_ids:
                 matrix_ids[token] = object_id(1, _matrix_blob(matrix))
             return matrix_ids[token]
-        guard_ids, guard_snapshots = {}, {}
+        guard_ids = {}
+        if pool._guard_flows:
+            connection.execute(_GUARD_DDL)
         for flow in pool._guard_flows.values():
             identifier = object_id(5, binary.tree_pack(flow.object_identity))
             guard_ids[id(flow)] = identifier
-            guard_snapshots[identifier] = binary.tree_pack(flow.snapshot(matrix_id))
+            guard_entry(identifier, flow, matrix_id)
         matrices = tuple(pool._matrices.values())
         from d0_small_power import legacy_representatives, legacy_saved_ladder
         legacy_context = legacy_representatives(pool)
@@ -938,10 +1380,6 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
             return prepared_ids[data]
         for program in pool._prepared.values():
             prepared_id(program)
-        if guard_ids:
-            connection.execute(_GUARD_DDL)
-        for identifier, snapshot in guard_snapshots.items():
-            entry(identifier, 80, b"", snapshot)
         bind('d0_programs', ((_program_key(pid, limits), prepared_id(program))
              for (pid, limits), program in pool._programs.items() if not hasattr(program, 'flow')))
         bind('d0_guard_programs', ((_program_key(pid, limits), guard_ids[id(program.flow)])
@@ -957,10 +1395,10 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
                 entry(identifier, 81, b"", binary.uint(prepared_id(word.prepared)))
         if generic:
             if ledger is not None:
-                _write_l0_runtime(connection, ledger, counters)
+                proof = _write_l0_runtime(connection, ledger, counters, known=proof, remember=_images is not None)
                 runtime_written = True
             for word, plan in generic.items():
-                entry(word_ids[word], 140, b'', binary.tree_pack(plan.export()))
+                generic_entry(word_ids[word], plan)
         recipe_ids = {}
         for recipe in pool._recipes.values():
             data = (1, recipe.width, tuple((word_ids[p.word], p.local_to_global)
@@ -1031,30 +1469,43 @@ def save(pool, path, *, _journal=None, _force=False, _expected_file=None):
         connection.rollback()
         raise
     finally:
-        connection.close()
+        if borrowed is None:
+            connection.close()
 
 
 class _ResidentProofs:
     """The latest validated proof image for a console session."""
-    __slots__ = ('key', 'base')
+    __slots__ = ('key', 'base', 'tail')
 
     def __init__(self):
-        self.key = self.base = None
+        self.key = self.base = self.tail = None
 
     @property
     def retained_bytes(self):
         from sys import getsizeof
         if self.key is None:
             return 0
-        return getsizeof(self.key)+sum(getsizeof(blob) for blob in self.key[1:] if blob is not None)
+        return (getsizeof(self.key)+sum(getsizeof(blob) for blob in self.key[1:] if blob is not None)+
+                (0 if self.tail is None else self.tail.retained_bytes()))
+
+    def retained_bytes_with(self, images, shared=()):
+        size = self.retained_bytes + images.retained_bytes_with(self.base, shared)
+        if self.key is not None and images.proof is not None:
+            size -= sum(getsizeof(blob) for blob, image in zip(self.key[1:], images.proof)
+                        if blob is not None and blob is image)
+            if self.tail is not None and self.tail is images.proof[3]:
+                size -= self.tail.retained_bytes()
+        return size
 
 
-def load_resident(path, request, *, _proof_cache=None):
+def load_resident(path, request, *, _proof_cache=None, connection=None, _images=None):
     """Find a console PID and hydrate its closure from the same read snapshot."""
-    return load(path, programs=(request,), _accept_empty=True, _proof_cache=_proof_cache)
+    return load(path, programs=(request,), _accept_empty=True, _proof_cache=_proof_cache,
+                connection=connection, _images=_images)
 
 
-def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache=None):
+def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache=None, connection=None,
+         _images=None):
     """Read a consistent snapshot into a new pool; never calculate transitions."""
     import d0
     from pid import Limits, _integer
@@ -1073,23 +1524,35 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
 
     database_path = Path(path)
     status = None
-    if _accept_empty:
+    if _accept_empty or connection is not None or _images is not None:
         try:
             status = database_path.stat()
         except FileNotFoundError:
-            return None
+            if _accept_empty:
+                return None
+            raise
     elif not database_path.is_file():
         raise FileNotFoundError(database_path)
-    connection = sqlite3.connect(database_path.resolve().as_uri()+"?mode=ro", uri=True,
-                                 isolation_level=None)
+    borrowed = connection
+    connection = None if borrowed is None else borrowed.acquire(database_path, write=False)
+    if connection is None:
+        borrowed = None
+        connection = sqlite3.connect(database_path.resolve().as_uri()+"?mode=ro", uri=True, isolation_level=None)
     try:
         pending_proofs = None
+        proof_key = proof_base = proof_tail = None
+        pending_guards = _GuardImages() if _images is not None else None
+        raw_guard_images = {}
+        if borrowed is not None and (status.st_dev, status.st_ino) != borrowed._identity:
+            raise RuntimeError('SQLite file changed during restore')
         connection.execute("BEGIN")
-        if not _metadata(connection, accept_empty=_accept_empty):
+        tables = _metadata(connection, accept_empty=_accept_empty)
+        if not tables:
             return None
         if keys is not None or not learned:
             from d0_sqlite_selection import select
-            objects, selected_entries, selected_bindings = select(connection, keys, learned)
+            options = {'guard_image_bytes': _GUARD_IMAGE_BYTES} if pending_guards is not None else {}
+            objects, selected_entries, selected_bindings = select(connection, keys, learned, tables=tables, **options)
             if _accept_empty and not any(selected_bindings.values()):
                 return None
         else:
@@ -1181,11 +1644,17 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
         generic_records, small_power_records = {}, {}
         entry_rows = (connection.execute("SELECT owner,slot,key,value FROM d0_entries")
                       if selected_entries is None else selected_entries)
+
+        def restore_tree(value):
+            # Selection marks the tree descriptors it already decoded.
+            # They still pass the same owner, reference and content checks.
+            return value.value if type(value) is _SelectedTree else binary.tree_unpack(_blob(value))
+
         for owner, slot, key, value in entry_rows:
             if slot == 141:
                 if owner not in matrices or not 4 <= matrices[owner].size <= 16 or _blob(key):
                     raise ValueError('invalid small-power owner/key')
-                small_power_records[owner] = binary.tree_unpack(_blob(value))
+                small_power_records[owner] = restore_tree(value)
                 continue
             if slot == 140:
                 if owner not in objects or objects[owner][0] not in (5, 6) or _blob(key):
@@ -1253,7 +1722,9 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             if owner in objects and objects[owner][0] == 5:
                 if slot != 80 or key or owner in guard_records:
                     raise ValueError("invalid guarded owner entry")
-                guard_records[owner] = binary.tree_unpack(_blob(value))
+                guard_records[owner] = restore_tree(value)
+                if type(value) is _SelectedTree and value.image is not None:
+                    raw_guard_images[owner] = value.image
                 continue
             if owner in objects and objects[owner][0] in (6, 7, 8):
                 kind = objects[owner][0]
@@ -1262,7 +1733,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if slot == 81:
                     word_records[owner] = require(_read_uint(value), 3)
                 else:
-                    child_records[owner] = binary.tree_unpack(_blob(value))
+                    child_records[owner] = restore_tree(value)
                 continue
             if owner in objects and objects[owner][0] > 4:
                 continue  # Other caches may share the object/entry tables.
@@ -1545,11 +2016,21 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if learned:
                     raise ValueError("missing guarded snapshot")
                 guard_records[owner] = (1, None, *((),)*9)
+            image = raw_guard_images.get(owner)
+            image_tables = [] if image is not None else None
             flow = Flow.restore(pool, identity, guard_records[owner],
-                                lambda mid: matrices[require(mid, 1)], row_atoms=row_atoms)
+                                lambda mid: matrices[require(mid, 1)], row_atoms=row_atoms, image_tables=image_tables)
             flow.identity = len(pool._guard_flows)
             pool._retain_flow(flow)
             objects[owner] = kind, flow
+            if image is not None:
+                blob, bounds = image
+                snapshot = guard_records[owner]
+                ids = {state[5] for state in snapshot[4] if state[5] is not None}
+                ids.update(product[2] for product in snapshot[9])
+                refs = {matrices[mid]: mid for mid in ids}
+                if len(refs) == len(ids):
+                    pending_guards.put(flow, owner, blob, refs, bounds, tuple(image_tables))
         for key, identifier in bindings('d0_programs'):
             require(identifier, 3)
             pid, limits = _read_program_key(key)
@@ -1557,7 +2038,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             if limits.max_variables is not None and width > limits.max_variables:
                 raise ValueError("D0 program exceeds its variable limit")
             pool._programs[pid, limits] = d0.D0(pool, matrices[mid], supports[sid], width, active, pid)
-        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='d0_guard_programs'").fetchone():
+        if 'd0_guard_programs' in tables:
             from d0_guarded import GuardedD0
             for key, identifier in bindings('d0_guard_programs'):
                 require(identifier, 5)
@@ -1566,11 +2047,11 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if (pid, limits) in pool._programs or (limits.max_variables is not None and flow.width > limits.max_variables):
                     raise ValueError("invalid guarded PID binding")
                 pool._programs[pid, limits] = GuardedD0(pool, flow, pid)
-        has_components = bool(connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='l0_programs'").fetchone())
+        has_components = 'l0_programs' in tables
         if has_components or any(kind in (5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17) for kind, _ in objects.values()):
             from components import (Analysis, Part, _ChainWord, remember_child_body,
-                                    remember_word, remember_recipe, validate_child_link)
+                                    remember_word, remember_recipe, restore_spine_views,
+                                    validate_child_link)
             from d0_guarded import GuardedD0
             words, recipes = {}, {}
             for owner, (kind, data) in objects.items():
@@ -1627,6 +2108,7 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                         if token is not None and len(validated_children) < 256:
                             validated_children[token] = checked
                     pool._child_plans[word, index] = recipe, checked
+            restore_spine_views(pool, words, recipes)
             for owner, (kind, data) in objects.items():
                 if kind != 9:
                     continue
@@ -1825,20 +2307,38 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
             from l0_generic import GenericPlan
             from l0_words import Ledger
             proof_blob = profile_blob = None
-            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='l0_runtime'").fetchone():
-                records = {key: _blob(blob) for key, blob in connection.execute(
-                    "SELECT key,value FROM l0_runtime WHERE key IN ('ledger','proofs')")}
-                profile_blob, proof_blob = records.get('ledger'), records.get('proofs')
+            reader_records = {}
+            if 'l0_runtime' in tables:
+                if keys is None:
+                    records = connection.execute(
+                        "SELECT key,value FROM l0_runtime WHERE key IN ('ledger','proofs') OR (key>=? AND key<?)",
+                        (_READER_PREFIX, 'reader:v1;'))
+                else:
+                    runtime_keys = chain(('ledger', 'proofs'), (f'{_READER_PREFIX}{i}' for i in generic_records))
+                    records = _query_ids(connection, runtime_keys, 'SELECT key,value FROM l0_runtime WHERE key IN ({})')
+                reader_records = dict(records)
+                if 'ledger' in reader_records:
+                    profile_blob = _blob(reader_records.pop('ledger'))
+                if 'proofs' in reader_records:
+                    proof_blob = _blob(reader_records.pop('proofs'))
             identity = None if status is None else (status.st_dev, status.st_ino)
             proof_key = identity, profile_blob, proof_blob
             if _proof_cache is not None and _proof_cache.key == proof_key:
-                ledger = Ledger.from_base(_proof_cache.base)
+                proof_key, proof_base, proof_tail = _proof_cache.key, _proof_cache.base, _proof_cache.tail
+                ledger = Ledger.from_base(proof_base)
             else:
                 profile = (1, 65536, 8 << 20) if profile_blob is None else binary.tree_unpack(profile_blob)
                 if (not isinstance(profile, tuple) or len(profile) != 3 or profile[0] != 1 or
                         any(type(v) is not int or v < 0 for v in profile[1:])):
                     raise ValueError('invalid generic L0 ledger')
-                snapshot = None if proof_blob is None else binary.tree_unpack(proof_blob)
+                order = bounds = None
+                if (_images is not None and _proof_cache is not None and proof_blob is not None and
+                        _PROOF_IMAGE_MIN <= len(proof_blob) <= _PROOF_IMAGE_BLOB_BYTES):
+                    from l0_proof_tail import read
+                    snapshot, bounds = read(proof_blob)
+                    order = [] if bounds else None
+                else:
+                    snapshot = None if proof_blob is None else binary.tree_unpack(proof_blob)
                 if proof_blob is not None and snapshot is None:
                     raise ValueError('invalid shared L0 proof cache')
                 if _proof_cache is None:
@@ -1846,9 +2346,14 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                     if snapshot is not None:
                         ledger.restore_snapshot(snapshot)
                 else:
-                    base = Ledger.validate_base(profile[1], profile[2], snapshot)
-                    pending_proofs = proof_key, base
-                    ledger = Ledger.from_base(base)
+                    previous = (_proof_cache.base if identity is not None and _proof_cache.key is not None and
+                                _proof_cache.key[0] == identity else None)
+                    proof_base = Ledger.validate_base(profile[1], profile[2], snapshot, previous, order=order)
+                    if order:
+                        from l0_proof_tail import AppendImage
+                        proof_tail = AppendImage(order[0], bounds)
+                    pending_proofs = proof_key, proof_base, proof_tail
+                    ledger = Ledger.from_base(proof_base)
             pool._l0_ledger = ledger
             pool._checkpoint_runtime = profile_blob is not None and proof_blob is not None
             pool._l0_generic = {}
@@ -1856,6 +2361,9 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 word = words.get(owner)
                 if word is None or word.calls:
                     raise ValueError('missing generic L0 word')
+                reader_key = f'{_READER_PREFIX}{owner}'
+                if reader_key in reader_records:
+                    snapshot = _attach_l0_reader(snapshot, reader_records[reader_key])
                 plan = GenericPlan.restore(word.program, word.width, snapshot, pool=pool, ledger=ledger)
                 plan.bind_word(word)
                 pool._l0_generic[word] = plan
@@ -1866,15 +2374,22 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 raise RuntimeError('SQLite file changed during restore')
             pool._path = database_path
             pool._checkpoint_database = identity
+            if pending_guards is not None:
+                _images.publish(identity, pending_guards)
+                if proof_base is not None:
+                    _images.reuse_proofs(*proof_key[1:], proof_base, proof_tail)
         if pending_proofs is not None:
-            _proof_cache.key, _proof_cache.base = pending_proofs
+            _proof_cache.key, _proof_cache.base, _proof_cache.tail = pending_proofs
         return pool
     except sqlite3.Error as error:
         raise ValueError("invalid D0 SQLite cache") from error
     except (TypeError, IndexError, KeyError, OverflowError) as error:
         raise ValueError("malformed component SQLite cache") from error
     finally:
-        connection.close()
+        if borrowed is None:
+            connection.close()
+        elif connection.in_transaction:
+            connection.rollback()
 
 
-__all__ = ["save", "load"]
+__all__ = ["SqliteWindow", "save", "load"]

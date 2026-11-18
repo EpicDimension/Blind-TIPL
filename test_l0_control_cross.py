@@ -1,14 +1,33 @@
 """Exact structural partition and clock parity between Python and portable GMP."""
 import json
 import os
-from pathlib import Path
 import subprocess
 import unittest
 
-from l0_classify import classify_control
+from l0_classify import classify_control, graph_class
+from native_test_paths import native_executable
 from test_l0_total_regression import random_cases
 
-HERE = Path(__file__).resolve().parent
+
+
+class SparseHistory(unittest.TestCase):
+    def test_wide_sparse_cycles_match_the_canonical_bitset_order(self):
+        edges = [(v+1,) for v in range(159)]+[()]
+        edges[2], edges[19] = (19, 20), (2, 36)
+        edges[55], edges[67], edges[75] = (67, 75), (55,), (67,)
+        edges[96], edges[159] = (96, 97), (156,)
+        masks = tuple(sum(1 << target for target in row) for row in edges)
+
+        # Add many one-way edges to an acyclic sink without changing any
+        # existing component or cycle. The dense graph uses bitset closure.
+        dense = tuple(row | sum(1 << target for target in range(120, 156)) if v < 120 else row
+                      for v, row in enumerate(masks))
+        expected = graph_class(dense)
+        self.assertEqual(graph_class(masks), expected)
+        self.assertEqual(expected[0], 'CLOSED_NONFLAT')
+        self.assertIn((2, 19), expected[2])
+        self.assertIn((96,), expected[2])
+        self.assertEqual(expected[3], ((55, 67, 75),))
 
 
 def description(report):
@@ -22,8 +41,8 @@ def description(report):
 
 class NativeControl(unittest.TestCase):
     def test_exact_graph_and_clocks(self):
-        exe = Path(os.environ.get('L0_CONTROL_EXE',
-                   HERE/'build/l0_control_native/test_l0_control_native.exe'))
+        exe = native_executable('test_l0_control_native', variable='L0_CONTROL_EXE',
+                                legacy='l0_control_native/test_l0_control_native')
         if not exe.is_file():
             self.skipTest('build_l0_control.ps1 first')
         process = subprocess.Popen([str(exe)], stdin=subprocess.PIPE,

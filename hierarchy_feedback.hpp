@@ -8,15 +8,18 @@ namespace d0::hierarchy_feedback {
 
 constexpr std::size_t max_events=256,max_rows=512;
 constexpr unsigned max_quota=32;
+constexpr unsigned long payload_horizon=384;
 
 struct Cone {
     std::vector<std::size_t> exact,guards;
     // Bits 0/1 retain each destination. Bit 2 retains the instruction.
     std::vector<unsigned char> keep;
+    bool payload_only=false;
 };
 
 template<class Events>
-std::optional<Cone> cone(const Events& events){
+std::optional<Cone> cone(const Events& events,bool allow_payload,bool& payload_pending){
+    payload_pending=false;
     if(events.size()>max_events)return std::nullopt;
     using hierarchy_lower::footprint;
     hierarchy_lower::Bits live;
@@ -54,7 +57,42 @@ std::optional<Cone> cone(const Events& events){
         }
         if(event.kind==1)++depth;
     }
-    if(!feedback)return std::nullopt;
+    if(!feedback){
+        if(!allow_payload){
+            payload_pending=true;
+            return std::nullopt;
+        }
+        hierarchy_lower::Atom controller,earlier,body;
+        unsigned level=0;
+        for(const auto& event:events){
+            if(event.kind==2)--level;
+            else{
+                if(!level)controller.merge(footprint(event.row));
+                if(event.kind==1)++level;
+            }
+        }
+        const auto conflicts=[](const auto& a,const auto& b){
+            return (((a.sources|a.targets)&(b.sources|b.guards))|
+                    ((a.sources|a.guards)&(b.sources|b.targets))).any();
+        };
+        for(const auto& event:events){
+            if(event.kind==2){
+                if(!--level){
+                    if(conflicts(body,controller)||conflicts(body,earlier)){
+                        feedback=true;
+                        break;
+                    }
+                    earlier.merge(body);
+                    body={};
+                }
+            }else{
+                if(level)body.merge(footprint(event.row));
+                if(event.kind==1)++level;
+            }
+        }
+        if(!feedback)return std::nullopt;
+        plan.payload_only=true;
+    }
     for(std::size_t v=0;v<exact.size();++v){
         if(exact[v])plan.exact.push_back(v);
         else if(guards[v])plan.guards.push_back(v);

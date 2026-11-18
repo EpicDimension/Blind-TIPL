@@ -9,14 +9,22 @@ from types import SimpleNamespace
 
 from d0 import (np, Support, _Cycle, _CycleNode, _Node, _natural, _vector, _public,
                 Evaluation)
+from d0_hot import row_dot
 
 
 def _minimal(masks):
-    result = []
-    for mask in sorted(set(masks), key=lambda x: (x.bit_count(), x)):
-        if not mask:
-            return (0,)
-        if not any(old & mask == old for old in result):
+    unique = set(masks)
+    if len(unique) <= 1:
+        return tuple(unique)
+    if 0 in unique:
+        return (0,)
+    ordered = sorted(unique, key=lambda mask: (mask.bit_count(), mask))
+    result = [ordered[0]]
+    for mask in ordered[1:]:
+        for old in result:
+            if old & mask == old:
+                break
+        else:
             result.append(mask)
     return tuple(result)
 
@@ -32,23 +40,30 @@ class Facts:
         positive = self.positive + tuple(positive)
         negative = self.negative + tuple(negative)
         while True:
-            positive = _minimal(mask & ~zeros for mask in positive)
-            if positive and not positive[0]:
-                return None
+            remaining = ~zeros
+            if positive:
+                positive = _minimal(mask & remaining for mask in positive) if zeros else _minimal(positive)
+                if not positive[0]:
+                    return None
+            if not negative:
+                return Facts(zeros, positive)
             pairs, extra = set(), 0
             for left, right in negative:
-                left, right = left & ~zeros, right & ~zeros
+                left, right = left & remaining, right & remaining
                 if not left or not right:
                     continue
                 extra |= left & right
-                if any(clause & left == clause for clause in positive):
-                    extra |= right
-                if any(clause & right == clause for clause in positive):
-                    extra |= left
-                pairs.add((min(left, right), max(left, right)))
-            negative = tuple(sorted(pairs))
-            if not extra & ~zeros:
-                return Facts(zeros, positive, negative)
+                if left > right:
+                    left, right = right, left
+                for clause in positive:
+                    if clause & left == clause:
+                        extra |= right
+                    if clause & right == clause:
+                        extra |= left
+                pairs.add((left, right))
+            if not extra:
+                return Facts(zeros, positive, tuple(sorted(pairs)))
+            negative = pairs
             zeros |= extra
 
     def status(self, support):
@@ -74,9 +89,17 @@ def _support(row):
 
 
 def _clean(rows, zeros):
-    return tuple(tuple((j, c) for j, c in row if not zeros & (1 << j))
-                 if any(zeros & (1 << j) for j, _ in row) else row
-                 for row in rows) if zeros else rows
+    if not zeros:
+        return rows
+    cleaned = None
+    for i, row in enumerate(rows):
+        for j, (column, _) in enumerate(row):
+            if zeros >> column & 1:
+                if cleaned is None:
+                    cleaned = list(rows)
+                cleaned[i] = row[:j] + tuple(term for term in row[j+1:] if not zeros >> term[0] & 1)
+                break
+    return rows if cleaned is None else tuple(cleaned)
 
 
 def _add(left, right):
@@ -136,12 +159,13 @@ def _leaf_successor(leaf, mask):
 
 class _State:
     __slots__ = ('pc', 'rows', 'facts', 'supports', 'children', '_matrix',
-                 'certificate')
+                 'certificate', '_dense_pass')
 
     def __init__(self, pc, rows, facts, supports=()):
         self.pc, self.rows, self.facts, self.supports = pc, rows, facts, supports
         self.children = [None, None] if supports else (None, None)
         self._matrix, self.certificate = None, None
+        self._dense_pass = None
 
 
 class Flow(Support):
@@ -163,6 +187,16 @@ class Flow(Support):
         width = minimum if width is None else _natural(width, 'width')
         if width < minimum:
             raise ValueError('program exceeds width')
+        self._init_word(pool, program, width, identity, prefix)
+
+    @classmethod
+    def _from_word(cls, pool, program, width, identity, prefix=None):
+        """Reuse the immutable rows of a validated D0 word."""
+        flow = cls.__new__(cls)
+        flow._init_word(pool, program, width, identity, prefix)
+        return flow
+
+    def _init_word(self, pool, program, width, identity, prefix):
         super().__init__(pool, (), identity)
         self.width = width  # A conditional flow has no single Boolean matrix.
         self.program, self.root = program, None
@@ -290,6 +324,40 @@ class Flow(Support):
     def _never_zero(self, variable):
         return not self._consumed & (1 << variable)
 
+    def _stop_bound(self, mask, variable, *, future=True):
+        """An exact first-pass zero, a global invariant, or the unknown sentinel."""
+        if self.width > 256 or not 8 <= len(self.program) <= 128:
+            return self
+        readers = self._ancestors
+        known = None if readers is None else readers.get(variable)
+        if known is None:
+            if not future:
+                return self
+            bit = 1 << variable
+            lower = upper = bit
+            for (source,), guards, targets in reversed(self.program):
+                source = 1 << source
+                target = sum(1 << v for v in targets)
+                if not guards:
+                    lower = (lower & ~source) | (source if lower & target else 0)
+                    upper &= ~source
+                else:
+                    lower &= ~source
+                if upper & target:
+                    upper |= source
+            known = upper, bool(lower & bit)
+            if readers is None:
+                readers = self._ancestors = {}
+                if (journal := self.pool._journal) is not None:
+                    journal.retained += 64
+            readers[variable] = known
+            if (journal := self.pool._journal) is not None:
+                journal.retained += 88 + (upper.__sizeof__() if upper > 256 else 0)
+        upper, invariant = known
+        if invariant:
+            return None
+        return self if mask & upper else 1
+
     def _matrix_for(self, mask, leaf=None):
         if leaf is None:
             leaf = self.resolve(mask)
@@ -414,7 +482,7 @@ class Flow(Support):
                     products=len(self.products),
                     materialized=sum(s._matrix is not None for s in self._states.values()))
 
-    def snapshot(self, encode_matrix):
+    def snapshot(self, encode_matrix, *, fact_values=None):
         rows, facts, row_ids, fact_ids = [], [], {}, {}
         def row_id(value):
             if value not in row_ids:
@@ -425,6 +493,8 @@ class Flow(Support):
             if value not in fact_ids:
                 fact_ids[value] = len(facts)
                 facts.append((value.zeros, value.positive, value.negative))
+                if fact_values is not None:
+                    fact_values.append(value)
             return fact_ids[value]
         states = tuple(self._states.values())
         ids = {id(state): i for i, state in enumerate(states)}
@@ -446,14 +516,14 @@ class Flow(Support):
                 aliases)
 
     @classmethod
-    def restore(cls, pool, identity, snapshot, decode_matrix, row_atoms=None):
+    def restore(cls, pool, identity, snapshot, decode_matrix, row_atoms=None, *, image_tables=None):
         try:
-            return cls._restore(pool, identity, snapshot, decode_matrix, row_atoms)
+            return cls._restore(pool, identity, snapshot, decode_matrix, row_atoms, image_tables)
         except (TypeError, IndexError, KeyError, OverflowError) as error:
             raise ValueError('malformed guarded cache snapshot') from error
 
     @classmethod
-    def _restore(cls, pool, identity, snapshot, decode_matrix, row_atoms=None):
+    def _restore(cls, pool, identity, snapshot, decode_matrix, row_atoms=None, image_tables=None):
         if not isinstance(identity, tuple) or len(identity) != 3 or identity[0] != 1:
             raise ValueError('invalid guarded identity')
         flow = cls(pool, identity[2], identity[1])
@@ -591,6 +661,8 @@ class Flow(Support):
             if m not in flow.nodes or not count or key in flow.products or matrix.size != flow.width:
                 raise ValueError('invalid guarded product')
             flow.products[key] = matrix
+        if image_tables is not None:
+            image_tables.extend((tuple(row_values), tuple(facts_values)))
         flow.revision = 0
         return flow
 
@@ -809,7 +881,19 @@ class GuardedD0:
             self.flow._populate(mask)
             return values
         if steps == 1:
-            return self.flow._matrix_for(mask, self.flow._numeric_leaf(mask)).dot(values)
+            leaf = self.flow._numeric_leaf(mask)
+            matrix = leaf._matrix
+            if matrix is not None:
+                return matrix.dot(values)
+            if leaf._dense_pass:
+                return self.flow._matrix_for(mask, leaf).dot(values)
+            if leaf._dense_pass is None:
+                # Keep the first pass sparse. A second pass pays for a dense
+                # matrix only when enough coefficients can use its fast dot.
+                width = self.width
+                leaf._dense_pass = width >= 8 and sum(map(len, leaf.rows)) >= width*max(3, width//4)
+            self.pool._stats['matrix_vectors'] += 1
+            return tuple(row_dot(row, values) for row in leaf.rows)
         finite = self._finite
         if finite and (mask in finite.prefixes or mask in finite.fusions):
             return finite._apply(values, steps, mask)
@@ -823,8 +907,23 @@ class GuardedD0:
             values = matrix.dot(values) if count == 1 else matrix.apply(values, count)
         return values
 
+    def _evaluate_one_pass(self, values, variable):
+        if not values[variable]:
+            return Evaluation(values, 0, 0, True)
+        mask = sum(1 << i for i, v in enumerate(values) if v)
+        output = self._apply(values, 1, mask)
+        if not output[variable]:
+            return Evaluation(output, 1, 1, True)
+        first = None if self.flow._never_zero(variable) else self.first_zero(mask, variable)
+        return Evaluation(output, 1, first, False)
+
     def evaluate(self, values, steps=1, *, stop_variable=None):
         values, steps = _vector(values, self.width), _natural(steps, 'steps')
+        if steps == 1 and stop_variable is not None:
+            variable = _natural(stop_variable, 'variable')
+            if variable >= self.width:
+                raise ValueError('variable outside matrix')
+            return self._evaluate_one_pass(values, variable)
         mask = None if stop_variable is None else sum(1 << i for i, v in enumerate(values) if v)
         first = None if stop_variable is None else self.first_zero(mask, stop_variable)
         actual = steps if first is None else min(steps, first)

@@ -281,8 +281,8 @@ misma selección, arista, alias, producto o asociación PID hacen fallar el lote
 
 `load` requiere un pool/engine vacío. Lee una instantánea consistente, crea
 los objetos y enlaza sus referencias en un pool temporal; sólo reemplaza el
-destino después de completar la carga. Las conexiones quedan cerradas al
-retornar. La evaluación posterior usa exclusivamente RAM. Los ciclos y sufijos compartidos del D0 básico se
+destino después de completar la carga. Una carga independiente cierra su
+conexión al retornar. La evaluación posterior usa exclusivamente RAM. Los ciclos y sufijos compartidos del D0 básico se
 reconstruyen desde los datos guardados, sin calcular de nuevo sus sucesores.
 
 La carga completa sigue siendo el modo por defecto. `Pool.load(path,
@@ -293,11 +293,24 @@ pueblan al evaluar. Esta opción también admite la carga estructural de toda
 la base si se omite `programs`. Un PID ausente puede analizarse después.
 
 En C++ con GMP, `Engine::load_selected(path, requests, learned)` devuelve
-el número de claves solicitadas encontradas. La consola ofrece `loadselected`
-para la cocción y `loadselectedlearned` para recuperar también los hechos.
+el número de claves solicitadas encontradas. El protocolo de `d0 --batch`
+ofrece `loadselected` para la cocción y `loadselectedlearned` para recuperar
+también los hechos.
 Ambos comandos reciben el número de peticiones, los grupos `PID L D V H` y
 la ruta del archivo. Cada `-` indica un límite ausente. `preparechildren ID N`
 prepara hasta `N` enlaces visitados en un análisis ya abierto.
+
+Cuando se conocen todos los PID de antemano, una selección conjunta deja que
+las raíces compartan en el mismo pool los hijos y las matrices recuperadas.
+Por ejemplo, `pool = Pool(); pool.load(path, programs=pids)` carga la lista en
+Python. Para reutilizar una conexión entre grupos, se puede usar
+`pool = d0_sqlite.load(path, programs=pids, connection=window)` para obtener
+un pool por grupo. En GMP la llamada equivalente es
+`engine.load_selected(path, requests, true, &window)`.
+Agrupar suele reducir el tiempo total y la memoria frente a mantener un pool
+por PID, a cambio de esperar a que se complete el grupo antes de evaluar la
+primera raíz. Un tamaño de 4 a 8 PID permite probar ese intercambio en lotes
+cortos. `console` recupera cada PID bajo demanda.
 
 El guardado compara los registros exactos del archivo dentro de la misma
 transacción que fusiona y escribe los cambios. El volcado a un archivo nuevo
@@ -309,6 +322,41 @@ sola transacción, usando las mismas reglas de fusión que el volcado. El
 registro en RAM se confirma al completar `COMMIT`. Si el archivo se sustituye,
 la consola vuelve a escribir los datos residentes necesarios. Las rutas de
 aprendizaje sin registro incremental conservan el volcado como respaldo.
+
+Con `--batch --db`, la consola reutiliza una conexión durante hasta 32
+salidas de PID en DELETE y hasta 64 si la base ya usa WAL y SQLite incorpora
+la corrección. Cada guardado confirma su propia transacción antes de emitir
+la medición. El reinicio y el final del lote también cierran la conexión.
+La conexión reutilizada conserva el modo de journal. Los demás procesos
+pueden leer y guardar con normalidad entre transacciones. Cambia
+`journal_mode` desde otro proceso después de cerrar la ventana.
+Si la base ya usa WAL, la ventana requiere SQLite con la corrección del
+reinicio de WAL y fija `synchronous=FULL` en su conexión. En las versiones
+anteriores se usa una conexión por operación. Tras salir de un PID, si el
+archivo WAL alcanza 4 MiB, la consola intenta truncarlo sin esperar a otros
+clientes. Si un lector o escritor lo impide, mantiene la conexión y vuelve a
+intentar a partir de 16 salidas más o en una ventana nueva. Un commit grande
+o un lector fijado puede dejar el archivo por encima del umbral.
+
+Las operaciones que reciben un `SqliteWindow` comparten la conexión y
+mantienen su transacción individual. Para activar WAL desde una base en
+DELETE se usa `SqliteWindow(path, wal_full=True)` en Python y
+`SqliteWindow::Mode::wal_full` en GMP. En Python el objeto se pasa como
+`connection` a `d0_sqlite.load`, `save` o `checkpoint`. Esta opción está
+pensada para bases cuyos clientes de SQLite incorporan la corrección del
+[reinicio de WAL](https://sqlite.org/wal.html#the_wal_reset_bug). Los dos
+motores fijan `synchronous=FULL` en la conexión y conservan el formato de
+caché. En las versiones afectadas, una base que ya usa WAL mantiene la
+apertura independiente por operación.
+
+Al cerrar la ventana que activó WAL se intenta truncarlo y volver a DELETE.
+Si otro cliente mantiene una transacción abierta, el cierre libera la
+conexión de inmediato y los commits confirmados siguen accesibles desde el
+WAL. Cierra las ventanas y drena el WAL antes de mover o reemplazar el
+archivo. Python usa la SQLite de su intérprete. En Windows, `build.ps1`
+acepta opcionalmente `-SqliteInclude`, `-SqliteLibrary` y
+`-SqliteRuntime` para enlazar un motor con otra SQLite. La consola conserva
+el modo existente.
 
 A partir de 128 objetos de plan, un guardado con cambios puede crear el
 índice parcial `d0_learned_owner_v1` sobre el ID del Word codificado en la
@@ -908,6 +956,13 @@ cuando el perfil y el registro coinciden byte a byte en la transacción de
 lectura. Cada raíz conserva sus admisiones locales y comprueba su propio
 slot 140. El checkpoint de consola fusiona las pruebas nuevas con el registro
 vigente y registra como guardadas solo las novedades confirmadas por `COMMIT`.
+
+El escritor v2 ordena las pruebas por (matriz, lector, límite de bits) y
+numera las tablas por primera referencia. Una adición estrictamente al final
+de ese orden permite copiar las secciones codificadas y añadir únicamente
+las nuevas entradas. El escritor verifica el orden y las referencias de la
+instantánea vigente. Los BLOB antiguos o con otro orden válido siguen
+pasando por la fusión general.
 
 La unión de instantáneas conserva pruebas compatibles de ambas sesiones.
 Una incompatibilidad o una unión que no cabe en su perfil explícito revierte la

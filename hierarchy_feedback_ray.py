@@ -296,6 +296,53 @@ def _body(word, group):
     return result
 
 
+def _periodic_block(body, state, phases, horizon, stop, dates, zero):
+    """Prove a translation over the same ordered block at successive offsets."""
+    period = len(phases)
+    repeats = horizon//period
+    if repeats < 2:
+        return None
+    slope = [b-a for a, b in zip(state, phases[-1])]
+    replay = _Replay(state, slope, repeats-1)
+    readers = []
+    try:
+        for expected in phases:
+            replay.run(body)
+            if replay.values != expected:
+                return None
+            if stop is not None:
+                readers.append((expected[stop], replay.rates[stop]))
+    except _Declined:
+        return None
+    count = replay.last+1
+    if count < 2 or replay.rates != slope or any(
+            x+count*d < 0 for x,d in zip(state,slope) if d < 0):
+        return None
+    first = None
+    for phase, (offset, rate) in enumerate(readers, 1):
+        if rate < 0:
+            repeat, remainder = divmod(offset, -rate)
+            if not remainder and repeat < count:
+                hit = repeat*period+phase
+                if first is None or hit < first:
+                    first = hit
+    if first is not None:
+        if dates:
+            return first, None, True
+        repeat, phase = divmod(first-1, period)
+        answer = _Replay([x+repeat*d for x, d in zip(state, slope)], zero, 0)
+        try:
+            for _ in range(phase+1):
+                answer.run(body)
+        except _Declined:
+            return None
+        return first, answer.values, True
+    length = count*period
+    if dates and length == horizon:
+        return length, None, False
+    return length, [x+count*d for x, d in zip(state, slope)], False
+
+
 def feedback_ray(word, group, values, horizon, stop, dates, exact_pass):
     if horizon < 64 or len(values) > 128:
         return None
@@ -305,12 +352,16 @@ def feedback_ray(word, group, values, horizon, stop, dates, exact_pass):
     state, elapsed = list(values), 0
     zero = (0,)*len(values)
     jumped, bridges = False, 0
+    phases = [] if horizon >= 128 and len(values) <= 64 else None
+    origin = None
     for _ in range(8):
         remaining = horizon-elapsed
         exact = _Replay(state, zero, 0)
         try:
             exact.run(body)
         except _Declined:
+            if phases is not None:
+                phases.clear()
             if not jumped or bridges == 2:
                 break
             exact_pass(state)
@@ -334,6 +385,29 @@ def feedback_ray(word, group, values, horizon, stop, dates, exact_pass):
                 hit, rest = divmod(state[stop], -slope[stop])
                 if not rest and 0 < hit <= length:
                     length, found = hit, True
+            if phases is not None:
+                if length != 1 or found:
+                    phases.clear()
+                else:
+                    if not phases:
+                        origin = state
+                    phases.append(exact.values)
+                    period = len(phases)
+                    # Reuse the exact passes already paid by the one-step ray.
+                    # A translating boundary may make a zero coordinate positive.
+                    if period >= 2 and any(a != p and a == b
+                                           for a, p, b in zip(origin, phases[0], exact.values)):
+                        prefix = elapsed+1-period
+                        lifted = _periodic_block(body, origin, phases, horizon-prefix, stop, dates, zero)
+                        if lifted is not None:
+                            length, landed, found = lifted
+                            elapsed = prefix+length
+                            if found or elapsed == horizon:
+                                if not dates:
+                                    values[:] = landed
+                                return elapsed, found, False
+                            values[:] = landed
+                            return FeedbackPrefix(elapsed)
             elapsed += length
             if length == 1:
                 state = exact.values

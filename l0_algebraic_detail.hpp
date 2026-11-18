@@ -99,27 +99,30 @@ template<class Predicate> std::size_t algebra_first(std::size_t lo,std::size_t h
    After the separation bound the sign is fixed. The slope has at most
    one crossing; search each monotone segment and check zeros exactly. */
 std::optional<std::size_t> algebraic_event(const Algebraic&p,const Z&u0,const Z&u1,const Z&u2,
-                                           unsigned relation,std::optional<std::size_t>limit){
+                                           unsigned relation,std::optional<std::size_t>limit,bool*absent){
+    const auto no_event=[&]()->std::optional<std::size_t>{if(absent)*absent=true;return std::nullopt;};
     if(relation==2){
         if(nonzero(u0))return 0;
         if(nonzero(u1))return 1;
         if(nonzero(u2))return 2;
-        return std::nullopt;
+        return no_event();
     }
     const auto bad=[&](const Z&z){return linear_event(mpz_sgn(z.v),relation);};
     if(bad(u0))return 0;
     const auto s=algebra_samples(p,u0,u1,u2);
-    if(!nonzero(s.w0)&&!nonzero(s.w1))return std::nullopt;
-    const auto bits=algebra_scale_bits(p,s.w0,s.w1);
-    Z constant;
-    mpz_abs(constant.v,s.constant.v);mpz_mul_ui(constant.v,constant.v,4*p.root);mpz_add_ui(constant.v,constant.v,1);
-    auto bound=p.separation*std::max(2*bits+2,bits+mpz_sizeinbase(constant.v,2)+2);
+    if(!nonzero(s.w0)&&!nonzero(s.w1))return no_event();
     Z v0,v1,coefficient;
     mpz_sub(v0.v,u1.v,u0.v);mpz_sub(v1.v,u2.v,u1.v);
     mpz_mul_2exp(coefficient.v,v1.v,1);mpz_submul_ui(coefficient.v,v0.v,p.trace);
     const auto final_slope=radical_sign(coefficient,v0,p.discriminant);
     const auto start_slope=nonzero(v0)?mpz_sgn(v0.v):mpz_sgn(v1.v);
     if(!final_slope||!start_slope)throw std::logic_error("nonconstant algebraic reader lost its slope");
+    // Positive roots make the slope sign change at most once.
+    if(start_slope==final_slope&&start_slope==(relation==3?mpz_sgn(u0.v):1))return no_event();
+    const auto bits=algebra_scale_bits(p,s.w0,s.w1);
+    Z constant;
+    mpz_abs(constant.v,s.constant.v);mpz_mul_ui(constant.v,constant.v,4*p.root);mpz_add_ui(constant.v,constant.v,1);
+    auto bound=p.separation*std::max(2*bits+2,bits+mpz_sizeinbase(constant.v,2)+2);
     std::size_t turning=0;
     if(start_slope!=final_slope){
         const auto turning_bound=p.separation*(2*algebra_scale_bits(p,v0,v1)+2);
@@ -133,6 +136,7 @@ std::optional<std::size_t> algebraic_event(const Algebraic&p,const Z&u0,const Z&
         const std::size_t lo=nonzero(v0)?0:1;
         if(hi>=lo&&changed(hi))turning=algebra_first(lo,hi,changed);
     }
+    const bool complete=!limit||bound<=*limit;
     if(limit)bound=std::min(bound,*limit);
     const auto value=[&](std::size_t k){Z at;set_size(at,k);return algebra_value(p,s,at.v);};
     const std::size_t corners[]={0,turning?turning:bound,bound};
@@ -152,5 +156,5 @@ std::optional<std::size_t> algebraic_event(const Algebraic&p,const Z&u0,const Z&
             }
         }else if(bad(right))return algebra_first(lo+1,hi,[&](auto k){return bad(value(k));});
     }
-    return std::nullopt;
+    return complete?no_event():std::nullopt;
 }

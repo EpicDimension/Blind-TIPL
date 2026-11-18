@@ -1,0 +1,84 @@
+[build-system]
+requires = ["setuptools>=65.5", "wheel>=0.41"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pid-system"
+version = "0.1.0"
+description = "PID codec and exact program evaluator"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26.4,<3"]
+
+[project.optional-dependencies]
+gmp = ["gmpy2>=2.2.1,<3"]
+dev = ["ruff>=0.15.16,<0.16"]
+
+[tool.setuptools]
+packages = ["system", "compiler"]
+py-modules = [
+    "coexistence",
+    "components",
+    "console",
+    "d0",
+    "d0_activity",
+    "d0_binary",
+    "d0_guarded",
+    "d0_hot",
+    "d0_journal",
+    "d0_small_power",
+    "d0_sqlite",
+    "d0_sqlite_selection",
+    "d0_synthesis",
+    "extensions",
+    "finite_d0",
+    "finite_delta",
+    "finite_returns",
+    "finite_returns_monomial",
+    "hierarchy",
+    "hierarchy_clock",
+    "hierarchy_clock_ray",
+    "hierarchy_feedback",
+    "hierarchy_feedback_newton",
+    "hierarchy_feedback_quadratic",
+    "hierarchy_feedback_ray",
+    "hierarchy_feedback_split",
+    "hierarchy_lower",
+    "hierarchy_quota",
+    "hierarchy_siblings",
+    "hierarchy_stop_dag",
+    "l0_affine_geometric",
+    "l0_bounds",
+    "l0_calendar",
+    "l0_classify",
+    "l0_clocks",
+    "l0_dominant",
+    "l0_dynamic",
+    "l0_extended",
+    "l0_flat",
+    "l0_generic",
+    "l0_history_four",
+    "l0_late",
+    "l0_linear",
+    "l0_orbits",
+    "l0_phase",
+    "l0_projection",
+    "l0_proof_tail",
+    "l0_topology",
+    "l0_words",
+    "nonrenewable",
+    "pair_phases",
+    "pid",
+    "positive_fir",
+    "reductions",
+    "resources",
+]
+
+[tool.setuptools.package-data]
+compiler = ["README.md"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "PLE"]

@@ -48,6 +48,44 @@ TREE_RAW = (
 )
 
 
+class CompactRecipeTests(unittest.TestCase):
+    def test_identity_projection_preserves_order_and_readonly_routes(self):
+        # The read-only parameter sits between coordinates written by the same
+        # component. A STOP on it must remain a proof of nontermination.
+        raw = (((0,), (1,), (2,)),)
+        pid, _ = encode(raw, limits=L0)
+        plan = Pool().analyze(pid, L0)
+        self.assertEqual(plan.routes, ((0, 0), None, (0, 2)))
+        self.assertEqual(plan.parameters, (1,))
+        self.assertEqual(plan.apply_d0((5, 1, 2)).indices, (0, 1, 2))
+        self.assertEqual(plan.apply((5, 1, 2)), (0, 1, 7))
+        self.assertEqual(plan.first_zero_until((5, 1, 2), 8, 1).status, 'NEVER')
+        self.assertEqual(plan.first_zero((5, 1, 2), 0), 1)
+
+    def test_trusted_component_construction_does_not_weaken_word_validation(self):
+        from components import Word
+
+        with self.assertRaises(ValueError):
+            Word(Pool(), 5, 2, (((0,), (0,), (1,)),))
+        with self.assertRaises(ValueError):
+            Word(Pool(), 8, 3, ((1, ((0,), (), ())),
+                                (0, ((0,), (), (1, 2))), (2, None)))
+
+    def test_wide_guarded_identity_projection(self):
+        raw = tuple(((i,), (300,), (i+1,)) for i in range(270))
+        pid, _ = encode(raw, limits=L0)
+        plan = Pool().analyze(pid, L0)
+        self.assertEqual(plan.width, 272)
+        self.assertEqual(plan.parameters, (1,))
+        self.assertIsNone(plan.routes[1])
+        self.assertEqual(plan.routes[-1], (0, 271))
+        values = (5, 1)+(0,)*270
+        expected = (0, 1)+(0,)*269+(5,)
+        result = plan.apply_d0(values)
+        self.assertEqual((result.indices, result.values), (tuple(range(272)), expected))
+        self.assertEqual(plan.first_zero_until(values, 8, 1).status, 'NEVER')
+
+
 def width(program):
     return 1+max((v for instruction in program for role in instruction for v in role),
                  default=-1)
@@ -738,6 +776,45 @@ class L0ComponentTests(unittest.TestCase):
 
 
 class NativeL0ComponentTests(unittest.TestCase):
+    def test_pending_short_state_reuses_original_rows_without_preparing_generic(self):
+        from test_d0_sqlite import Native
+
+        number, rows, names = normalized(MIXED_RAW)
+        values = remap((5, 0, 2, 9, 8, 0, 1), names)
+        args = ' '.join(map(str, (len(values), *values)))
+        with Native() as native:
+            identifier = native.request(f'analyze {number} 0 - - -')['id']
+            for horizon in (4, 8, 16, 32):
+                applied = native.request(f'applyl0 {identifier} {horizon} {args}')
+                self.assertEqual(tuple(applied['values']), literal(rows, values, horizon))
+            self.assertEqual(native.request('stats')['generic_plans'], 0)
+            longer = native.request(f'applyl0 {identifier} 33 {args}')
+            self.assertEqual(tuple(longer['values']), literal(rows, values, 33))
+
+    def test_cold_one_pass_keeps_future_stop_and_promotes_for_long_queries(self):
+        from test_d0_sqlite import Native
+
+        # Reverse instruction order moves the first value one coordinate per
+        # pass. An initially occupied third coordinate hits zero at step two.
+        raw = tuple(((source,), (), (source+1,)) for source in range(7, -1, -1))
+        number, rows, names = normalized(raw)
+        values = remap((1 << 100, 5, 6, 0, 0, 0, 0, 0, 0), names)
+        args = ' '.join(map(str, (len(values), *values)))
+        with Native() as native:
+            identifier = native.request(f'analyze {number} 0 - - -')['id']
+            first = native.request(f'applyl0 {identifier} 1 {args}')
+            self.assertEqual(tuple(first['values']), literal(rows, values))
+            self.assertEqual(native.request('stats')['matrices'], 0)
+            stop = names[1]
+            self.assertEqual(native.request(f'firstzerountil {identifier} 1 {stop} {args}'),
+                             {'status': 'UP_TO', 'steps': 1})
+            at_one = native.request(f'evaluatel0 {identifier} 1 {stop} {args}')
+            self.assertEqual((tuple(at_one['values']), at_one['steps'], at_one['first_zero'],
+                              at_one['terminated']), (literal(rows, values), 1, 2, False))
+            self.assertEqual(tuple(native.request(f'applyl0 {identifier} 16 {args}')['values']),
+                             literal(rows, values, 16))
+            self.assertGreater(native.request('stats')['matrices'], 0)
+
     def test_pending_one_pass_and_stop_do_not_cook_a_generic_plan(self):
         from test_d0_sqlite import Native
 

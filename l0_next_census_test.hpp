@@ -8,7 +8,7 @@ static void next_census(){
     std::size_t word,width,count;
     unsigned stage,depth,checks,repeats;
     while(std::cin>>word){
-        if(!(std::cin>>width>>count>>stage>>depth>>checks>>repeats)||stage>4||depth>3||checks>1)
+        if(!(std::cin>>width>>count>>stage>>depth>>checks>>repeats)||stage>6||depth>3||checks>1)
             throw std::invalid_argument("invalid next census header");
         std::vector<pid_row> rows(count);
         for(auto& row:rows)for(unsigned role=0;role<3;++role){

@@ -203,13 +203,13 @@ def validate_background(word, background, mapping):
     inverse = {v: i for i, v in enumerate(mapping)}
     projected = [[] for _ in background.parts]
     for _, row in ordinary:
-        route = background.routes[inverse[row[0][0]]]
+        route = background._routes[inverse[row[0][0]]]
         if route is None:
             raise ValueError('background source has no owner')
         owner = route[0]
         for role in row:
             for v in role:
-                other = background.routes[inverse[v]]
+                other = background._routes[inverse[v]]
                 if other is not None and other[0] != owner:
                     raise ValueError('background splits dependent instructions')
         projected[owner].append(tuple(tuple(sorted(role)) for role in row))
@@ -354,7 +354,7 @@ class EventPlan:
         self._pass_readers = None if len(word.program) >= 64 else False
         self._guide_readers = None
         routes = ({} if background is None else
-                  {mapping[v]: route for v, route in enumerate(background.routes) if route is not None})
+                  {mapping[v]: route for v, route in enumerate(background._routes) if route is not None})
         counts = [0]*len(background.parts) if background is not None else []
         self._counts, markers, resources, consumed, ordinary = {}, [], set(), set(), set()
         for pc, row in enumerate(word.program):

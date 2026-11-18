@@ -269,6 +269,21 @@ class ConsoleContract:
             support = restored.analyze(MOVE).parts[0].word.prepared.support
             self.assertTrue({1, 3} <= support.nodes.keys(), support.nodes.keys())
 
+    def test_batch_transcript_crosses_output_flush_boundaries(self):
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            folder = Path(directory)
+            batch = folder/'entries.txt'
+            batch.write_text('7\n'+'ignorado\n'*34+'(1-65) 2\n\n0\n7\n2 3', encoding='utf-8')
+            result = run_console(self.command, folder=folder, batch=batch.name)
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
+            lines = [('metric' if METRIC.fullmatch(line) and line != ZERO_METRIC else line)
+                     for line in result.stdout.splitlines()]
+            self.assertEqual(lines, ['0> 7', 'metric', *(['2> ignorado']*34), '2> (1-65) 2',
+                                     *(f'(0) {i+2}' for i in range(1, 66)), 'metric', '2> ', ZERO_METRIC,
+                                     '0> 0', f'> {self.console_name}', '0> 7', 'metric', '2> 2 3',
+                                     '0 5', 'metric', '2> ', ZERO_METRIC, '0> '])
+
     def test_batch_failed_eof_save_does_not_echo_root_exit(self):
         BUILD.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=BUILD) as directory:
@@ -368,6 +383,38 @@ class PythonReplTests(ConsoleContract, unittest.TestCase):
         events = self.assert_console('0\n')
         self.assertEqual(events, [(0, [])])
 
+    def test_batch_restart_releases_shared_python_caches(self):
+        import console
+        import d0
+        import d0_small_power
+        import l0_extended
+        import pid
+
+        run_session = console._run_session
+        restarts = []
+
+        def check_session(path, terminal, batch, can_restart):
+            if can_restart:
+                pid._alphabet(2, False, False)
+                l0_extended.algebra_parameters(1, 1)
+                self.assertGreater(pid._alphabet.cache_info().currsize, 0)
+                self.assertGreater(l0_extended.algebra_parameters.cache_info().currsize, 0)
+            else:
+                self.assertEqual(pid._alphabet.cache_info().currsize, 0)
+                self.assertEqual(l0_extended.algebra_parameters.cache_info().currsize, 0)
+                self.assertIsNone(d0._MPZ_ARRAY)
+                self.assertIsNone(d0_small_power._MPZ)
+                restarts.append(True)
+            return run_session(path, terminal, batch, can_restart)
+
+        batch = io.StringIO(f'{MOVE}\n3 4\n\n0\n{MOVE}\n3 4')
+        with patch.object(d0, '_MPZ_ARRAY', False), patch.object(d0_small_power, '_MPZ', False), \
+                patch.object(console, '_run_session', side_effect=check_session), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(console._run(None, batch), 0)
+
+        self.assertEqual(len(restarts), 1)
+        self.assertEqual(out.getvalue().splitlines().count('0 7'), 2)
+
     def test_reselect_keeps_analysis_and_loads_only_new_pid(self):
         from console import _Session
         import d0_sqlite
@@ -462,6 +509,37 @@ class NativeReplTests(ConsoleContract, unittest.TestCase):
 
     def test_d0_piped_default_retains_json_protocol(self):
         self.assert_json_batch(native_command('d0', 'D0_ENGINE_EXE'))
+
+    def test_batch_crosses_checkpoint_window_restarts_and_saves_at_eof(self):
+        pids = list(range(2, 39))
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as directory:
+            path = Path(directory)/'cache.sqlite'
+            batch = path.with_suffix('.txt')
+            expected = {}
+            lines = []
+            for pid in pids:
+                width = Pool().analyze(pid).width
+                values = tuple(range(1, width + 1))
+                expected[pid] = values
+                lines.extend((str(pid), ' '.join(map(str, values)), '0'))
+            lines.insert(32 * 3, '0')
+            batch.write_text('\n'.join(lines[:-1]), encoding='ascii')
+            result = run_console(self.command, folder=Path(directory), db=path, batch=batch)
+            self.assertEqual((result.returncode, result.stderr), (0, ''), result.stdout)
+            self.assertEqual(result.stdout.count('> console.exe --db'), 1)
+            self.assertTrue(result.stdout.endswith('0> \n'), result.stdout)
+            with ExitStack() as cleanup:
+                connection = sqlite3.connect(path)
+                cleanup.callback(connection.close)
+                self.assertEqual(connection.execute('PRAGMA quick_check').fetchone(), ('ok',))
+                self.assertEqual(connection.execute('PRAGMA journal_mode').fetchone(), ('delete',))
+            restored = Pool().load(path)
+            self.assertEqual(set(restored._analyses), {(pid, Limits()) for pid in pids})
+            for pid, values in expected.items():
+                actual = restored.analyze(pid).evaluate(values, 5, stop_variable=0)
+                self.assertEqual((actual.values, actual.steps, actual.first_zero, actual.terminated),
+                                 literal_hierarchy(decode(pid), values, 5, 0))
 
     def test_eof_saves_both_pids_and_two_way_sqlite_exchange(self):
         BUILD.mkdir(exist_ok=True)

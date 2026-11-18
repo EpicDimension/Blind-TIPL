@@ -1,13 +1,14 @@
 """The diagnostic topology is identical in Python and portable C++17."""
 import json
-from pathlib import Path
 import subprocess
 import unittest
 
 from l0_topology import describe_topology
+from native_test_paths import native_executable
 from test_l0_total_regression import cases, random_cases
 
-NATIVE = Path(__file__).resolve().parent/'build/implementation_l0_20261021/validation/topology_native/test_l0_topology_native.exe'
+NATIVE = native_executable('test_l0_topology_native',
+                           legacy='implementation_l0_20261021/validation/topology_native/test_l0_topology_native')
 
 
 def request(rows, width):

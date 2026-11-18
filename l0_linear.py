@@ -2,11 +2,16 @@
 
 from dataclasses import dataclass, replace
 from math import isqrt
+from sys import getsizeof
 
+from l0_affine_geometric import AffineGeometricClock, certify as affine_geometric, early as early_affine_geometric
+from l0_affine_geometric import first as affine_geometric_first
 from l0_classify import (ControlLimits, _Deferred, _Work, _cycle,
                          classify_control, graph_class, project_control)
 from l0_clocks import Clock, dot, identity, matmul, matvec, power_apply, rowmul, scalar_sum
-from l0_extended import (algebra_certificate, algebra_date, algebra_power, early_geometric,
+from l0_dominant import first as dominant_first, infer as dominant_factor
+from l0_dominant import stop_absent as dominant_stop_absent
+from l0_extended import (ABSENT_EVENT, algebra_certificate, algebra_date, algebra_power, early_geometric,
                          fast_legacy, geometric_first, invariant_faces)
 from l0_flat import _selector
 from l0_words import compile_leaf, validate
@@ -76,6 +81,9 @@ def _quadratic_recipe(recipe, work):
             following = matmul(matrix, powers[-1])
             if any(abs(v).bit_length() > max_bits for row in following for v in row):
                 return False
+            # A quadratic clock has only zero and root-of-unity eigenvalues.
+            if abs(sum(following[i][i] for i in range(n))) > n:
+                return False
             powers.append(following)
         return True
 
@@ -128,6 +136,10 @@ def _date(clock, state, kind, limit):
         if isinstance(clock, _Polynomial):
             date = _polynomial_first(dot(base, state), dot(drift, state),
                                      dot(clock.seconds[phase], state), kind)
+        elif isinstance(clock, AffineGeometricClock):
+            bound = None if limit is None else (limit-offset+clock.period-1)//clock.period
+            date = affine_geometric_first(dot(base, state), dot(drift, state),
+                                          dot(clock.seconds[phase], state), clock.factor, kind, bound)
         elif clock.factor > 1:
             date = geometric_first(dot(base, state), dot(drift, state), clock.factor, kind)
         else:
@@ -164,7 +176,8 @@ class _Cycle:
     policies: tuple
 
     @classmethod
-    def cook(cls, regions, recipe, rows, shared_clocks, degree=1, terminal=False, full=False):
+    def cook(cls, regions, recipe, rows, shared_clocks, stop_sequences, stop_pairs,
+             degree=1, terminal=False, full=False):
         forms = tuple(dict.fromkeys(tuple(row for row, _ in recipe.predicates)+recipe.readers))
         clocks = dict(zip(forms, recipe.clocks))
 
@@ -173,11 +186,14 @@ class _Cycle:
 
         def read(row):
             raw = clocks[row]
-            key = raw if degree == 2 else id(raw)
+            key = raw if degree == 2 or isinstance(raw, AffineGeometricClock) else id(raw)
             if key not in shared_clocks:
                 bases = tuple(map(intern, raw.bases))
                 drifts = tuple(intern(row) if any(row) else () for row in raw.drifts)
-                if degree == 2:
+                if isinstance(raw, AffineGeometricClock):
+                    seconds = tuple(intern(row) if any(row) else () for row in raw.seconds)
+                    shared_clocks[key] = AffineGeometricClock(raw.warm, raw.period, raw.factor, bases, drifts, seconds)
+                elif degree == 2:
                     seconds = tuple(intern(row) if any(row) else () for row in raw.seconds)
                     shared_clocks[key] = _Polynomial(raw.warm, raw.period, bases, drifts, seconds)
                 else:
@@ -187,6 +203,12 @@ class _Cycle:
         # A valid prefix of original policies preserves nonnegativity.
         # Nonnegative GE forms cannot be its first failing condition.
         warm = recipe.warm
+
+        def stop_reader(row):
+            first = intern(row) if warm else None
+            clock = read(row)
+            return stop_pairs.setdefault((id(first), id(clock)), (first, clock))
+
         conditions = tuple((intern(row) if warm else None, kind, read(row))
                            for row, kind in recipe.predicates
                            if not terminal and not (kind == 'GE' and all(v >= 0 for v in row) or
@@ -195,11 +217,12 @@ class _Cycle:
         boundaries = []
         for node in recipe.nodes:
             prefix = matmul(regions[node].matrix, prefix)
-            boundaries.append(tuple((intern(row) if warm else None, read(row)) for row in prefix))
+            boundaries.append(tuple(map(stop_reader, prefix)))
         matrix = tuple(map(intern, recipe.matrix)) if warm else ()
         policies = tuple(regions[node].decisions for node in recipe.nodes) if full else ()
+        stops = tuple(stop_sequences.setdefault(tuple(map(id, phases)), phases) for phases in zip(*boundaries))
         return cls(len(recipe.nodes), matrix, warm, recipe.period, conditions,
-                   tuple(zip(*boundaries)), degree, terminal, recipe.nodes[-1], policies)
+                   stops, degree, terminal, recipe.nodes[-1], policies)
 
     def window(self, state, stop, repetitions):
         """Return the first invalid repetition or STOP in a valid repetition."""
@@ -237,6 +260,9 @@ class _Cycle:
                 state = matvec(self.matrix, state)
             return state
         count, phase = divmod(count-1-self.warm, self.period)
+        clock = self.stops[0][-1][1]
+        if isinstance(clock, AffineGeometricClock):
+            return self._advance_affine_geometric(state, count, phase, cap, clock.factor)
         if not count:
             return tuple(dot(readers[-1][1].bases[phase], state) for readers in self.stops)
         if self.degree == 2:
@@ -258,8 +284,26 @@ class _Cycle:
             output.append(base+drift*scalar_sum(clock.factor, count) if drift else base)
         return tuple(output)
 
+    def _advance_affine_geometric(self, state, count, phase, cap, factor):
+        power = None
+        divisor = (factor-1)**2
+        output = []
+        for readers in self.stops:
+            clock = readers[-1][1]
+            a, b, c = (dot(forms[phase], state) for forms in (clock.bases, clock.drifts, clock.seconds))
+            if c and power is None:
+                if cap is not None and count*factor.bit_length() > cap:
+                    raise _OutputBudget
+                power = pow(factor, count)
+            value = (a+b*count+(c*power if c else 0))//divisor
+            if cap is not None and value.bit_length() > cap:
+                raise _OutputBudget
+            output.append(value)
+        return tuple(output)
+
     def polynomial_state(self, state):
-        return all(not any(dot(row, state) for row in clock.drifts)
+        return all(not any(dot(row, state) for row in
+                           (clock.seconds if isinstance(clock, AffineGeometricClock) else clock.drifts))
                    for _, clock in (readers[-1] for readers in self.stops) if clock.factor > 1)
 
     def terminal_date(self, state, stop):
@@ -273,7 +317,7 @@ class _Cycle:
             warm_state = matvec(self.matrix, warm_state)
         best = None
         for phase, (_, clock) in enumerate(readers, 1):
-            if clock.factor > 1:
+            if clock.factor > 1 and not isinstance(clock, AffineGeometricClock):
                 # A negative nonzero drift would eventually give a negative
                 # actual coordinate in this invariant sink. Only k=0 can be
                 # the first zero in a geometric residue.
@@ -326,7 +370,7 @@ class _Algebraic:
             output.append(matvec(self.matrix, output[-1]))
         return output
 
-    def window(self, state, stop, repetitions):
+    def window(self, state, stop, repetitions, *, prove_absence=False):
         warm = len(self.matrix)
         rows = () if stop is None else tuple(prefix[stop] for prefix in self.stops)
         values = self._samples(state, warm+5 if repetitions is None or repetitions > warm else repetitions-1)
@@ -340,15 +384,21 @@ class _Algebraic:
             return repetitions, None
 
         powers = [(0, 1)]
+        absent = prove_absence
 
         def find(row, relation, limit):
+            nonlocal absent
             first = None
             for at in (warm, warm+1):
                 if limit is not None and at >= limit:
+                    absent = False
                     break
                 samples = tuple(dot(row, values[at+2*j]) for j in range(3))
                 date = algebra_date(self.parameters, samples, relation,
-                                     None if limit is None else (limit-at+1)//2, powers)
+                                     None if limit is None else (limit-at+1)//2, powers, prove_absence=absent)
+                if date is ABSENT_EVENT:
+                    continue
+                absent = False
                 if date is not None:
                     first = limit = at+2*date
             return first
@@ -364,7 +414,7 @@ class _Algebraic:
                 at = date*self.phases+phase
                 if stop_at is None or at < stop_at:
                     stop_at = at
-        return valid, stop_at
+        return None if absent else valid, stop_at
 
     def advance_core(self, state, count, cap=None):
         warm = len(self.matrix)
@@ -389,6 +439,153 @@ class _Algebraic:
         # Two equal consecutive samples on each parity annihilate the
         # recurrence of differences, so both geometric modes are dormant.
         return all(values[k] == values[k+2] == values[k+4] for k in (self.warm, self.warm+1))
+
+
+def _dominant_coefficients(proof, count):
+    """Compute t**count modulo the verified degree-five recurrence."""
+    order = proof.order
+
+    def multiply(left, right):
+        coefficients = [0]*(2*order-1)
+        for i, a in enumerate(left):
+            if a:
+                for j, b in enumerate(right):
+                    if b:
+                        coefficients[i+j] += a*b
+        for k in range(2*order-2, order-1, -1):
+            if coefficients[k]:
+                for j, value in enumerate(proof.recurrence):
+                    coefficients[k-order+j] += value*coefficients[k]
+        return coefficients[:order]
+
+    answer, power = [1]+[0]*(order-1), [0, 1]+[0]*(order-2)
+    while count:
+        if count & 1:
+            answer = multiply(answer, power)
+        count >>= 1
+        if count:
+            power = multiply(power, power)
+    return answer
+
+
+@dataclass(frozen=True, slots=True)
+class _Dominant:
+    matrix: tuple
+    predicates: tuple
+    stops: tuple
+    proof: object
+    last_policy: int
+    policies: tuple
+    terminal: bool
+
+    degree = 0
+    @property
+    def period(self):
+        return self.proof.period
+
+    @property
+    def warm(self):
+        return len(self.matrix)
+
+    @property
+    def phases(self):
+        return len(self.stops)
+
+    @classmethod
+    def cook(cls, regions, recipe, proof, rows, sink):
+        def intern(row):
+            return rows.setdefault(row, row)
+
+        prefix, stops = identity(len(recipe.matrix)), []
+        for node in recipe.nodes:
+            prefix = matmul(regions[node].matrix, prefix)
+            stops.append(tuple(map(intern, prefix)))
+        predicates = () if sink else tuple((intern(row), relation) for row, relation in recipe.predicates
+                                           if relation != 'GE' or any(value < 0 for value in row))
+        return cls(tuple(map(intern, recipe.matrix)), predicates, tuple(stops), proof, recipe.nodes[-1],
+                   tuple(regions[node].decisions for node in recipe.nodes), sink)
+
+    def _advance(self, state, steps):
+        for _ in range(steps):
+            state = matvec(self.matrix, state)
+        return state
+
+    def _samples(self, state):
+        samples = [state]
+        for _ in range(self.proof.order-1):
+            samples.append(matvec(self.matrix, samples[-1]))
+        return samples
+
+    def window(self, state, stop, repetitions, prove_absence=False, prove_periodic=False):
+        readers = () if stop is None else tuple(prefix[stop] for prefix in self.stops)
+        warm = self.warm if repetitions is None else min(self.warm, repetitions)
+        for repeat in range(warm):
+            if any(_bad(dot(row, state), relation) for row, relation in self.predicates):
+                return repeat, None
+            for phase, row in enumerate(readers, 1):
+                if not dot(row, state):
+                    return repeat, repeat*self.phases+phase
+            state = matvec(self.matrix, state)
+        if (repetitions == warm and not prove_absence or not (self.predicates or readers)):
+            return repetitions, None
+        samples = self._samples(state)
+
+        def date(row, relation, limit):
+            if limit == warm:
+                return None
+            seeds = tuple(dot(row, sample) for sample in samples)
+            answer = dominant_first(self.proof, seeds, relation, None if limit is None else limit-warm)
+            return None if answer is None else warm+answer
+
+        periodic = prove_periodic and samples[0] == samples[self.period]
+        valid, stop_at = warm+self.period if periodic else repetitions, None
+        for row, relation in self.predicates:
+            if (failure := date(row, relation, valid)) is not None:
+                valid = failure
+        stop_limit, absent = valid, prove_absence
+        for phase, row in enumerate(readers, 1):
+            if stop_limit == warm and not absent:
+                break
+            seeds = tuple(dot(row, sample) for sample in samples)
+            if prove_absence and dominant_stop_absent(self.proof, seeds):
+                continue
+            absent = False
+            if stop_limit == warm:
+                break
+            answer = dominant_first(self.proof, seeds, 'STOP', None if stop_limit is None else stop_limit-warm)
+            if answer is not None:
+                stop_limit = warm+answer
+                stop_at = stop_limit*self.phases+phase
+        if absent or periodic and valid == warm+self.period and stop_at is None:
+            return None, stop_at
+        return valid, stop_at
+
+    def terminal_date(self, state, stop, remaining):
+        repetitions = None if remaining is None else (remaining+self.phases-1)//self.phases
+        covers_warm = remaining is not None and remaining >= self.warm*self.phases
+        valid, date = self.window(state, stop, repetitions, prove_absence=covers_warm)
+        return date, valid is None
+
+    def advance_core(self, state, count, cap=None):
+        warm = min(self.warm, count)
+        state = self._advance(state, warm)
+        count -= warm
+        if count < self.proof.order:
+            return self._advance(state, count)
+        samples = self._samples(state)
+        if samples[0] == samples[self.period]:
+            return samples[count % self.period]
+        if cap is not None and count*self.proof.radius.bit_length() > cap:
+            raise _OutputBudget
+        coefficients = _dominant_coefficients(self.proof, count)
+        output = tuple(dot(coefficients, column) for column in zip(*samples))
+        if cap is not None and any(value.bit_length() > cap for value in output):
+            raise _OutputBudget
+        return output
+
+    def polynomial_state(self, state):
+        state = self._advance(state, self.warm)
+        return self._advance(state, self.period) == state
 
 
 def _trie(program, width, regions, initial=None):
@@ -514,14 +711,110 @@ def _triple_graph(regions, pairs, edges, limits):
     return tuple(triples), tuple(adjacency)
 
 
-def _history_recipes(report, limits, depth=2, graph=None):
-    histories, adjacency = _pair_graph(report, limits) if graph is None else graph
-    _, _, cycles, branching = graph_class(adjacency)
+class _HistoryScratch:
+    """Share read-only control data for one admission attempt."""
+    __slots__ = ('report', 'limits', 'pair', 'triple', 'pair_shape', 'triple_shape',
+                 'face_specs', 'face_reports', 'bytes')
+
+    def __init__(self):
+        self.report = self.limits = self.pair = self.triple = None
+        self.pair_shape = self.triple_shape = self.face_specs = None
+        self.face_reports = {}
+        self.bytes = 0
+
+    def _reserve(self, amount, limits):
+        if self.bytes+amount > limits.bytes//16:
+            return False
+        self.bytes += amount
+        return True
+
+    def _graph(self, slot, build, limits):
+        graph = getattr(self, slot)
+        if graph is None:
+            try:
+                graph = build()
+            except (LinearUnavailable, _Deferred) as error:
+                graph = str(error)
+            size = (256 if isinstance(graph, str) else
+                    80*len(graph[0])+sum(map(getsizeof, graph[1])))
+            if self._reserve(size, limits):
+                setattr(self, slot, graph)
+        if isinstance(graph, str):
+            raise LinearUnavailable(graph)
+        return graph
+
+    def graph(self, report, limits):
+        if self.report is None:
+            self.report, self.limits = report, limits
+        if report is not self.report or limits != self.limits:
+            try:
+                return _pair_graph(report, limits)
+            except _Deferred as error:
+                raise LinearUnavailable(str(error)) from None
+        return self._graph('pair', lambda: _pair_graph(report, limits), limits)
+
+    def triples(self, report, limits, pair):
+        if report is self.report and limits == self.limits and pair is self.pair:
+            return self._graph('triple', lambda: _triple_graph(report.regions, *pair, limits), limits)
+        return _triple_graph(report.regions, *pair, limits)
+
+    def classify(self, graph):
+        if graph is self.pair:
+            slot = 'pair_shape'
+        elif graph is self.triple:
+            slot = 'triple_shape'
+        else:
+            return graph_class(graph[1])
+        shape = getattr(self, slot)
+        if shape is None:
+            shape = graph_class(graph[1])
+            if self._reserve(72*len(graph[0]), self.limits):
+                setattr(self, slot, shape)
+        return shape
+
+    def faces(self, program, width, names, limits):
+        known = self.face_specs
+        if known is not None:
+            return iter(known)
+        source = _face_specs(program, width, names)
+
+        def collect():
+            # There are at most three projected faces and all columns are
+            # references to the same basis rows. Keep lazy early success.
+            specs = []
+            for spec in source:
+                specs.append(spec)
+                yield spec
+            if self._reserve(sum(128+8*len(initial)**2 for _, initial in specs), limits):
+                self.face_specs = tuple(specs)
+
+        return collect()
+
+    def face(self, program, width, limits, initial):
+        key = limits, initial
+        report = self.face_reports.get(key)
+        if report is None:
+            report = classify_control(program, width, limits, _initial=initial)
+            # Charge the full measured working-set bound conservatively. A
+            # large face is still accepted by its usual independent budget.
+            size = 512+report.work.get('peak_temp_bytes_bound', 0)
+            if self._reserve(size, limits):
+                self.face_reports[key] = report
+        return report
+
+
+def _history_recipes(report, limits, depth=2, graph=None, *, _scratch=None):
+    if graph is None:
+        graph = _pair_graph(report, limits) if _scratch is None else _scratch.graph(report, limits)
+    histories, adjacency = graph
+    _, _, cycles, branching = graph_class(adjacency) if _scratch is None else _scratch.classify(graph)
     if depth == 3:
         if not branching:
             raise LinearUnavailable('pair control is already flat')
-        histories, adjacency = _triple_graph(report.regions, histories, adjacency, limits)
-        _, _, cycles, branching = graph_class(adjacency)
+        graph = (_triple_graph(report.regions, histories, adjacency, limits) if _scratch is None else
+                 _scratch.triples(report, limits, graph))
+        histories, adjacency = graph
+        _, _, cycles, branching = graph_class(adjacency) if _scratch is None else _scratch.classify(graph)
     if branching:
         raise LinearUnavailable('linear history graph still branches')
     work = _Work(limits)
@@ -536,8 +829,8 @@ def _history_recipes(report, limits, depth=2, graph=None):
     return tuple(recipes)
 
 
-def _pair_recipes(report, limits):
-    return _history_recipes(report, limits)
+def _pair_recipes(report, limits, *, _scratch=None):
+    return _history_recipes(report, limits, _scratch=_scratch)
 
 
 def _sink(cycle, adjacency):
@@ -552,8 +845,10 @@ class LinearFlatPlan:
                  'nodes', 'root', 'cycles', 'depth', 'policy_count', 'kind', 'stage', 'prefix')
 
     def __init__(self, program, width, *, depth=None, control=None, limits=None, kind=1,
-                 _stage=0, _initial=None, _prefix=0, _recipes=None):
-        if depth is not None and (type(depth) is not int or depth not in (1, 2, 3) or depth == 3 and _stage != 4):
+                 _stage=0, _initial=None, _prefix=0, _recipes=None, _composed=False, _scratch=None, _late=None):
+        if depth is not None and (type(depth) is not int or depth not in (1, 2, 3, 4) or
+                                  depth == 3 and _stage not in (4, 5, 6) and not _composed or
+                                  depth == 4 and (_stage != 4 or not _composed)):
             raise ValueError('invalid linear control depth')
         self.program, self.width = validate(program, width), width
         self.stage, self.prefix = _stage, _prefix
@@ -570,7 +865,7 @@ class LinearFlatPlan:
         elif report.label == 'CLOSED_NONFLAT' and depth != 1:
             self.depth = 2
             try:
-                recipes = _pair_recipes(report, limits)
+                recipes = _pair_recipes(report, limits, _scratch=_scratch)
             except _Deferred as error:
                 raise LinearUnavailable(str(error)) from None
         else:
@@ -579,15 +874,15 @@ class LinearFlatPlan:
         self.local = {v: i for i, v in enumerate(self.names)}
         self.consumed = frozenset(v for sources, _, _ in self.program for v in sources)
         self.policy_count = len(report.regions)
-        if kind is None:
+        if kind is None and not _composed:
             kind = (3 if any(recipe.admitted and any(clock.factor > 1 for clock in recipe.clocks)
                              for _, recipe, _ in recipes) else
                     2 if not _stage or any(not recipe.admitted for _, recipe, _ in recipes) else 1)
-        rows, clocks = {}, {}
+        rows, clocks, stop_sequences, stop_pairs = {}, {}, {}, {}
         self.kind, self.cycles = kind, {}
-        extended, crossing, algebra = False, False, False
+        quadratic = geometric = crossing = algebra = affine = dominant = False
         work = _Work(limits) if kind != 1 else None
-        geometry = _Work(limits) if _stage == 1 else None
+        geometry = _Work(limits) if _stage in (1, 3, 4, 5, 6) or _composed else None
         for anchor, recipe, sink in recipes:
             degree, terminal = 1, False
             if not recipe.admitted:
@@ -595,40 +890,68 @@ class LinearFlatPlan:
                     raise LinearUnavailable('cycle lacks linear readers')
                 try:
                     try:
-                        if _stage == 3:
+                        if _stage in (3, 4, 5, 6) or _composed:
                             self.cycles[anchor] = _Algebraic.cook(report.regions, recipe, work)
                             algebra = True
                             continue
                     except LinearUnavailable:
                         pass
+                    if _stage in (5, 6):
+                        proof = affine_geometric(recipe, work)
+                        if proof is not None:
+                            if not (sink or early_affine_geometric(recipe, proof, geometry)):
+                                if _late is None:
+                                    raise LinearUnavailable('affine geometric cycle has an uncertified exit')
+                                _late.add(anchor)
+                            warm, period, _, _, cycle_clocks = proof
+                            learned = replace(recipe, warm=warm, period=period, clocks=cycle_clocks, admitted=True)
+                            self.cycles[anchor] = _Cycle.cook(report.regions, learned, rows, clocks, stop_sequences,
+                                                              stop_pairs, 0, sink, True)
+                            affine = True
+                            continue
+                        if _stage == 6 and (proof := dominant_factor(recipe.matrix, work=work)) is not None:
+                            self.cycles[anchor] = _Dominant.cook(report.regions, recipe, proof, rows, sink)
+                            dominant = True
+                            continue
                     recipe = _quadratic_recipe(recipe, work)
                 except _Deferred as error:
                     raise LinearUnavailable(str(error)) from None
                 degree = 2
-                extended |= kind == 2
+                quadratic = True
             elif any(clock.factor > 1 for clock in recipe.clocks):
-                if kind != 3:
+                if kind != 3 and not _composed:
                     raise LinearUnavailable('geometric cycle has an uncertified exit')
                 try:
-                    safe = (sink or _stage == 1 and early_geometric(recipe, report.regions, geometry) or
-                            _stage == 3 and fast_legacy(recipe))
+                    safe = (sink or (_stage in (3, 5, 6) or self.depth == 4) and fast_legacy(recipe) or
+                            geometry is not None and early_geometric(recipe, report.regions, geometry))
                 except _Deferred as error:
                     raise LinearUnavailable(str(error)) from None
                 if not safe:
-                    raise LinearUnavailable('geometric cycle has an uncertified exit')
+                    if _late is None:
+                        raise LinearUnavailable('geometric cycle has an uncertified exit')
+                    _late.add(anchor)
                 crossing |= not sink
-                terminal, degree, extended = sink, 0, True
-            self.cycles[anchor] = _Cycle.cook(report.regions, recipe, rows, clocks, degree,
-                                              terminal, _stage in (1, 3) and degree == 0)
-        if (_stage == 1 and not crossing or _stage == 3 and not algebra or
-                _stage not in (1, 3) and kind != 1 and not extended):
+                terminal, degree, geometric = sink, 0, True
+            self.cycles[anchor] = _Cycle.cook(report.regions, recipe, rows, clocks, stop_sequences, stop_pairs, degree,
+                                              terminal, geometry is not None and degree == 0)
+        if _composed:
+            self.kind = 3 if geometric or algebra else 2 if quadratic else 1
+        elif (_stage == 1 and not crossing or _stage == 3 and not algebra or _stage == 5 and not affine or
+              _stage == 6 and not dominant or
+              _stage not in (1, 3, 5, 6) and kind != 1 and not (geometric or algebra or kind == 2 and quadratic)):
             raise LinearUnavailable('no cycle requires the requested extension')
+        if algebra or affine or dominant:
+            self.kind = 3
+        del rows, clocks, stop_sequences, stop_pairs
         self.nodes, self.root = _trie(self.projected, len(self.names), report.regions, _initial)
 
     @property
     def acceleration(self):
+        if self.depth == 4:
+            return 'history4'
         if self.stage:
-            return ('', 'geometric-crossing', 'invariant-face', 'algebraic-reader', 'history3')[self.stage]
+            return ('', 'geometric-crossing', 'invariant-face', 'algebraic-reader', 'history3',
+                    'affine-geometric-reader', 'dominant-root-reader')[self.stage]
         if self.kind == 2:
             return 'closed-quadratic' if self.depth == 1 else 'history2-quadratic'
         if self.kind == 3:
@@ -715,14 +1038,15 @@ class LinearFlatPlan:
             matrix = matmul(leaf.matrix, matrix)
         return power_apply(matrix, count, state)
 
-    def _execute(self, state, horizon, stop, full, cap=None, previous=None):
+    def _execute(self, state, horizon, stop, full, cap=None, previous=None, prove_never=False):
         from l0_generic import one_pass
 
         program = self.program if full else self.projected
         project = full and len(self.names) < self.width
         local_stop = self.local.get(stop) if full else stop
         seeded = previous is not None
-        at, previous, earlier = 0, previous if seeded else -1, -1
+        at, oldest = 0, -1
+        earlier, previous = previous if seeded else (-1, -1)
         history = self.depth > 1
         stats = dict(literal_passes=0, jumped_passes=0, linear_cycles=0, linear_depth=self.depth)
         while horizon is None or at < horizon:
@@ -731,28 +1055,63 @@ class LinearFlatPlan:
             node, cycle = -1, None
             if not first:
                 node = self._find(core)
-                if self.depth < 3 or earlier >= 0:
+                if (self.depth < 3 or earlier >= 0) and (self.depth < 4 or oldest >= 0):
                     key = node if not history else previous*self.policy_count+node
-                    if self.depth == 3:
+                    if self.depth >= 3:
                         key += earlier*self.policy_count**2
+                    if self.depth == 4:
+                        key += oldest*self.policy_count**3
                     cycle = self.cycles.get(key)
             if cycle is not None:
                 phases = cycle.phases
                 remaining = None if horizon is None else horizon-at
                 if cycle.terminal and not full:
-                    date = cycle.terminal_date(core, local_stop)
+                    if isinstance(cycle, _Dominant):
+                        date, proved = cycle.terminal_date(core, local_stop, remaining)
+                    else:
+                        date, proved = cycle.terminal_date(core, local_stop), True
                     if date is None:
-                        return 'NEVER', at, state, stats
+                        if proved:
+                            return 'NEVER', at, state, stats
+                        stats['jumped_passes'] += remaining
+                        return 'UP_TO', horizon, state, stats
                     if remaining is not None and date > remaining:
+                        if prove_never:
+                            stats['future_stop'] = 1
                         return 'UP_TO', horizon, state, stats
                     stats['jumped_passes'] += date
                     return 'FOUND', at+date, state, stats
-                if remaining is None or remaining >= phases:
-                    valid, stop_at = cycle.window(core, local_stop, None if remaining is None else remaining//phases)
+                if remaining is None or remaining >= phases or not full:
+                    repetitions = (None if remaining is None else remaining//phases if full else
+                                   (remaining+phases-1)//phases)
+                    affine_date = (not full and self.stage >= 5 and cycle.degree == 1 and
+                                   remaining is not None and remaining >= cycle.warm*phases)
+                    witness = prove_never and repetitions is not None and repetitions >= cycle.warm+cycle.period
+                    if witness and isinstance(cycle, _Algebraic):
+                        valid, stop_at = cycle.window(core, local_stop, repetitions, prove_absence=True)
+                    elif (not full and remaining is not None and isinstance(cycle, _Dominant) and
+                            remaining >= (cycle.warm+cycle.period)*phases):
+                        valid, stop_at = cycle.window(core, local_stop, repetitions, prove_periodic=True)
+                    else:
+                        uncut = witness and isinstance(cycle, _Cycle) and not isinstance(
+                            cycle.stops[0][-1][1], AffineGeometricClock)
+                        valid, stop_at = cycle.window(core, local_stop, None if affine_date or uncut else repetitions)
                     if stop_at is not None and not full:
+                        if remaining is not None and stop_at > remaining:
+                            if prove_never:
+                                stats['future_stop'] = 1
+                            stats['jumped_passes'] += remaining
+                            return 'UP_TO', horizon, state, stats
                         stats['jumped_passes'] += stop_at
                         return 'FOUND', at+stop_at, state, stats
+                    if not full and repetitions is not None and valid is not None and valid >= repetitions:
+                        stats['linear_cycles'] += 1
+                        stats['jumped_passes'] += remaining
+                        return 'UP_TO', horizon, state, stats
                     if stop_at is None and valid is None:
+                        if witness:
+                            stats['jumped_passes'] += remaining
+                            return 'NEVER', horizon, state, stats
                         return 'NEVER', at, state, stats
                     count = valid if stop_at is None else (stop_at-1)//phases
                     if count:
@@ -792,7 +1151,7 @@ class LinearFlatPlan:
                 return 'NEVER' if stop is not None else 'UP_TO', horizon, state, stats
             state = following
             if history:
-                earlier, previous = previous, self._find(core) if first else node
+                oldest, earlier, previous = earlier, previous, self._find(core) if first else node
         return 'UP_TO', at, state, stats
 
     def _input(self, values, horizon, stop):
@@ -823,7 +1182,7 @@ class LinearFlatPlan:
                 return tuple(following), at, True
         return tuple(following), count, False
 
-    def _short_full(self, values, horizon, stop):
+    def _short_full(self, values, horizon, stop, scalar=False):
         from l0_generic import Result, one_pass
 
         # Unread variables only accumulate. Repeating all source and guard
@@ -849,7 +1208,15 @@ class LinearFlatPlan:
                 return Result(output, horizon, None, 'NEVER' if stop is not None else 'UP_TO', stats), None, None
             keys.append(key)
             states.append(following)
-        return None, following, self._find(keys[-2]) if self.depth == 2 else -1
+        if scalar:
+            for at in range(4, horizon+1):
+                if not one_pass(self.program, state):
+                    return Result(tuple(state), horizon, None, 'UP_TO',
+                                  {'literal_passes': at, 'jumped_passes': horizon-at}), None, None
+            return Result(tuple(state), horizon, None, 'UP_TO', {'literal_passes': horizon}), None, None
+        previous = self._find(keys[-2]) if self.depth >= 2 else -1
+        earlier = self._find(keys[-3]) if self.depth == 3 else -1
+        return None, following, (earlier, previous)
 
     def _full(self, values, horizon, stop, cap):
         from l0_generic import Result
@@ -863,8 +1230,10 @@ class LinearFlatPlan:
         if found:
             return Result(values, elapsed, elapsed, 'FOUND', {'literal_passes': elapsed})
         previous = None
-        if self.stage == 1 and 64 <= horizon <= 4096:
-            short, values, previous = self._short_full(values, horizon, stop)
+        scalar = (horizon == 64 and stop is None and self.date_only and self.stage >= 4 and not elapsed and
+                  self.width <= 16 and len(self.program) <= 32 and all(value < 256 for value in values))
+        if scalar or 64 <= horizon and (self.stage == 5 or self.stage == 1 and horizon <= 4096):
+            short, values, previous = self._short_full(values, horizon, stop, scalar)
             if short is not None:
                 return short
             elapsed += 3
@@ -881,14 +1250,14 @@ class LinearFlatPlan:
     def try_full(self, values, horizon, stop=None):
         if not self.date_only:
             return self.run(values, horizon, stop)
-        if self.stage not in (1, 3):
+        if self.stage not in (1, 3, 4, 5, 6):
             return None
         try:
             return self._full(values, horizon, stop, 1 << 20)
         except _OutputBudget:
             return None
 
-    def _zero(self, values, horizon, stop):
+    def _zero(self, values, horizon, stop, prove_never=False):
         from l0_generic import Zero
 
         values, horizon, stop = self._input(values, horizon, stop)
@@ -905,22 +1274,33 @@ class LinearFlatPlan:
             return Zero('FOUND', elapsed, self.acceleration, {'literal_passes': elapsed})
         state = tuple(values[v] for v in self.names)
         status, date, _, stats = self._execute(state, None if horizon is None else horizon-elapsed,
-                                               self.local[stop], False)
+                                               self.local[stop], False, prove_never=prove_never)
         stats['literal_passes'] += elapsed
         return Zero(status, date+elapsed, None if status == 'UP_TO' else self.acceleration, stats)
 
-    def run_bounded(self, values, horizon, stop):
+    def run_bounded(self, values, horizon, stop, *, _prove_never=False):
         if horizon is None:
             raise ValueError('bounded L0 decision requires a finite horizon')
-        return self._zero(values, horizon, stop)
+        return self._zero(values, horizon, stop, _prove_never)
 
     def first_zero_global(self, values, stop):
         return self._zero(values, None, stop)
 
 
-def cook_next(program, width, stage=0, *, depth=None, control=None, limits=None):
+def _face_specs(program, width, names):
+    basis, zero = identity(len(names)), (0,)*len(names)
+    canonical = tuple(range(len(names)))
+    for prefix, representatives in invariant_faces(program, width):
+        selected = {}
+        columns = tuple(-1 if representatives[v] < 0 else selected.setdefault(representatives[v], i)
+                        for i, v in enumerate(names))
+        if columns != canonical:
+            yield prefix, tuple(zero if i < 0 else basis[i] for i in columns)
+
+
+def cook_next(program, width, stage=0, *, depth=None, control=None, limits=None, _scratch=None):
     """Cook one extension, or take the first available in census order."""
-    if type(stage) is not int or not 0 <= stage <= 4:
+    if type(stage) is not int or not 0 <= stage <= 6:
         raise ValueError('invalid L0 extension stage')
     if depth is not None and (type(depth) is not int or depth not in (1, 2, 3)):
         raise ValueError('invalid L0 extension depth')
@@ -929,7 +1309,7 @@ def cook_next(program, width, stage=0, *, depth=None, control=None, limits=None)
     projected, names = project_control(program)
     if control is not None and (control.program, control.names) != (projected, names):
         raise LinearUnavailable('control report belongs to a different Word')
-    report, graph, recipes = control, None, None
+    report, graph, recipes, triples = control, None, None, None
     unflat = False
     last = 'no extended control proof'
 
@@ -937,42 +1317,48 @@ def cook_next(program, width, stage=0, *, depth=None, control=None, limits=None)
         nonlocal graph
         if graph is None:
             try:
-                graph = _pair_graph(report, limits)
+                graph = _pair_graph(report, limits) if _scratch is None else _scratch.graph(report, limits)
             except (LinearUnavailable, _Deferred) as error:
                 graph = str(error)
         if isinstance(graph, str):
             raise LinearUnavailable(graph)
         return graph
 
-    for current in (stage,) if stage else (1, 2, 3, 4):
+    classify = (lambda g: graph_class(g[1])) if _scratch is None else _scratch.classify
+    for current in (stage,) if stage else (1, 2, 3, 4, 5, 6):
         try:
             if current == 2:
                 if depth == 3:
                     raise LinearUnavailable('invariant faces use at most two policies')
                 if (len(program)+width)**2 > limits.cells:
                     raise LinearUnavailable('invariant face cell budget')
-                basis = identity(len(names))
-                for prefix, representatives in invariant_faces(program, width):
-                    selected = {}
-                    indices = tuple(-1 if representatives[v] < 0 else selected.setdefault(representatives[v], i)
-                                    for i, v in enumerate(names))
-                    if indices == tuple(range(len(names))):
-                        continue
-                    initial = tuple((0,)*len(names) if i < 0 else basis[i] for i in indices)
+                specs = (_face_specs(program, width, names) if _scratch is None else
+                         _scratch.faces(program, width, names, limits))
+                for prefix, initial in specs:
                     try:
+                        face = None if _scratch is None else _scratch.face(program, width, limits, initial)
                         return LinearFlatPlan(program, width, depth=depth, limits=limits, kind=None,
-                                              _stage=2, _initial=initial, _prefix=prefix)
+                                              control=face, _stage=2, _initial=initial, _prefix=prefix)
                     except LinearUnavailable:
                         continue
                 raise LinearUnavailable('no admissible invariant face')
             if report is None:
                 report = classify_control(program, width, limits)
-            if current == 4:
+            use_triples = current == 4 or (current in (5, 6) and depth in (None, 3) and
+                                           report.label == 'CLOSED_NONFLAT' and
+                                           (depth == 3 or unflat or classify(pair_graph())[-1]))
+            if use_triples:
                 if depth not in (None, 3) or report.label != 'CLOSED_NONFLAT':
                     raise LinearUnavailable('control unavailable for history of three')
                 selected_depth = 3
-                selected_recipes = _history_recipes(report, limits, 3, pair_graph())
-                kind = None
+                if triples is None:
+                    try:
+                        triples = _history_recipes(report, limits, 3, pair_graph(), _scratch=_scratch)
+                    except (LinearUnavailable, _Deferred) as error:
+                        triples = str(error)
+                if isinstance(triples, str):
+                    raise LinearUnavailable(triples)
+                selected_recipes, kind = triples, None if current == 4 else 3
             else:
                 selected_depth = 1 if report.flat else 2
                 if (depth not in (None, selected_depth) or not report.closed or unflat):
@@ -983,7 +1369,7 @@ def cook_next(program, width, stage=0, *, depth=None, control=None, limits=None)
                                         for recipe in report.recipes)
                     else:
                         try:
-                            recipes = _history_recipes(report, limits, graph=pair_graph())
+                            recipes = _history_recipes(report, limits, graph=pair_graph(), _scratch=_scratch)
                         except LinearUnavailable:
                             unflat = True
                             raise
@@ -993,3 +1379,33 @@ def cook_next(program, width, stage=0, *, depth=None, control=None, limits=None)
         except (LinearUnavailable, _Deferred) as error:
             last = str(error)
     raise LinearUnavailable(last)
+
+
+def cook_composed_face(program, width, limits=None, *, _scratch=None):
+    """Combine a proved original-pass face with current calendar readers."""
+    program = validate(program, width)
+    limits = limits or ControlLimits()
+    if (len(program)+width)**2 > limits.cells:
+        raise LinearUnavailable('invariant face cell budget')
+    _, names = project_control(program)
+    specs = (_face_specs(program, width, names) if _scratch is None else
+             _scratch.faces(program, width, names, limits))
+    for prefix, initial in specs:
+        report = (classify_control(program, width, limits, _initial=initial) if _scratch is None else
+                  _scratch.face(program, width, limits, initial))
+        if not report.closed:
+            continue
+        try:
+            if report.flat:
+                depth = 1
+                recipes = tuple((recipe.nodes[0], recipe, _sink(recipe.nodes, report.adjacency))
+                                for recipe in report.recipes)
+            else:
+                graph = _pair_graph(report, limits)
+                depth = 3 if graph_class(graph[1])[-1] else 2
+                recipes = _history_recipes(report, limits, depth, graph)
+            return LinearFlatPlan(program, width, depth=depth, control=report, limits=limits, kind=None,
+                                  _stage=2, _initial=initial, _prefix=prefix, _recipes=recipes, _composed=True)
+        except (LinearUnavailable, _Deferred):
+            continue
+    raise LinearUnavailable('no admissible composed invariant face')

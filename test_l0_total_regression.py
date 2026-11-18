@@ -295,6 +295,25 @@ class IntegratedContractTests(unittest.TestCase):
         with self.assertRaises(Pending):
             plan.mask_after((1 << plan.width)-1, 1)
 
+    def test_short_pending_state_reuses_only_the_original_tape(self):
+        from pid import decode
+
+        pid = 180619
+        plan = self.pool.analyze(pid, self.limits)
+        rows = decode(pid, limits=self.limits)
+        values = (1,)*(plan.width-1)+(1 << 96,)
+        for horizon in (4, 7, 16, 32):
+            self.assertEqual(plan.apply(values, horizon), literal(rows, values, horizon).values)
+        self.assertEqual(self.pool.stats()['generic_plans'], 0)
+        for horizon in (32, 257, 4, 16):
+            for stop in range(plan.width):
+                want = literal(rows, values, horizon, stop)
+                got = plan.evaluate(values, horizon, stop_variable=stop)
+                self.assertEqual((got.values, got.steps, got.terminated),
+                                 (want.values, want.steps, want.first_zero is not None))
+                if got.terminated:
+                    self.assertEqual(got.first_zero, want.first_zero)
+
     def test_independent_components_use_one_termination_time(self):
         from pid import decode, encode
         base = decode(180619, limits=self.limits)

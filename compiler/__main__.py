@@ -1,0 +1,140 @@
+"""Command-line compiler and optional engine adapter."""
+
+import argparse
+from contextlib import nullcontext
+import json
+import sys
+from pathlib import Path
+
+from . import compile_expression, compile_programs, compile_tree, decompile, format_program, format_tree
+from .decimal_io import format_decimal, parse_decimal
+
+
+def _read(path):
+    return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8-sig")
+
+
+def _source_name(path):
+    return "<stdin>" if path == "-" else str(path)
+
+
+def _json(value):
+    print(json.dumps(value, separators=(",", ":")))
+
+
+def _evaluator(path):
+    from .backends import GmpEvaluator, PythonEvaluator
+
+    return PythonEvaluator() if path is None else GmpEvaluator(path)
+
+
+def _optimization_option(parser):
+    parser.add_argument("--no-optimize", dest="optimize", action="store_false",
+                        help="retain the expanded expression tree")
+
+
+def _argument_parser():
+    parser = argparse.ArgumentParser(
+        prog="compiler",
+        epilog="To execute a script, use compiler FILE [--gmp EXE] [--no-optimize].",
+    )
+    kinds = parser.add_subparsers(dest="kind", required=True)
+
+    tree = kinds.add_parser("tree").add_subparsers(dest="action", required=True)
+    for action in ("compile", "format"):
+        tree.add_parser(action).add_argument("file")
+    tree.add_parser("decompile").add_argument("pid")
+
+    program = kinds.add_parser("program").add_subparsers(dest="action", required=True)
+    for action in ("compile", "format"):
+        program.add_parser(action).add_argument("file")
+    run = program.add_parser("run")
+    run.add_argument("file")
+    run.add_argument("name")
+    run.add_argument("values", nargs="*", type=parse_decimal)
+    run.add_argument("--gmp", metavar="EXE")
+
+    expression = kinds.add_parser("expr").add_subparsers(dest="action", required=True)
+    for action in ("compile", "run"):
+        command = expression.add_parser(action)
+        command.add_argument("file", nargs="?", help="program definitions, or - for stdin")
+        command.add_argument("expression")
+        _optimization_option(command)
+        if action == "compile":
+            command.add_argument("--name", default="$result")
+            command.add_argument("--text", action="store_true", help="emit a closed program definition")
+        else:
+            command.add_argument("--gmp", metavar="EXE")
+    return parser
+
+
+def _interpreter_parser():
+    parser = argparse.ArgumentParser(prog="compiler")
+    parser.add_argument("file", help="script with definitions and expressions, or - for stdin")
+    parser.add_argument("--gmp", metavar="EXE")
+    _optimization_option(parser)
+    return parser
+
+
+def _run_script(args):
+    from .script import run_script
+
+    path = None if args.file == "-" else Path(args.file).resolve()
+    source = _read("-" if path is None else path)
+    evaluator = _evaluator(args.gmp)
+    results = run_script(source, evaluator, optimize=args.optimize, path=path)
+    with (nullcontext() if args.gmp is None else evaluator.session()):
+        for values in results:
+            print(" ".join(map(format_decimal, values)), flush=True)
+
+
+def _run(args):
+    if args.kind == "tree":
+        if args.action == "decompile":
+            sys.stdout.write(decompile(parse_decimal(args.pid)))
+        elif args.action == "compile":
+            pid, _ = compile_tree(_read(args.file), source_name=_source_name(args.file))
+            print(format_decimal(pid))
+        else:
+            sys.stdout.write(format_tree(_read(args.file), source_name=_source_name(args.file)))
+        return
+
+    if args.kind == "expr":
+        programs = {} if args.file is None else compile_programs(
+            _read(args.file), source_name=_source_name(args.file), allow_empty=True)
+        program = compile_expression(args.expression, programs, name=getattr(args, "name", "$result"),
+                                     optimize=args.optimize)
+        if args.action == "run":
+            _json(list(map(format_decimal, program.evaluate(_evaluator(args.gmp)))))
+        elif args.text:
+            sys.stdout.write(format_program(program))
+        else:
+            _json(program.to_dict())
+        return
+
+    programs = compile_programs(_read(args.file), source_name=_source_name(args.file))
+    if args.action == "compile":
+        artifacts = [program.to_dict() for program in programs.values()]
+        _json(artifacts[0] if len(artifacts) == 1 else artifacts)
+    elif args.action == "format":
+        sys.stdout.write("\n".join(map(format_program, programs.values())))
+    else:
+        if args.name not in programs:
+            raise ValueError(f"unknown program {args.name!r}")
+        _json(list(map(format_decimal, programs[args.name].evaluate(_evaluator(args.gmp), args.values))))
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    interpreter = bool(argv) and argv[0] not in {"tree", "program", "expr", "-h", "--help"}
+    parser = _interpreter_parser() if interpreter else _argument_parser()
+    args = parser.parse_args(argv)
+    try:
+        (_run_script if interpreter else _run)(args)
+    except (ValueError, OSError, RuntimeError) as exc:
+        parser.exit(2, f"{parser.prog}: {exc}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

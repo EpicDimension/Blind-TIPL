@@ -221,7 +221,7 @@ class ReducedPlan:
         position = target if len(mapping) == self.spec.width else bisect_left(mapping, target)
         if position == len(mapping) or mapping[position] != target:
             return None
-        route = recipe.routes[position]
+        route = recipe._routes[position]
         if route is None:
             return None
         component, local = route
