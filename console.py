@@ -3,6 +3,7 @@
 import argparse
 from collections import deque
 from contextlib import contextmanager
+from functools import cache
 import gc
 from importlib.util import find_spec
 from io import StringIO
@@ -164,6 +165,8 @@ class _Terminal:
             c = key()
             if c is None:
                 return None
+            if c == '\x03':
+                raise KeyboardInterrupt
             if c in ('\n', '\r', '\x04', '\x1a'):
                 print(flush=True)
                 if c not in ('\n', '\r'):
@@ -293,12 +296,9 @@ def _report(size, elapsed, output=None):
         output.write(line)
 
 
-@contextmanager
-def _console_interrupt(stop, enabled, *, redirected=False):
-    if not enabled or os.name != 'nt' or not (redirected or sys.stdin.isatty()):
-        yield
-        return
-    from ctypes import POINTER, WINFUNCTYPE, WinDLL, byref, c_void_p
+@cache
+def _win32_console_api():
+    from ctypes import POINTER, WINFUNCTYPE, WinDLL, c_void_p
     from ctypes.wintypes import BOOL, DWORD, HANDLE
 
     kernel = WinDLL('kernel32')
@@ -308,7 +308,20 @@ def _console_interrupt(stop, enabled, *, redirected=False):
     kernel.SetConsoleMode.argtypes = (HANDLE, DWORD)
     kernel.SetConsoleCtrlHandler.argtypes = (c_void_p, BOOL)
 
-    @WINFUNCTYPE(BOOL, DWORD)
+    return kernel, WINFUNCTYPE(BOOL, DWORD)
+
+
+@contextmanager
+def _console_interrupt(stop, enabled, *, redirected=False):
+    if not enabled or os.name != 'nt' or not (redirected or sys.stdin.isatty()):
+        yield
+        return
+    from ctypes import byref
+    from ctypes.wintypes import DWORD
+
+    kernel, handler_type = _win32_console_api()
+
+    @handler_type
     def handler(event):
         if event in (0, 1):  # CTRL_C_EVENT or CTRL_BREAK_EVENT
             stop(None, None)
@@ -549,11 +562,16 @@ class _ConsoleWorker(_Session):
             return pid
         self.pending_bytes += saved
         self.pending_time += perf_counter_ns()-start
-        written = self.pending_pools.pop(pool, set())
-        self.pending_disk.difference_update(written)
         # File journals never treat the fallback image as the file identity.
         if journal.database is _MEMORY_CACHE:
             raise RuntimeError('invalid console checkpoint destination')
+        if fallback:
+            return self._settle_disk_checkpoint(pool)
+        return None
+
+    def _settle_disk_checkpoint(self, pool):
+        written = self.pending_pools.pop(pool, ())
+        self.pending_disk.difference_update(written)
         return tuple(written) if written else None
 
     def confirm_recovery_debt(self):
@@ -583,15 +601,18 @@ class _ConsoleWorker(_Session):
         if self.path is None:
             return (0, 0), self._save(pid)
         try:
-            debt = self._save(pid, fallback=False)
+            self._save(pid, fallback=False)
             if self.connection is not None:
                 self.connection.finish_batch_pid(final=final)
         except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
-            self.close()
+            from d0_sqlite import _sqlite_cleanup
+
+            _sqlite_cleanup(self.close, error, 'SQLite window close failed')
             raise RuntimeError(f'SQLite: {error}') from error
         metrics = self.pending_bytes, self.pending_time
         self.pending_bytes = self.pending_time = 0
-        return metrics, debt
+        # Keep the debt until this leave can return a successful reply.
+        return metrics, self._settle_disk_checkpoint(self.current_pool)
 
     def request(self, action, args, *, continuation=False):
         pid, *arguments = args
@@ -676,11 +697,13 @@ class _ManagedSession:
         return self.batch and self.interrupted
 
     @contextmanager
-    def _watch_batch(self):
+    def _watch_worker(self):
         from threading import Event, Thread
 
         finished, wake = Event(), Event()
         self.cancel_wake = wake
+        if self.interrupted:
+            wake.set()
 
         def watch():
             wake.wait()
@@ -718,11 +741,13 @@ class _ManagedSession:
                 self._stop_evaluation(signum, frame)
             elif callable(previous):
                 previous(signum, frame)
+            elif previous == signal.SIG_DFL:
+                signal.default_int_handler(signum, frame)
 
         previous = signal.signal(signal.SIGINT, interrupt)
         try:
             if self.batch:
-                with self._watch_batch():
+                with self._watch_worker():
                     yield
             else:
                 yield
@@ -737,9 +762,36 @@ class _ManagedSession:
         if wake is not None:
             wake.set()
 
+    @contextmanager
+    def _interactive_request(self):
+        if self.batch:
+            yield
+            return
+        self.interrupted = False
+        try:
+            self.evaluating = True
+            # Wake blocked pipe I/O without interrupting a SQLite transaction
+            # that adopts an already received response in the parent.
+            with self._watch_worker():
+                if self.interrupted:
+                    raise KeyboardInterrupt
+                try:
+                    yield
+                except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                    if not self.interrupted:
+                        raise
+            if self.interrupted:
+                raise KeyboardInterrupt
+        except KeyboardInterrupt:
+            self.worker.drop()
+            raise
+        finally:
+            self.evaluating = False
+
     def select(self, pid):
         decimal_pid = isinstance(pid, str)
-        result = self.worker.call('select_decimal' if decimal_pid else 'select', pid)
+        with self._interactive_request():
+            result = self.worker.call('select_decimal' if decimal_pid else 'select', pid)
         if result is None:
             return None
         if decimal_pid:
@@ -769,44 +821,44 @@ class _ManagedSession:
     def evaluate(self, _analysis, line, output, echo=lambda: None):
         from contextlib import closing
 
-        self.evaluating = True
-        if not self.batch:
-            self.interrupted = False
+        seen = reported = False
         try:
-            if self.cancelled:
-                return False
-            if '-' not in line:
-                item = self.worker.call('evaluate', self.pid, line)
-                echo()
-                seen = self._write_evaluation(item, output)
-            else:
-                seen = False
-                elapsed = 0
-                request = self.worker.request('evaluate', self.pid, line)
-                with closing(request), _console_interrupt(self._stop_evaluation, not self.batch):
-                    for item in request:
+            with self._interactive_request():
+                if self.cancelled:
+                    return False
+                if '-' not in line:
+                    item = self.worker.call('evaluate', self.pid, line)
+                    if self.batch or not self.interrupted:
                         echo()
-                        if isinstance(item, str):
-                            if output is None:
-                                print(item, flush=True)
-                            else:
-                                output.write(item)
-                            seen = True
-                        elif item is not None:
-                            if len(item) == 3:
-                                seen = self._write_evaluation(item, output)
-                                elapsed = item[2]
-                            else:
-                                size, elapsed = item
-                                _report(size, elapsed, output)
-                        if self.interrupted:
-                            break
-                if self.interrupted and not self.batch and seen and not elapsed:
-                    _report(0, 0, output)
+                        seen = reported = self._write_evaluation(item, output)
+                else:
+                    request = self.worker.request('evaluate', self.pid, line)
+                    with closing(request):
+                        for item in request:
+                            if not self.batch and self.interrupted:
+                                break
+                            echo()
+                            if isinstance(item, str):
+                                if output is None:
+                                    print(item, flush=True)
+                                else:
+                                    output.write(item)
+                                seen = True
+                            elif item is not None:
+                                if len(item) == 3:
+                                    seen = self._write_evaluation(item, output)
+                                else:
+                                    _report(*item, output)
+                                reported = True
+                            if self.interrupted:
+                                break
+        except KeyboardInterrupt:
+            if seen and not reported:
+                _report(0, 0, output)
+            raise
         finally:
-            self.evaluating = False
-        if output is not None:
-            output.flush()
+            if output is not None:
+                output.flush()
         return seen
 
     def evaluate_many(self, rows, prompt, output):
@@ -850,7 +902,9 @@ class _ManagedSession:
         return 130
 
     def leave(self, *, final=False):
-        _report(*self.worker.call('leave', self.pid, final))
+        with self._interactive_request():
+            metrics = self.worker.call('leave', self.pid, final)
+        _report(*metrics)
         self.pid = None
 
     def close(self):
@@ -1064,7 +1118,10 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
             except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
                 if managed and session.cancelled:
                     return _CANCELLED
-                print(f'SQLite: {error}', file=sys.stderr, flush=True)
+                message = str(error)
+                if not message.startswith('SQLite: '):
+                    message = f'SQLite: {message}'
+                print(message, file=sys.stderr, flush=True)
                 if raw is None:
                     return 1
                 continue
@@ -1081,6 +1138,9 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
                 selected = pid_digits if managed else parse_decimal(pid_digits)
                 start = perf_counter_ns()
                 active = session.select(selected)
+            except KeyboardInterrupt:
+                print(flush=True)
+                continue
             except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
                 if managed and session.cancelled:
                     return _CANCELLED
@@ -1111,6 +1171,8 @@ def _run_session_loop(session, terminal, batch, can_restart, output):
                 evaluated = _evaluate(active, parsed, output)
             if evaluated and record_history:
                 _remember(entries, line)
+        except KeyboardInterrupt:
+            print(flush=True)
         except (OSError, ValueError, RuntimeError) as error:
             if managed and session.cancelled:
                 return _CANCELLED

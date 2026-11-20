@@ -39,6 +39,11 @@ function describeError(error) {
     return error instanceof Error ? error.message : String(error);
 }
 
+function storageUnavailable(error) {
+    return error instanceof DOMException &&
+        (error.name === 'NotAllowedError' || error.name === 'SecurityError');
+}
+
 function closeHandles(handles) {
     let failure;
     for (const handle of handles.splice(0).reverse()) {
@@ -72,9 +77,10 @@ function opfsBridge(handles) {
 }
 
 async function openStorage() {
-    const release = await lockCache();
+    let release;
     const handles = [];
     try {
+        release = await lockCache();
         const root = await navigator.storage.getDirectory();
         const directory = await root.getDirectoryHandle(cacheDirectory, { create: true });
         for (const name of cacheFiles) {
@@ -86,9 +92,9 @@ async function openStorage() {
         try {
             closeHandles(handles);
         } finally {
-            await release();
+            if (release) await release();
         }
-        throw error;
+        if (!storageUnavailable(error)) throw error;
     }
 }
 
@@ -131,7 +137,8 @@ async function closeCache(action) {
     engine = undefined;
     storage = undefined;
 
-    const release = previousStorage?.release ?? (reset && supportsOpfs() ? await lockCache() : undefined);
+    let release = previousStorage?.release;
+    let root = previousStorage?.root;
     try {
         let result;
         try {
@@ -141,15 +148,29 @@ async function closeCache(action) {
         }
 
         if (!result.ok) return { ...result, fatal: true };
-        if (reset && release) {
-            const root = previousStorage?.root ?? await navigator.storage.getDirectory();
-            try {
-                await root.removeEntry(cacheDirectory, { recursive: true });
-            } catch (error) {
-                if (error.name !== 'NotFoundError') throw error;
+        if (reset) {
+            if (!root && supportsOpfs()) {
+                try {
+                    release = await lockCache();
+                    root = await navigator.storage.getDirectory();
+                } catch (error) {
+                    if (!storageUnavailable(error)) throw error;
+                }
+            }
+            if (root) {
+                try {
+                    await root.removeEntry(cacheDirectory, { recursive: true });
+                } catch (error) {
+                    if (runtime && !previousStorage && storageUnavailable(error)) {
+                        // A RAM session has no open persistent cache to erase.
+                        root = undefined;
+                    } else if (error.name !== 'NotFoundError') {
+                        throw error;
+                    }
+                }
             }
         }
-        return { ...result, persistent: Boolean(release) };
+        return { ...result, persistent: Boolean(root) };
     } finally {
         if (release) await release();
     }

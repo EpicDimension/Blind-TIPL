@@ -477,8 +477,13 @@
       }
 
       if (!line || line === '0') {
+        const current = connection;
+        if (current?.pid !== selected.pid) {
+          setActive(null);
+          echo();
+          return;
+        }
         void runOperation('Guardando caché…', async () => {
-          const current = await engine(selected);
           const reply = await request(current, 'leave').result;
           if (!reply.ok) throw new Error('No se pudo cerrar el PID activo.');
           current.pid = null;

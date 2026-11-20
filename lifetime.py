@@ -10,7 +10,23 @@ from threading import Event, Thread, Timer, TIMEOUT_MAX, current_thread, main_th
 _CLOSE_GRACE = 2
 
 
-def start_worker(popen, args, **options):
+def linux_child_exited(process, *, block=False):
+    """True for an exited child, False if running, None if ownership was lost.
+
+    WNOWAIT keeps an exited leader's PID reserved until its owner reaps it.
+    """
+    if process.returncode is not None:
+        return None
+    flags = os.WEXITED | os.WNOWAIT
+    if not block:
+        flags |= os.WNOHANG
+    try:
+        return os.waitid(os.P_PID, process.pid, flags) is not None
+    except ChildProcessError:
+        return None
+
+
+def start_worker(popen, args, *, preserve_group=False, **options):
     if (sys.platform == 'win32' and sys.implementation.name == 'cpython'
             and sys.prefix != sys.base_prefix and args[0] == sys.executable
             and options.get('executable') is None):
@@ -38,7 +54,12 @@ def start_worker(popen, args, **options):
         started.put(child)
         # Linux names the thread that called fork as the parent of the child.
         # Keep that thread alive while a session started off-main is in use.
-        child.wait()
+        if preserve_group:
+            # The slot owns the group until it has signalled it or closed
+            # normally. Only its owner may reap the leader and release its PID.
+            linux_child_exited(child, block=True)
+        else:
+            child.wait()
 
     Thread(target=launch, daemon=True).start()
     child = started.get()
@@ -108,10 +129,14 @@ def ipc_deadline(process, timeout):
     timer = Timer(timeout, expire)
     timer.daemon = True
     timer.start()
+    interrupted = False
     try:
         yield
+    except (GeneratorExit, KeyboardInterrupt, SystemExit):
+        interrupted = True
+        raise
     finally:
         timer.cancel()
         timer.join()
-        if expired.is_set():
+        if expired.is_set() and not interrupted:
             raise WorkerIOTimeout('Se agotó el plazo de comunicación con el trabajador.')

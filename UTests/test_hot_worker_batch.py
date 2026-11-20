@@ -192,6 +192,31 @@ class PythonBatch(unittest.TestCase):
             self.assertIsInstance(output[64], EvaluationError)
             self.assertEqual(output[65], (0, 17))
 
+    def test_invalid_worker_memory_setting_is_reported_once_per_row(self):
+        requests = ((7, (1, 2)), (7, (3, 4)), (7, (5, 6)))
+        with PythonEvaluator(isolated=True).session() as engine:
+            with patch.dict(os.environ, PID_WORKER_MEMORY_MB='invalid'):
+                single, = engine.apply_many(requests[:1])
+                self.assertIsInstance(single, EvaluationError)
+            with closing(engine.apply_many(requests)) as states:
+                with patch.dict(os.environ, PID_WORKER_MEMORY_MB='invalid'):
+                    for _ in range(2):
+                        error = next(states)
+                        self.assertIsInstance(error, EvaluationError)
+                        self.assertEqual(str(error), str(single))
+                with patch.dict(os.environ, PID_WORKER_MEMORY_MB='0'):
+                    self.assertEqual(list(states), [(0, 11)])
+
+    def test_invalid_python_worker_state_is_an_error_for_that_row(self):
+        requests = ((7, (1, 2)), (7, (3, 4)), (7, (5, 6)))
+        with (PythonEvaluator(isolated=True).session() as engine,
+              patch.object(engine, '_get_worker') as get_worker):
+            worker = get_worker.return_value
+            worker.request_many.return_value = (row for row in ((0, 3), (7,), (0, 11)))
+            first, error, last = engine.apply_many(requests)
+        self.assertEqual((first, last), ((0, 3), (0, 11)))
+        self.assertIsInstance(error, EvaluationError)
+
 
 class GmpBatch(unittest.TestCase):
     def test_apply_many_keeps_prefix_after_native_worker_oom(self):

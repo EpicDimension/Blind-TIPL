@@ -14,6 +14,7 @@ param(
     [switch]$Sanitize,
     [switch]$Timings,
     [ValidateSet(1,2)][int]$NativeJobs = 1,
+    [ValidateRange(1,4)][int]$Jobs = 1,
     [switch]$Rebuild,
     [string]$Python = 'python',
     [string]$Include,
@@ -65,7 +66,8 @@ try {
     } else {
         $env:PID_TEST_SANITIZED = $null
     }
-    $suiteArgs = @('--sqlite-profile', $SqliteProfile, '--native-dir', $nativeDir, '--native-jobs', $NativeJobs)
+    $suiteArgs = @('--sqlite-profile', $SqliteProfile, '--native-dir', $nativeDir,
+                   '--native-jobs', $NativeJobs, '--jobs', $Jobs)
     if ($Timings) { $suiteArgs += '--timings' }
     & $Python -B (Join-Path $PSScriptRoot 'check_suite.py') @suiteArgs
     if ($LASTEXITCODE -ne 0) { throw "Test suite failed (exit $LASTEXITCODE)." }

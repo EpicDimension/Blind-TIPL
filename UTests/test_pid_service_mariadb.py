@@ -6,17 +6,24 @@ for _p in (_Path(__file__).resolve().parent, _Path(__file__).resolve().parents[1
         _sys.path.insert(0, str(_p))
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 import json
 import multiprocessing
 import os
+from pathlib import Path
+import socket
 import sys
-from threading import Barrier
+from tempfile import TemporaryDirectory
+from threading import Barrier, Event
+from time import monotonic, sleep
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from pid_service.mariadb import MariaDBStore, _digest
+from lifetime import start_worker
+from pid_service.mariadb import MariaDBStore, _digest, _now
 from pid_service.result_pages import INDEX_THRESHOLD, STRIDE, encode_indexed_result, slice_result
+from pid_service.runtime import WorkerOptions, Workers
 from pid_service.store import CapacityError, ConflictError
 
 
@@ -81,6 +88,44 @@ class MariaDBAdapterTests(unittest.TestCase):
         db.rollback.assert_called_once()
         db.commit.assert_not_called()
         db.close.assert_called_once()
+
+    def test_only_a_confirmed_precommit_deadlock_retries_submit_once(self):
+        for phase in ('statement', 'again', 'commit', 'rollback', 'lock wait', 'connection'):
+            with self.subTest(phase=phase):
+                first, retry = Mock(), Mock()
+                store, _ = self._adapter(first, retry)
+                failure = RuntimeError(phase)
+                failure.errno = {'lock wait': 1205, 'connection': 2013}.get(phase, 1213)
+                returned = dict(id=b'i', project=b'p', state='queued', payload=b'{}', result=None,
+                                attempt=None, worker=None, lease_until=None, created_at=1., updated_at=1.)
+                for db in (first, retry):
+                    db.cursor.return_value.fetchone.side_effect = ({'now_us': 1_000_000}, returned)
+
+                def write(query, *parameters):
+                    if query.startswith('INSERT INTO pid_service_requests'):
+                        raise failure
+
+                if phase == 'commit':
+                    first.commit.side_effect = failure
+                else:
+                    first.cursor.return_value.execute.side_effect = write
+                if phase == 'again':
+                    retry.cursor.return_value.execute.side_effect = write
+                if phase == 'rollback':
+                    first.rollback.side_effect = OSError('connection lost during rollback')
+
+                if phase == 'statement':
+                    self.assertEqual(store.submit('p', None, {})['id'], 'i')
+                    retry.commit.assert_called_once()
+                else:
+                    with self.assertRaises(RuntimeError) as caught:
+                        store.submit('p', None, {})
+                    self.assertIs(caught.exception, failure)
+                    retry.commit.assert_not_called()
+                first.rollback.assert_called_once()
+                if phase == 'again':
+                    retry.rollback.assert_called_once()
+                self.assertEqual(store._connect.call_count, 3 if phase in ('statement', 'again') else 2)
 
     def test_claim_reselects_after_a_racing_worker_takes_the_row(self):
         first, second = Mock(), Mock()
@@ -253,6 +298,8 @@ class MariaDBAdapterTests(unittest.TestCase):
 class MariaDBIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.options = json.loads(os.environ['PID_TEST_MARIADB_JSON'])
+        for parameter, default in (('connect_timeout', 5), ('read_timeout', 10), ('write_timeout', 5)):
+            self.options.setdefault(parameter, default)
         self.store = MariaDBStore(**self.options)
         self.projects = []
         self.addCleanup(self._clean_requests)
@@ -335,6 +382,100 @@ class MariaDBIntegrationTests(unittest.TestCase):
             self.assertFalse(self.store.finish(job['id'], first['attempt'], 'succeeded', {}))
             self.assertTrue(self.store.finish(job['id'], second['attempt'], 'succeeded', {}))
 
+    def test_submission_retries_real_innodb_deadlock_and_keeps_one_result(self):
+        project, ballast = self._project(), self._project()
+        for _ in range(8):
+            self.store.submit(ballast, None, {})
+        connection = self.store._connection
+        with connection() as (_, cursor):
+            cursor.execute('SELECT MAX(seq) AS last FROM pid_service_requests')
+            last = cursor.fetchone()['last']
+        locked, inserting = Event(), Event()
+        aborts = []
+
+        def rival():
+            with connection() as (db, cursor):
+                cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+                cursor.execute('START TRANSACTION')
+                try:
+                    # Keep this transaction heavier than the one-row submit.
+                    cursor.execute('UPDATE pid_service_requests SET updated_at=updated_at+1 '
+                                   'WHERE project_digest=?', (_digest(ballast.encode()),))
+                    self.assertEqual(cursor.rowcount, 8)
+                    # Hold the gap at the end of the primary index until the
+                    # submit's INSERT and this transaction's project lock meet.
+                    cursor.execute('SELECT seq FROM pid_service_requests FORCE INDEX (PRIMARY) '
+                                   'WHERE seq>? FOR UPDATE', (last,))
+                    self.assertEqual(cursor.fetchall(), [])
+                    locked.set()
+                    self.assertTrue(inserting.wait(15))
+                    cursor.execute('SELECT digest FROM pid_service_projects WHERE digest=? FOR UPDATE',
+                                   (_digest(project.encode()),))
+                    # The submit's earlier project INSERT was already undone.
+                    self.assertIsNone(cursor.fetchone())
+                finally:
+                    db.rollback()
+
+        def clock(cursor):
+            inserting.set()
+            return _now(cursor)
+
+        class ObservedCursor:
+            def __init__(self, cursor):
+                self.cursor = cursor
+
+            def __getattr__(self, key):
+                return getattr(self.cursor, key)
+
+            def execute(self, statement, *params):
+                try:
+                    return self.cursor.execute(statement, *params)
+                except Exception as error:
+                    if getattr(error, 'errno', None) == 1213:
+                        self.cursor.execute('SELECT @@in_transaction AS active')
+                        aborts.append((error.errno, self.cursor.fetchone()['active']))
+                        print(f'MariaDB observed deadlock {aborts[-1]} (errno, active transaction)', flush=True)
+                    raise
+
+        @contextmanager
+        def observed():
+            with connection() as (db, cursor):
+                yield db, ObservedCursor(cursor)
+
+        payload = {'script': 7}
+        with ThreadPoolExecutor(1) as threads:
+            competitor = threads.submit(rival)
+            self.assertTrue(locked.wait(15))
+            with patch.object(self.store, '_connection', observed), patch('pid_service.mariadb._now', clock):
+                submitted = self.store.submit(project, 'same key', payload, max_pending=1)
+            competitor.result(timeout=15)
+        self.assertEqual(aborts, [(1213, 0)])
+        self.assertEqual(self.store.submit(project, 'same key', payload, max_pending=0), submitted)
+
+        id = submitted['id']
+        first = self.store.claim('first', .5, projects=(project,))
+        deadline = monotonic() + 10
+        with connection() as (_, cursor):
+            while _now(cursor) < first['lease_until']:
+                self.assertLess(monotonic(), deadline)
+                sleep(.025)
+        self.assertFalse(self.store.heartbeat(id, first['attempt'], 10))
+        winner = self.store.claim('replacement', 20, projects=(project,))
+        self.assertEqual(winner['id'], id)
+        self.assertNotEqual(first['attempt'], winner['attempt'])
+        result = {'stdout': '7' * INDEX_THRESHOLD, 'stderr': '', 'returncode': 0}
+        self.assertFalse(self.store.finish(id, first['attempt'], 'succeeded', result))
+        self.assertTrue(self.store.finish(id, winner['attempt'], 'succeeded', result))
+        self.assertFalse(self.store.finish(id, winner['attempt'], 'failed', None))
+        reopened = MariaDBStore(**self.options)
+        self.assertEqual(reopened.get_result(project, id)['result'], result)
+        with reopened._connection() as (_, cursor):
+            cursor.execute('SELECT COUNT(*) AS jobs, COUNT(requests.result) AS results, '
+                           'COUNT(pages.job_id) AS indexes FROM pid_service_requests AS requests '
+                           'LEFT JOIN pid_service_result_pages AS pages ON requests.id=pages.job_id '
+                           'WHERE requests.project_digest=?', (_digest(project.encode()),))
+            self.assertEqual(cursor.fetchone(), {'jobs': 1, 'results': 1, 'indexes': 1})
+
     def test_paged_blob_reopen_and_lazy_indexing_of_an_old_result(self):
         project, outsider = self._project(), self._project()
         job = self.store.submit(project, None, {'old': True})
@@ -354,6 +495,123 @@ class MariaDBIntegrationTests(unittest.TestCase):
         with reopened._connection() as (_, cursor):
             cursor.execute('SELECT job_id FROM pid_service_result_pages WHERE job_id=?', (job['id'].encode(),))
             self.assertEqual(cursor.fetchone()['job_id'], job['id'].encode())
+
+    def test_cancel_reaps_live_child_and_reuses_the_same_slot(self):
+        project = self._project()
+        first_payload = {'hold': True, 'marker': 'first'}
+        second_payload = {'hold': False, 'marker': 'second'}
+        with TemporaryDirectory(prefix='mariadb-slot-') as folder:
+            directory = Path(folder)
+            child = directory / 'child.py'
+            child.write_text(
+                'import json, os, pathlib, sys, threading\n'
+                'for line in sys.stdin:\n'
+                '    job = json.loads(line)\n'
+                '    marker = pathlib.Path(__file__).with_name(job["marker"])\n'
+                '    pending = marker.with_suffix(".pending")\n'
+                '    pending.write_text(str(os.getpid()))\n'
+                '    pending.replace(marker)\n'
+                '    if job["hold"]:\n'
+                '        threading.Event().wait()\n'
+                '    print(json.dumps({"stdout": "7", "stderr": "", "returncode": 0}), flush=True)\n',
+                encoding='utf-8',
+            )
+            workers = Workers(self.store, 1, 'mariadb-test', WorkerOptions(
+                lease_seconds=4, job_timeout=20, ipc_timeout=5, work_dir=directory))
+            slot, = workers.slots
+            close = slot.close
+            reaped, publications = [], []
+            committed = Event()
+
+            def observe_close(*args, **kwargs):
+                process = slot.process
+                close(*args, **kwargs)
+                if process is not None:
+                    reaped.append((process.pid, process.returncode, monotonic()))
+
+            def publish(project, id, state, result):
+                publications.append((project, id, state, result))
+                committed.set()
+
+            def start(popen, command, **options):
+                return start_worker(popen, [command[0], str(child)], **options)
+
+            def started(marker):
+                path = directory / marker
+                deadline = monotonic() + 15
+                while not path.exists():
+                    self.assertLess(monotonic(), deadline, f'child never signalled {marker}')
+                    sleep(.02)
+                return int(path.read_text()), monotonic()
+
+            workers.on_finished = publish
+            with patch('pid_service.runtime.start_worker', start), patch.object(slot, 'close', observe_close):
+                workers.start()
+                try:
+                    first = self.store.submit(project, None, first_payload)
+                    workers.wake(first)
+                    first_pid, _ = started('first')
+                    live = self.store.get(project, first['id'])
+                    self.assertEqual((live['state'], live['worker']), ('running', slot.identity))
+
+                    cancel_started = monotonic()
+                    cancelled = self.store.cancel(project, first['id'])
+                    cancel_committed = monotonic()
+                    self.assertEqual((cancelled['state'], cancelled['result']), ('cancelled', None))
+                    second = self.store.submit(project, None, second_payload)
+                    workers.wake(second)
+                    second_pid, reused = started('second')
+                    self.assertTrue(committed.wait(15))
+                    self.assertFalse(self.store.finish(first['id'], live['attempt'], 'succeeded', {}))
+                    self.assertNotEqual(first_pid, second_pid)
+                    (reaped_pid, status, stop), = reaped
+                    self.assertEqual(reaped_pid, first_pid)
+                    self.assertIsNotNone(status)
+                    self.assertNotEqual(status, 0)
+                    self.assertLessEqual(stop, reused)
+                    self.assertLess(reused - cancel_committed, 15)
+                finally:
+                    workers.close(grace=5)
+
+        result = {'stdout': '7', 'stderr': '', 'returncode': 0}
+        self.assertEqual(publications, [(project, second['id'], 'succeeded', result)])
+        reopened = MariaDBStore(**self.options)
+        self.assertEqual(reopened.get_result(project, first['id'])['state'], 'cancelled')
+        self.assertEqual(reopened.get_result(project, second['id'])['result'], result)
+        print(f'MariaDB cancellation: reaped in {stop - cancel_started:.3f}s, '
+              f'reused after commit in {reused - cancel_committed:.3f}s', flush=True)
+
+    def test_configured_connector_bounds_greeting_and_blocked_sql(self):
+        import mariadb
+
+        with closing(socket.socket()) as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            start = monotonic()
+            with self.assertRaises(mariadb.Error):
+                mariadb.connect(host='127.0.0.1', port=listener.getsockname()[1],
+                                user='unused', connect_timeout=1, read_timeout=10, write_timeout=5)
+            connect_elapsed = monotonic() - start
+        self.assertGreaterEqual(connect_elapsed, .8)
+        self.assertLess(connect_elapsed, 8)
+
+        project = self._project()
+        job = self.store.submit(project, None, {})
+        running = self.store.claim('blocked', 30, projects=(project,))
+        bounded = MariaDBStore(**dict(self.options, read_timeout=1,
+                                      init_command='SET SESSION innodb_lock_wait_timeout=20'))
+        with self.store._transaction() as cursor:
+            self.assertEqual(self.store._lease(cursor, job['id'].encode())['state'], 'running')
+            start = monotonic()
+            with self.assertRaises(mariadb.Error) as caught:
+                bounded.heartbeat(job['id'], running['attempt'], 30)
+            read_elapsed = monotonic() - start
+            self.assertEqual(caught.exception.errno, 2013)
+        self.assertGreaterEqual(read_elapsed, .8)
+        self.assertLess(read_elapsed, 8)
+        self.assertTrue(self.store.finish(job['id'], running['attempt'], 'succeeded', {}))
+        print(f'MariaDB connector: greeting expired in {connect_elapsed:.3f}s, '
+              f'blocked SQL read expired in {read_elapsed:.3f}s', flush=True)
 
     def test_overlapping_batches_can_claim_in_opposite_assignment_order(self):
         project = self._project()

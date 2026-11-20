@@ -26,6 +26,7 @@ from test_hierarchy import (CHILD_GROUPS, NESTED_GUARD, REARM_NEXT_PASS,
                             RESTORED_CHILD_GUARD, literal_hierarchy, native_query,
                             shared_sinks_case)
 from test_l0_total_regression import cases as flat_directed, random_cases
+from test_nonrenewable import rotation
 
 
 FLAT = Limits(max_depth=0)
@@ -182,8 +183,11 @@ class DifferentialTests(unittest.TestCase):
             if expected is not None or trace.cycle or first < len(trace.states):
                 self.assertEqual(first, expected)
 
-    def check_date(self, status, steps, trace, horizon, stop):
+    def check_date(self, status, steps, trace, horizon, stop, *, require_cycle_proof=False):
         expected = trace.zeros[stop]
+        if require_cycle_proof and expected is None:
+            self.assertIsNotNone(trace.cycle, "the literal oracle must close the orbit")
+            self.assertEqual(status, "NEVER", "the closed orbit keeps this coordinate positive")
         if expected is not None and expected <= horizon:
             self.assertEqual((status, steps), ("FOUND", expected))
         elif status == "NEVER":
@@ -191,7 +195,7 @@ class DifferentialTests(unittest.TestCase):
         else:
             self.assertEqual((status, steps), ("UP_TO", horizon))
 
-    def check_python(self, pool, program):
+    def check_python(self, pool, program, *, require_cycle_proof=False):
         self.assertEqual(decode(program.pid, limits=program.limits), program.rows)
         analysis = pool.analyze(program.pid, program.limits)
         self.assertEqual(analysis.width, len(program.values))
@@ -204,12 +208,13 @@ class DifferentialTests(unittest.TestCase):
                 for stop in range(analysis.width):
                     with self.subTest(stop=stop):
                         date = analysis.first_zero_until(program.values, horizon, stop)
-                        self.check_date(date.status, date.steps, trace, horizon, stop)
+                        self.check_date(date.status, date.steps, trace, horizon, stop,
+                                        require_cycle_proof=require_cycle_proof)
                         result = analysis.evaluate(program.values, horizon, stop_variable=stop)
                         self.check_result((result.values, result.steps, result.first_zero,
                                            result.terminated), trace, horizon, stop)
 
-    def check_native(self, native, program):
+    def check_native(self, native, program, *, require_cycle_proof=False):
         info = native.request("analyze " + program.request)
         self.assertEqual(info["width"], len(program.values))
         identifier = info["id"]
@@ -222,7 +227,8 @@ class DifferentialTests(unittest.TestCase):
                     with self.subTest(stop=stop):
                         date = native_query(native, "firstzerountil", identifier,
                                             program.values, horizon, stop)
-                        self.check_date(date["status"], date["steps"], trace, horizon, stop)
+                        self.check_date(date["status"], date["steps"], trace, horizon, stop,
+                                        require_cycle_proof=require_cycle_proof)
                         result = native_query(native, "evaluatel0", identifier,
                                               program.values, horizon, stop)
                         self.check_result((result["values"], result["steps"], result["first_zero"],
@@ -295,24 +301,26 @@ class DifferentialTests(unittest.TestCase):
     def test_sqlite_crossed_learning(self):
         flat = list(flat_programs("fast"))
         hierarchical = list(hierarchical_programs("fast"))
-        python_support = make_program(
-            "Python support", (((1,), (), (2,)), ((0,), (), (1,))),
-            (2, 3, 5), (1, 16), FLAT)
-        gmp_support = make_program(
-            "GMP support", (((2,), (), (0,)), ((1,), (), (2,)), ((0,), (), (3,))),
-            (2, 3, 5, 7), (1, 16), FLAT)
+        # The same three-position rotation has disjoint support orbits. A full
+        # ring stays positive at every boundary. A hole reaches each position.
+        rows = rotation((0, 1, 2), 3)
+        python_support = make_program("full ring", rows, (2, 3, 5, 0), (17,), FLAT)
+        gmp_support = make_program("ring with a hole", rows, (2, 0, 5, 0), (17,), FLAT)
         shared = [python_support, max(flat, key=lambda case: case.pid),
                   hierarchical[1], max(hierarchical, key=lambda case: case.pid)]
         native_only = next(case for case in hierarchical
                            if case.pid.bit_length() > 64 and case not in shared)
-        learnt_by_native = (native_only, gmp_support)
         self.assertGreater(shared[-1].pid.bit_length(), 64)
         self.assertGreater(native_only.pid.bit_length(), 64)
 
         pool = Pool()
-        for program in shared:
+        self.check_python(pool, python_support, require_cycle_proof=True)
+        cold = pool.stats()["successor_computations"]
+        self.assertGreater(cold, 0)
+        self.check_python(pool, python_support, require_cycle_proof=True)
+        self.assertEqual(pool.stats()["successor_computations"], cold)
+        for program in shared[1:]:
             self.check_python(pool, program)
-        self.assertGreater(pool.stats()["successor_computations"], 0)
         BUILD.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=BUILD, prefix="differential ") as tmp:
             path = Path(tmp) / "cross.sqlite"
@@ -323,10 +331,14 @@ class DifferentialTests(unittest.TestCase):
                     f"loadselectedlearned {len(shared)} {requests} {path}")["loaded"], len(shared))
                 self.assertGreater(native.request("stats")["nodes"], 0)
                 before = native.request("stats")["successor_computations"]
-                self.check_native(native, python_support)
+                self.check_native(native, python_support, require_cycle_proof=True)
                 self.assertEqual(native.request("stats")["successor_computations"], before)
                 self.check_native(native, gmp_support)
-                self.assertGreater(native.request("stats")["successor_computations"], before)
+                extended = native.request("stats")["successor_computations"]
+                self.assertGreater(extended, before)
+                self.check_native(native, gmp_support)
+                self.check_native(native, python_support, require_cycle_proof=True)
+                self.assertEqual(native.request("stats")["successor_computations"], extended)
                 for program in (*shared[1:], native_only):
                     with self.subTest(engine="GMP", pid=program.pid):
                         self.check_native(native, program)
@@ -334,13 +346,14 @@ class DifferentialTests(unittest.TestCase):
 
             reopened = Pool()
             programs = [(program.pid, program.limits or Limits())
-                        for program in (*shared, *learnt_by_native)]
+                        for program in (*shared, native_only)]
             reopened.load(path, programs=programs, learned=True)
             self.assertEqual(reopened.stats()["analyses"], len(programs))
             before = reopened.stats()["successor_computations"]
             self.check_python(reopened, gmp_support)
+            self.check_python(reopened, python_support, require_cycle_proof=True)
             self.assertEqual(reopened.stats()["successor_computations"], before)
-            for program in (*shared, native_only):
+            for program in (*shared[1:], native_only):
                 with self.subTest(engine="Python", pid=program.pid):
                     self.check_python(reopened, program)
 

@@ -117,6 +117,12 @@ struct Stats {
     std::size_t generic_ledger_nodes = 0, generic_ledger_bytes = 0;
     std::size_t dynamic_queries = 0, dynamic_jumps = 0, dynamic_proofs = 0;
 };
+// An established cache record violates its data encoding or a required relation.
+class InvalidCacheData : public std::invalid_argument {
+public:
+    using std::invalid_argument::invalid_argument;
+};
+
 class SqliteWriteDenied : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;

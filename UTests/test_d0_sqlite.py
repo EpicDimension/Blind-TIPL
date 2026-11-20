@@ -35,6 +35,9 @@ CHAIN = ((0, 0, 0, 0), (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0))
 CYCLE = ((0, 0, 0, 0), (1, 0, 0, 1), (0, 1, 0, 0), (0, 0, 1, 0))
 RAW = (((0,), (), (1, 2)), ((1,), (), (0,)), ((2,), (), (0,)))
 PID = encode(RAW)[0]
+RANK_DIAGONAL_PID = encode((((1,), (), ()), ((2,), (), ()), ((0,), (), (1, 2)),
+                            ((1,), (), (0,)), ((2,), (), (0,)), ((2,), (1,), (0,))))[0]
+RANK_DIAGONAL = ((0, 0, 0), (0, 0, 0), (0, 0, 2))
 L0D0 = Limits(max_depth=0, max_deltas=0)
 
 
@@ -155,6 +158,8 @@ class RestoreCatalogTests(unittest.TestCase):
                         for command in commands:
                             reply = native.request(command+json.dumps(damaged.as_posix()), allow_error=True)
                             self.assertIn("error", reply)
+                            if mutation == "wide":
+                                self.assertNotIn("error_kind", reply)
                             self.assertEqual(native.request("stats")["matrices"], 0)
                         native.request(commands[1]+json.dumps(path.as_posix()))
                         self.assertEqual(native.request(f"cook {PID}")["width"], 3)
@@ -268,6 +273,14 @@ def snapshot(path):
         return {table: connection.execute("SELECT * FROM "+table+" ORDER BY "+
                                          ("1,2" if table == "d0_programs" else "1,2,3")).fetchall()
                 for table in ("d0_objects", "d0_entries", "d0_programs")}
+
+
+def coefficient_rows(path, matrix, steps):
+    with database(path) as connection:
+        return connection.execute(
+            'SELECT e.value FROM d0_entries e JOIN d0_objects o ON o.id=e.owner '
+            'WHERE o.kind=1 AND o.data=? AND e.slot=3 AND e.key=?',
+            (matrix_blob(matrix), n(steps))).fetchall()
 
 
 def warm(pool):
@@ -393,6 +406,48 @@ class SQLiteD0Tests(unittest.TestCase):
         for _, hashed, data in objects:
             self.assertEqual(bytes(hashed), fingerprint(bytes(data)))
         self.assertEqual({matrix_blob(m)[1] for m in fixtures}, set(range(9)))
+
+    def test_wide_resource_reader_verifies_saved_matrix_and_debit(self):
+        from d0_binary import matrix_pack, matrix_unpack, tree_pack, tree_unpack
+        from test_resources import L0, periodic_resource, prepared
+
+        rows, initial = periodic_resource((64,))
+        initial[1] = 7
+        plan, _, values, _ = prepared(rows, initial)
+        self.assertGreaterEqual(plan.width, 32)
+        expected = plan.apply(values, 7)
+        plan.pool.save(self.path)
+
+        for field in ('matrix coefficient', 'debit'):
+            with self.subTest(field=field):
+                damaged = Path(self.temporary.name)/f'{field}.sqlite'
+                damaged.write_bytes(self.path.read_bytes())
+                with database(damaged) as db:
+                    wire, = db.execute('SELECT value FROM d0_entries WHERE slot=101 LIMIT 1').fetchone()
+                    _, _, _, operator = tree_unpack(wire)
+                    blob, = db.execute('SELECT data FROM d0_objects WHERE id=? AND kind=15',
+                                       (operator,)).fetchone()
+                    version, matrix, debits = tree_unpack(blob)
+                    if field == 'matrix coefficient':
+                        blob, = db.execute('SELECT data FROM d0_objects WHERE id=? AND kind=1',
+                                           (matrix,)).fetchone()
+                        rows = [list(row) for row in matrix_unpack(blob)]
+                        row, column = next((row, column) for row, coefficients in enumerate(rows)
+                                           for column, value in enumerate(coefficients) if value)
+                        rows[row][column] += 1  # Preserve the nonzero count.
+                        blob = matrix_pack(rows)
+                        matrix = db.execute('INSERT INTO d0_objects(kind,hash,data) VALUES(1,?,?)',
+                                            (fingerprint(blob), blob)).lastrowid
+                    else:
+                        first = ((0, 1),) if debits[0] != ((0, 1),) else ((0, 2),)
+                        debits = first, *debits[1:]
+                    blob = tree_pack((version, matrix, debits))
+                    db.execute('UPDATE d0_objects SET hash=?,data=? WHERE id=?',
+                               (fingerprint(blob), blob, operator))
+                for selection in (None, ((plan.pid, L0),)):
+                    with self.assertRaisesRegex(ValueError, 'resource edge differs from original cuts'):
+                        Pool().load(damaged, programs=selection)
+        self.assertEqual(Pool(self.path).analyze(plan.pid, L0).apply(values, 7), expected)
 
     def test_support_codec_keeps_canonical_blobs_in_both_directions(self):
         fixtures = (((0,),), ((1, 0), (0, 1)),
@@ -750,6 +805,110 @@ with patch.object(d0,"_materialized_events",forbidden), patch.object(d0.Support,
             self.assertEqual(after["successor_computations"], before["successor_computations"])
             self.assertEqual(after["matrix_products"], before["matrix_products"])
 
+    def test_python_rank_one_diagonal_keeps_its_vector_format(self):
+        from d0_binary import vector
+
+        pool = Pool()
+        self.assertEqual(pool.cook(RANK_DIAGONAL_PID).apply((1, 2, 3), 13), (0, 0, 3*2**13))
+        pool.save(self.path)
+        expected = [(u(1)+vector((0, 0, 2**13)),)]
+        self.assertEqual(coefficient_rows(self.path, RANK_DIAGONAL, 13), expected)
+        copy = self.path.with_name('python-copy.sqlite3')
+        Pool(self.path).save(copy)
+        self.assertEqual(coefficient_rows(copy, RANK_DIAGONAL, 13), expected)
+
+    def test_rank_one_merge_rejects_incomplete_cubic_coefficients_atomically(self):
+        from d0_binary import vector
+
+        matrix = ((1, 1, 1),)*3
+        pool = Pool()
+        pool.from_matrix(matrix).power(5)
+        pool.save(self.path)
+        scalar = u(0)+vector((81,))
+        self.assertEqual(coefficient_rows(self.path, matrix, 5), [(scalar,)])
+        for values in ((0, None, 27), (0, 0, None), (0, None, None), (None, 0, 27)):
+            with self.subTest(values=values):
+                with database(self.path) as db:
+                    db.execute('UPDATE d0_entries SET value=? WHERE slot=3 AND key=?',
+                               (u(3)+vector(values), n(5)))
+                before = snapshot(self.path)
+                with self.assertRaisesRegex(ValueError, 'rank-one coefficient recipe'):
+                    pool.save(self.path)
+                self.assertEqual(snapshot(self.path), before)
+        with database(self.path) as db:
+            db.execute('UPDATE d0_entries SET value=? WHERE slot=3 AND key=?',
+                       (u(3)+vector((0, 0, 27)), n(5)))
+        pool.save(self.path)
+        self.assertEqual(matrix_tuple(Pool(self.path).from_matrix(matrix).power(5)), ((81,)*3,)*3)
+
+    def test_rank_one_diagonal_scalar_survives_cross_engine_recovery(self):
+        from d0_binary import vector
+
+        pid, matrix = RANK_DIAGONAL_PID, RANK_DIAGONAL
+        power = ((0, 0, 0), (0, 0, 0), (0, 0, 2**13))
+        values = (1, 2, 3)
+        expected = repeated(matrix, values, 13)
+        scalar = u(0)+vector((2**12,))
+        with Native('--in-process') as native:
+            handle = native.request(f'cook {pid}')['id']
+            self.assertEqual(matrix_tuple(native.request(f'matrixfor {handle} 7')['matrix']), matrix)
+            self.assertEqual(native.apply(handle, values, 13), expected)
+            self.assertEqual(matrix_tuple(native.request(f'powerfor {handle} 7 13')['matrix']), power)
+            native.request('save '+json.dumps(self.path.as_posix()))
+
+        self.assertEqual(coefficient_rows(self.path, matrix, 13), [(scalar,)])
+        for selection in (None, (pid,)):
+            with self.subTest(selection=selection):
+                recovered = Pool().load(self.path, programs=selection)
+                self.assertEqual(tuple(recovered._matrix(matrix).coefficients[13]), (0, 0, 2**13))
+                cooked = recovered.cook(pid)
+                self.assertEqual(cooked.apply(values, 13), expected)
+                self.assertEqual(matrix_tuple(cooked.power_for(7, 13)), power)
+
+        fresh = self.path.with_name('python.sqlite3')
+        recovered.save(fresh)
+        self.assertEqual(coefficient_rows(fresh, matrix, 13), [(scalar,)])
+        learned = Pool()
+        learned.cook(pid).apply(values, 13)
+        learned.save(fresh)
+        self.assertEqual(coefficient_rows(fresh, matrix, 13), [(scalar,)])
+        with database(fresh) as connection:
+            # Older Python snapshots may only know one coordinate. Merge the
+            # compatible scalar back without dropping GMP's usable rank factor.
+            connection.execute('UPDATE d0_entries SET value=? WHERE slot=3 AND key=? '
+                               'AND owner=(SELECT id FROM d0_objects WHERE kind=1 AND data=?)',
+                               (u(1)+vector((0, None, None)), n(13), matrix_blob(matrix)))
+        recovered.save(fresh)
+        self.assertEqual(coefficient_rows(fresh, matrix, 13), [(scalar,)])
+        with Native('--in-process') as native:
+            native.request('load '+json.dumps(fresh.as_posix()))
+            handle = native.request(f'cook {pid}')['id']
+            before = native.request('stats')['power_misses']
+            self.assertEqual(native.apply(handle, values, 13), expected)
+            self.assertEqual(matrix_tuple(native.request(f'powerfor {handle} 7 13')['matrix']), power)
+            self.assertEqual(native.request('stats')['power_misses'], before)
+
+    def test_rank_one_diagonal_scalar_rejects_invalid_records(self):
+        from d0_binary import vector
+
+        rank_one = ((0, 0, 0), (0, 2, 0), (0, 0, 0))
+        rank_two = ((3, 0, 0), (0, 2, 0), (0, 0, 0))
+        pool = Pool()
+        for matrix in (rank_one, rank_two):
+            pool._matrix(matrix)
+        pool.save(self.path)
+        for matrix, steps, coefficients in ((rank_two, 13, (1,)), (rank_one, 0, (1,)),
+                                             (rank_one, 13, (-1,)), (rank_one, 13, (0,)),
+                                             (rank_one, 13, (None,)), (rank_one, 13, (1, 2))):
+            with self.subTest(matrix=matrix, steps=steps, coefficients=coefficients):
+                with database(self.path) as connection:
+                    connection.execute('DELETE FROM d0_entries WHERE slot=3')
+                    connection.execute('INSERT INTO d0_entries SELECT id,3,?,? FROM d0_objects '
+                                       'WHERE kind=1 AND data=?',
+                                       (n(steps), u(0)+vector(coefficients), matrix_blob(matrix)))
+                with self.assertRaises(ValueError):
+                    Pool(self.path)
+
     def test_cpp_restores_power_target_also_used_as_a_base(self):
         from d0_binary import Reader
 
@@ -975,6 +1134,100 @@ with patch.object(d0,"_materialized_events",forbidden), patch.object(d0.Support,
                 self.assertEqual(stats[key], 0)
             native.request('load '+json.dumps(self.path.as_posix()))
             self.assertEqual(native.request("cook "+str(PID))["width"], 3)
+
+
+class SQLiteReadClassificationTests(unittest.TestCase):
+    def setUp(self):
+        BUILD.mkdir(exist_ok=True)
+        directory = tempfile.TemporaryDirectory(dir=BUILD, prefix="sqlite read class ")
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "valid.sqlite3"
+        pool = Pool()
+        pool.cook(PID).power(13)
+        pool.save(self.path)
+        self.commands = ("load ", f"loadselected 1 {PID} - - - - ",
+                         f"loadselectedlearned 1 {PID} - - - - ")
+
+    @contextmanager
+    def copy_of_cache(self):
+        damaged = self.path.with_name("candidate.sqlite3")
+        with database(self.path) as source, database(damaged) as target:
+            source.backup(target)
+            yield target
+        with database(damaged) as target:
+            self.assertEqual(target.execute("PRAGMA quick_check").fetchone(), ("ok",))
+
+    def assert_read_failure(self, native, command, path, kind=None):
+        from compiler.backends import CacheDataRejected, EvaluationError, GmpEvaluator
+
+        reply = native.request(command + json.dumps(path.as_posix()), allow_error=True)
+        self.assertIn("error", reply)
+        self.assertEqual(reply.get("error_kind"), kind, reply)
+        self.assertEqual(native.request("stats")["matrices"], 0)
+        expected = CacheDataRejected if kind == "invalid_cache_data" else EvaluationError
+        with self.assertRaises(expected) as observed:
+            GmpEvaluator._decode_reply(json.dumps(reply), command.split()[0])
+        self.assertIs(type(observed.exception), expected)
+        return reply["error"]
+
+    def test_known_missing_structural_dependency_is_typed_for_all_reads(self):
+        with self.copy_of_cache() as copy:
+            self.assertEqual(copy.execute("DELETE FROM d0_objects WHERE kind=2").rowcount, 1)
+        damaged = self.path.with_name("candidate.sqlite3")
+        for options in ((), ("--in-process",)):
+            with self.subTest(options=options), Native(*options) as native:
+                for command in self.commands:
+                    self.assert_read_failure(native, command, damaged, "invalid_cache_data")
+                self.assertEqual(native.request(self.commands[1] + json.dumps(self.path.as_posix()))["loaded"], 1)
+
+    def test_missing_power_dependency_only_matters_to_reads_that_reuse_learning(self):
+        with self.copy_of_cache() as copy:
+            key, = copy.execute("SELECT value FROM d0_entries WHERE slot=1 AND key=?", (n(13),)).fetchone()
+            self.assertEqual(len(key), 1)
+            self.assertEqual(copy.execute("DELETE FROM d0_objects WHERE id=? AND kind=1", (key[0],)).rowcount, 1)
+        damaged = self.path.with_name("candidate.sqlite3")
+        with Native() as native:
+            for command in (self.commands[0], self.commands[2]):
+                self.assert_read_failure(native, command, damaged, "invalid_cache_data")
+            self.assertEqual(native.request(self.commands[1] + json.dumps(damaged.as_posix()))["loaded"], 1)
+
+    def test_text_in_known_learning_field_is_not_coerced_to_blob(self):
+        with self.copy_of_cache() as copy:
+            rows = copy.execute("UPDATE d0_entries SET value='nota' WHERE slot=1 AND key=?", (n(13),))
+            self.assertEqual(rows.rowcount, 1)
+        damaged = self.path.with_name("candidate.sqlite3")
+        with Native() as native:
+            for command in (self.commands[0], self.commands[2]):
+                error = self.assert_read_failure(native, command, damaged, "invalid_cache_data")
+                self.assertIn("non-BLOB", error)
+            self.assertEqual(native.request(self.commands[1] + json.dumps(damaged.as_posix()))["loaded"], 1)
+
+    def test_incompatible_format_and_missing_file_keep_their_ordinary_errors(self):
+        with self.copy_of_cache() as copy:
+            copy.execute("UPDATE d0_meta SET value='pid-d0-sqlite-future' WHERE key='format'")
+        incompatible = self.path.with_name("candidate.sqlite3")
+        missing = self.path.with_name("missing.sqlite3")
+        with Native() as native:
+            for command in self.commands:
+                self.assertIn("incompatible", self.assert_read_failure(native, command, incompatible))
+                self.assert_read_failure(native, command, missing)
+            self.assertEqual(native.request(self.commands[1] + json.dumps(self.path.as_posix()))["loaded"], 1)
+
+    def test_read_lock_keeps_its_transient_error(self):
+        with Native("--in-process") as native:
+            with database(self.path) as writer:
+                writer.execute("BEGIN EXCLUSIVE")
+                self.assertIn("locked", self.assert_read_failure(native, "load ", self.path))
+            self.assertTrue(native.request("load " + json.dumps(self.path.as_posix()))["loaded"])
+
+    def test_request_quota_is_distinct_from_known_invalid_cache_data(self):
+        with Native("--in-process", "--max-bits", "3") as native:
+            # The request's state budget permits restoring the existing snapshot.
+            self.assertEqual(native.request(self.commands[2] + json.dumps(self.path.as_posix()))["loaded"], 1)
+            identifier = native.matrix(((3,),))
+            error = native.request(f"apply {identifier} 4 1 1", allow_error=True)
+            self.assertIn("error", error)
+            self.assertNotIn("error_kind", error)
 
 
 if __name__ == "__main__":

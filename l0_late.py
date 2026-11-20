@@ -353,7 +353,10 @@ class Calendar:
                             status, steps, used = self._symbolic_tail(*terms, left, stop, history)
                             literal += used
                             return result(status, at+steps)
-                        state = cycle.advance_core(state, valid, cap, strict=False)
+                        # Reuse the width of the exact prefix without allowing
+                        # the optional jump to increase it beyond the cap.
+                        boundary_cap = max(cap, max(map(int.bit_length, state), default=0))
+                        state = cycle.advance_core(state, valid, boundary_cap, strict=False)
                         at += valid*phases
                         node = plan._find(state)
                 x = list(state)

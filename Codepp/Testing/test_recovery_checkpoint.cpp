@@ -38,6 +38,23 @@ void memory_policy(){
     environment("PID_WORKER_MEMORY_MB","24");
     require(memory_limit()==24*mib,"explicit worker memory limit lost precedence");
 }
+
+void cancelled_frame_retires_process(const char* executable){
+    d0::console::SweepSignal signal;
+    d0::worker::Process process;
+    process.watch(signal);
+    process.start(executable,"--cancellation-peer");
+    require(process.receive()=="ready","worker fixture did not start");
+    d0::console::sweep_interrupted.store(true,std::memory_order_relaxed);
+    try{
+        process.receive();
+    }catch(const d0::worker::Lost& error){
+        require(std::string_view(error.what())=="GMP worker interrupted","wrong interruption diagnostic");
+        require(!process.running()&&process.failed(),"cancelled worker channel was left open");
+        return;
+    }
+    throw std::runtime_error("worker receive ignored cancellation");
+}
 void expected(const d0::ExactEvaluation& result,std::size_t width,
               unsigned long count,unsigned long first,unsigned long last){
     require(result.values.size()==width,"recovered state width");
@@ -248,6 +265,14 @@ void first_service_miss_after_load(const std::filesystem::path& directory){
 
 int main(int argc,char** argv){
     try{
+        if(argc==2&&std::string_view(argv[1])=="--cancellation-peer"){
+            d0::worker::prepare_process();
+            d0::worker::write_frame(std::cout,"ready");
+            std::string request;
+            d0::worker::read_frame(std::cin,request);
+            return 0;
+        }
+        cancelled_frame_retires_process(argv[0]);
         memory_policy();
         if(!RecoveryCache::available())return 0;
         constexpr std::size_t plenty=1u<<20;

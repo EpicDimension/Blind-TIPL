@@ -42,6 +42,9 @@ button,input,textarea{font:inherit}button{cursor:pointer;border:1px solid var(--
 <textarea id="pid" readonly spellcheck="false" aria-label="PID decimal canónico" placeholder="Calculando…"></textarea>
 <div class="subtle">Orden en la consola</div><div class="slots" id="slots" aria-label="Orden de las entradas"></div><p class="hint" id="auxnote" hidden>Introduce 0 en las posiciones auxiliares.</p>
 <div class="line"><span class="status" id="status" role="status">Calculando…</span><button id="search" class="flat" hidden>Pausar búsqueda</button></div>
+<details class="hint"><summary>Qué programas se comparan</summary>
+<p>Se busca el menor entero PID canónico entre programas con una sola llamada <code>[T …]</code> y un cuerpo de instrucciones ordinarias. Cada variable de la matriz ocupa un registro. Se admite cualquier orden y cualquier número de auxiliares que empiecen y terminen a cero en cada vuelta.</p>
+<p>Cada instrucción usa una fuente y hasta dos destinos. Una segunda fuente solo se permite si alguna matriz contiene un coeficiente negativo. Solo con capas condicionales se admiten guardas, hasta dos por instrucción. El programa debe reproducir cada vuelta para todas las entradas naturales.</p></details>
 <div id="error" class="error" role="alert"></div></section>
 </main>
 <script id="matrix-engine" type="text/plain">"use strict";
@@ -1871,8 +1874,8 @@ function paintStatus(data) {
     if (data.tried) parts.push(data.tried.toLocaleString('es-ES')+
         (data.tried===1?' candidato comprobado':' candidatos comprobados'));
     if (!paused && data.verifying) parts.push('Verificando un candidato');
-    else if (parts.length===1 && !paused) parts.push('Buscando el mínimo');
-    el('status').textContent=data.proved?'Mínimo verificado':parts.join(' · ');
+    else if (parts.length===1 && !paused) parts.push('Buscando el menor PID de esta clase');
+    el('status').textContent=data.proved?'Menor PID verificado en esta clase':parts.join(' · ');
     el('search').hidden=!!data.proved;
     el('search').textContent=paused?'Continuar búsqueda':'Pausar búsqueda';
 }

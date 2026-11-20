@@ -79,13 +79,17 @@ def _read_row(tokens, names, blocked, call):
     return tuple(roles) + ((),) * (3 - len(roles)), controls
 
 
-def read_tree(tokens, end=""):
+def read_tree(tokens, end="", *, work_limit=None):
     """Read a root up to end (without consuming it), numbering textual names."""
     names, blocked = {}, {}
     stack = [(None, [], ())]
     while True:
         header, body, controls = stack[-1]
         token = tokens.peek()
+        if work_limit is not None and token.text in ("(", "["):
+            if not work_limit:
+                raise CompileError("compiler preparation instruction limit exceeded", token)
+            work_limit -= 1
         if token.text == ("]" if header is not None else end):
             if not body:
                 raise CompileError("each tree and child body must be nonempty", token)

@@ -13,7 +13,7 @@ from weakref import finalize
 from pid import DEFAULT_MAX_INSTRUCTIONS, instruction_budget
 from lifetime import WorkerIOTimeout, ipc_deadline, ipc_timeout, reap_worker
 
-from .decimal_io import format_decimal, parse_decimal
+from .decimal_io import _natural, format_decimal, parse_decimal
 
 
 _DEFAULT_BITS = 1 << 20
@@ -65,6 +65,10 @@ class WorkerMemoryError(EvaluationError):
     """A worker ran out of memory during a request."""
 
 
+class CacheDataRejected(EvaluationError):
+    """A native load rejected the contents of a recognized cache record."""
+
+
 def _pack_apply(identifier, values, max_bytes):
     width = len(values)
     layout = _WIRE_APPLY[width]
@@ -80,10 +84,6 @@ def _pack_apply(identifier, values, max_bytes):
             packet.extend(_WIRE_SIZE.pack(length))
             packet.extend(value.to_bytes(length, "little"))
         return packet
-
-
-def _natural(value):
-    return type(value) is int and value >= 0
 
 
 def _check_input(pid, values):
@@ -302,6 +302,7 @@ class PythonEvaluator:
         self._isolated = isolated
 
     def close(self):
+        self._pool = None
         if self._worker_close is not None:
             self._worker_close()
             self._worker_close = self._worker = None
@@ -312,7 +313,6 @@ class PythonEvaluator:
             yield self
         finally:
             self.close()
-            self._pool = None
 
     def _check_compiled_input(self, width, constants, *, pid=None):
         _check_compiled_input(width, constants, self.max_bits, pid=pid)
@@ -381,17 +381,23 @@ class PythonEvaluator:
                         elif isinstance(result, Exception):
                             yield EvaluationError(f"Python: {result}")
                         else:
-                            yield _check_output(result, len(values), "Python")
+                            try:
+                                state = _check_output(result, len(values), "Python")
+                            except EvaluationError as error:
+                                yield error
+                            else:
+                                yield state
 
     def _apply(self, pid, values):
         try:
-            from d0_small_power import numeric_budget
+            from d0_small_power import MATRIX_BITS, numeric_budget
 
             if self._pool is None:
                 from d0 import Pool
 
                 self._pool = Pool()
-            with instruction_budget(self.max_instructions), numeric_budget(self.max_bits or 0):
+            with (instruction_budget(self.max_instructions),
+                  numeric_budget(self.max_bits or 0, aggregate_bits=MATRIX_BITS)):
                 state = self._pool.analyze(pid).apply(values, 1)
         except (ImportError, TypeError, ValueError, ArithmeticError, RuntimeError) as error:
             raise EvaluationError(f"Python: {error}") from error
@@ -407,13 +413,11 @@ class _CompilerWorker:
         self.max_bits = options[1]
         from d0 import Pool
         from d0_journal import Journal
-        from d0_small_power import numeric_budget
         from d0_sqlite import checkpoint, checkpoint_pending
         from pid import Limits
 
         self.checkpoint = checkpoint
         self.checkpoint_pending = checkpoint_pending
-        self.numeric_budget = numeric_budget
         self.pool = Pool()
         self.pool._journal = Journal(True)
         self.limits = Limits()
@@ -441,10 +445,12 @@ class _CompilerWorker:
         return self.pool
 
     def apply(self, pid, values):
+        from d0_small_power import MATRIX_BITS, numeric_budget
+
         pool = self._recover(pid) if self.restoring else self.pool
         bits = self.max_bits
         try:
-            with self.numeric_budget(bits or 0):
+            with numeric_budget(bits or 0, aggregate_bits=MATRIX_BITS):
                 analysis = pool._analyses.get((pid, self.limits))
                 if analysis is None:
                     analysis = pool.analyze(pid, self.limits)
@@ -591,6 +597,9 @@ class GmpEvaluator:
             error = response["error"]
             if error == "GMP worker ran out of memory":
                 raise WorkerMemoryError(f"GMP ({operation}): {error}")
+            if (operation in ("load", "loadselected", "loadselectedlearned")
+                    and response.get("error_kind") == "invalid_cache_data"):
+                raise CacheDataRejected(f"GMP ({operation}): {error}")
             if error == "compiler result bit budget exceeded":
                 raise EvaluationError("El resultado supera el presupuesto del intérprete.")
             # Older supervisors put the fatal recovery limit in the error

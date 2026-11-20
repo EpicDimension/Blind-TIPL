@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .protocol import (MAX_RESULT_PAGE_LENGTH, RESULT_BYTES, RESULT_PAGE_BYTES, RESULT_PAGE_LENGTH,
-                       encode, secret_digest)
+                       encode, identifier, job_id_segment, secret_digest)
 
 
 _KEEP_IDLE = .2
@@ -41,7 +41,7 @@ def _response_json(response, limit):
         raise HTTPException("incomplete response body")
     try:
         return json.loads(body)
-    except (ValueError, UnicodeError) as error:
+    except (ValueError, RecursionError) as error:
         raise ClientError(0, "invalid JSON response from gateway") from error
 
 
@@ -124,7 +124,7 @@ class Client:
                         message = f"HTTP Error {response.status}: {response.reason}"
                         try:
                             message = json.loads(body)["error"]
-                        except (ValueError, KeyError, TypeError):
+                        except (ValueError, KeyError, TypeError, RecursionError):
                             pass
                         raise ClientError(response.status, message)
 
@@ -151,7 +151,7 @@ class Client:
         if payload is not None:
             headers["Content-Type"] = "application/json"
         if key is not None:
-            headers["Idempotency-Key"] = key
+            headers["Idempotency-Key"] = identifier(key)
         data = None if payload is None else encode(payload)
         request = Request(self.url + path, data=data, headers=headers)
         try:
@@ -162,7 +162,7 @@ class Client:
                     body = error.read(4096)
                 try:
                     message = json.loads(body)["error"]
-                except (ValueError, KeyError, TypeError):
+                except (ValueError, KeyError, TypeError, RecursionError):
                     message = str(error)
                 raise ClientError(error.code, message) from error
             with response:
@@ -174,13 +174,13 @@ class Client:
         return self.request("/v1/jobs", payload, key=key)
 
     def job(self, job_id):
-        return self._read(f"/v1/jobs/{job_id}")
+        return self._read(f"/v1/jobs/{job_id_segment(job_id)}")
 
     def result(self, job_id, *, wait_ms=0):
         if type(wait_ms) is not int or not 0 <= wait_ms <= 1000:
             raise ValueError("invalid result wait")
         suffix = f"?wait_ms={wait_ms}" if wait_ms else ""
-        return self._read(f"/v1/jobs/{job_id}/result{suffix}")
+        return self._read(f"/v1/jobs/{job_id_segment(job_id)}/result{suffix}")
 
     def result_page(self, job_id, *, wait_ms=0, stdout_offset=0, stderr_offset=0,
                     limit=RESULT_PAGE_LENGTH):
@@ -193,8 +193,8 @@ class Client:
             if offset is not None and (type(offset) is not int or offset < 0):
                 raise ValueError("invalid result offset")
             query[stream] = "null" if offset is None else min(offset, RESULT_BYTES)
-        return self._read(f"/v1/jobs/{job_id}/result-page?{urlencode(query)}",
+        return self._read(f"/v1/jobs/{job_id_segment(job_id)}/result-page?{urlencode(query)}",
                           response_limit=RESULT_PAGE_BYTES)
 
     def cancel(self, job_id):
-        return self.request(f"/v1/jobs/{job_id}/cancel", {})
+        return self.request(f"/v1/jobs/{job_id_segment(job_id)}/cancel", {})

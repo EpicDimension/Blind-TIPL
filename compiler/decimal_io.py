@@ -14,6 +14,10 @@ def is_decimal(text):
     return text.isascii() and text.isdecimal()
 
 
+def _natural(value):
+    return type(value) is int and value >= 0
+
+
 def parse_decimal(text):
     if not is_decimal(text):
         raise ValueError("expected a nonnegative decimal integer")

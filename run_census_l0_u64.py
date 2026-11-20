@@ -13,6 +13,7 @@ from time import perf_counter
 from native_test_paths import project_file, source_directories
 
 HERE = Path(__file__).resolve().parent
+CENSUS_NATIVE_DIR = HERE/'build'/'census-l0-u64'
 BASE = (1 << 64)-(1 << 25)
 SPAN = 1 << 25
 
@@ -92,10 +93,16 @@ def main(argv=None):
                   'validate_census_l0_u64.py', 'run_census_l0_u64.py'))
     source = {name: sha(project_file(name)) for name in sorted(names)}
     binary_names = ('census_l0_u64.exe', 'census_l0_u64_classify.exe', 'libgmp-10.dll')
-    binary = {name: sha(HERE/'build'/name) for name in binary_names}
-    prefixes = ('d0-nosqlite-final-', 'census64-build-base-', 'census64-classify-base-', 'census_l0_u64')
+    binary = {name: sha(CENSUS_NATIVE_DIR/name) for name in binary_names}
+    prefixes = ('d0-nosqlite-final-', 'census64-build-base-', 'census64-classify-base-')
     objects = {path.name: sha(path) for path in sorted((HERE/'build').glob('*.obj'))
                if path.name.startswith(prefixes)}
+    objects.update((path.name, sha(path)) for path in sorted(CENSUS_NATIVE_DIR.glob('census_l0_u64*.obj')))
+    native_objects = HERE/'build'/'nosqlite'/'.native-objects'
+    for stem in ('pid', 'd0', 'l0_control', 'l0_topology', 'l0_generic'):
+        path = native_objects/(stem+'.obj')
+        if path.is_file():
+            objects[path.relative_to(HERE/'build').as_posix()] = sha(path)
     identity_data = dict(format='pid-l0-u64-tail-frozen-v2', source=source, binary=binary,
                          objects=objects, start_inclusive=str(BASE), stop_exclusive=str(1 << 64),
                          objects_scope='available build artifacts; not a reconstructed link map',
@@ -110,7 +117,7 @@ def main(argv=None):
         for name in names:
             shutil.copy2(project_file(name), frozen/name)
         for name in binary_names:
-            shutil.copy2(HERE/'build'/name, frozen/name)
+            shutil.copy2(CENSUS_NATIVE_DIR/name, frozen/name)
         write_json(manifest_path, dict(identity=identity, created_utc=datetime.now(timezone.utc).isoformat(), **identity_data))
     database = output/'census.sqlite3'
     begin = perf_counter()

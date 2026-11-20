@@ -56,7 +56,7 @@ class SessionTests(unittest.TestCase):
     def test_resident_proof_index_reuses_base_and_publishes_after_commit(self):
         from sys import getsizeof
         from d0_journal import Journal, runtime_bytes
-        from d0_sqlite import _ResidentProofs, _WriteImages, checkpoint, load_resident
+        from d0_sqlite import _ResidentProofs, _WriteImages, checkpoint, checkpoint_pending, load_resident
         from l0_words import _pack_proofs, _proof_records
 
         with tempfile.TemporaryDirectory(dir=BUILD) as folder:
@@ -82,7 +82,10 @@ class SessionTests(unittest.TestCase):
                 pool._journal = Journal(True)
                 pool._journal.database = pool._checkpoint_database
                 pool._journal.runtime_saved = True
+            self.assertFalse(checkpoint_pending(first))
             key = admit_negative(first._l0_ledger, 300)
+            self.assertFalse(first._journal)
+            self.assertTrue(checkpoint_pending(first))
             records[key] = ()
             expected = tree_pack(_pack_proofs(nodes, size, records))
             with closing(sqlite3.connect(path)) as db, db:
@@ -101,6 +104,7 @@ class SessionTests(unittest.TestCase):
                     checkpoint(first, path, _images=images)
                     self.assertEqual(parse.call_count, 1)
             self.assertEqual(images.proof[1], expected)
+            self.assertFalse(checkpoint_pending(first))
             self.assertIs(images.proof[2].base, cache.base)
             self.assertEqual(images.proof[2].records, {key: ()})
 

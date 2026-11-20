@@ -297,6 +297,22 @@ class CodecTests(unittest.TestCase):
         self.assert_program(decode(translated, limits=bounded), program)
         self.assertEqual(translate(translated, source=bounded), pid)
 
+    def test_long_mixed_radix_pid_and_label_order(self):
+        # Two first occurrences contribute 19 with place value 648. For each
+        # later row there are 18 shapes and three operand choices (new, 0, 1).
+        names = ((1 << 1024)+7, 3)
+        for length in (8, 176, 354, 710, 1500):
+            with self.subTest(length=length):
+                choices = tuple((i ^ (i >> 3)) % 2 for i in range(length))
+                value = 0
+                for which in reversed(choices):
+                    value = 1 + 18*(1 + which) + 54*value
+                expected = 19 + 648*value
+                program = tuple(U(name) for name in names) + tuple(U(names[k]) for k in choices)
+                self.assertEqual(encode(program, max_depth=0, index_to_name=True), (expected, names))
+                self.assertEqual(decode(expected, max_depth=0),
+                                 (U(0), U(1)) + tuple(U(k) for k in choices))
+
     def test_final_label_normalization(self):
         program = (((8, 2), (), ()), ((8,), (), ()))
         pid, bindings = encode(program, max_depth=0)

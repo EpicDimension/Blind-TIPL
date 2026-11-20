@@ -15,7 +15,7 @@ from threading import Lock, Thread
 from time import monotonic, sleep
 
 from .client import Client
-from .protocol import encode, identifier, is_terminal, validate_bundle
+from .protocol import encode, identifier, is_terminal, job_id_segment, validate_bundle
 from .runtime import WorkerOptions, Workers
 
 
@@ -69,6 +69,7 @@ def tls_context(cert, key):
         return None
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.options |= getattr(ssl, "OP_NO_RENEGOTIATION", 0)
     tls.load_cert_chain(cert, key)
     return tls
 
@@ -125,6 +126,7 @@ def serve(args):
                          max_requests=args.max_requests, tls=tls, wake=node.wake,
                          result_grace=result_grace, read_result=read_result) as gateway:
         def drain():
+            gateway.begin_drain()
             node.begin_drain()
             gateway.shutdown()
 
@@ -136,7 +138,17 @@ def serve(args):
             try:
                 gateway.serve_forever(poll_interval=0.15)
             finally:
-                node.close(args.drain_seconds)
+                gateway.begin_drain()
+                node.begin_drain()
+                deadline = monotonic() + args.drain_seconds
+                try:
+                    # serve_forever has released its selector. Accepted requests
+                    # own separate sockets and can finish sending their replies.
+                    gateway.server_close()
+                    if not gateway.drain_writes(args.drain_seconds):
+                        logging.warning("gateway drain expired with write responses still in flight")
+                finally:
+                    node.close(max(0, deadline - monotonic()))
     return 0
 
 
@@ -158,7 +170,7 @@ def command(args):
     if args.action in ("run", "submit"):
         job = client.submit(_read_bundle(args.file, args.include, args.optimize), key=args.key)
     else:
-        job_id = identifier(args.id)
+        job_id = job_id_segment(args.id)
         job = getattr(client, args.action)(job_id)
     if args.action == "run":
         job_id = job["id"]

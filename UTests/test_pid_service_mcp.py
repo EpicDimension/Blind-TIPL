@@ -101,7 +101,10 @@ class StdioAcceptance(unittest.TestCase):
         async def exercise(url, folder, store):
             async with self.connect(url, folder) as client:
                 bundle = _move(3, 4).request()
-                queued = await self.tool(client, 'pid_submit', **bundle)
+                queued = await self.tool(client, 'pid_submit', **bundle, key='.')
+                bad_id = await client.call_tool('pid_status', {'job_id': '.'})
+                self.assertTrue(bad_id.is_error)
+                self.assertIn('Invalid job ID', bad_id.content[0].text)
                 pending = await self.tool(client, 'pid_result', job_id=queued['id'], wait_ms=0)
                 self.assertEqual(pending['state'], 'queued')
                 self.assertNotIn('stdout', pending)

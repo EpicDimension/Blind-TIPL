@@ -107,7 +107,7 @@ ensayo manual, el intérprete Python con una sola hebra OpenBLAS también
 recuperó su sesión tras agotar el Job de 96 MiB.
 
 ```sh
-python -B -m unittest -v test_native_recovery test_python_worker
+python -B -m unittest -v UTests.test_native_recovery UTests.test_python_worker
 python -B benchmark_console_session.py --engine gmp --sizes 32 128 --warm 512
 python -B benchmark_console_session.py --engine python --sizes 32 128 --warm 512
 ```
@@ -271,34 +271,37 @@ supervisor queda sin confirmar, devuelve un error por cada fila pendiente
 de esa trama. Los lotes posteriores pueden abrir otro supervisor.
 
 ```sh
-python -B -m unittest -v test_compiler_batch_client test_compiler_batch_native test_hot_worker_batch
+python -B -m unittest -v UTests.test_compiler_batch_client UTests.test_compiler_batch_native UTests.test_hot_worker_batch
 ```
 
 ## CI
 
 El [workflow](../.github/workflows/validate.yml) ejecuta MSVC normal y con SQLite
 corregida en Windows Server 2022 con Python 3.11, y MSVC ASan con Python 3.14.
-El perfil corregido compila SQLite 3.54.1 a partir de una descarga con hash
-fijado y comprueba el mismo `sqlite_source_id()` en Python y GMP. Windows
+El perfil corregido compila el amalgamado SQLite 3.54.1 de `Codepp/` y
+comprueba el mismo `sqlite_source_id()` en Python y GMP. Windows
 normal y Linux comprueban Ruff. Ubuntu 24.04 usa Clang, Python 3.10, ASan y UBSan.
 Linux aplica las opciones de instrumentación al compilar y enlazar el
 motor y los drivers. La etapa final recoge los informes de los subprocesos
 y falla si aparece uno. Las pruebas de errores, rollback y PTY se ejecutan
-a través del mismo punto de entrada. El workflow usa el perfil SQLite normal.
-Para exigir que ambos motores usen la misma versión corregida y ejecutar
-las pruebas WAL FULL, usa el perfil `corrected` descrito arriba. El lanzamiento
-manual del workflow permite activar los perfiles largos de estados, protocolo
-y optimización del compilador en Linux.
+a través del mismo punto de entrada. Otro trabajo en Ubuntu ejecuta el
+perfil `corrected` con SQLite 3.54.1 y exige las pruebas WAL FULL. El lanzamiento
+manual permite activar los perfiles largos de estados, protocolo y optimización
+del compilador en Linux.
 
-Para reproducir el trabajo Linux en una copia limpia con Clang, LLVM,
-GMP y SQLite instalados:
+Para reproducir el trabajo Linux en una copia limpia, instala Clang, LLVM,
+GMP, SQLite y Python 3 con las dependencias de [Comprobar](../README.md#comprobar).
+Puedes seleccionar otro intérprete desde el entorno con `PYTHON`.
 
 ```sh
+PYTHON=${PYTHON:-python3}
+"$PYTHON" --version
 mkdir -p build
+export PID_TEST_SANITIZED=1
 export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:log_path=$PWD/build/sanitizer"
 export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1:log_path=$PWD/build/sanitizer"
 sanitizers="-fsanitize=address,undefined -fno-sanitize-recover=all"
-make -j2 check-d0 CC=clang CXX=clang++ PYTHON=python \
+make -j2 check-d0 CC=clang CXX=clang++ PYTHON="$PYTHON" \
     CFLAGS="-std=c99 -O1 -gline-tables-only -fno-omit-frame-pointer $sanitizers" \
     CXXFLAGS="-std=c++17 -O1 -gline-tables-only -fno-omit-frame-pointer $sanitizers" \
     LDFLAGS="$sanitizers"

@@ -28,8 +28,8 @@ class _OutputBudget(Exception):
     """The optional recipe declines its own materialization allowance."""
 
 
-def _output_budget(strict):
-    if strict and _INTEGER_BITS.get():
+def _output_budget(cap, strict):
+    if strict and cap and cap == _INTEGER_BITS.get():
         raise NumericLimitExceeded()
     raise _OutputBudget
 
@@ -41,38 +41,61 @@ def _materialization_cap(cap, strict):
     return cap
 
 
+def _checked_output(output, cap, strict):
+    if strict:
+        check_state_bits(output)
+    if cap is not None and any(value.bit_length() > cap for value in output):
+        raise _OutputBudget
+    return output
+
+
 def _quotient_limit(a, divisor, cap):
     # |numerator| < divisor * 2**cap when the exact output fits cap.
     return max(a.bit_length(), divisor.bit_length()+cap)+1
 
 
-def _bounded_term(a, b, cap, strict):
+def _bounded_term(a, b, limit, cap, strict):
     try:
-        return bounded_product(a, b, cap)
+        return bounded_product(a, b, limit)
     except NumericLimitExceeded:
-        _output_budget(strict)
+        _output_budget(cap, strict)
+
+
+def _polynomial_value(base, drift, second, count, pairs, cap, strict):
+    if cap is None:
+        return base+count*drift+pairs*second
+    if not second:
+        return base+_bounded_term(count, drift, _quotient_limit(base, 1, cap), cap, strict)
+
+    # 2*(value-base) = count*(2*drift + (count-1)*second). Since count >= 1,
+    # a fitting value bounds both the product and the signed sum inside it.
+    limit = _quotient_limit(2*base, 2, cap)
+    twice_drift = 2*drift
+    inner_limit = max(twice_drift.bit_length(), limit)+1
+    inner = twice_drift+_bounded_term(count-1, second, inner_limit, cap, strict)
+    return base+_bounded_term(count, inner, limit, cap, strict)//2
 
 
 def _affine_quotient(a, b, c, factor, count, divisor, cap, powers, strict=True):
     if cap is not None and not c:
-        numerator = a+_bounded_term(b, count, _quotient_limit(a, divisor, cap), strict)
+        numerator = a+_bounded_term(b, count, _quotient_limit(a, divisor, cap), cap, strict)
     else:
         numerator = a+b*count
     if c:
         limit = _quotient_limit(numerator, divisor, cap) if cap is not None else 0
         bits = limit-c.bit_length()+1 if limit else 0
         if limit and bits < 1:
-            _output_budget(strict)
+            _output_budget(cap, strict)
         power = powers.get(factor)
         if power is None:
             power = power_in_bits(factor, count, bits)
             if power is None:
-                _output_budget(strict)
+                _output_budget(cap, strict)
             powers[factor] = power
-        numerator += _bounded_term(c, power, limit, strict) if limit else c*power
+        numerator += _bounded_term(c, power, limit, cap, strict) if limit else c*power
     value = numerator//divisor
     if cap is not None and value.bit_length() > cap:
-        _output_budget(strict)
+        _output_budget(cap, strict)
     return value
 
 
@@ -315,17 +338,17 @@ class _Cycle:
             count, phase = divmod(count-1-self.warm, self.period)
             clock = self.stops[0][-1][1]
             if isinstance(clock, AffineGeometricClock):
-                return self._advance_affine_geometric(state, count, phase, cap, clock.factor, strict=strict)
-            if not count:
+                output = self._advance_affine_geometric(state, count, phase, cap, clock.factor, strict=strict)
+            elif not count:
                 output = tuple(dot(readers[-1][1].bases[phase], state) for readers in self.stops)
             elif self.degree == 2:
-                pairs = count*(count-1)//2
-                output = tuple(dot(clock.bases[phase], state)+count*dot(clock.drifts[phase], state)+
-                               pairs*dot(clock.seconds[phase], state)
+                pairs = count*(count-1)//2 if cap is None else 0
+                output = tuple(_polynomial_value(dot(clock.bases[phase], state), dot(clock.drifts[phase], state),
+                                                 dot(clock.seconds[phase], state), count, pairs, cap, strict)
                                for _, clock in (readers[-1] for readers in self.stops))
             elif self.degree == 1:
-                output = tuple(dot(clock.bases[phase], state) +
-                               (count if clock.factor else bool(count))*dot(clock.drifts[phase], state)
+                output = tuple(_polynomial_value(dot(clock.bases[phase], state), dot(clock.drifts[phase], state),
+                                                 0, count if clock.factor else 1, 0, cap, strict)
                                for _, clock in (readers[-1] for readers in self.stops))
             else:
                 result, powers = [], {}
@@ -340,9 +363,7 @@ class _Cycle:
                     else:
                         result.append(base+drift*scalar_sum(clock.factor, count) if drift else base)
                 output = tuple(result)
-        if not strict and cap is not None and any(value.bit_length() > cap for value in output):
-            raise _OutputBudget
-        return output
+        return _checked_output(output, cap, strict)
 
     def _advance_affine_geometric(self, state, count, phase, cap, factor, *, strict=True):
         divisor = (factor-1)**2
@@ -475,8 +496,7 @@ class _Algebraic:
         return None if absent else valid, stop_at
 
     def advance_core(self, state, count, cap=None, *, strict=True):
-        if cap is not None:
-            cap = _materialization_cap(cap, strict)
+        cap = _materialization_cap(cap, strict)
         warm = len(self.matrix)
         if count < warm+2:
             output = self._samples(state, count)[-1]
@@ -491,14 +511,11 @@ class _Algebraic:
                 constant = c-trace*b+product*a
                 u, v = divisor*a-constant, divisor*b-constant
                 if (u or v) and cap is not None and index*trace.bit_length() > cap:
+                    # This bounds the work of the optional recurrence, not the exact result.
                     raise _OutputBudget
                 result.append((algebra_power(index, u, v, trace, product, powers)+constant)//divisor)
             output = tuple(result)
-        if strict:
-            return check_state_bits(output)
-        if cap is not None and any(value.bit_length() > cap for value in output):
-            raise _OutputBudget
-        return output
+        return _checked_output(output, cap, strict)
 
     def polynomial_state(self, state):
         values = self._samples(state, self.warm+5)
@@ -633,25 +650,22 @@ class _Dominant:
         return date, valid is None
 
     def advance_core(self, state, count, cap=None, *, strict=True):
-        if cap is not None:
-            cap = _materialization_cap(cap, strict)
+        cap = _materialization_cap(cap, strict)
         warm = min(self.warm, count)
         state = self._advance(state, warm)
         count -= warm
         if count < self.proof.order:
             output = self._advance(state, count)
-            return check_state_bits(output) if strict else output
+            return _checked_output(output, cap, strict)
         samples = self._samples(state)
         if samples[0] == samples[self.period]:
             output = samples[count % self.period]
-            return check_state_bits(output) if strict else output
+            return _checked_output(output, cap, strict)
         if cap is not None and count*self.proof.radius.bit_length() > cap:
             raise _OutputBudget
         coefficients = _dominant_coefficients(self.proof, count)
         output = tuple(dot(coefficients, column) for column in zip(*samples))
-        if cap is not None and any(value.bit_length() > cap for value in output):
-            raise _OutputBudget
-        return check_state_bits(output) if strict else output
+        return _checked_output(output, cap, strict)
 
     def polynomial_state(self, state):
         state = self._advance(state, self.warm)
@@ -1211,7 +1225,10 @@ class LinearFlatPlan:
                             # width, while new growth must remain bounded.
                             boundary_cap = (max(cap, max(map(int.bit_length, state), default=0))
                                             if not full and cap is not None else cap)
-                            state = cycle.advance_core(state, count, boundary_cap, strict=full)
+                            # A required polynomial plan can cross a wider state before
+                            # the requested endpoint. Only its published state must fit.
+                            strict = full and (cap is not None or self.date_only or at+count*phases == horizon)
+                            state = cycle.advance_core(state, count, boundary_cap, strict=strict)
                             stats['jumped_passes'] += count*phases
                         at += count*phases
                         if at == horizon:

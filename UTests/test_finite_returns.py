@@ -266,6 +266,24 @@ class FiniteReturns(unittest.TestCase):
                     self.assertEqual(active(result, point), expected)
         self.assertEqual(_merge_profiles(cases[0][0], (), 1, 1), cases[0][0])
 
+    def test_monomial_envelope_keeps_the_minimum_after_integer_ties(self):
+        exponential = (0, 1, 0, 0, 1)
+        cases = (
+            (1, 2, exponential, (0, 0, 0, 4, 1)),  # 2**m = 4 at m=2.
+            (1, 2, exponential, (0, 0, 2, 0, 1)),  # 2**m = 2*m at m=1,2.
+            (2, 3, (3, 0, 0, 0, 1), (0, 1, 0, 3, 1)),  # 3*2**m = 3**m+3 at m=1,2.
+        )
+        for r, z, a, b in cases:
+            for lo, hi in ((0, 10), (1, 10), (0, 3)):
+                for left, right in ((a, b), (b, a)):
+                    with self.subTest(r=r, z=z, lo=lo, hi=hi, left=left, right=right):
+                        profile = _merge_profiles(((lo, hi, left),), ((lo, hi, right),), r, z)
+                        for m in range(lo, hi):
+                            expected = min((left, right),
+                                           key=lambda c: c[0]*r**m+c[1]*z**m+c[2]*m+c[3])
+                            got = next(c for start, end, c in profile if start <= m < end)
+                            self.assertEqual(got, expected, f"m={m}")
+
     def test_terminal_guards(self):
         rows = (((0, 1), (), (2, 3)), ((2,), (), (0, 4)),
                 ((3,), (4,), (1,)), ((5,), (), (4,)))

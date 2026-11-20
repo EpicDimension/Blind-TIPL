@@ -1248,16 +1248,20 @@ struct HierarchyWork {
 struct ResourceOperator {std::shared_ptr<Core> matrix;RectRows debit;std::vector<std::weak_ptr<ResourceOperator>> powers;};
 struct ResourceKey {const Core* matrix;const RectRows* debit;std::size_t hash;};
 struct ResourceKeyHash {std::size_t operator()(const ResourceKey& key)const noexcept{return key.hash;}};
+static bool same_resource_debit(const RectRows& a,const RectRows& b){
+    if(a.size()!=b.size())return false;
+    for(std::size_t i=0;i<a.size();++i){
+        const auto& left=a[i];
+        const auto& right=b[i];
+        if(left.size()!=right.size())return false;
+        for(std::size_t j=0;j<left.size();++j)
+            if(left[j].first!=right[j].first||mpz_cmp(left[j].second.v,right[j].second.v))return false;
+    }
+    return true;
+}
 struct ResourceKeyEqual {
     bool operator()(const ResourceKey& a,const ResourceKey& b)const{
-        if(a.matrix!=b.matrix||a.hash!=b.hash||a.debit->size()!=b.debit->size())return false;
-        for(std::size_t i=0;i<a.debit->size();++i){
-            const auto& left=(*a.debit)[i];const auto& right=(*b.debit)[i];
-            if(left.size()!=right.size())return false;
-            for(std::size_t j=0;j<left.size();++j)
-                if(left[j].first!=right[j].first||mpz_cmp(left[j].second.v,right[j].second.v))return false;
-        }
-        return true;
+        return a.matrix==b.matrix&&a.hash==b.hash&&same_resource_debit(*a.debit,*b.debit);
     }
 };
 static ResourceKey resource_key(const Core& matrix,const RectRows& debit){
@@ -7982,6 +7986,47 @@ struct Engine::Impl {
         }
         return matrix;
     }
+    static bool resource_matrix_matches(const SparseOperator& sparse,const Matrix& matrix){
+        if(sparse.width!=matrix.n)return false;
+        auto changed=sparse.rows.begin();
+        for(std::size_t row=0;row<matrix.n;++row){
+            const auto* coefficients=matrix.a.data()+row*matrix.n;
+            if(changed==sparse.rows.end()||changed->first!=row){
+                for(std::size_t col=0;col<matrix.n;++col)
+                    if(!(col==row?one(coefficients[col]):zero(coefficients[col])))return false;
+                continue;
+            }
+            const auto& terms=*changed->second;
+            auto term=terms.begin();
+            for(std::size_t col=0;col<matrix.n;++col){
+                if(term!=terms.end()&&term->first==col){
+                    if(mpz_cmp(term->second.v,coefficients[col].v))return false;
+                    ++term;
+                }else if(!zero(coefficients[col]))return false;
+            }
+            ++changed;
+        }
+        return true;
+    }
+    static void append_resource_block(Matrix& state,RectRows& debit,const SparseResourceEdge& edge){
+        debit=resource_debit_product(edge.debit,state,debit);
+        const auto n=state.n;
+        const auto& rows=edge.state.rows;
+        // Every output row depends on the same preceding state.
+        Vector changed(rows.size()*n);
+        for(std::size_t i=0;i<rows.size();++i){
+            for(const auto& term:*rows[i].second){
+                const auto k=term.first;
+                for(auto at=state.offsets[k];at<state.offsets[k+1];++at){
+                    const auto col=state.columns[at];
+                    add_product(changed[i*n+col],term.second,state.a[k*n+col]);
+                }
+            }
+        }
+        for(std::size_t i=0;i<rows.size();++i)
+            std::swap_ranges(changed.begin()+i*n,changed.begin()+(i+1)*n,state.a.begin()+rows[i].first*n);
+        state.profiled=false;
+    }
     const std::shared_ptr<ResourceOperator>& resource_dense(ResourceNode& node){
         if(!node.op){
             node.op=resource_operator(intern(resource_matrix(node.sparse->state)),node.sparse->debit);
@@ -10792,7 +10837,7 @@ struct Engine::Impl {
         const auto& syntax=fields(top[2]);
         if(!width||syntax.empty())throw std::invalid_argument("empty component word");
         if((width-1)/6>=syntax.size())
-            throw std::invalid_argument("component word width exceeds its event operands");
+            throw InvalidCacheData("component word width exceeds its event operands");
         std::vector<Event> events;
         std::vector<std::size_t> blocked(width,0),local(width,pending),map;
         struct Frame{std::vector<std::size_t> controls;bool nonempty=false;};
@@ -12644,7 +12689,8 @@ std::size_t Engine::own_retained_bytes(bool seed_guards,EngineMemoryProfile* pro
         if(store.ledger)total+=store.ledger->bytes()+store.ledger->rejected_clock_bytes();
         for(const auto& entry:store.plans){
             const auto& plan=entry.second;
-            total+=vector_bytes(plan.coordinates)+sizeof(l0::Program)+plan.program->retained_bytes();
+            total+=vector_bytes(plan.coordinates);
+            if(plan.program)total+=sizeof(l0::Program)+plan.program->retained_bytes();
         }
     }
     if(impl->legacy_polynomials)
@@ -13006,24 +13052,24 @@ struct Writer {
 struct Reader {
     std::string_view data;std::size_t at=0;
     explicit Reader(std::string_view b):data(b){}
-    std::uint64_t u(){std::uint64_t out=0;unsigned shift=0,count=0,b;do{if(at==data.size()||shift>63)throw std::invalid_argument("truncated/overflow cache varint");b=static_cast<unsigned char>(data[at++]);if(shift==63&&(b&127)>1)throw std::invalid_argument("overflow cache varint");out|=static_cast<std::uint64_t>(b&127)<<shift;shift+=7;++count;}while(b&128);if(count>1&&!(b&127))throw std::invalid_argument("noncanonical cache varint");return out;}
+    std::uint64_t u(){std::uint64_t out=0;unsigned shift=0,count=0,b;do{if(at==data.size()||shift>63)throw InvalidCacheData("truncated/overflow cache varint");b=static_cast<unsigned char>(data[at++]);if(shift==63&&(b&127)>1)throw InvalidCacheData("overflow cache varint");out|=static_cast<std::uint64_t>(b&127)<<shift;shift+=7;++count;}while(b&128);if(count>1&&!(b&127))throw InvalidCacheData("noncanonical cache varint");return out;}
     std::size_t size(){auto x=u();if(x>std::numeric_limits<std::size_t>::max())throw std::length_error("cache size overflow");return static_cast<std::size_t>(x);}
     std::size_t left()const{return data.size()-at;}
     std::size_t items(std::size_t minimum=1,std::size_t trailer=0,std::size_t maximum=pending){
         const auto count=size();
         if(trailer>left()||count>(left()-trailer)/minimum||count>maximum)
-            throw std::invalid_argument("invalid cache item count");
+            throw InvalidCacheData("invalid cache item count");
         return count;
     }
     std::string_view magnitude(){
         const auto count=size();
-        if(count>left()||(count&&data[at+count-1]=='\0'))throw std::invalid_argument("invalid cache magnitude");
+        if(count>left()||(count&&data[at+count-1]=='\0'))throw InvalidCacheData("invalid cache magnitude");
         const auto bytes=data.substr(at,count);at+=count;return bytes;
     }
     Z n(){const auto bytes=magnitude();Z z;if(!bytes.empty())mpz_import(z.v,bytes.size(),-1,1,0,0,bytes.data());return z;}
     Z s(){auto z=n();if(mpz_odd_p(z.v)){mpz_add_ui(z.v,z.v,1);mpz_fdiv_q_2exp(z.v,z.v,1);mpz_neg(z.v,z.v);}else mpz_fdiv_q_2exp(z.v,z.v,1);return z;}
-    std::uint64_t fixed(unsigned count){if(count>data.size()-at)throw std::invalid_argument("truncated cache word");std::uint64_t x=0;for(unsigned i=0;i<count;++i)x|=static_cast<std::uint64_t>(static_cast<unsigned char>(data[at++]))<<(i*8);return x;}
-    void end(){if(at!=data.size())throw std::invalid_argument("trailing cache bytes");}
+    std::uint64_t fixed(unsigned count){if(count>data.size()-at)throw InvalidCacheData("truncated cache word");std::uint64_t x=0;for(unsigned i=0;i<count;++i)x|=static_cast<std::uint64_t>(static_cast<unsigned char>(data[at++]))<<(i*8);return x;}
+    void end(){if(at!=data.size())throw InvalidCacheData("trailing cache bytes");}
 };
 static void write_tree(Writer& w,const Tree& t){if(t.kind==0){w.u(0);return;}if(t.kind==3){w.u(3);w.u(t.items.size());for(const auto& v:t.items)write_tree(w,v);return;}if(mpz_sgn(t.value.v)>=0){w.u(1);w.n(t.value.v);}else{w.u(2);Z z;mpz_neg(z.v,t.value.v);mpz_sub_ui(z.v,z.v,1);w.n(z.v);}}
 static Blob tree_blob(const Tree& tree){Writer w;write_tree(w,tree);return w.data;}
@@ -13140,7 +13186,7 @@ static Blob write_guard(const GuardFlow& g,MatrixId matrix_id,std::size_t prior_
     }
     return std::move(out.data);
 }
-static Tree read_tree(Reader& r,unsigned depth=0){if(depth>32)throw std::invalid_argument("guarded tree nesting overflow");auto code=r.u();if(code==0)return Tree();if(code==1)return Tree(r.n());if(code==2){auto z=r.n();mpz_add_ui(z.v,z.v,1);mpz_neg(z.v,z.v);return Tree(z);}if(code!=3)throw std::invalid_argument("invalid guarded tree tag");auto count=r.size();if(count>r.data.size()-r.at)throw std::invalid_argument("truncated guarded tuple");std::vector<Tree> items;items.reserve(count);for(std::size_t i=0;i<count;++i)items.push_back(read_tree(r,depth+1));return Tree(std::move(items));}
+static Tree read_tree(Reader& r,unsigned depth=0){if(depth>32)throw std::invalid_argument("guarded tree nesting overflow");auto code=r.u();if(code==0)return Tree();if(code==1)return Tree(r.n());if(code==2){auto z=r.n();mpz_add_ui(z.v,z.v,1);mpz_neg(z.v,z.v);return Tree(z);}if(code!=3)throw std::invalid_argument("invalid guarded tree tag");auto count=r.size();if(count>r.data.size()-r.at)throw InvalidCacheData("truncated guarded tuple");std::vector<Tree> items;items.reserve(count);for(std::size_t i=0;i<count;++i)items.push_back(read_tree(r,depth+1));return Tree(std::move(items));}
 static Tree read_tree(std::string_view b){Reader r(b);auto t=read_tree(r);r.end();return t;}
 using ReaderRecipe=l0::Program::ReaderSelector;
 static ReaderRecipe reader_recipe(const Tree& tree){
@@ -13258,9 +13304,9 @@ static std::size_t restore_matrix_cells(std::size_t width){
     return width*width;
 }
 static void check_packed_bits(const Reader& r,std::size_t cells){
-    if(r.left()!=(cells+7)/8)throw std::invalid_argument("invalid binary cache length");
+    if(r.left()!=(cells+7)/8)throw InvalidCacheData("invalid binary cache length");
     if(cells%8&&static_cast<unsigned char>(r.data.back())>>(cells%8))
-        throw std::invalid_argument("nonzero binary cache padding");
+        throw InvalidCacheData("nonzero binary cache padding");
 }
 static std::size_t cache_varint_bytes(std::size_t value){
     std::size_t size=1;
@@ -13296,7 +13342,7 @@ struct MatrixWireLayout {
                 if(cache_varint_bytes(count)+sparse_bytes<dense)expected=8;
             }
         }
-        if(code!=expected)throw std::invalid_argument("noncanonical cache matrix");
+        if(code!=expected)throw InvalidCacheData("noncanonical cache matrix");
     }
 };
 static void check_sparse_terms(Reader r,std::size_t cells,bool binary,MatrixWireLayout* layout=nullptr){
@@ -13304,10 +13350,10 @@ static void check_sparse_terms(Reader r,std::size_t cells,bool binary,MatrixWire
     std::size_t next=0;
     for(std::size_t i=0;i<count;++i){
         const auto gap=r.size();
-        if(gap>=cells-next)throw std::invalid_argument("cache sparse position out of range");
+        if(gap>=cells-next)throw InvalidCacheData("cache sparse position out of range");
         const auto bytes=r.magnitude();
         if(bytes.empty()||(binary&&bytes!=std::string_view("\x01",1)))
-            throw std::invalid_argument("invalid sparse cache coefficient");
+            throw InvalidCacheData("invalid sparse cache coefficient");
         if(layout)layout->see(next+gap,bytes);
         next+=gap+1;
     }
@@ -13321,14 +13367,14 @@ static Matrix decode_matrix(std::string_view data){
     unsigned bytes=0;
     if(code<=1){
         r.end();
-        if(code==1&&!width)throw std::invalid_argument("noncanonical cache identity");
+        if(code==1&&!width)throw InvalidCacheData("noncanonical cache identity");
     }else if(code==2){
         check_packed_bits(r,cells);
     }else if(code<=6){
         bytes=1u<<static_cast<unsigned>(code-3);
-        if(r.left()!=cells*bytes)throw std::invalid_argument("invalid fixed cache matrix length");
+        if(r.left()!=cells*bytes)throw InvalidCacheData("invalid fixed cache matrix length");
     }else if(code==7){
-        if(cells>r.left())throw std::invalid_argument("truncated cache magnitude matrix");
+        if(cells>r.left())throw InvalidCacheData("truncated cache magnitude matrix");
         auto check=r;
         for(std::size_t i=0;i<cells;++i)layout.see(i,check.magnitude());
         check.end();
@@ -13443,7 +13489,7 @@ static Vector decode_support(const Blob& data){
     MatrixWireLayout layout{width,cells};
     if(code<=1){
         reader.end();
-        if(code==1&&!width)throw std::invalid_argument("noncanonical cached support");
+        if(code==1&&!width)throw InvalidCacheData("noncanonical cached support");
     }else if(code==2)check_packed_bits(reader,cells);
     else if(code==8){
         check_sparse_terms(reader,cells,true,&layout);
@@ -13465,7 +13511,7 @@ static Vector decode_support(const Blob& data){
             auto value=static_cast<unsigned char>(data[reader.at+i]);
             for(unsigned bit=0;value;++bit,value>>=1)if(value&1){
                 const auto at=i*8+bit;
-                if(at>=cells)throw std::invalid_argument("nonzero binary support padding");
+                if(at>=cells)throw InvalidCacheData("nonzero binary support padding");
                 setbit(rows[at/width].v,at%width);
             }
         }
@@ -13477,7 +13523,7 @@ static Vector decode_support(const Blob& data){
             count+=ones;
             identity=identity&&ones==1&&tstbit(rows[i].v,i);
         }
-        if(!count||identity)throw std::invalid_argument("noncanonical cached support");
+        if(!count||identity)throw InvalidCacheData("noncanonical cached support");
         if(1+3*count<bytes){
             for(std::size_t i=0;i<width;++i)
                 for(auto bit=mpz_scan1(rows[i].v,0);bit!=std::numeric_limits<mp_bitcnt_t>::max();
@@ -13490,7 +13536,7 @@ static Vector decode_support(const Blob& data){
         for(std::size_t i=0;i<count;++i){
             const auto gap=reader.size();
             if(gap>=cells-next||reader.u()!=1||reader.u()!=1)
-                throw std::invalid_argument("invalid sparse support position/value");
+                throw InvalidCacheData("invalid sparse support position/value");
             const auto at=next+gap;
             setbit(rows[at/width].v,at%width);
             next=at+1;
@@ -13500,6 +13546,95 @@ static Vector decode_support(const Blob& data){
     return rows;
 }
 static Blob coefficients(const Vector& values){Writer w;w.u(values.size());for(const auto& z:values){w.u(1);w.s(z.v);}return w.data;}
+static bool diagonal_coefficients(const Core& core){
+    for(std::size_t i=0;i<core.rows.size();++i)
+        if(mpz_popcount(core.rows[i].v)!=static_cast<unsigned>(tstbit(core.rows[i].v,i)))return false;
+    return true;
+}
+static void validate_scalar_coefficient(const Core& core,const Z& exponent,const Z& value,bool complete){
+    if(!complete||mpz_sgn(value.v)<0||(core.matrix.n!=1&&!core.rank_one))
+        throw InvalidCacheData("invalid cached scalar coefficient");
+    if(core.matrix.n==1){
+        if((zero(exponent)&&!one(value))||(one(exponent)&&mpz_cmp(value.v,core.matrix.a[0].v)))
+            throw InvalidCacheData("cached base power coefficient disagrees");
+    }else if(diagonal_coefficients(core)&&(zero(exponent)||zero(value))){
+        throw InvalidCacheData("invalid cached rank-one diagonal coefficient");
+    }
+}
+struct StoredCoefficient {
+    unsigned role;
+    std::vector<std::optional<Z>> values;
+};
+static StoredCoefficient stored_coefficient(const Blob& blob,const Core& core,const Z& exponent){
+    Reader r(blob);
+    const auto role=r.u();
+    const auto width=core.matrix.n;
+    if(role>3||(role>=2&&role!=width))throw InvalidCacheData("invalid cached coefficient role");
+    const auto expected=role==1?width:role?static_cast<std::size_t>(role):1u;
+    if(r.items(1,0,expected)!=expected)throw InvalidCacheData("invalid cached coefficient count");
+    StoredCoefficient result{static_cast<unsigned>(role),{}};
+    result.values.reserve(expected);
+    for(std::size_t i=0;i<expected;++i){
+        const auto present=r.u();
+        if(present==1)result.values.emplace_back(r.s());
+        else if(!present&&role==1)result.values.emplace_back();
+        else throw InvalidCacheData("invalid cached coefficient presence");
+    }
+    r.end();
+    if(!role)validate_scalar_coefficient(core,exponent,*result.values[0],true);
+    return result;
+}
+static std::vector<std::optional<Z>> diagonal_factors(StoredCoefficient record,const Core& core){
+    if(record.role==1)return std::move(record.values);
+    const auto width=core.matrix.n;
+    if(!record.role&&width==1)return std::move(record.values);
+    const auto& v=record.values;
+    std::vector<std::optional<Z>> factors;
+    factors.reserve(width);
+    for(std::size_t i=0;i<width;++i){
+        const auto& base=core.matrix.a[i*width+i];
+        Z factor;
+        if(record.role==3){
+            mpz_mul(factor.v,v[2]->v,base.v);
+            mpz_add(factor.v,factor.v,v[1]->v);
+            mpz_mul(factor.v,factor.v,base.v);
+            mpz_add(factor.v,factor.v,v[0]->v);
+        }else{
+            mpz_mul(factor.v,v[0]->v,base.v);
+            if(record.role==2)mpz_add(factor.v,factor.v,v[1]->v);
+        }
+        factors.emplace_back(std::move(factor));
+    }
+    return factors;
+}
+static Blob merge_coefficient(const Core& core,const Blob& key,const Blob& old,const Blob& next){
+    Reader reader(key);
+    const auto exponent=reader.n();
+    reader.end();
+    auto left=stored_coefficient(old,core,exponent),right=stored_coefficient(next,core,exponent);
+    if(!diagonal_coefficients(core))throw std::invalid_argument("conflicting cached coefficients");
+    const auto old_role=left.role,new_role=right.role;
+    auto previous=diagonal_factors(std::move(left),core),incoming=diagonal_factors(std::move(right),core);
+    Writer out;
+    out.u(1);
+    out.u(previous.size());
+    bool added=false;
+    for(std::size_t i=0;i<previous.size();++i){
+        const auto& a=previous[i];
+        const auto& b=incoming[i];
+        if((a&&mpz_sgn(a->v)<0)||(b&&mpz_sgn(b->v)<0))
+            throw InvalidCacheData("negative cached diagonal coefficient");
+        if(a&&b&&mpz_cmp(a->v,b->v))throw std::invalid_argument("conflicting cached diagonal coefficient");
+        const auto& known=a?a:b;
+        added=added||(!a&&b);
+        out.u(known.has_value());
+        if(known)out.s(known->v);
+    }
+    // Keep the reusable GMP scalar whenever it agrees with all known factors.
+    if(!old_role)return old;
+    if(!new_role)return next;
+    return added?out.data:old;
+}
 static Vector read_coefficients(Reader& r,bool& complete,std::size_t maximum){
     const auto count=r.items(1,0,maximum);
     Vector out(count);
@@ -13678,7 +13813,7 @@ struct Statement {
     void text(int i,const Blob& b){sql.check(sqlite3_bind_text64(p,i,b.data(),b.size(),SQLITE_TRANSIENT,SQLITE_UTF8));}
     void id(int i,sqlite3_int64 x){sql.check(sqlite3_bind_int64(p,i,x));}
     int step(){int rc=sqlite3_step(p);if(rc!=SQLITE_ROW&&rc!=SQLITE_DONE)sql.check(rc);return rc;}
-    sqlite3_int64 id(int i){if(sqlite3_column_type(p,i)!=SQLITE_INTEGER)throw std::invalid_argument("noninteger cache identifier");return sqlite3_column_int64(p,i);}
+    sqlite3_int64 id(int i){if(sqlite3_column_type(p,i)!=SQLITE_INTEGER)throw InvalidCacheData("noninteger cache identifier");return sqlite3_column_int64(p,i);}
     // SQLite owns this buffer until the next step/reset, or conversion of the column.
     std::string_view blob_view(int i){
         const auto* data=static_cast<const char*>(sqlite3_column_blob(p,i));
@@ -13686,6 +13821,12 @@ struct Statement {
         return size?std::string_view(data,static_cast<std::size_t>(size)):std::string_view();
     }
     Blob blob(int i){return Blob(blob_view(i));}
+    std::string_view cache_blob(int i){
+        if(sqlite3_column_type(p,i)!=SQLITE_BLOB)throw InvalidCacheData("non-BLOB cache field");
+        const auto value=blob_view(i);
+        if(value.empty()&&(sqlite3_errcode(sql.db)&0xff)==SQLITE_NOMEM)throw std::bad_alloc();
+        return value;
+    }
     bool blob_equals(int i,const Blob& value){
         const auto* data=sqlite3_column_blob(p,i);
         const auto count=static_cast<std::size_t>(sqlite3_column_bytes(p,i));
@@ -13695,7 +13836,7 @@ struct Statement {
 static void check_object_hash(Statement& row,int hash,int data){
     if(sqlite3_column_type(row.p,hash)!=SQLITE_BLOB||sqlite3_column_type(row.p,data)!=SQLITE_BLOB||
        row.blob_view(hash)!=fingerprint(row.blob_view(data)))
-        throw std::invalid_argument("invalid cache object hash");
+        throw InvalidCacheData("invalid cache object hash");
 }
 static const char* reader_lookup_sql="SELECT value FROM l0_runtime WHERE key='reader:v1:'||?1";
 static std::optional<ReaderRecipe> load_cached_reader(Statement& lookup,sqlite3_int64 owner){
@@ -13808,13 +13949,40 @@ struct Store {
             return tree_blob(event_tree(merge_event(read_event(read_tree(old)),read_event(read_tree(next)))));
         });
     }
+    void coefficient(sqlite3_int64 owner,const Core& core,const Blob& key,const Blob& value){
+        entry_merge(owner,3,key,value,[&](const Blob& old,const Blob& next){
+            return merge_coefficient(core,key,old,next);
+        });
+    }
     sqlite3_int64 matrix(const Matrix& matrix){return object(1,encode_matrix(matrix));}
 };
-static std::string program_key(const Blob& blob){Reader r(blob);auto pid=r.n();auto mask=r.u();if(zero(pid)||mask>15)throw std::invalid_argument("invalid cached program");for(unsigned i=0;i<4;++i)if(mask&(UINT64_C(1)<<i)){auto bound=r.u();if(i==PID_VARIABLES&&!bound)throw std::invalid_argument("invalid cached variable limit");}r.end();return blob;}
+static Blob program_key(Blob blob,bool stored=false){
+    const auto reject=[stored](const char* message){
+        if(stored)throw InvalidCacheData(message);
+        throw std::invalid_argument(message);
+    };
+    Reader r(blob);
+    const auto pid=r.n();
+    const auto mask=r.u();
+    if(mask>15)throw std::invalid_argument("unsupported cached program limits");
+    if(zero(pid))reject("invalid cached program");
+    for(unsigned i=0;i<4;++i)if(mask&(UINT64_C(1)<<i)){
+        const auto bound=r.u();
+        if(i==PID_VARIABLES&&!bound)reject("invalid cached variable limit");
+    }
+    r.end();
+    return blob;
+}
 static sqlite3_int64 cache_object_id(std::uint64_t id){
     if(!id||id>static_cast<std::uint64_t>(std::numeric_limits<sqlite3_int64>::max()))
-        throw std::invalid_argument("invalid cache object reference");
+        throw InvalidCacheData("invalid cache object reference");
     return static_cast<sqlite3_int64>(id);
+}
+template<class Map>
+static auto& cache_reference(Map& records,sqlite3_int64 id,const char* missing){
+    const auto found=records.find(id);
+    if(found==records.end())throw InvalidCacheData(missing);
+    return found->second;
 }
 #include "recovery_sqlite.inc"
 static std::size_t select_structure(Sql& sql,const std::vector<ProgramRequest>& requests,
@@ -13827,7 +13995,7 @@ static std::size_t select_structure(Sql& sql,const std::vector<ProgramRequest>& 
     std::vector<sqlite3_int64> queue;
     std::unordered_set<sqlite3_int64> seen;
     const auto enqueue=[&](sqlite3_int64 id){
-        if(id<=0)throw std::invalid_argument("invalid selected object reference");
+        if(id<=0)throw InvalidCacheData("invalid selected object reference");
         if(seen.emplace(id).second){
             queue.push_back(id);
             object->id(1,id);object->step();object->reset();
@@ -13862,7 +14030,7 @@ static std::size_t select_structure(Sql& sql,const std::vector<ProgramRequest>& 
     for(std::size_t at=0;at<queue.size();++at){
         const auto id=queue[at];
         data.id(1,id);
-        if(data.step()!=SQLITE_ROW)throw std::invalid_argument("missing selected object");
+        if(data.step()!=SQLITE_ROW)throw InvalidCacheData("missing selected object");
         const auto kind=data.id(0);
         if((kind==3||kind==7)&&verified.insert(id).second)check_object_hash(data,1,2);
         if(kind==3){
@@ -13874,12 +14042,13 @@ static std::size_t select_structure(Sql& sql,const std::vector<ProgramRequest>& 
             const auto tree=read_tree(data.blob_view(2));
             for(const auto& part:fields(fields(tree,3)[2]))
                 enqueue(cache_object_id(tree_size(fields(part,2)[0])));
-        }else if(kind<1||kind>8||kind==4)throw std::invalid_argument("invalid selected structural object");
+        }else if(kind>17)throw std::invalid_argument("invalid selected structural object");
+        else if(kind<1||kind>8||kind==4)throw InvalidCacheData("invalid selected structural object");
         data.reset();
         if(kind!=6&&kind!=8)continue;
         entry.id(1,id);entry.id(2,kind==6?81:82);
         if(entry.step()==SQLITE_ROW){
-            const auto blob=entry.blob_view(0);
+            const auto blob=entry.cache_blob(0);
             if(kind==6){Reader r(blob);enqueue(cache_object_id(r.u()));r.end();}
             else{
                 const auto tree=read_tree(blob);
@@ -14379,7 +14548,7 @@ struct Engine::Checkpoint {
                 Writer coefficients_blob;
                 coefficients_blob.u(0);
                 coefficients_blob.data+=coefficients(Vector{matrix.a[0]});
-                store.entry(id,3,key,coefficients_blob.data);
+                store.coefficient(id,core,key,coefficients_blob.data);
             }
         };
         if(base)power(impl.rank_unit.v,core.matrix,id);
@@ -14409,7 +14578,7 @@ struct Engine::Checkpoint {
             Writer value;
             value.u(0);
             value.data+=coefficients(Vector{factor.second});
-            store.entry(id,3,key,value.data);
+            store.coefficient(id,core,key,value.data);
         }
         if((changed&Cache::matrix_live)&&core.live){
             const auto kernel=core.live->core.lock();
@@ -14575,7 +14744,15 @@ void Engine::write_checkpoint(Checkpoint& checkpoint,const std::vector<std::stri
             if(c.projection)for(const auto& plan:c.projection->plans){const auto mask=mask_value(plan.first);Writer w;w.u(plan.second.indices.size());for(auto i:plan.second.indices)w.u(i);auto core=plan.second.core.lock();if(!core)throw std::logic_error("expired matrix plan");w.u(mids.at(core.get()));store.entry(id,65,natural(mask.v),w.data);}
         }
         for(const auto& item:impl->supports)checkpoint.support_cache(sids.at(item.second.get()),*item.second);
-        for(const auto& f:impl->foreign){auto key=f.key,value=f.value;if(f.slot==7){key=uint_blob(store.matrix(f.other->matrix));value=uint_blob(store.matrix(f.result->matrix));}else if(f.slot==8)value=uint_blob(store.matrix(f.result->matrix));else if(f.slot==32){Writer w;w.u(f.indices.size());for(auto i:f.indices)w.u(i);w.u(store.matrix(f.result->matrix));value=w.data;}store.entry(store.matrix(f.owner->matrix),f.slot,key,value);}
+        for(const auto& f:impl->foreign){
+            auto key=f.key,value=f.value;
+            if(f.slot==7){key=uint_blob(store.matrix(f.other->matrix));value=uint_blob(store.matrix(f.result->matrix));}
+            else if(f.slot==8)value=uint_blob(store.matrix(f.result->matrix));
+            else if(f.slot==32){Writer w;w.u(f.indices.size());for(auto i:f.indices)w.u(i);w.u(store.matrix(f.result->matrix));value=w.data;}
+            const auto owner=store.matrix(f.owner->matrix);
+            if(f.slot==3)store.coefficient(owner,*f.owner,key,value);
+            else store.entry(owner,f.slot,key,value);
+        }
         for(const auto& p:impl->products)checkpoint.product(p.second,matrix_id);
         for(const auto& item:impl->guarded)
             checkpoint.guard_snapshot(*impl,guards.at(item.second.get()),*item.second);
@@ -15180,7 +15357,13 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
     std::unordered_map<sqlite3_int64,std::shared_ptr<Recipe>> recipes;
     std::unordered_map<sqlite3_int64,std::shared_ptr<EventPlan>> plans;
     std::unordered_map<sqlite3_int64,std::shared_ptr<SparseOperator>> delta_ops;
-    std::unordered_map<sqlite3_int64,std::shared_ptr<ResourceOperator>> resource_ops;
+    struct SavedResourceOperator {
+        sqlite3_int64 matrix;
+        RectRows debit;
+        std::shared_ptr<ResourceOperator> dense;
+        bool sparse_edge=false;
+    };
+    std::unordered_map<sqlite3_int64,SavedResourceOperator> resource_ops;
     std::unordered_map<sqlite3_int64,std::shared_ptr<Word>> resource_plans,reduction_plans,extension_plans;
     std::unordered_map<sqlite3_int64,std::vector<ReturnRecord>> return_loaded;
     std::vector<std::tuple<std::shared_ptr<ResourceOperator>,std::size_t,std::shared_ptr<ResourceOperator>>> resource_powers;
@@ -15189,7 +15372,7 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
     const auto check_ladder=[](const auto& records){
         std::size_t next=1; // The base is already present in an interned Core.
         for(const auto& item:records)
-            if(item.first&&item.first!=next++)throw std::invalid_argument("missing cached square prefix");
+            if(item.first&&item.first!=next++)throw InvalidCacheData("missing cached square prefix");
     };
     const auto restore_squares=[&]{
         for(auto& record:square_records){
@@ -15203,11 +15386,11 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
     };
     std::unordered_set<sqlite3_int64> claimed_matrices;
     const auto object_id=cache_object_id;
-    auto matrix=[&](sqlite3_int64 id)->std::shared_ptr<Matrix>{auto found=matrices.find(id);if(found==matrices.end())throw std::invalid_argument("missing cache matrix");claimed_matrices.insert(id);return found->second;};
+    auto matrix=[&](sqlite3_int64 id)->std::shared_ptr<Matrix>{auto found=matrices.find(id);if(found==matrices.end())throw InvalidCacheData("missing cache matrix");claimed_matrices.insert(id);return found->second;};
     auto core=[&](sqlite3_int64 id)->std::shared_ptr<Core>{
         if(auto found=cores.find(id);found!=cores.end())return found->second;
         auto source=matrices.find(id);
-        if(source==matrices.end())throw std::invalid_argument("missing cache matrix");
+        if(source==matrices.end())throw InvalidCacheData("missing cache matrix");
         claimed_matrices.insert(id);
         auto c=source->second.use_count()==1?
             fresh.impl->intern(std::move(*source->second)):fresh.impl->intern(*source->second);
@@ -15217,7 +15400,12 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         cores.emplace(id,c);
         return c;
     };
-    auto valid_mask=[](mpz_srcptr mask,std::size_t n){if(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>n)throw std::invalid_argument("cached mask outside matrix width");};
+    const auto resource_op=[&](sqlite3_int64 id)->const std::shared_ptr<ResourceOperator>&{
+        auto& saved=resource_ops.at(id);
+        if(!saved.dense)saved.dense=fresh.impl->resource_operator(core(saved.matrix),std::move(saved.debit));
+        return saved.dense;
+    };
+    auto valid_mask=[](mpz_srcptr mask,std::size_t n){if(mpz_sgn(mask)&&mpz_sizeinbase(mask,2)>n)throw InvalidCacheData("cached mask outside matrix width");};
     bool foreign_objects=false;
     {Statement s(sql,programs?
         "SELECT o.id,o.kind,CASE WHEN o.kind BETWEEN 1 AND 17 AND NOT (?1 AND o.kind=5) THEN o.hash END,"
@@ -15228,7 +15416,7 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         if(programs)s.id(1,learned);
         while(s.step()==SQLITE_ROW){
             const auto id=s.id(0),kind=s.id(1);
-            if(id<=0||kind<1)throw std::invalid_argument("invalid cache object");
+            if(id<=0||kind<1)throw InvalidCacheData("invalid cache object");
             foreign_objects|=kind>17;
             if(kind<=17&&!verified.count(id))check_object_hash(s,2,3);
             const auto type=static_cast<unsigned>(std::min<sqlite3_int64>(kind,std::numeric_limits<unsigned>::max()));
@@ -15241,8 +15429,44 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         if(item.second.kind==1)matrices.emplace(item.first,std::make_shared<Matrix>(decode_matrix(item.second.data)));
         else if(item.second.kind==2)supports.emplace(item.first,fresh.impl->intern_support(decode_support(item.second.data)));
     }
-    for(const auto& item:objects)if(item.second.kind==4){Reader r(item.second.data);auto owner=object_id(r.u());auto support=supports.at(owner);auto count=r.items();if(!count)throw std::invalid_argument("empty cached cycle");auto cycle=std::make_shared<Cycle>();cycle->states.reserve(count);std::unordered_map<std::string,bool> seen;for(std::size_t i=0;i<count;++i){auto state=r.n();valid_mask(state.v,support->n);if((i&&mpz_cmp(state.v,cycle->states[0].v)<0)||!seen.emplace(state.str(),true).second)throw std::invalid_argument("noncanonical cached cycle");cycle->states.push_back(std::move(state));}r.end();cycles.emplace(item.first,std::move(cycle));cycle_support.emplace(item.first,owner);}
-    for(const auto& item:objects)if(item.second.kind==3){Reader r(item.second.data);Handle h;h.width=r.size();auto count=r.items(1,2,h.width);for(std::size_t i=0;i<count;++i){auto at=r.size();if(at>=h.width||(!h.active.empty()&&at<=h.active.back()))throw std::invalid_argument("invalid cached active map");h.active.push_back(at);}h.core=core(object_id(r.u()));h.support=supports.at(object_id(r.u()));r.end();if(h.core->matrix.n!=count||h.support->n!=h.width)throw std::invalid_argument("cached prepared dimensions disagree");Vector expected(h.width);for(std::size_t i=0;i<count;++i)for(std::size_t j=0;j<count;++j)if(!zero(h.core->matrix.a[i*count+j]))setbit(expected[h.active[i]].v,h.active[j]);for(std::size_t i=0;i<h.width;++i)if(mpz_cmp(expected[i].v,h.support->rows[i].v))throw std::invalid_argument("cached prepared support disagrees");prepared.emplace(item.first,fresh.impl->prepared(std::move(h)));}
+    for(const auto& item:objects)if(item.second.kind==4){
+        Reader r(item.second.data);
+        const auto owner=object_id(r.u());
+        const auto& support=cache_reference(supports,owner,"missing cached cycle support");
+        const auto count=r.items();
+        if(!count)throw InvalidCacheData("empty cached cycle");
+        auto cycle=std::make_shared<Cycle>();cycle->states.reserve(count);
+        std::unordered_map<std::string,bool> seen;
+        for(std::size_t i=0;i<count;++i){
+            auto state=r.n();valid_mask(state.v,support->n);
+            if((i&&mpz_cmp(state.v,cycle->states[0].v)<0)||!seen.emplace(state.str(),true).second)
+                throw InvalidCacheData("noncanonical cached cycle");
+            cycle->states.push_back(std::move(state));
+        }
+        r.end();cycles.emplace(item.first,std::move(cycle));cycle_support.emplace(item.first,owner);
+    }
+    for(const auto& item:objects)if(item.second.kind==3){
+        Reader r(item.second.data);
+        Handle h;h.width=r.size();
+        const auto count=r.items(1,2,h.width);
+        for(std::size_t i=0;i<count;++i){
+            const auto at=r.size();
+            if(at>=h.width||(!h.active.empty()&&at<=h.active.back()))
+                throw InvalidCacheData("invalid cached active map");
+            h.active.push_back(at);
+        }
+        h.core=core(object_id(r.u()));
+        h.support=cache_reference(supports,object_id(r.u()),"missing cached prepared support");
+        r.end();
+        if(h.core->matrix.n!=count||h.support->n!=h.width)
+            throw InvalidCacheData("cached prepared dimensions disagree");
+        Vector expected(h.width);
+        for(std::size_t i=0;i<count;++i)for(std::size_t j=0;j<count;++j)
+            if(!zero(h.core->matrix.a[i*count+j]))setbit(expected[h.active[i]].v,h.active[j]);
+        for(std::size_t i=0;i<h.width;++i)if(mpz_cmp(expected[i].v,h.support->rows[i].v))
+            throw InvalidCacheData("cached prepared support disagrees");
+        prepared.emplace(item.first,fresh.impl->prepared(std::move(h)));
+    }
     for(const auto& item:objects)if(item.second.kind==5){
         auto [guard_width,guard_rows]=programs&&learned?std::move(selected_guards.at(item.first)):
                                                        Impl::read_guard_identity(read_tree(item.second.data));
@@ -15268,7 +15492,7 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         for(const auto& t:fields(top[2])){
             const auto& p=fields(t,2);
             const auto word=words.find(object_id(tree_size(p[0])));
-            if(word==words.end())throw std::invalid_argument("missing recipe word");
+            if(word==words.end())throw InvalidCacheData("missing recipe word");
             Part part;
             part.word=word->second;
             const auto& mapping=fields(p[1],part.word->width);
@@ -15276,14 +15500,16 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
             missing-=std::min(missing,mapping.size());
             parts.push_back(std::move(part));
         }
-        if(missing)throw std::invalid_argument("component recipe width exceeds its mapped coordinates");
+        if(missing)throw InvalidCacheData("component recipe width exceeds its mapped coordinates");
         recipes.emplace(item.first,fresh.impl->intern_recipe(width,std::move(parts)));
     }
     for(const auto& item:objects)if(item.second.kind==12){const auto tree=read_tree(item.second.data);const auto& top=fields(tree,3);if(tree_size(top[0])!=1)throw std::invalid_argument("unsupported sparse delta operator version");auto width=tree_size(top[1]);if(!width)throw std::invalid_argument("empty sparse delta operator width");ChangedRows rows;auto empty=std::make_shared<const SparseRow>();std::size_t prior=pending;for(const auto& record:fields(top[2])){const auto& row=fields(record,2);auto index=tree_size(row[0]);if(index>=width||(prior!=pending&&index<=prior))throw std::invalid_argument("invalid sparse delta row order");prior=index;SparseRow terms;for(const auto& record_term:fields(row[1])){const auto& term=fields(record_term,2);auto col=tree_size(term[0]);auto coefficient=natural_tree(term[1]);if(col>=width||zero(coefficient)||(!terms.empty()&&col<=terms.back().first))throw std::invalid_argument("invalid sparse delta term");terms.emplace_back(col,coefficient);}if(terms.size()==1&&terms.front().first==index&&one(terms.front().second))throw std::invalid_argument("sparse delta operator stores an identity row");rows.emplace(index,terms.empty()?empty:std::make_shared<const SparseRow>(std::move(terms)));}delta_ops.emplace(item.first,fresh.impl->intern_delta_operator(width,std::move(rows)));}
     for(const auto& item:objects)if(item.second.kind==15){
         const auto tree=read_tree(item.second.data);const auto& top=fields(tree,3);
         if(tree_size(top[0])!=1)throw std::invalid_argument("unsupported resource operator version");
-        auto m=core(object_id(tree_size(top[1])));auto n=m->matrix.n;const auto& records=fields(top[2]);
+        const auto matrix_id=object_id(tree_size(top[1]));
+        const auto n=matrix(matrix_id)->n;
+        const auto& records=fields(top[2]);
         if(!n||records.empty())throw std::invalid_argument("empty resource operator");
         RectRows debit;debit.reserve(records.size());
         for(const auto& record:records){
@@ -15294,7 +15520,7 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
                 row.emplace_back(col,std::move(coefficient));
             }
         }
-        resource_ops.emplace(item.first,fresh.impl->resource_operator(m,std::move(debit)));
+        resource_ops.emplace(item.first,SavedResourceOperator{matrix_id,std::move(debit),{}});
     }
     for(const auto& item:objects)if(item.second.kind==14){const auto tree=read_tree(item.second.data);const auto& top=fields(tree,4);if(tree_size(top[0])!=1)throw std::invalid_argument("unsupported finite source plan version");auto wid=object_id(tree_size(top[1]));auto w=words.at(wid);if(objects.at(wid).kind!=6||!w->resource())throw std::invalid_argument("word has no finite source certificate");std::vector<std::size_t> resources;for(const auto& t:fields(top[2]))resources.push_back(tree_size(t));if(resources!=w->resource()->resources||fields(top[3]).size()!=w->width)throw std::invalid_argument("resource certificate differs");for(std::size_t i=0;i<w->width;++i)if(mpz_cmp(natural_tree(fields(top[3])[i]).v,w->resource()->weights[i].v))throw std::invalid_argument("finite source potential differs");resource_plans.emplace(item.first,w);}
     for(const auto& item:objects)if(item.second.kind==13){const auto tree=read_tree(item.second.data);const auto& top=fields(tree,4);if(tree_size(top[0])!=1)throw std::invalid_argument("unsupported reduction version");auto wid=object_id(tree_size(top[1]));auto w=words.at(wid);if(objects.at(wid).kind!=6||!w->reduction())throw std::invalid_argument("word has no reduction certificate");std::vector<std::size_t> dead;std::vector<std::pair<std::size_t,std::size_t>> pairs;for(const auto& t:fields(top[2]))dead.push_back(tree_size(t));for(const auto& t:fields(top[3])){const auto& pair=fields(t,2);pairs.emplace_back(tree_size(pair[0]),tree_size(pair[1]));}if(dead!=w->reduction()->dead||pairs!=w->reduction()->pairs)throw std::invalid_argument("reduction certificate differs");reduction_plans.emplace(item.first,w);}
@@ -15322,10 +15548,10 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         "SELECT e.owner,e.slot,e.key,e.value FROM temp.selected_objects AS r CROSS JOIN d0_entries AS e ON e.owner=r.id WHERE e.slot IN (81,82) ORDER BY e.slot,e.owner");
         std::optional<Statement> reader_lookup;
         if(have_readers)reader_lookup.emplace(sql,reader_lookup_sql);
-        while(s.step()==SQLITE_ROW){auto owner=s.id(0),slot=s.id(1);auto kind=objects.at(owner).kind;if(kind>17)continue;
+        while(s.step()==SQLITE_ROW){auto owner=s.id(0),slot=s.id(1);auto kind=cache_reference(objects,owner,"missing cache entry owner").kind;if(kind>17)continue;
         if(slot>2&&!square_records.empty())restore_squares();
-        const bool guard_blob=guard_image&&kind==5&&slot==80&&sqlite3_column_type(s.p,3)==SQLITE_BLOB;
-        const auto key=s.blob_view(2),value=s.blob_view(3);Reader k(key),v(value);
+        const bool guard_blob=guard_image&&kind==5&&slot==80;
+        const auto key=s.cache_blob(2),value=s.cache_blob(3);Reader k(key),v(value);
         if(slot==140){
             if((kind!=5&&kind!=6)||!key.empty())throw std::invalid_argument("invalid generic L0 owner/key");
             const auto recipe=reader_lookup?load_cached_reader(*reader_lookup,owner):std::nullopt;
@@ -15356,8 +15582,8 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         if(kind==16){
             auto w=extension_plans.at(owner);auto& extension=*w->extension();
             if(extension.kind==2){if(slot!=110&&slot!=111)throw std::invalid_argument("invalid pair cache slot");auto kt=read_tree(key),vt=read_tree(value);const auto& f=fields(kt,3);auto& p=*extension.pair;auto mode=read_signs(f[0],p.pairs.size());auto active=natural_tree(f[1]);valid_mask(active.v,p.resources.size());auto phasekey=std::make_pair(mode,active.str());auto at=p.phases.find(phasekey);if(at==p.phases.end()){auto phase=std::make_shared<PairPhase>();phase->mode=mode;phase->active=active;at=p.phases.emplace(std::move(phasekey),std::move(phase)).first;}auto& phase=*at->second;
-                if(slot==110){auto mask=natural_tree(f[2]);valid_mask(mask.v,w->width);const auto& fields2=fields(vt,3);auto next=natural_tree(fields2[0]);auto barrier=fields2[1].kind?tree_size(fields2[1]):pending;auto oid=object_id(tree_size(fields2[2]));if(objects.at(oid).kind!=15)throw std::invalid_argument("pair edge requires observer operator");auto& expected=fresh.impl->pair_edge(*w,p,phase,mask);if(mpz_cmp(expected.next.v,next.v)||expected.barrier!=barrier||expected.op!=resource_ops.at(oid))throw std::invalid_argument("pair edge differs from original cuts");}
-                else{std::vector<Z> masks;for(const auto& t:fields(f[2])){masks.push_back(natural_tree(t));valid_mask(masks.back().v,w->width);}if(masks.empty())throw std::invalid_argument("empty pair block");for(std::size_t i=0;i+1<masks.size();++i){auto edge=phase.nodes.find(mask_key(masks[i].v));if(edge==phase.nodes.end()||edge->second.barrier!=pending||mpz_cmp(edge->second.next.v,masks[i+1].v))throw std::invalid_argument("disconnected pair block");}auto oid=object_id(tree_size(vt));if(objects.at(oid).kind!=15||fresh.impl->pair_block(*w,p,phase,masks).op!=resource_ops.at(oid))throw std::invalid_argument("pair block differs from exact composition");}continue;
+                if(slot==110){auto mask=natural_tree(f[2]);valid_mask(mask.v,w->width);const auto& fields2=fields(vt,3);auto next=natural_tree(fields2[0]);auto barrier=fields2[1].kind?tree_size(fields2[1]):pending;auto oid=object_id(tree_size(fields2[2]));if(objects.at(oid).kind!=15)throw std::invalid_argument("pair edge requires observer operator");auto& expected=fresh.impl->pair_edge(*w,p,phase,mask);if(mpz_cmp(expected.next.v,next.v)||expected.barrier!=barrier||expected.op!=resource_op(oid))throw std::invalid_argument("pair edge differs from original cuts");}
+                else{std::vector<Z> masks;for(const auto& t:fields(f[2])){masks.push_back(natural_tree(t));valid_mask(masks.back().v,w->width);}if(masks.empty())throw std::invalid_argument("empty pair block");for(std::size_t i=0;i+1<masks.size();++i){auto edge=phase.nodes.find(mask_key(masks[i].v));if(edge==phase.nodes.end()||edge->second.barrier!=pending||mpz_cmp(edge->second.next.v,masks[i+1].v))throw std::invalid_argument("disconnected pair block");}auto oid=object_id(tree_size(vt));if(objects.at(oid).kind!=15||fresh.impl->pair_block(*w,p,phase,masks).op!=resource_op(oid))throw std::invalid_argument("pair block differs from exact composition");}continue;
             }
             if(extension.kind==3){if(slot<120||slot>129)throw std::invalid_argument("invalid return cache slot");return_loaded[owner].push_back(ReturnRecord{static_cast<unsigned>(slot),read_tree(key),read_tree(value)});continue;}
             // EXTENSION_LOAD_RECORDS
@@ -15368,7 +15594,7 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
             activity_records.emplace(owner,Blob(value));
             continue;
         }
-        if(kind==15){if(slot!=102)throw std::invalid_argument("invalid resource operator slot");auto bit=k.size();k.end();auto target=object_id(v.u());v.end();if(!bit||objects.at(target).kind!=15)throw std::invalid_argument("invalid resource square");resource_powers.emplace_back(resource_ops.at(owner),bit,resource_ops.at(target));continue;}
+        if(kind==15){if(slot!=102)throw std::invalid_argument("invalid resource operator slot");auto bit=k.size();k.end();auto target=object_id(v.u());v.end();if(!bit||objects.at(target).kind!=15)throw std::invalid_argument("invalid resource square");resource_powers.emplace_back(resource_op(owner),bit,resource_op(target));continue;}
         if(kind==14){
             auto w=resource_plans.at(owner);
             auto& p=*w->resource();
@@ -15385,10 +15611,17 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
                 auto barrier=tree_size(b[2]);
                 auto oid=object_id(tree_size(b[3]));
                 if(objects.at(oid).kind!=15)throw std::invalid_argument("resource edge requires observer operator");
-                auto op=resource_ops.at(oid);
                 auto& derived=fresh.impl->resource_node(*w,mask,mask.str());
-                if(mpz_cmp(next.v,derived.next.v)||barrier!=(derived.barrier==pending?0:derived.barrier+1)||
-                   op!=fresh.impl->resource_dense(derived))
+                if(mpz_cmp(next.v,derived.next.v)||barrier!=(derived.barrier==pending?0:derived.barrier+1))
+                    throw std::invalid_argument("resource edge differs from original cuts");
+                if(derived.sparse){
+                    auto& saved=resource_ops.at(oid);
+                    const auto& debit=saved.dense?saved.dense->debit:saved.debit;
+                    if(!Impl::resource_matrix_matches(derived.sparse->state,*matrices.at(saved.matrix))||
+                       !same_resource_debit(derived.sparse->debit,debit))
+                        throw std::invalid_argument("resource edge differs from original cuts");
+                    saved.sparse_edge=true;
+                }else if(derived.op!=resource_op(oid))
                     throw std::invalid_argument("resource edge differs from original cuts");
             }
             else if(slot==103){
@@ -15408,18 +15641,44 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
                 if(objects.at(oid).kind!=15)throw std::invalid_argument("resource block requires observer operator");
                 std::set<std::string> distinct;
                 Z ending;
+                bool sparse_block=w->width>=32&&!cycle.masks.empty();
+                Matrix block_state;
+                RectRows block_debit;
                 for(std::size_t i=0;i<cycle.masks.size();++i){
                     auto mask=cycle.masks[i].str();
                     auto found=p.nodes.find(mask);
                     if(found==p.nodes.end()||found->second.barrier!=pending||(i&&mpz_cmp(ending.v,cycle.masks[i].v)))
                         throw std::invalid_argument("resource block lacks exact linked edges");
-                    cycle.op=i?fresh.impl->compose_resource(cycle.op,found->second.op):found->second.op;
+                    auto& node=found->second;
+                    if(sparse_block&&!node.sparse){
+                        // A dense edge needs the usual composition path.
+                        if(i)cycle.op=fresh.impl->resource_operator(
+                            fresh.impl->intern(std::move(block_state)),std::move(block_debit));
+                        sparse_block=false;
+                    }
+                    if(sparse_block){
+                        // The block owns its verified result, not dense copies of its source edges.
+                        const auto& edge=*node.sparse;
+                        if(i)Impl::append_resource_block(block_state,block_debit,edge);
+                        else{
+                            block_state=Impl::resource_matrix(edge.state);
+                            block_debit=edge.debit;
+                        }
+                    }else{
+                        const auto& edge=fresh.impl->resource_dense(node);
+                        cycle.op=i?fresh.impl->compose_resource(cycle.op,edge):edge;
+                    }
                     ending=found->second.next;
                     distinct.insert(std::move(mask));
                 }
                 if(cycle.masks.empty())
                     cycle.op=fresh.impl->resource_operator(fresh.impl->intern(identity(w->width)),Vector(p.resources.size()*w->width));
-                if(cycle.op!=resource_ops.at(oid))throw std::invalid_argument("resource block operator differs");
+                const auto& saved=resource_op(oid);
+                if(sparse_block){
+                    if(!identical(block_state,saved->matrix->matrix)||!same_resource_debit(block_debit,saved->debit))
+                        throw std::invalid_argument("resource block operator differs");
+                    cycle.op=saved;
+                }else if(cycle.op!=saved)throw std::invalid_argument("resource block operator differs");
                 bool closed=!cycle.masks.empty()&&distinct.size()==cycle.masks.size()&&!mpz_cmp(ending.v,cycle.masks.front().v);
                 // The decimal empty-block phase has no comma, unlike mask sequences.
                 auto block=cycle.masks.empty()?active.str():resource_block_key(cycle.masks);
@@ -15529,8 +15788,26 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         if(kind==7)throw std::invalid_argument("unknown recipe cache slot");
         if(slot==99){if(kind!=1||!key.empty())throw std::invalid_argument("invalid scatter owner or key");auto c=core(owner);const auto tree=read_tree(value);const auto& f=fields(tree,4);if(tree_size(f[0])!=1||c->matrix.n<8||!c->has_zero_rows)throw std::invalid_argument("invalid scatter version or matrix");auto derived=Impl::column_destinations(*c);auto result=std::make_unique<Scatter>();if(!f[1].kind){if(derived.size()==c->matrix.n||!fields(f[2]).empty()||!fields(f[3]).empty())throw std::invalid_argument("invalid rejected scatter descriptor");}else{auto base=read_destinations(f[1],c->matrix.n);if(base!=derived)throw std::invalid_argument("scatter base differs from matrix");result->accepted=true;for(const auto& item:fields(f[2])){auto map=read_destinations(item,c->matrix.n);if(map!=(result->squares.empty()?base:Impl::compose_destinations(result->squares.back(),result->squares.back())))throw std::invalid_argument("scatter square differs from composition");result->squares.push_back(std::move(map));}if(result->squares.empty())throw std::invalid_argument("scatter ladder is empty");auto limit=fresh.impl->fixed_transient(*c).steps;std::size_t prior=1;for(const auto& item:fields(f[3])){const auto& pair=fields(item,2);auto t=tree_size(pair[0]);if(t<=prior||t>=limit)throw std::invalid_argument("invalid scatter power index");prior=t;auto map=read_destinations(pair[1],c->matrix.n);std::vector<std::size_t> expected(c->matrix.n);for(std::size_t i=0;i<expected.size();++i)expected[i]=i;for(std::size_t bit=0,left=t;left;left>>=1,++bit){if(bit>=result->squares.size())throw std::invalid_argument("scatter power lacks ladder");if(left&1)expected=Impl::compose_destinations(expected,result->squares[bit]);}if(map!=expected)throw std::invalid_argument("scatter power differs from composition");result->powers.emplace(t,std::move(map));}}c->scatter=std::move(result);continue;}
         if(slot==90){if(kind!=1||!key.empty())throw std::invalid_argument("invalid transient owner or key");auto c=core(owner);const auto tree=read_tree(value);const auto& f=fields(tree,5);if(tree_size(f[0])!=1||!c->has_zero_rows)throw std::invalid_argument("invalid transient version or matrix");auto& t=fresh.impl->fixed_transient(*c);auto steps=tree_size(f[1]);std::vector<std::size_t> active;for(const auto& item:fields(f[2])){auto at=tree_size(item);if(at>=c->matrix.n||(!active.empty()&&at<=active.back()))throw std::invalid_argument("invalid transient active coordinates");active.push_back(at);}if(steps!=t.steps||active!=t.active)throw std::invalid_argument("transient support certificate differs");if(active.empty()){if(f[3].kind||fields(f[4]).size())throw std::invalid_argument("empty transient kernel has no prefix");t.ready=true;}else if(!f[3].kind&&!f[4].kind){t.ready=false;}else{if(!f[3].kind||f[4].kind!=3)throw std::invalid_argument("incomplete transient operator");auto kernel=core(object_id(tree_size(f[3])));if(kernel->matrix.n!=active.size())throw std::invalid_argument("transient kernel width differs");for(std::size_t i=0;i<active.size();++i)for(std::size_t j=0;j<active.size();++j)if(mpz_cmp(kernel->matrix.a[i*active.size()+j].v,c->matrix.a[active[i]*c->matrix.n+active[j]].v))throw std::invalid_argument("transient kernel differs from matrix");const auto& rows=fields(f[4],active.size());RectRows prefix;for(const auto& row:rows){std::vector<std::pair<std::size_t,Z>> terms;for(const auto& entry:fields(row)){const auto& term=fields(entry,2);auto col=tree_size(term[0]);auto coefficient=natural_tree(term[1]);if(col>=c->matrix.n||zero(coefficient)||(!terms.empty()&&col<=terms.back().first))throw std::invalid_argument("invalid transient rectangular row");terms.emplace_back(col,std::move(coefficient));}if(terms.empty())throw std::invalid_argument("transient surviving row is empty");prefix.push_back(std::move(terms));}t.kernel=kernel.get();t.prefix=std::move(prefix);t.ready=true;}continue;}
-        if(slot==5){auto support=supports.at(owner);auto mask=k.n();k.end();valid_mask(mask.v,support->n);Node node;node.successor=v.n();valid_mask(node.successor.v,support->n);node.distance=v.size();auto cid=object_id(v.u());node.cycle=cycles.at(cid);node.phase=v.size();v.end();if(cycle_support.at(cid)!=owner||node.phase>=node.cycle->states.size())throw std::invalid_argument("cached graph cycle mismatch");support->nodes.emplace(mask_key(mask.v),std::move(node));continue;}
-        if(slot==6){auto support=supports.at(owner);auto variable=k.size();auto mask=k.n();k.end();valid_mask(mask.v,support->n);if(variable>=support->n)throw std::invalid_argument("cached stop variable outside matrix");auto present=v.u();auto step=std::numeric_limits<std::size_t>::max();if(present==1)step=size_value(v.n());else if(present)throw std::invalid_argument("invalid cached first zero");v.end();support->zero_times[variable].emplace(mask_key(mask.v),step);continue;}
+        if(slot==5){
+            auto& support=cache_reference(supports,owner,"missing cached graph support");
+            auto mask=k.n();k.end();valid_mask(mask.v,support->n);
+            Node node;node.successor=v.n();valid_mask(node.successor.v,support->n);node.distance=v.size();
+            const auto cid=object_id(v.u());
+            node.cycle=cache_reference(cycles,cid,"missing cached graph cycle");
+            node.phase=v.size();v.end();
+            if(cycle_support.at(cid)!=owner||node.phase>=node.cycle->states.size())
+                throw InvalidCacheData("cached graph cycle mismatch");
+            support->nodes.emplace(mask_key(mask.v),std::move(node));continue;
+        }
+        if(slot==6){
+            auto& support=cache_reference(supports,owner,"missing cached first zero support");
+            const auto variable=k.size();auto mask=k.n();k.end();valid_mask(mask.v,support->n);
+            if(variable>=support->n)throw InvalidCacheData("cached stop variable outside matrix");
+            const auto present=v.u();auto step=std::numeric_limits<std::size_t>::max();
+            if(present==1)step=size_value(v.n());
+            else if(present)throw InvalidCacheData("invalid cached first zero");
+            v.end();support->zero_times[variable].emplace(mask_key(mask.v),step);continue;
+        }
         if(slot==7||slot==8||slot==32){ForeignEntry f;f.owner=core(owner);f.slot=static_cast<unsigned>(slot);f.key=key;f.value=value;
             if(slot==7){f.other=core(object_id(k.u()));k.end();f.result=core(object_id(v.u()));v.end();if(f.other->matrix.n!=f.owner->matrix.n||f.result->matrix.n!=f.owner->matrix.n)throw std::invalid_argument("invalid cached product shape");const ProductKey product_key{f.owner->id,f.other->id};fresh.impl->products.emplace(product_key,Product{f.owner.get(),f.other.get(),f.result});continue;}
             else if(slot==8){k.end();f.result=core(object_id(v.u()));v.end();for(std::size_t i=0;i<f.owner->matrix.n;++i)if(!zero(f.owner->rows[i]))f.indices.push_back(i);}
@@ -15546,13 +15823,13 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
             k.end();
             auto target=matrix(object_id(v.u()));
             v.end();
-            if(target->n!=c->matrix.n)throw std::invalid_argument("cached power dimensions disagree");
+            if(target->n!=c->matrix.n)throw InvalidCacheData("cached power dimensions disagree");
             if(identical(*target,c->matrix))target=c->squares[0];
             if(slot==1){
                 if(!one(t))c->power_cache()[mask_key(t.v)]=target;
-                else if(target.get()!=&c->matrix)throw std::invalid_argument("cached first power disagrees");
+                else if(target.get()!=&c->matrix)throw InvalidCacheData("cached first power disagrees");
             }else{
-                if(!index&&target.get()!=&c->matrix)throw std::invalid_argument("cached initial square disagrees");
+                if(!index&&target.get()!=&c->matrix)throw InvalidCacheData("cached initial square disagrees");
                 square_records[c.get()].insert_or_assign(index,std::move(target));
             }
             continue;
@@ -15576,6 +15853,10 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
                 coefficient_records[c.get()].insert_or_assign(index,std::move(values));
                 continue;
             }
+            if(!role)validate_scalar_coefficient(*c,t,values[0],complete);
+            if(role==1&&(!diagonal_coefficients(*c)||std::any_of(values.begin(),values.end(),
+                    [](const Z& factor){return mpz_sgn(factor.v)<0;})))
+                throw InvalidCacheData("invalid cached diagonal coefficients");
             if(role){
                 ForeignEntry f;f.owner=c;f.slot=3;f.key=key;f.value=value;
                 fresh.impl->foreign.push_back(std::move(f));
@@ -15606,11 +15887,24 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
     {Statement s(sql,programs?
         "SELECT p.key,p.value FROM temp.selected_programs AS r CROSS JOIN d0_programs AS p ON p.key=r.key":
         "SELECT key,value FROM d0_programs");
-        while(s.step()==SQLITE_ROW){auto key=program_key(s.blob(0));auto target=prepared.find(s.id(1));if(target==prepared.end()||objects.at(s.id(1)).kind!=3)throw std::invalid_argument("missing cached prepared program");fresh.impl->compiled.emplace(std::move(key),target->second);}}
+        while(s.step()==SQLITE_ROW){
+            auto key=program_key(Blob(s.cache_blob(0)),true);
+            const auto owner=s.id(1);
+            const auto target=prepared.find(owner);
+            if(target==prepared.end()||objects.at(owner).kind!=3)throw InvalidCacheData("missing cached prepared program");
+            fresh.impl->compiled.emplace(std::move(key),target->second);
+        }}
     if(guard_table){Statement s(sql,programs?
         "SELECT p.key,p.value FROM temp.selected_programs AS r CROSS JOIN d0_guard_programs AS p ON p.key=r.key":
         "SELECT key,value FROM d0_guard_programs");
-        while(s.step()==SQLITE_ROW){auto key=program_key(s.blob(0));auto owner=s.id(1);if(guards.find(owner)==guards.end())throw std::invalid_argument("missing guarded prepared program");auto id=prepared.at(owner);auto inserted=fresh.impl->compiled.emplace(std::move(key),id);if(!inserted.second&&inserted.first->second!=id)throw std::invalid_argument("conflicting guarded PID binding");}}
+        while(s.step()==SQLITE_ROW){
+            auto key=program_key(Blob(s.cache_blob(0)),true);
+            const auto owner=s.id(1);
+            if(guards.find(owner)==guards.end())throw InvalidCacheData("missing guarded prepared program");
+            const auto id=prepared.at(owner);
+            const auto inserted=fresh.impl->compiled.emplace(std::move(key),id);
+            if(!inserted.second&&inserted.first->second!=id)throw InvalidCacheData("conflicting guarded PID binding");
+        }}
     std::vector<ChainWord*> chain_parents;
     std::vector<Word*> view_parents;
     for(const auto& w:fresh.impl->words)for(const auto& child:w->children){
@@ -15651,7 +15945,13 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
     if(l0_table){Statement s(sql,programs?
         "SELECT p.key,p.value FROM temp.selected_programs AS r CROSS JOIN l0_programs AS p ON p.key=r.key":
         "SELECT key,value FROM l0_programs");
-        while(s.step()==SQLITE_ROW){auto blob=s.blob(0);auto key=program_key(blob);auto r=recipes.find(s.id(1));if(r==recipes.end())throw std::invalid_argument("missing analysis recipe");recipe_limits(blob,*r->second);fresh.impl->l0_compiled.emplace(std::move(key),r->second->id);}}
+        while(s.step()==SQLITE_ROW){
+            auto key=program_key(Blob(s.cache_blob(0)),true);
+            const auto r=recipes.find(s.id(1));
+            if(r==recipes.end())throw InvalidCacheData("missing analysis recipe");
+            recipe_limits(key,*r->second);
+            fresh.impl->l0_compiled.emplace(std::move(key),r->second->id);
+        }}
     for(const auto& w:fresh.impl->words)if(w->event_plan&&w->event_plan->finite){const auto& p=*w->event_plan;struct Ending{bool known=false;Z steps,terminal;};std::unordered_map<std::string,Ending> endings;for(const auto& item:p.f->links){auto current=item.first;std::vector<std::string> chain_path;std::unordered_set<std::string> seen;Ending suffix;for(;;){auto memo=endings.find(current);if(memo!=endings.end()){suffix=memo->second;break;}auto next=p.f->links.find(current);if(next==p.f->links.end()){auto hit=p.answers.find(current);if(hit!=p.answers.end()&&hit->second.kind==0){suffix.known=true;suffix.terminal=mask_value(current);}endings[current]=suffix;break;}if(!seen.insert(current).second)throw std::invalid_argument("cyclic finite event links");chain_path.push_back(current);current=mask_key(next->second.next.v);}for(auto it=chain_path.rbegin();it!=chain_path.rend();++it){if(suffix.known){mpz_add(suffix.steps.v,suffix.steps.v,p.f->links.at(*it).delay.v);mpz_add_ui(suffix.steps.v,suffix.steps.v,1);}endings[*it]=suffix;}}for(const auto& item:p.f->prefixes){auto end=endings.find(item.first);if(end==endings.end()||!end->second.known||mpz_cmp(end->second.steps.v,item.second.steps.v)||mpz_cmp(end->second.terminal.v,item.second.terminal.v))throw std::invalid_argument("finite prefix disagrees with event chain");}for(const auto& item:p.f->supplies)for(const auto& pair:item.second){Supply expected;auto link=p.f->links.find(item.first);if(link==p.f->links.end()){auto hit=p.answers.find(item.first);if(hit==p.answers.end()||hit->second.kind!=0)throw std::invalid_argument("last supply lacks linked terminal");}else{auto child=p.f->supplies.find(mask_key(link->second.next.v));if(child==p.f->supplies.end()||child->second.find(pair.first)==child->second.end())throw std::invalid_argument("last supply lacks cached suffix");expected=child->second.at(pair.first);if(expected.pc!=pending){mpz_add(expected.pass.v,expected.pass.v,link->second.delay.v);mpz_add_ui(expected.pass.v,expected.pass.v,1);}else for(auto supplied:link->second.supplies)if(supplied.first==pair.first){expected.pass=link->second.delay;mpz_add_ui(expected.pass.v,expected.pass.v,1);expected.pc=supplied.second;break;}}if(expected.pc!=pair.second.pc||mpz_cmp(expected.pass.v,pair.second.pass.v))throw std::invalid_argument("last supply disagrees with event chain");}}
 
     for(auto& record:coefficient_records){
@@ -15679,7 +15979,7 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         }
     }
     for(const auto& item:fresh.impl->supports)fresh.impl->validate_graph(*item.second);
-    for(const auto& item:return_loaded){auto word=extension_plans.at(item.first);auto& plan=fresh.impl->returns_plan(*word);ReturnOperatorLoad load_operator=[&](ReturnNative& owner,std::size_t id){auto oid=object_id(id);if(objects.at(oid).kind!=15)throw std::invalid_argument("return kernel requires observer operator");auto op=resource_ops.at(oid);return return_join_operator(owner,op->matrix->matrix,op->debit);};restore_return_records(plan,item.second,load_operator);}
+    for(const auto& item:return_loaded){auto word=extension_plans.at(item.first);auto& plan=fresh.impl->returns_plan(*word);ReturnOperatorLoad load_operator=[&](ReturnNative& owner,std::size_t id){auto oid=object_id(id);if(objects.at(oid).kind!=15)throw std::invalid_argument("return kernel requires observer operator");auto op=resource_op(oid);return return_join_operator(owner,op->matrix->matrix,op->debit);};restore_return_records(plan,item.second,load_operator);}
     for(const auto& item:objects)if(item.second.kind==17){
         const auto t=read_tree(item.second.data);
         const auto& f=fields(t,2);
@@ -15704,6 +16004,8 @@ std::size_t Engine::load_impl(const std::string& path,const std::vector<ProgramR
         default:throw std::invalid_argument("invalid recovery ID kind");
         }
     }
+    // Sparse edges carry their verified operators. Keep standalone operators for later reuse.
+    for(const auto& item:resource_ops)if(!item.second.sparse_edge)resource_op(item.first);
     for(auto& item:objects)if(item.second.kind==1){Reader r(item.second.data);auto n=r.size();if(r.u()==1){auto c=cores.find(item.first);fresh.impl->identities[n]=c==cores.end()?matrices.at(item.first):c->second->squares[0];}else if(claimed_matrices.find(item.first)==claimed_matrices.end())fresh.impl->extra_matrices.emplace(std::move(item.second.data));}
     fresh.impl->counters=Stats{};
     if(borrowed.sql&&programs)sql.clear_selection();

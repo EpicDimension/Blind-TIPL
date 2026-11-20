@@ -8,13 +8,14 @@ from bisect import bisect_left
 from collections import deque
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import repeat
+from itertools import count, repeat
 from sys import getsizeof
 from threading import local as thread_local
 from time import perf_counter_ns
 
 from d0 import _natural, _vector, Evaluation
-from d0_small_power import _AGGREGATE_BITS, _INTEGER_BITS, LIMIT_ERROR, check_state_bits, numeric_budget
+from d0_small_power import (_AGGREGATE_BITS, _INTEGER_BITS, LIMIT_ERROR, NumericLimitExceeded,
+                            check_state_bits, numeric_budget)
 from l0_projection import bounded_date, closed_mask, mask_code
 from pid import Limits, _decode_flat, _flat, _integer, _materialized_events
 from reductions import inactive_entry, learn_return_quotient, recognize_mode, return_quotient
@@ -146,7 +147,8 @@ def _decoded_metadata(program, kind, width):
 
 def _d0_walk(code, mask, steps, bit, projection=-1):
     checkpoint, period, edge = mask & projection, 1, 1
-    for at in range(1, steps+1):
+    passes = count(1) if steps is None else range(1, steps+1)
+    for at in passes:
         for required, source, targets in code:
             if mask & required == required:
                 mask = (mask ^ source) | targets
@@ -255,6 +257,23 @@ class Word:
             if (journal := self.pool._journal) is not None:
                 journal.fact(6, self, 81, None)
         return self.prepared
+
+    def _d0_first_zero(self, mask, variable):
+        if self.prepared is None:
+            try:
+                self.prepare()
+            except NumericLimitExceeded:
+                # A STOP date only needs Boolean support, even when the
+                # numeric matrix of this word does not fit the state quota.
+                bit = 1 << variable
+                if not mask & bit:
+                    return 0
+                if self._mask_code is None:
+                    self._mask_code = mask_code(self.program)
+                _, code = self._mask_code
+                status, at, _ = _d0_walk(code, mask, None, bit)
+                return at if status == 'FOUND' else None
+        return self.prepared.first_zero(mask, variable)
 
     def _d0_date(self, mask, steps, variable):
         """Follow full-pass support with a constant-space cycle search."""
@@ -1432,7 +1451,6 @@ class Analysis:
         if prepared is None:
             if all(source[0] != local for source, _, _ in word.program):
                 return None
-            prepared = word.prepare()
         else:
             support = prepared.support
             inherent = (support.columns[local] & (1 << local) if support.columns else
@@ -1440,7 +1458,7 @@ class Analysis:
             if inherent:
                 return None
         mask = sum(1 << i for i, v in enumerate(part.local_to_global) if values[v] and v not in recipe._additive)
-        return prepared.first_zero(mask, local)
+        return word._d0_first_zero(mask, local)
 
     def first_zero_global(self, values, variable):
         """FOUND/NEVER through a global proof; None means unavailable."""

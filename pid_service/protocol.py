@@ -30,6 +30,13 @@ def identifier(value):
     return value
 
 
+def job_id_segment(value):
+    value = identifier(value)
+    if value in (".", ".."):
+        raise ValueError("invalid identifier")
+    return value
+
+
 def secret_digest(secret):
     if (not isinstance(secret, str) or not 1 <= len(secret) <= 512
             or any(not 33 <= ord(char) <= 126 for char in secret)):

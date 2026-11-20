@@ -132,7 +132,7 @@ def run(executable, database=None, samples=2000, output=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--executable', type=Path, default=HERE/'build/census_l0_u64.exe')
+    parser.add_argument('--executable', type=Path, default=HERE/'build/census-l0-u64/census_l0_u64.exe')
     parser.add_argument('--database', type=Path)
     parser.add_argument('--samples', type=int, default=2000)
     parser.add_argument('--output', type=Path)

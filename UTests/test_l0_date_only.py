@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from d0 import Pool
+from d0_small_power import NumericLimitExceeded, numeric_budget
 from l0_generic import GenericPlan
 from native_test_paths import native_executable
 from test_l0_generic import static_routes
@@ -78,6 +79,49 @@ def prepared(rows, original, pool=None):
 
 
 class DateOnlyPythonTests(unittest.TestCase):
+    def test_bounded_stop_declines_a_calendar_jump_that_exceeds_the_state_quota(self):
+        initial = (1, 13, 0, 1, 0, 0, 1, 0)
+        _, analysis, _, names, values = prepared(FOUND, initial)
+        with numeric_budget(4):
+            before = analysis.first_zero_until(values, 12, names[1])
+            self.assertEqual((before.status, before.steps), ('UP_TO', 12))
+            at = analysis.first_zero_until(values, 80, names[1])
+            self.assertEqual((at.status, at.steps), ('FOUND', 13))
+            self.assertFalse(literal(FOUND, initial, 80, 3)[2])
+            answer = analysis.first_zero_until(values, 80, names[3])
+            self.assertIn(answer.status, ('UP_TO', 'NEVER'))
+            with self.assertRaises(NumericLimitExceeded):
+                analysis.apply(values, 13)
+
+    def test_global_d0_dates_survive_a_cold_matrix_quota(self):
+        doubling = (((0,), (), (1, 2)), ((1,), (), (0,)), ((2,), (), (0,)))
+        for rows, initial, old_stop, date in (
+                (doubling, (1, 1, 0), 1, 1),
+                (doubling, (1, 1, 0), 0, None),
+                (GAIN, (1, 1, 0, 0, 0, 0), 0, None)):
+            with self.subTest(rows=rows, stop=old_stop):
+                _, analysis, _, names, values = prepared(rows, initial)
+                stop = names[old_stop]
+                _, step, found = literal(rows, initial, 16, old_stop)
+                self.assertEqual(step if found else None, date)
+                for bits in (1, 8, 1):
+                    with numeric_budget(bits):
+                        self.assertEqual(analysis.first_zero(values, stop), date)
+                        global_date = analysis.first_zero_global(values, stop)
+                        self.assertEqual(global_date.status, 'FOUND' if date is not None else 'NEVER')
+                        if date is not None:
+                            self.assertEqual(global_date.steps, date)
+                        bounded = analysis.first_zero_until(values, 16, stop)
+                        self.assertEqual(bounded.status == 'FOUND', date is not None)
+                        if date is not None:
+                            self.assertEqual(bounded.steps, date)
+                with numeric_budget(1):
+                    oversized = (2, *values[1:])
+                    with self.assertRaises(NumericLimitExceeded):
+                        analysis.first_zero_global(oversized, stop)
+                    with self.assertRaises(NumericLimitExceeded):
+                        analysis.apply(values, 1)
+
     def test_exhausted_unary_emitter_keeps_original_pass_and_stop_boundary(self):
         rows = (((0,), (1,), (2,)), ((4,), (), (5,)), ((2,), (5,), (3,)),
                 ((5,), (3,), (4,)), ((6, 7), (0,), (2, 8)))

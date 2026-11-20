@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
+#include <cwchar>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -238,8 +239,10 @@ inline int terminal_byte(bool escape=false){
 inline int terminal_key(){
 #ifdef _WIN32
     const auto key=_getwch();
+    if(key==WEOF)return input_end;
     if(key!=0&&key!=224)return key;
     switch(_getwch()){
+        case WEOF:return input_end;
         case 72:return up;
         case 80:return down;
         case 75:return left;

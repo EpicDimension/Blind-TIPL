@@ -2,6 +2,7 @@
 #include "l0_control.hpp"
 #include "l0_dominant.hpp"
 #include "l0_dynamic.hpp"
+#include "numeric_limit.hpp"
 #include <iostream>
 #include <algorithm>
 #include <chrono>
@@ -276,6 +277,55 @@ static void stop_prefix_selftest(){
     require(same(full.values,expected)&&mpz_cmp_ui(full.steps.v,at)==0,
             "STOP prefix changed the full pass state");
 }
+static void stop_state_tier_selftest(){
+    using namespace d0::l0;
+    Limits limits;
+    limits.dynamic=false;
+    limits.regions=0;
+    const std::vector<pid_row> countdown{
+        {{2,0,1},{{0,1},{},{2}}},{{1,0,1},{{2},{},{1}}}
+    };
+    const Vector input{Z(180),Z(1),Z()};
+    for(unsigned long horizon:{91ul,179ul,180ul,217ul}){
+        const Z t(horizon);
+        unsigned long at;
+        const auto expected=oracle(countdown,input,horizon,0,at);
+        const bool found=mpz_sgn(expected.front().v)==0;
+        Program program(input.size(),countdown,limits);
+        const auto state=program.evaluate(input,t.v,0);
+        require(same(state.values,expected)&&mpz_cmp_ui(state.steps.v,at)==0&&
+                state.terminated==found&&state.status==(found?Status::found:Status::up_to)&&
+                mpz_cmp_ui(state.first_zero.v,found?at:0)==0,"bounded STOP state changed at a probe");
+    }
+
+    // Doubling coordinate 3 exceeds uint64_t after the first STOP probe.
+    // Its public promotion counter must match the switch to GMP at that probe.
+    auto growing=countdown;
+    growing.push_back(pid_row{{1,0,2},{{3},{},{4,5}}});
+    growing.push_back(pid_row{{1,0,1},{{4},{},{3}}});
+    growing.push_back(pid_row{{1,0,1},{{5},{},{3}}});
+    const Vector seed{Z(180),Z(1),Z(),Z(1),Z(),Z()};
+    const Z cap(91);
+    unsigned long at;
+    const auto wide=oracle(growing,seed,91,0,at);
+    Program growth(seed.size(),growing,limits);
+    const auto state=growth.evaluate(seed,cap.v,0);
+    require(same(state.values,wide)&&mpz_cmp_ui(state.steps.v,at)==0&&
+            !state.terminated&&growth.statistics().promotions==0,"STOP probe changed the growth fallback");
+
+    // A STOP probe falls between two samples of the same periodic state.
+    const std::vector<pid_row> identity{{{1,0,1},{{0},{},{1}}},{{1,0,1},{{1},{},{0}}}};
+    const Vector fixed{Z(1),Z()};
+    const Z horizon(333);
+    limits.cache_bytes=0;
+    Program cycle(fixed.size(),identity,limits);
+    const auto repeated=cycle.evaluate(fixed,horizon.v,0);
+    const auto& stats=cycle.statistics();
+    require(same(repeated.values,fixed)&&mpz_cmp(repeated.steps.v,horizon.v)==0&&
+            repeated.status==Status::never&&!repeated.terminated&&stats.literal_passes==205&&
+            stats.row_visits==410&&stats.cycle_hits==1&&mpz_cmp_ui(stats.jumped_passes.v,128)==0,
+            "STOP probe changed the cycle checkpoint schedule");
+}
 static void failed_date_state_probe_selftest(){
     using namespace d0::l0;
     const Z horizon(16384);
@@ -518,12 +568,95 @@ static void bounded_ray_selftest(){
     const std::size_t width=65537;std::vector<pid_row> wide_rows{row({65536,65535},{},{65534,0}),row({65534},{},{65536,65535}),row({0},{},{65536,65535})};Vector wide_input(width);mpz_set_ui(wide_input[65536].v,1);mpz_set_ui(wide_input[65535].v,1);
     for(unsigned profile:{0u,1u}){auto ledger=std::make_shared<d0::l0::Ledger>(profile?131072:0,profile?8u<<20:0);d0::l0::Program program(width,wide_rows,projective_limits,ledger);require(program.certificate().kind==d0::l0::ProofKind::none,"wide projective fixture changed domains");auto zero=program.first_zero(wide_input,huge.v,65536);require(zero.status==d0::l0::Status::never&&mpz_cmp(zero.steps.v,huge.v)==0,"wide bounded projective proof truncated an index");require(program.statistics().literal_passes<1024,"wide bounded projective proof did not skip");}
 }
+static void numeric_budget_selftest(){
+    using namespace d0::l0;
+    using d0::numeric_limit::Exceeded;
+    using d0::numeric_limit::Scope;
+
+    // The clock alternates the debit. The exact STOP date needs more
+    // bits than the input state, so it cannot share the state quota.
+    const std::vector<pid_row> clock{
+        {{2,1,1},{{0,1},{3},{2}}},{{1,0,1},{{2},{},{1}}},
+        {{1,0,1},{{3},{},{5}}},{{1,0,1},{{4},{},{3}}},
+        {{1,0,1},{{5},{},{4}}}
+    };
+    const Vector clock_input{Z(255),Z(1),Z(),Z(1),Z(),Z()};
+    const Z clock_horizon(512);
+    {
+        Scope quota(8);
+        Program program(6,clock);
+        unsigned long steps=0;
+        const auto expected=oracle(clock,clock_input,512,0,steps);
+        require(steps==509,"state-quota test needs an independently wider STOP date");
+        const auto stopped=program.evaluate(clock_input,clock_horizon.v,0);
+        const auto date=program.first_zero_global(clock_input,0);
+        require(stopped.status==Status::found&&mpz_cmp_ui(stopped.steps.v,steps)==0&&
+                same(stopped.values,expected)&&date&&date->status==Status::found&&
+                mpz_cmp_ui(date->steps.v,steps)==0,"state quota changed the exact clock date");
+    }
+
+    const std::vector<pid_row> live{
+        {{2,0,1},{{0,1},{},{2}}},{{1,0,1},{{2},{},{0}}},
+        {{1,1,2},{{3},{1},{4,5}}},{{1,0,1},{{4},{},{3}}},
+        {{1,0,1},{{5},{},{3}}}
+    };
+    const Vector input{Z(2),Z(100),Z(),Z(1),Z(),Z()};
+    const Z horizon(5000);
+    unsigned long steps=0;
+    const auto expected=oracle(live,input,5000,0,steps);
+    require(steps==5000&&mpz_sizeinbase(expected[3].v,2)==50,"live replay quota fixture changed");
+    for(bool prepare:{false,true}){
+        Program program(6,live);
+        if(prepare)require(program.prepare_flat(),"live replay needs a Flat plan");
+        {
+            Scope quota(32);
+            bool exceeded=false;
+            try{program.evaluate(input,horizon.v,0);}
+            catch(const Exceeded&){exceeded=true;}
+            require(exceeded,"direct evaluation published a state above its numeric quota");
+            const auto date=program.first_zero(input,horizon.v,0);
+            require(date.status==Status::never&&mpz_cmp(date.steps.v,horizon.v)==0,
+                    "rejecting a state changed its independent STOP proof");
+        }
+        const auto exact=program.evaluate(input,horizon.v,0);
+        require(same(exact.values,expected)&&mpz_cmp_ui(exact.steps.v,steps)==0,
+                "a previous quota refusal changed the unrestricted state");
+    }
+    const Z zero;
+    Program identity(2,{});
+    bool exceeded=false;
+    try{Scope quota(8,4);identity.evaluate(Vector{Z(7),Z(3)},zero.v);}
+    catch(const Exceeded&){exceeded=true;}
+    require(exceeded,"direct evaluation skipped the aggregate quota at T=0");
+}
+
+static void binomial_budget_selftest(){
+    using d0::numeric_limit::binomial_exceeds;
+    const Z central(2000000),signed_top("-1000000");
+    require(binomial_exceeds(central.v,1000000,1u<<20),"central binomial missed early quota rejection");
+    require(binomial_exceeds(signed_top.v,1000000,1u<<20),"signed central binomial missed early quota rejection");
+    Z n,exact;
+    for(long top=-24;top<=48;++top){
+        mpz_set_si(n.v,top);
+        for(unsigned long k=0;k<=48;++k){
+            mpz_bin_ui(exact.v,n.v,k);
+            const auto width=mpz_sgn(exact.v)?mpz_sizeinbase(exact.v,2):0;
+            require(binomial_exceeds(n.v,k,0)==(width!=0),"zero threshold misclassified a binomial");
+            for(std::uint64_t quota=1;quota<=64;++quota)
+                require(!binomial_exceeds(n.v,k,quota)||width>quota,"binomial preflight rejected a fitting result");
+        }
+    }
+}
+
 static void selftest(){
+    numeric_budget_selftest();
+    binomial_budget_selftest();
     dynamic_state_horizon_selftest();
     dynamic_companion_budget_selftest();
     dynamic_trace_selftest();
     dynamic_retry_selftest();
     stop_prefix_selftest();
+    stop_state_tier_selftest();
     failed_date_state_probe_selftest();
     late_materialization_budget_selftest();
     next_materialization_budget_selftest();
@@ -919,6 +1052,9 @@ int main(int argc,char**argv){
         else if(mode=="--stable-core")stable_core_selftest();
         else if(mode=="--bounded-ray")bounded_ray_selftest();
         else if(mode=="--sampled-flat")sampled_flat_selftest();
+        else if(mode=="--numeric-budget")numeric_budget_selftest();
+        else if(mode=="--stop-state-tier")stop_state_tier_selftest();
+        else if(mode=="--binomial-budget")binomial_budget_selftest();
         else selftest();
         return 0;
     }catch(const std::exception& e){

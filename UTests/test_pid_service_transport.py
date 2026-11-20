@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from pid_service.client import Client, ClientError
-from pid_service.protocol import encode
+from pid_service.protocol import encode, identifier
 from pid_service.server import Handler
 import test_pid_service_delivery as delivery
 
@@ -54,6 +54,31 @@ def response_server(body, *, length=None, chunked=False):
 
 
 class ResponseFramingTests(unittest.TestCase):
+    def test_client_checks_identifiers_before_using_transport(self):
+        client = Client("http://127.0.0.1:1234", "fixture")
+        with (patch.object(client, "_read") as read,
+              patch.object(client.opener, "open") as send):
+            for operation in ("job", "result", "result_page", "cancel"):
+                for value in ("invalid identifier", ".", ".."):
+                    with self.subTest(operation=operation, value=value):
+                        with self.assertRaisesRegex(ValueError, "invalid identifier"):
+                            getattr(client, operation)(value)
+            with self.assertRaisesRegex(ValueError, "invalid identifier"):
+                client.submit({}, key="invalid identifier")
+            read.assert_not_called()
+            send.assert_not_called()
+            for value in (".", ".."):
+                self.assertEqual(identifier(value), value)
+            client.job("build.v1")
+            read.assert_called_once_with("/v1/jobs/build.v1")
+
+    def test_parser_recursion_error_is_reported_as_client_error(self):
+        body = b'{}'
+        with response_server(body, length=len(body)) as client:
+            with patch('pid_service.client.json.loads', side_effect=RecursionError):
+                with self.assertRaisesRegex(ClientError, "invalid JSON response"):
+                    client.job("fixture")
+
     def test_framing_failure_is_client_error_for_read_and_submit(self):
         cases = (
             (b'{"id":', 50, False),

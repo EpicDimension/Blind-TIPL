@@ -56,9 +56,13 @@ def project_file(name):
     return ROOT / name
 
 
+def native_sanitized():
+    return os.environ.get('PID_TEST_SANITIZED') == '1'
+
+
 def native_timeout(seconds):
     """Allow extra time for native arithmetic under sanitizer instrumentation."""
-    return seconds * 6 if os.environ.get('PID_TEST_SANITIZED') == '1' else seconds
+    return seconds * 6 if native_sanitized() else seconds
 
 
 def native_executable(name, *, variable=None, legacy=None, legacy_variable=None,

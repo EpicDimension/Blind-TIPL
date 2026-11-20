@@ -15,9 +15,11 @@ import unittest
 from unittest.mock import patch
 
 from d0 import Pool
-from native_test_paths import native_executable
+from native_test_paths import native_executable, native_sanitized
 from pid import Call, encode
 from test_hierarchy import literal_hierarchy
+from test_l0_total_regression import literal
+from test_resources import periodic_resource, prepared
 
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
@@ -149,6 +151,28 @@ class NativeRecoveryTests(unittest.TestCase):
         if len(profiles) == 2:
             self.assertEqual(*profiles)
 
+    def test_memory_profile_counts_a_rejected_stop_projection(self):
+        # The refill depends on the clock. The reserve's backwards slice
+        # therefore includes the whole word, too wide for a projection.
+        raw, initial = periodic_resource((4,))
+        initial[1] = 80
+        plan, rows, values, labels = prepared(raw, initial)
+        stop = labels[1]
+        horizon = 128
+        expected = literal(rows, values, horizon, stop)
+        self.assertEqual((expected.status, expected.steps), ("FOUND", 44))
+
+        vector = " ".join(map(str, (len(values), *values)))
+        date = f"firstzerountil 0 {horizon} {stop} {vector}"
+        commands = (f"analyze {plan.pid} 0 - - -", *(date,) * 16, "memoryprofile",
+                    date, "memoryprofile", date, "memoryprofile")
+        _, *replies = self.batch(commands, "--in-process")
+        before, answer, after, repeated, warm = replies[16:]
+        for result in (*replies[:16], answer, repeated):
+            self.assertEqual(result, {"status": expected.status, "steps": expected.steps})
+        self.assertGreater(after["retained"], before["retained"])
+        self.assertEqual(warm, after)
+
     def test_service_checkpoint_reanchors_confirmed_learning_near_journal_limit(self):
         with TemporaryDirectory(dir=BUILD, prefix="recovery-base-service-") as folder:
             database = Path(folder) / "service.sqlite"
@@ -273,7 +297,7 @@ class NativeRecoveryTests(unittest.TestCase):
         self.assertEqual(counters["power_misses"], 0)
         self.assertGreater(counters["power_hits"], 0)
 
-    @unittest.skipUnless(os.name == "nt" and not os.getenv("PID_TEST_SANITIZED"),
+    @unittest.skipUnless(os.name == "nt" and not native_sanitized(),
                          "requires a Windows Job memory limit without ASan")
     def test_real_gmp_allocation_failure_under_worker_limit(self):
         # The result alone needs over 96 MiB. Only the worker is limited.

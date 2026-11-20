@@ -26,7 +26,7 @@ try{
  $exe=Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'
  New-Item -ItemType Directory -Force -Path $out|Out-Null
  $includeArgs = @((Get-NativeIncludeArgs $SourceRoot) + (Get-NativeIncludeArgs $PSScriptRoot) | Select-Object -Unique)
- $flags=@('/nologo','/EHsc','/O2','/MD','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmpLines[0])",'/external:W0') + $includeArgs
+ $flags=@('/nologo','/EHsc','/O2','/MD','/W4','/WX','/bigobj','/D_CRT_SECURE_NO_WARNINGS',"/external:I$($gmpLines[0])",'/external:W0') + $includeArgs
  $sqliteLibraries=@();if($Sqlite){$flags+=@('/DD0_SQLITE','/DD0_WINSQLITE');$sqliteLibraries=@('winsqlite3.lib')}
  Push-Location -LiteralPath $out
  try{

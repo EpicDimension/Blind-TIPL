@@ -12,9 +12,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Condition, Event, Thread
-from time import monotonic, perf_counter_ns
+from time import monotonic, perf_counter_ns, sleep
 
-from lifetime import reap_worker, start_worker
+from lifetime import linux_child_exited, reap_worker, start_worker
 
 from .protocol import RESULT_BYTES, affinity_key, encode
 from .trace import ENV as TRACE_ENV, TRACE, trace_identifier
@@ -54,6 +54,7 @@ class Slot:
         self.identity = identity
         self.options = options
         self.process = None
+        self._kill_sent = False
         self.release = None
         self.scratch = None
         self.project = None
@@ -108,6 +109,8 @@ class Slot:
 
     def _start(self, project):
         options = self.options
+        if sys.platform == "linux" and signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+            raise OSError("cannot reserve a slot's process group while SIGCHLD is ignored")
         command = [sys.executable, "-m", "pid_service.execution", "--parent", str(os.getpid()),
                    "--ipc-timeout", str(options.ipc_timeout), "--checkpoint-every", str(options.checkpoint_every)]
         if options.memory_mb:
@@ -135,7 +138,7 @@ class Slot:
             # the gateway exits and its Job Object starts terminating children.
             diagnostics = subprocess.PIPE if os.name == "nt" else None
             process = start_worker(subprocess.Popen, command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=diagnostics, start_new_session=os.name != "nt", env=env,
+                                   stderr=diagnostics, start_new_session=os.name != "nt", preserve_group=True, env=env,
                                    creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
             try:
                 if os.name == "nt":
@@ -156,9 +159,12 @@ class Slot:
             scratch.cleanup()
             raise
         self.scratch = scratch
+        self._kill_sent = False
         self.process, self.project, self.completed = process, project, 0
 
     def _kill(self, process):
+        if self._kill_sent:
+            return
         if self.release is not None:
             self.release()
             self.release = None
@@ -166,12 +172,39 @@ class Slot:
             try:
                 if os.name == "nt":
                     process.kill()
-                else:
+                # The Linux slot is the sole reaper. Exit between waitid and
+                # killpg leaves the leader's PID reserved for this group.
+                elif (process.returncode is None and
+                      (sys.platform != "linux" or linux_child_exited(process) is not None)):
                     os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        self._kill_sent = True
 
-    def close(self, *, force=False):
+    def _wait_for_exit(self, process, stop):
+        grace = min(5, self.options.ipc_timeout)
+        linux = sys.platform == "linux"
+        if not linux and stop is None:
+            try:
+                process.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                return False
+            return True
+        deadline = monotonic() + grace
+        while True:
+            exited = linux_child_exited(process) if linux else process.poll() is not None
+            if exited is not False:
+                return True
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return False
+            delay = min(.025, remaining)
+            if stop is None:
+                sleep(delay)
+            elif stop.wait(delay):
+                return False
+
+    def close(self, *, force=False, stop=None):
         self.shapes.clear()
         process, self.process = self.process, None
         if process is None:
@@ -183,9 +216,10 @@ class Slot:
                 process.stdin.close()
             except OSError:
                 self._kill(process)
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+            exited = self._wait_for_exit(process, stop)
+            # On Linux the group may still have members after the leader exits.
+            # Signal it while waitid(WNOWAIT) still reserves the leader's PID.
+            if sys.platform == "linux" or not exited:
                 self._kill(process)
         status = reap_worker(process)
         if not force and status == 0:
@@ -204,10 +238,14 @@ class Slot:
     def park(self, stop):
         process = self.process
         done = Event()
+        deadline = monotonic() + self.options.ipc_timeout
+        interrupted = False
 
         def watch():
-            while not done.wait(.25):
-                if stop.is_set():
+            nonlocal interrupted
+            while not done.wait(min(.25, max(0., deadline - monotonic()))):
+                if stop.is_set() or monotonic() >= deadline:
+                    interrupted = True
                     self._kill(process)
                     return
 
@@ -216,15 +254,23 @@ class Slot:
         try:
             process.stdin.write(b'{"checkpoint":true}\n')
             process.stdin.flush()
-            answer = process.stdout.readline(256)
-            acknowledged = json.loads(answer) == {"checkpoint": True} if answer else False
-        except (OSError, ValueError):
-            logging.exception("cannot park slot %s", self.identity)
-            acknowledged = False
+            frame = process.stdout.readline(256)
+            reply = json.loads(frame) if frame.endswith(b"\n") else None
+            if not isinstance(reply, dict) or reply.keys() != {"checkpoint"} or type(reply["checkpoint"]) is not bool:
+                raise ValueError("invalid checkpoint acknowledgement")
+            acknowledged = reply["checkpoint"]
+        except (OSError, ValueError) as error:
+            logging.warning("cannot confirm checkpoint for slot %s: %s", self.identity, error)
+            acknowledged = None
         finally:
             done.set()
             monitor.join()
-        if process.poll() is not None:
+        retire = interrupted or stop.is_set() or acknowledged is None or monotonic() >= deadline
+        if not retire:
+            # Popen.poll() would reap the Linux leader before forced cleanup.
+            retire = (linux_child_exited(process) is not False if sys.platform == "linux"
+                      else process.poll() is not None)
+        if retire:
             self.close(force=True)
         elif acknowledged:
             self.close()
@@ -233,6 +279,7 @@ class Slot:
         started = perf_counter_ns() if TRACE is not None else None
         changed = Condition()
         finished = revoked = expired = False
+        check_start = start_checked = starting = False
         active = deadline = None
 
         def revoke():
@@ -240,70 +287,84 @@ class Slot:
             revoked = True
             if not finished and active is not None and not expired:
                 self._kill(active)
+            changed.notify_all()
+
+        def retire():
+            if answer is None or expired or self._kill_sent or stop.is_set():
+                self.close(force=True)
+            else:
+                # This response is complete. EOF lets the slot checkpoint its
+                # learning while the revoked attempt remains fenced below.
+                self.close(stop=stop)
 
         def watch():
             nonlocal expired
-            interval = min(1.0, self.options.lease_seconds / 4)
-            last_contact = monotonic()
-            next_contact = last_contact + interval
-            while True:
-                with changed:
-                    now = monotonic()
-                    until = min(next_contact, deadline) if deadline is not None and not expired else next_contact
-                    if finished:
-                        return
-                    changed.wait(timeout=max(0, until - now))
-                    if finished:
-                        return
-                    now = monotonic()
-                    if stop.is_set() or revoked:
+            with changed:
+                while not (finished or revoked):
+                    if stop.is_set():
                         revoke()
                         return
-                    if deadline is not None and not expired and now >= deadline:
-                        expired = True
-                        if active is not None:
+                    delay = .25
+                    if deadline is not None and not expired:
+                        delay = min(delay, deadline - monotonic())
+                        if delay <= 0:
+                            expired = True
                             self._kill(active)
-                    if now < next_contact:
-                        continue
+                            changed.notify_all()
+                            continue
+                    changed.wait(delay)
 
+        def renew():
+            nonlocal start_checked
+            interval = min(1.0, self.options.lease_seconds / 4)
+            last_contact = monotonic()
+            while True:
+                with changed:
+                    changed.wait_for(lambda: finished or revoked or check_start and not start_checked,
+                                     timeout=interval)
+                    if finished or revoked or stop.is_set():
+                        return
+                    startup = check_start and not start_checked
                 try:
                     live = refresh()
                     last_contact = monotonic()
                 except Exception:
-                    live = monotonic() - last_contact < self.options.lease_seconds / 2
-                next_contact = monotonic() + interval
-                if not live:
-                    with changed:
+                    if startup:
+                        logging.exception("cannot verify the lease after starting slot %s", self.identity)
+                    live = not startup and monotonic() - last_contact < self.options.lease_seconds / 2
+                with changed:
+                    if not live:
                         revoke()
-                    return
+                        return
+                    if startup:
+                        start_checked = True
+                        changed.notify_all()
 
         monitor = Thread(target=watch, daemon=True)
+        renewer = Thread(target=renew, daemon=True)
         monitor.start()
         answer = process = sent = pipe_start = None
         try:
+            renewer.start()
             if not stop.is_set() and (self.project != job["project"] or self.completed >= self.options.max_jobs):
                 self.close()
             if not stop.is_set() and not revoked:
                 cold = self.process is None
                 if cold:
+                    starting = True
                     self._start(job["project"])
-                    # Recheck the fence after recycling and starting the process.
-                    try:
-                        live = refresh()
-                    except Exception:
-                        logging.exception("cannot verify the lease after starting slot %s", self.identity)
-                        live = False
-                    if not live:
-                        with changed:
-                            revoke()
-                            changed.notify()
+                    starting = False
                 process = self.process
                 with changed:
                     if not revoked and not stop.is_set():
                         active = process
                         deadline = monotonic() + self.options.job_timeout
-                        changed.notify()
-                if active is not None:
+                        # A cold slot requires a lease check started after its launch.
+                        check_start = cold
+                        changed.notify_all()
+                        if cold:
+                            changed.wait_for(lambda: start_checked or expired or revoked)
+                if active is not None and not (expired or revoked or stop.is_set()):
                     if TRACE is not None:
                         TRACE.event('slot.start', start_ns=started, job=job['id'], slot=self.identity,
                                     worker=process.pid, completed=self.completed, cold=cold)
@@ -317,28 +378,40 @@ class Slot:
                         sent = perf_counter_ns()
                     frame = process.stdout.readline(RESULT_BYTES + 2)
                     if frame.endswith(b"\n") and len(frame) <= RESULT_BYTES + 1:
-                        answer = json.loads(frame)
-        except (OSError, ValueError):
-            logging.debug("slot transport lost its response", exc_info=True)
+                        result = json.loads(frame)
+                        if (isinstance(result, dict) and type(result.get("returncode")) is int
+                                and isinstance(result.get("stdout"), str)
+                                and isinstance(result.get("stderr"), str)
+                                and isinstance(result.get("reason", ""), str)):
+                            answer = result
+        except (OSError, ValueError, RecursionError):
+            if starting:
+                logging.exception("cannot start slot %s", self.identity)
+            else:
+                logging.debug("slot transport lost its response", exc_info=True)
         finally:
             with changed:
                 if deadline is not None and monotonic() >= deadline:
                     expired = True
                 active = deadline = None
-                changed.notify()
+                changed.notify_all()
             try:
                 if TRACE is not None and pipe_start is not None:
                     TRACE.event('slot.pipe', start_ns=pipe_start, sent_ns=sent, job=job['id'],
                                 slot=self.identity, worker=process.pid)
                 if self.process is not None and (answer is None or expired or revoked or stop.is_set()):
-                    self.close(force=True)
+                    retire()
             finally:
                 with changed:
                     finished = True
-                    changed.notify()
+                    changed.notify_all()
                 monitor.join()
+                # Never release an attempt while its heartbeat can still write.
+                if renewer.ident is not None:
+                    renewer.join()
         if revoked or stop.is_set():
-            self.close(force=True)
+            if self.process is not None:
+                retire()
             return None
         if answer is None or expired:
             reason = "timeout" if expired else "worker_lost"

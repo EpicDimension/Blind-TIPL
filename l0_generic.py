@@ -1173,7 +1173,14 @@ class GenericPlan:
             return None
         if termination_only and stop is not None and (found or count == horizon):
             return count, None, found
-        result = tuple(clock.value(values, count) for clock in leaf.outputs)
+        try:
+            result = tuple(clock.value(values, count) for clock in leaf.outputs)
+        except NumericLimitExceeded:
+            if not termination_only:
+                raise
+            # No STOP proof yet. Continue from the unchanged input without
+            # materializing the intermediate state of this optional jump.
+            return None
         if any(v < 0 for v in result):
             raise AssertionError('negative value after certified L0 jump')
         return count, result, found

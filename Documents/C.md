@@ -14,7 +14,7 @@ el decoder introduce índices canónicos consecutivos.
 En un sistema con compilador C, make, cabeceras y biblioteca GMP:
 
 ```sh
-make
+make build/pid
 make check
 ```
 
@@ -22,7 +22,7 @@ O directamente, sin make:
 
 ```sh
 mkdir -p build
-cc -std=c99 -Os -Wall -Wextra -Wpedantic pid.c main.c -lgmp -o build/pid
+cc -std=c99 -Os -Wall -Wextra -Wpedantic Codepp/pid.c Codepp/main.c -lgmp -o build/pid
 ```
 
 `CPPFLAGS`, `CFLAGS`, `LDFLAGS` y `LDLIBS` pueden indicarse a make para localizar
@@ -35,7 +35,7 @@ En Windows con Visual Studio C Tools y GMP compatible:
 
 ```powershell
 .\build.ps1
-python -B test_c.py -v
+python -B UTests/test_c.py -v
 ```
 
 El script localiza Visual Studio y, por conveniencia en este equipo, el GMP
@@ -52,7 +52,7 @@ Una segunda compilación y la variante de comprobación de memoria:
 .\build.ps1 -Compiler clang -OutputName pid-clang.exe
 $asanDir = .\build.ps1 -Compiler clang -Sanitize -OutputName pid-asan.exe -PassThru
 $env:PID_C_EXE = Join-Path $asanDir 'pid-asan.exe'
-python -B test_c.py -v
+python -B UTests/test_c.py -v
 Remove-Item Env:PID_C_EXE
 ```
 

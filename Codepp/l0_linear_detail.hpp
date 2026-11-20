@@ -718,7 +718,8 @@ Result linear_run(const LinearCooked&plan,const std::vector<pid_row>&original,
                   bool full,Statistics&stats,std::size_t power_budget=0,bool prove_never=false,
                   bool*future_stop=nullptr,bool late=false){
     Result out;
-    const auto quota=static_cast<std::size_t>(numeric_limit::bits);
+    const auto quota=static_cast<std::size_t>(std::min<std::uint64_t>(
+        numeric_limit::bits,std::numeric_limits<std::size_t>::max()));
     const auto materialization_budget=power_budget&&quota?std::min(quota,power_budget):
         full&&quota?quota:power_budget;
     std::size_t scalar_limit=late?2*plan.late_nodes+plan.depth:0;
@@ -1024,10 +1025,10 @@ std::optional<Result> run_calendar(const LinearCooked&plan,const std::vector<pid
                                   const Vector&input,mpz_srcptr horizon,std::optional<std::size_t>stop,
                                   bool full,Statistics&stats,std::size_t power_budget,
                                   bool prove_never=false,bool* future_stop=nullptr){
-    if(full)return linear_run(plan,original,input,horizon,stop,true,stats);
+    if(full&&!numeric_limit::bits)return linear_run(plan,original,input,horizon,stop,true,stats);
     auto measured=stats;
     try{
-        auto result=linear_run(plan,original,input,horizon,stop,false,measured,power_budget,prove_never,future_stop);
+        auto result=linear_run(plan,original,input,horizon,stop,full,measured,power_budget,prove_never,future_stop);
         stats=std::move(measured);
         return result;
     }catch(const LinearMaterialization&){

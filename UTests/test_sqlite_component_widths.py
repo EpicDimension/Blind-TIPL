@@ -88,7 +88,7 @@ class ComponentWidthTests(unittest.TestCase):
                     command = 'loadselectedlearned 1 ' + request if selected else 'load'
                     before = native.request('stats')
                     rejected = native.request(f'{command} {json.dumps(forged.as_posix())}', allow_error=True)
-                    self.assertEqual(rejected, {'error': error})
+                    self.assertEqual(rejected, {'error': error, 'error_kind': 'invalid_cache_data'})
                     self.assertEqual(native.request('stats'), before)
                     native.request(f'{command} {json.dumps(good.as_posix())}')
                     identifier = native.request('analyze ' + request)['id']

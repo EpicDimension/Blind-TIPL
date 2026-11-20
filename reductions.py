@@ -256,7 +256,7 @@ class ReducedPlan:
                 partner = partners.get(v)
                 if values[v] and (partner is None or values[partner]):
                     mask |= 1 << i
-            return part.prepare().first_zero(mask, local)
+            return part.word._d0_first_zero(mask, local)
         quantities = tuple(min(values[v], values[partner]) if (partner := partners.get(v)) is not None
                            else values[v] for v in selected)
         return part.solver()._first_zero(quantities, local)

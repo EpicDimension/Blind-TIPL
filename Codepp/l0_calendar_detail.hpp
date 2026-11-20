@@ -30,8 +30,17 @@ struct CalWord {
         data(std::move(payload)),epoch_data(std::move(graphs)),matrix(data->matrix),forms(data->forms),actions(data->actions),stops(data->stops),width(data->width),phases(data->phases),warm(data->warm),clocks(data->clocks),outputs(data->outputs),proved(data->proved){}
     CalWord(const CalWord&other):CalWord(other.data,other.epoch_data){tests=other.tests;choices=other.choices;stop=other.stop;orbit_ident=other.orbit_ident;}
     CalWord(CalWord&&other)noexcept:CalWord(std::move(other.data),std::move(other.epoch_data)){tests=std::move(other.tests);choices=std::move(other.choices);stop=other.stop;orbit_ident=other.orbit_ident;}
-    CalWord&operator=(CalWord other)noexcept{this->~CalWord();new(this)CalWord(std::move(other));return *this;}
-    void share(std::shared_ptr<CalData>payload,std::shared_ptr<EpochMap>graphs){CalWord replacement(std::move(payload),std::move(graphs));replacement.tests=std::move(tests);replacement.choices=std::move(choices);replacement.stop=stop;replacement.orbit_ident=orbit_ident;*this=std::move(replacement);}
+    CalWord&operator=(const CalWord&)=delete;
+    // Build a separate value so the references can bind to the interned data
+    // without replacing a live CalWord through an existing pointer.
+    CalWord with_data(std::shared_ptr<CalData>payload)&&{
+        CalWord result(std::move(payload),std::move(epoch_data));
+        result.tests=std::move(tests);
+        result.choices=std::move(choices);
+        result.stop=stop;
+        result.orbit_ident=orbit_ident;
+        return result;
+    }
     const EpochMap& epochs()const{if(epoch_data)return *epoch_data;static const EpochMap empty;return empty;}
 };
 std::size_t hash_cal_data(const CalData&word)noexcept{
@@ -433,6 +442,10 @@ Z support_pull(const Dense&matrix,const Z&count,const Z&needed){const auto n=mat
 }
 Z support_closure(const Dense&matrix,const Z&needed){Z live=needed;bool changed=true;while(changed){changed=false;for(std::size_t i=0;i<matrix.size();++i)if(bit(live,i))for(std::size_t j=0;j<matrix.size();++j)if(nonzero(matrix[i][j])&&!bit(live,j)){bit_set(live,j);changed=true;}}return live;}
 std::optional<Vector> exact_apply_budget(Dense matrix,Vector x,const Z&count,std::size_t maxbits){
+    // Replay is optional. Keep its materialization within the request quota
+    // and let the caller take another exact route if the replay is too wide.
+    if(numeric_limit::bits&&numeric_limit::bits<maxbits)
+        maxbits=static_cast<std::size_t>(numeric_limit::bits);
     if(!nonzero(count))return x;auto once=matvec(matrix,x);bool fixed=true;for(std::size_t j=0;j<x.size();++j)if(!equal(once[j],x[j])){fixed=false;break;}if(fixed)return x;
     if(mpz_cmp_ui(count.v,256)>0&&matrix.size()<=16){
         auto difference=matrix;for(std::size_t j=0;j<matrix.size();++j)mpz_sub_ui(difference[j][j].v,difference[j][j].v,1);

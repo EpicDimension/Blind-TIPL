@@ -120,6 +120,17 @@ class BundleParseCacheTests(unittest.TestCase):
         self.assertIn("instruction limit exceeded", failed["stderr"])
         self.assertEqual(self.run_bundle(bundle)["stdout"], "7\n")
 
+    def test_changed_preparation_budget_revalidates_the_cached_bundle(self):
+        bundle = self.bundle("1\n2\n3\n")
+        self.assertEqual(self.run_bundle(bundle)["stdout"], "1\n2\n3\n")
+        self.evaluator.max_instructions = 2
+        with patch("compiler.script.DEFAULT_MAX_INSTRUCTIONS", 2):
+            failed = self.run_bundle(bundle)
+        self.assertEqual((failed["stdout"], failed["reason"]), ("", "script"))
+        self.assertIn("main.xd:3:1", failed["stderr"])
+        self.assertIn("expanded script statement limit", failed["stderr"])
+        self.assertIsNone(self.cache.key)
+
     def test_retained_graph_budget_includes_source_and_does_not_cache_oversize(self):
         bundle = self.bundle()
         with (patch.object(execution, "_BUNDLE_PARSE_BYTES", 1),

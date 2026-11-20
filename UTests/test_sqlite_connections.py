@@ -22,6 +22,11 @@ from d0_sqlite import (SqliteWindow, _CacheConnection, _SqliteRetryPending, chec
 from pid import Limits
 
 
+class _FailedRollback(sqlite3.Connection):
+    def rollback(self):
+        raise sqlite3.OperationalError('simulated rollback failure')
+
+
 class CacheConnectionTests(unittest.TestCase):
     def setUp(self):
         build = Path(__file__).resolve().parents[1]/'build'
@@ -29,6 +34,67 @@ class CacheConnectionTests(unittest.TestCase):
         directory = TemporaryDirectory(dir=build, prefix='cache-connection-')
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name)/'cache.sqlite'
+
+    def open_with_failed_rollback(self, window, *, write):
+        connect = sqlite3.connect
+        with patch('d0_sqlite.sqlite3.connect',
+                   side_effect=lambda *args, **opts: connect(*args, factory=_FailedRollback, **opts)):
+            return window.acquire(self.path, write=write)
+
+    def test_write_rollback_failure_preserves_primary_error_and_pending_facts(self):
+        seed = Pool()
+        seed.analyze(11)
+        seed.save(self.path)
+        pool = Pool()
+        pool._journal = Journal(True)
+        pool.analyze(7)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("CREATE TRIGGER reject_program BEFORE INSERT ON l0_programs "
+                       "BEGIN SELECT RAISE(ABORT,'primary write failure'); END")
+        with SqliteWindow(self.path) as window:
+            reader = window.acquire(self.path, write=False)
+            writer = self.open_with_failed_rollback(window, write=True)
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'primary write failure') as caught:
+                checkpoint(pool, self.path, connection=window)
+            if hasattr(caught.exception, 'add_note'):
+                self.assertIn('simulated rollback failure', ' '.join(caught.exception.__notes__))
+            self.assertTrue(pool._journal)
+            self.assertIs(window.acquire(self.path, write=False), reader)
+            self.assertIsNone(load_resident(self.path, (7, Limits()), connection=window))
+            with closing(sqlite3.connect(self.path)) as db:
+                db.execute('DROP TRIGGER reject_program')
+            self.assertIsNot(window.acquire(self.path, write=True), writer)
+            self.assertGreater(checkpoint(pool, self.path, connection=window)['written_bytes'], 0)
+            self.assertFalse(pool._journal)
+            self.assertIsNotNone(load_resident(self.path, (7, Limits()), connection=window))
+
+    def test_read_rollback_failure_preserves_primary_error_and_reopens_reader(self):
+        pool = Pool()
+        pool.analyze(7)
+        pool.save(self.path)
+        with SqliteWindow(self.path) as window:
+            writer = window.acquire(self.path, write=True)
+            reader = self.open_with_failed_rollback(window, write=False)
+            primary = sqlite3.OperationalError('primary read failure')
+            with patch('d0_sqlite_selection.select', side_effect=primary):
+                with self.assertRaisesRegex(ValueError, 'invalid D0 SQLite cache') as caught:
+                    load_resident(self.path, (7, Limits()), connection=window)
+            self.assertIs(caught.exception.__cause__, primary)
+            if hasattr(caught.exception, 'add_note'):
+                self.assertIn('simulated rollback failure', ' '.join(caught.exception.__notes__))
+            self.assertIsNot(window.acquire(self.path, write=False), reader)
+            self.assertIs(window.acquire(self.path, write=True), writer)
+            self.assertIsNotNone(load_resident(self.path, (7, Limits()), connection=window))
+
+    def test_read_without_a_match_reports_rollback_failure(self):
+        pool = Pool()
+        pool.analyze(7)
+        pool.save(self.path)
+        with SqliteWindow(self.path) as window:
+            self.open_with_failed_rollback(window, write=False)
+            with self.assertRaisesRegex(sqlite3.OperationalError, 'simulated rollback failure'):
+                load_resident(self.path, (11, Limits()), connection=window)
+            self.assertIsNone(load_resident(self.path, (11, Limits()), connection=window))
 
     def test_separate_transactions_are_visible_to_other_connections(self):
         pool = Pool()

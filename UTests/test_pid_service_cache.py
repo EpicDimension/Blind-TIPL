@@ -17,7 +17,7 @@ from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
-from compiler.backends import EvaluationError, GmpEvaluator, WorkerExited, WorkerMemoryError
+from compiler.backends import CacheDataRejected, EvaluationError, GmpEvaluator, WorkerExited, WorkerMemoryError
 from d0 import Pool
 from native_test_paths import native_executable, native_timeout
 from pid import Limits, encode
@@ -69,6 +69,15 @@ class CacheCatalogTests(unittest.TestCase):
         self.source = self.path/'legacy.sqlite'
         self.fixture = _cache_fixture(self.source)
         self.catalog = CacheCatalog(self.path/'objects')
+
+    def test_catalog_connections_disable_trusted_schema_before_inspection(self):
+        from pid_service.cache import _connect_live, _connect_readonly
+
+        for open_db, options in ((_connect_live, {}), (_connect_readonly, {}),
+                                 (_connect_readonly, {'immutable': True})):
+            with self.subTest(open_db=open_db.__name__, options=options), open_db(self.source, **options) as db:
+                self.assertEqual(db.execute('PRAGMA trusted_schema').fetchone(), (0,))
+                self.assertGreater(db.execute('SELECT count(*) FROM d0_meta').fetchone()[0], 0)
 
     def test_sqlite_backup_bounds_restarts_without_a_busy_status(self):
         def copy(_output, *, progress, **_options):
@@ -177,6 +186,11 @@ class CacheCatalogTests(unittest.TestCase):
 
                 class Source(sqlite3.Connection):
                     def backup(self, target, *, progress, **options):
+                        source_trust, = self.execute('PRAGMA trusted_schema').fetchone()
+                        target_trust, = target.execute('PRAGMA trusted_schema').fetchone()
+                        if (source_trust, target_trust) != (0, 0):
+                            raise AssertionError('both backup connections must disable trusted_schema')
+
                         def between_steps(status, remaining, pages):
                             if status == sqlite3.SQLITE_OK and remaining and not updates:
                                 with closing(connect(source, timeout=0.1)) as writer, writer:
@@ -213,6 +227,38 @@ class CacheCatalogTests(unittest.TestCase):
                 with patch('pid_service.cache.sqlite3.connect', side_effect=connect_source):
                     self.assertTrue(snapshot().is_file())
                 self.assertEqual(attempts, ['rw', 'ro'])
+
+    def test_live_snapshots_require_regular_sources_and_sidecars(self):
+        directory = self.path/'directory.sqlite'
+        directory.mkdir()
+        for snapshot in (lambda: backup_queue(directory, self.path/'backup.sqlite'),
+                         lambda: self.catalog.publish(directory)):
+            with self.assertRaisesRegex(CacheArtifactError, 'regular file'):
+                snapshot()
+
+        for source, snapshot in self.snapshot_sources():
+            for suffix in ('-journal', '-wal', '-shm'):
+                with self.subTest(source=source.name, suffix=suffix):
+                    sidecar = source.with_name(source.name+suffix)
+                    sidecar.mkdir()
+                    with self.assertRaisesRegex(CacheArtifactError, 'regular file'):
+                        snapshot()
+                    self.assertTrue(sidecar.is_dir())
+                    sidecar.rmdir()
+
+    def test_checkpoint_leaves_nonregular_sidecars_untouched(self):
+        from pid_service.cache import quarantine_orphan_sidecars
+
+        checkpoint = self.path/'private.sqlite'
+        journal = checkpoint.with_name(checkpoint.name+'-journal')
+        journal.mkdir()
+        with self.assertRaisesRegex(CacheArtifactError, 'regular file'):
+            quarantine_orphan_sidecars(checkpoint)
+        shutil.copyfile(self.source, checkpoint)
+        with patch('pid_service.cache._connect_readonly', side_effect=AssertionError('opened checkpoint')):
+            self.assertIsNone(quarantine_corrupt_checkpoint(checkpoint))
+        self.assertTrue(journal.is_dir())
+        self.assertEqual(list(self.path.glob('private.sqlite.corrupt-*')), [])
 
     def test_only_confirmed_sqlite_corruption_is_quarantined(self):
         checkpoint = self.path/'worker.sqlite'
@@ -260,6 +306,25 @@ class CacheCatalogTests(unittest.TestCase):
                 self.assertIsNotNone(quarantine)
                 self.assertEqual((quarantine/checkpoint.name).read_bytes(), original)
                 self.assertFalse(checkpoint.exists())
+
+    def test_content_rejection_preserves_locked_or_future_checkpoint(self):
+        from pid_service.cache import recover_private_checkpoint
+        from pid_service.execution import own_checkpoint
+
+        checkpoint = self.path/'private.sqlite'
+        shutil.copyfile(self.source, checkpoint)
+        with own_checkpoint(checkpoint), closing(sqlite3.connect(checkpoint)) as writer:
+            writer.execute('BEGIN EXCLUSIVE')
+            self.assertEqual(recover_private_checkpoint(checkpoint, rejected=True), (False, None))
+            writer.execute("UPDATE d0_meta SET value='future' WHERE key='format'")
+            writer.commit()
+            self.assertEqual(recover_private_checkpoint(checkpoint, rejected=True), (False, None))
+            writer.execute("UPDATE d0_meta SET value='pid-d0-sqlite-v1' WHERE key='format'")
+            writer.execute('ALTER TABLE d0_objects RENAME COLUMN data TO payload')
+            writer.commit()
+            self.assertEqual(recover_private_checkpoint(checkpoint, rejected=True), (False, None))
+        self.assertTrue(checkpoint.is_file())
+        self.assertEqual(list(self.path.glob('private.sqlite.corrupt-*')), [])
 
     def test_quarantine_restores_sidecars_if_a_move_fails(self):
         checkpoint = self.path/'private.sqlite'
@@ -354,6 +419,57 @@ class CacheCatalogTests(unittest.TestCase):
         self.assertEqual(start.call_count, 2)
         quarantine.assert_not_called()
         self.assertTrue(checkpoint.is_file())
+
+    def test_only_tagged_native_load_errors_identify_invalid_checkpoint_data(self):
+        tagged = '{"error":"invalid record","error_kind":"invalid_cache_data"}'
+        with self.assertRaises(CacheDataRejected):
+            GmpEvaluator._decode_reply(tagged, 'load')
+        for reply, operation in ((tagged, 'analyze'), ('{"error":"invalid record"}', 'load')):
+            with self.subTest(operation=operation):
+                with self.assertRaises(EvaluationError) as raised:
+                    GmpEvaluator._decode_reply(reply, operation)
+                self.assertIs(type(raised.exception), EvaluationError)
+
+        checkpoint = self.path/'legacy.sqlite'
+        initial = checkpoint.read_bytes()
+        evaluator = CachedGmpEvaluator("unused", checkpoint=checkpoint)
+        with (patch.object(GmpEvaluator, '_start') as start, patch.object(evaluator, '_close'),
+              patch.object(evaluator, '_database', side_effect=EvaluationError('GMP (load): invalid record')),
+              self.assertRaises(EvaluationError)):
+            evaluator._start()
+        self.assertEqual(start.call_count, 2)
+        self.assertEqual(checkpoint.read_bytes(), initial)
+        self.assertEqual(list(self.path.glob('legacy.sqlite.corrupt-*')), [])
+
+    def test_native_slot_quarantines_incomplete_fact_and_runs_cold(self):
+        executable = native_executable("d0", variable="D0_CPP_EXE", require_override=True)
+        if not executable.is_file():
+            self.skipTest("build d0 or set D0_CPP_EXE")
+        source = self.path/'incomplete.sqlite'
+        pool = Pool()
+        pool.from_matrix(((2, 1), (1, 1))).power(3)
+        pool.save(source)
+        with closing(sqlite3.connect(source)) as db, db:
+            # A known power row needs the ID of its target matrix.
+            self.assertGreater(db.execute("UPDATE d0_entries SET value=X'' WHERE slot=1").rowcount, 0)
+        seed = self.catalog.publish(source)
+        original = self.catalog.artifact_path(seed).read_bytes()
+        cache_dir = self.path/'semantic-slot'
+        filename = sha256(encode_request(['worker', 'test'])).hexdigest()+'.sqlite'
+        options = WorkerOptions(gmp=str(executable), cache_dir=cache_dir, cache_catalog=self.catalog.root,
+                                cache_seeds={'test': seed}, work_dir=self.path,
+                                job_timeout=native_timeout(10), ipc_timeout=native_timeout(6))
+        entry = {'entry': 'main.xd', 'files': {'main.xd': 'program $move(x,y) {0=[x,y] (x||y)}\n$move(3,4)\n'},
+                 'optimize': False}
+        job = {'id': '0'*32, 'project': 'test', 'payload': entry}
+        for index in range(2):
+            with closing(Slot('worker', options)) as slot:
+                result = slot.execute({**job, 'id': str(index)*32}, lambda: True, Event())
+                self.assertEqual(result, {'returncode': 0, 'stdout': '0 7\n', 'stderr': ''})
+            folder, = cache_dir.glob(filename+'.corrupt-*')
+            self.assertEqual((folder/filename).read_bytes(), original)
+            self.assertEqual(self.catalog.artifact_path(seed).read_bytes(), original)
+            Pool(cache_dir/filename)
 
     def test_native_slot_replaces_empty_checkpoint_from_seed_or_cold(self):
         executable = native_executable("d0", variable="D0_CPP_EXE", require_override=True)

@@ -12,7 +12,7 @@ from finite_delta import closure
 from nonrenewable import _mask
 from d0 import _EMPTY_MATRIX_CACHE, _Masks, np
 from d0_guarded import _add
-from d0_small_power import (_INTEGER_BITS, LIMIT_ERROR, binomial_exceeds_bits,
+from d0_small_power import (_INTEGER_BITS, NumericLimitExceeded, binomial_exceeds_bits,
                             bounded_binomial, bounded_product, check_integer_bits,
                             check_state_bits, checked_power)
 
@@ -91,7 +91,7 @@ def _debit(row, values, limit=0):
         return sum(c*values[j] for j, c in row)
     result = sum(bounded_product(c, values[j], limit) for j, c in row)
     if result.bit_length() > limit:
-        raise RuntimeError(LIMIT_ERROR)
+        raise NumericLimitExceeded()
     return result
 
 
@@ -149,13 +149,13 @@ def _series(coefficients, count, cap=None, *, date=False):
                         count, j+1, ((remaining-1)//c).bit_length())):
                     return cap
             elif limit and binomial_exceeds_bits(count, j+1, limit-c.bit_length()+1):
-                raise RuntimeError(LIMIT_ERROR)
+                raise NumericLimitExceeded()
             total += c*comb(count, j+1)
             if cap is not None:
                 if total >= cap:
                     return cap
             elif limit and total.bit_length() > limit:
-                raise RuntimeError(LIMIT_ERROR)
+                raise NumericLimitExceeded()
     return total
 
 
@@ -219,6 +219,15 @@ def _crossing(recipe, row, values, remaining):
         count -= step
 
 
+def _first_geometric_crossing(gain, fuel, initial, debit):
+    # For a residual r and first debit c, the threshold for gain**n is
+    # 1 + ceil(r*(gain-1)/c). Only the smallest threshold matters.
+    factor = gain-1
+    threshold = min((((f-d)*factor-1)//c for f, d, c in zip(fuel, initial, debit) if f and c),
+                    default=None)
+    return None if threshold is None else _ceil_log(gain, threshold+2)
+
+
 def _consumption(recipe, row, values, count, cap):
     if not count:
         return 0
@@ -237,7 +246,7 @@ def _consumption(recipe, row, values, count, cap):
                 limit = _INTEGER_BITS.get()
                 # The last term alone bounds the nonnegative geometric sum.
                 if limit and (count-1)*(recipe.bit_length()-1)+initial.bit_length() > limit:
-                    raise RuntimeError(LIMIT_ERROR)
+                    raise NumericLimitExceeded()
                 power = pow(recipe, count)
             else:
                 power = _power_cap(recipe, count, (cap+initial-1)//initial*(recipe-1)+1)
@@ -355,7 +364,7 @@ class _Functional:
             total = bounded_product(whole, prefix[-1], limit) if limit else whole*prefix[-1]
             output[i] = tails[i]+total+extra
         if limit and any(v.bit_length() > limit for v in output):
-            raise RuntimeError(LIMIT_ERROR)
+            raise NumericLimitExceeded()
         return tuple(output)
 
     def debit(self, values, rows, count, cap=None):
@@ -661,7 +670,7 @@ class Operator:
             for i, j, c in data:
                 value = following[i]+bounded_product(c, term[j], limit)
                 if limit and value.bit_length() > limit:
-                    raise RuntimeError(LIMIT_ERROR)
+                    raise NumericLimitExceeded()
                 following[i] = value if cap is None else min(value, cap)
             term = tuple(following)
             if not any(term):
@@ -675,7 +684,7 @@ class Operator:
             for i in live:
                 value = result[i]+bounded_product(choose, term[i], limit)
                 if limit and value.bit_length() > limit:
-                    raise RuntimeError(LIMIT_ERROR)
+                    raise NumericLimitExceeded()
                 result[i] = value if cap is None else min(value, cap)
         return check_state_bits(tuple(result)) if cap is None else tuple(result)
 
@@ -1189,11 +1198,7 @@ class ResourcePlan:
         return Analysis(self.word.pool, recipe)._first_zero(
             tuple(values[v] for v in mapping), mapping.index(variable))
 
-    def _edge(self, mask):
-        key = mask
-        known = self.edges.get(key)
-        if known is not None:
-            return known
+    def _edge_facts(self, mask):
         n = self.word.width
         if self._identity_rows is None:
             self._identity_rows = tuple(((i, 1),) for i in range(n))
@@ -1215,6 +1220,14 @@ class ResourcePlan:
             for target in targets:
                 rows[target] = _add(rows[target], amount)
             mask |= target_bits
+        return mask, barrier, rows, tuple(debits)
+
+    def _edge(self, mask):
+        known = self.edges.get(mask)
+        if known is not None:
+            return known
+        following, barrier, rows, debits = self._edge_facts(mask)
+        n = self.word.width
         zero, dense = (0,)*n, []
         for row in rows:
             if not row:
@@ -1224,11 +1237,31 @@ class ResourcePlan:
                 for j, c in row:
                     result[j] = c
                 dense.append(tuple(result))
-        op = get_operator(self.word.pool, self.word.pool._matrix(tuple(dense)), tuple(debits))
-        known = self.edges[key] = Edge(mask, barrier, op)
+        op = get_operator(self.word.pool, self.word.pool._matrix(tuple(dense)), debits)
+        return self._store_edge(mask, following, barrier, op)
+
+    def _store_edge(self, mask, following, barrier, op):
+        edge = self.edges[mask] = Edge(following, barrier, op)
         if (journal := self.word.pool._journal) is not None:
-            journal.fact(14, self, 101, key, 32+known.__sizeof__())
-        return known
+            journal.fact(14, self, 101, mask, 32+edge.__sizeof__())
+        return edge
+
+    def _restore_edge(self, mask, following, barrier, op):
+        if self.word.width < 32:
+            edge = self._edge(mask)
+            if edge.next == following and edge.barrier == barrier and edge.op is op:
+                return
+        else:
+            end, cut, rows, debits = self._edge_facts(mask)
+            matrix = op.m.array
+            # The nonzero count rules out extra coefficients in the saved matrix.
+            if (end == following and cut == barrier and debits == op.b and
+                    sum(map(len, rows)) == np.count_nonzero(matrix) and
+                    all(int(matrix[i, j]) == value
+                        for i, row in enumerate(rows) for j, value in row)):
+                self._store_edge(mask, following, barrier, op)
+                return
+        raise ValueError('resource edge differs from original cuts')
 
     def _route(self, mask, limit=None, stop=None, probe=None, cap=None):
         known = self._routes.get(mask)
@@ -1492,12 +1525,18 @@ class ResourcePlan:
                 else:
                     recipes = operator.observers(state)
                     if recipes is not None:
-                        crossings = [_crossing(recipe, row, state, f-d)
-                                     for f, d, recipe, row in zip(fuel, initial, recipes, operator.b) if f]
-                        crossings = [count for count in crossings if count is not None]
-                        if not crossings:
-                            return None
-                        loops = min(crossings)
+                        if (len(recipes) >= 4 and type(gain := recipes[0]) is int and gain > 1
+                                and recipes.count(gain) == len(recipes)):
+                            loops = _first_geometric_crossing(gain, fuel, initial, debit)
+                            if loops is None:
+                                return None
+                        else:
+                            crossings = [_crossing(recipe, row, state, f-d)
+                                         for f, d, recipe, row in zip(fuel, initial, recipes, operator.b) if f]
+                            crossings = [count for count in crossings if count is not None]
+                            if not crossings:
+                                return None
+                            loops = min(crossings)
                 if loops is None:
                     maximum = None if limit is None else max(0, (limit-len(prefix)+len(cycle)-1)//len(cycle))
                     remaining = tuple(f-d if f else 0 for f, d in zip(fuel, initial))
@@ -1585,7 +1624,7 @@ class ResourcePlan:
             for target in targets:
                 value = result[target]+amount
                 if limit and value.bit_length() > limit:
-                    raise RuntimeError(LIMIT_ERROR)
+                    raise NumericLimitExceeded()
                 result[target] = min(value, cap) if cap is not None and not self.weights[target] else value
         return check_state_bits(tuple(result)) if cap is None else tuple(result)
 
@@ -1745,12 +1784,9 @@ def restore_plan(word, resources, weights, edges, blocks):
         if (not valid(key[0], following) or barrier is not None and
                 (type(barrier) is not int or not 0 <= barrier < len(word.program)) or not operator_valid(op)):
             raise ValueError('invalid resource edge target')
-        # Re-derive only the original instruction cuts, not any numeric input
-        # orbit. Interned matrices/operators make this an equality check and
-        # preserve all learned powers instead of accepting an unchecked debit.
-        expected = plan._edge(key[1])
-        if expected.next != following or expected.barrier != barrier or expected.op is not op:
-            raise ValueError('resource edge differs from original cuts')
+        # Verify the saved state and debit against the original instruction cuts
+        # while preserving the operator's learned powers.
+        plan._restore_edge(key[1], following, barrier, op)
     for key, op in blocks.items():
         if (not isinstance(key, tuple) or len(key) != 2 or not isinstance(key[1], tuple) or
                 type(key[0]) is not int or key[0] < 0 or key[0] & ~plan._rbits or

@@ -255,6 +255,12 @@ sesión. El [protocolo JSON del motor](Documents/D0.md) pertenece a `d0.exe`.
 de una máscara nueva mientras aumenta el número de PID residentes. Acepta
 `--engine python` o `--engine gmp` y puede comparar con un binario o árbol
 Python anterior mediante `--native` o `--python-source`.
+Por defecto selecciona el PID de prueba antes de cargar los demás programas.
+Con `--preload-first` mide su primera selección, evaluación y guardado
+cuando los demás PID ya residen en memoria. En ambos órdenes, con SQLite,
+reabre la base en otro proceso y evalúa la máscara recién aprendida.
+Las [mediciones de mantenimiento de v6](Information/MANTENIMIENTO_V6.md)
+comparan sesiones con 16, 128 y 1.024 PID de fondo.
 
 `benchmark_wal.py` mide guardados de las consolas Python y GMP sobre una
 misma base WAL, con escritores en serie o en paralelo y con o sin lector
@@ -664,15 +670,20 @@ Los dos comandos construyen los binarios en `build/`, ejecutan las
 comprobaciones nativas independientes y descubren toda la suite Python.
 Los tests de retornos finitos regeneran sus fixtures a partir de semillas
 registradas. Cualquier omisión fuera de la lista de métodos esperados hace
-fallar el comando. La lista contempla las dos pruebas con
-pseudoterminal POSIX, las dos comparaciones con fuentes históricas externas
-y, si Python usa una SQLite anterior a la corrección de WAL, cuatro pruebas
-de esa función. Sin el SDK opcional de MCP se admiten las cuatro omisiones
-de aceptación MCP. Con Python 3.11 o posterior, instala `".[dev,gmp,mcp]"`
-y define `PID_TEST_REQUIRE_MCP=1` para exigir que las cuatro pasen.
+fallar el comando. El runner comprueba el nombre de la prueba y el motivo de
+cada omisión según plataforma, sanitizador, SQLite y dependencias disponibles.
+Los casos incluyen pruebas POSIX y Windows específicas, comparaciones con
+fuentes históricas, integración MariaDB y cuatro pruebas WAL FULL.
+Sin el SDK opcional de MCP se admiten sus cuatro omisiones de aceptación.
+Con Python 3.11 o posterior, instala `".[dev,gmp,mcp]"` y define
+`PID_TEST_REQUIRE_MCP=1` para exigir que las cuatro pasen.
 
 `python check_suite.py --timings` añade el tiempo de cada prueba Python y
 de cada ejecutable nativo a la salida de la suite.
+`python -B check_suite.py --jobs 4` reparte los módulos Python entre cuatro
+procesos y comprueba las omisiones del conjunto. En Windows se puede pedir
+el mismo reparto con `./check.ps1 -Jobs 4`. El valor predeterminado ejecuta
+la suite Python en un proceso.
 
 `make check` se limita al codec C y `make all SQLITE=0`
 permite compilar los binarios sin persistencia.
@@ -691,8 +702,9 @@ Para comprobar otra distribución SQLite corregida, pasa sus tres rutas:
 
 En Linux, elige un intérprete que use esa SQLite y enlaza el motor contra
 la misma biblioteca. `SQLITE_CFLAGS` y `SQLITE_LIBS` permiten pasar las
-rutas de una instalación específica. Usa una compilación limpia al
-cambiar las opciones del toolchain.
+rutas de una instalación específica. Make recompila o reenlaza al cambiar
+las opciones. Usa `BUILD_DIR=build/perfil` para conservar dos perfiles en
+directorios distintos.
 
 ```sh
 make check-d0 PYTHON=python3 SQLITE_PROFILE=corrected
@@ -707,7 +719,7 @@ Para instrumentar el motor y todos los drivers en Linux, pasa las opciones
 de compilación y enlace al mismo comando:
 
 ```sh
-make -j2 check-d0 CC=clang CXX=clang++ \
+PID_TEST_SANITIZED=1 make -j2 check-d0 CC=clang CXX=clang++ \
   CFLAGS='-std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer' \
   CXXFLAGS='-std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer' \
   LDFLAGS='-fsanitize=address,undefined'

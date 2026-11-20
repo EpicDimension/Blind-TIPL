@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from pid import DEFAULT_MAX_INSTRUCTIONS
+
 from .expressions import compile_parsed_expression, expression_width, read_expression
 from .imports import read_import, resolve_import
 from .programs import read_program
@@ -17,6 +19,14 @@ class _Source:
     imported_at: Token | None = None
     programs: dict = field(default_factory=dict)
     globals: dict = field(default_factory=dict)
+    merged_exports: set = field(default_factory=set)
+    shared_programs: bool = False
+
+    def writable_programs(self):
+        if self.shared_programs:
+            self.programs = self.programs.copy()
+            self.shared_programs = False
+        return self.programs
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,14 +45,43 @@ def _statement_boundary(tokens):
 
 
 def _import_programs(scope, programs, token):
-    for name in programs:
-        if name in scope.globals:
-            raise CompileError(f"imported program {name!r} conflicts with a global", token)
-    scope.programs.update(programs)
+    # The library cache retains every export table throughout validation. Once
+    # visible, a program name cannot subsequently be assigned to a global.
+    if id(programs) in scope.merged_exports:
+        return
+    if scope.globals:
+        for name in programs:
+            if name in scope.globals:
+                raise CompileError(f"imported program {name!r} conflicts with a global", token)
+    if scope.programs:
+        scope.writable_programs().update(programs)
+    else:
+        scope.programs = programs
+        scope.shared_programs = True
+    scope.merged_exports.add(id(programs))
 
 
-def _validate(source, path):
+_SOURCE_CHARS_PER_STATEMENT = 128
+
+
+def _work_limit(evaluator):
+    limit = getattr(evaluator, "max_instructions", None)
+    # A smaller analysis budget still allows reusing an already prepared PID.
+    return None if limit is None else max(DEFAULT_MAX_INSTRUCTIONS, limit)
+
+
+def _source_character_limit(work_limit):
+    return None if work_limit is None else work_limit * _SOURCE_CHARS_PER_STATEMENT
+
+
+def _validate(source, path, *, work_limit=None):
     source_name = str(path) if path is not None else "<stdin>"
+    remaining_chars = _source_character_limit(work_limit)
+    if remaining_chars is not None:
+        remaining_chars -= len(source)
+        if remaining_chars < 0:
+            raise CompileError("expanded script source character limit exceeded", Token("", 1, 1, source_name))
+    remaining_statements = work_limit
     stack = [_Source(Tokens(source, source_name), path, 0)]
     active = {path} if path is not None else set()
     libraries = {}
@@ -60,15 +99,19 @@ def _validate(source, path):
                     libraries[current.path] = current.programs
                     _import_programs(stack[-1], current.programs, current.imported_at)
             continue
+        if remaining_statements is not None:
+            if not remaining_statements:
+                raise CompileError("expanded script statement limit exceeded", start)
+            remaining_statements -= 1
         if start.text == "program":
-            name, program = read_program(tokens)
+            name, program = read_program(tokens, work_limit=work_limit)
             if name.text in definitions:
                 earlier = definitions[name.text]
                 raise CompileError(f"duplicate program {name.text!r} (first at {earlier.location})", name)
             if name.text in current.globals:
                 raise CompileError(f"program {name.text!r} conflicts with a global", name)
             definitions[name.text] = name
-            current.programs[name.text] = program
+            current.writable_programs()[name.text] = program
         elif start.text == "import":
             tokens.take()
             location = tokens.take()
@@ -81,7 +124,9 @@ def _validate(source, path):
             if programs is not None:
                 _import_programs(current, programs, start)
                 continue
-            text = read_import(imported, location)
+            text = read_import(imported, location, remaining_characters=remaining_chars)
+            if remaining_chars is not None:
+                remaining_chars -= len(text)
             active.add(imported)
             stack.append(_Source(Tokens(text, str(imported)), imported, scopes, start))
             scopes += 1
@@ -108,12 +153,14 @@ def _execute(expressions, evaluator, optimize):
 
     globals_by_scope = {}
     check_input = getattr(evaluator, "_check_compiled_input", None)
+    work_limit = _work_limit(evaluator)
     for expression in expressions:
         values = globals_by_scope.setdefault(expression.scope, {})
         try:
             try:
                 program = compile_parsed_expression(expression.actions, optimize=optimize, all_outputs=True,
-                                                    globals=values, _check_input=check_input)
+                                                    globals=values, _check_input=check_input,
+                                                    _work_limit=work_limit, _execution_only=True)
             except (CompileError, EvaluationError):
                 raise
             except (ValueError, RuntimeError) as error:
@@ -131,4 +178,4 @@ def _execute(expressions, evaluator, optimize):
 def run_script(source, evaluator, *, optimize=True, path=None):
     """Validate immediately and return an iterator over the printed results."""
     path = Path(path).resolve() if path is not None else None
-    return _execute(_validate(source, path), evaluator, optimize)
+    return _execute(_validate(source, path, work_limit=_work_limit(evaluator)), evaluator, optimize)

@@ -14,10 +14,11 @@ Windows, desde esta carpeta:
   .\census_l0_u64_build.ps1
   .\census_l0_u64_classify_build.ps1
 
--ReuseExisting permite reutilizar los objetos d0-nosqlite-final ya compilados;
-el manifiesto de ejecución debe registrar sus hashes. La compilación limpia
-sin ese interruptor recompila los módulos actuales. Se requieren MSVC, GMP y
-la biblioteca SQLite del SDK de Windows. El ejecutable no requiere Python.
+-ReuseExisting reutiliza los objetos de build/nosqlite con la misma DLL GMP
+que la instalación actual. El manifiesto de ejecución registra sus hashes.
+La compilación normal comprueba los módulos actuales. Ambos ejecutables y
+su DLL GMP se publican en build/census-l0-u64. Se requieren MSVC, GMP y la
+biblioteca SQLite del SDK de Windows. El ejecutable no requiere Python.
 
 run_census_l0_u64.py inventaría por defecto los archivos de código actuales;
 no necesita ningún manifiesto ignorado de una ejecución anterior. La opción
@@ -26,8 +27,8 @@ el inventario actual. Los objetos disponibles se registran como evidencia
 auxiliar, sin afirmar que todos formen parte del enlace del binario.
 
 Fase 1:
-  build/census_l0_u64 OFFSET COUNT DATABASE [CHUNK_SIZE=65536] [IDENTITY]
-  build/census_l0_u64 --inspect PID...
+  build/census-l0-u64/census_l0_u64.exe OFFSET COUNT DATABASE [CHUNK_SIZE=65536] [IDENTITY]
+  build/census-l0-u64/census_l0_u64.exe --inspect PID...
 
 OFFSET y COUNT están en [0,2^25]. PID=2^64-2^25+OFFSET: no se representa el
 extremo exclusivo 2^64 mediante un uint64_t. El rango completo usa OFFSET=0,
@@ -48,11 +49,11 @@ solver de producción. Los positivos y la decodificación se contrastan por
 separado contra los motores actuales.
 
 Fase 2A, potenciales y topología:
-  build/census_l0_u64_classify domains DATABASE LIMIT WORKER WORKERS BATCH
+  build/census-l0-u64/census_l0_u64_classify.exe domains DATABASE LIMIT WORKER WORKERS BATCH
 
 Fase 2B, control y admisión real de Flat:
-  build/census_l0_u64_classify control DATABASE LIMIT WORKER WORKERS BATCH
-  build/census_l0_u64_classify control_scoped DATABASE LIMIT WORKER WORKERS BATCH
+  build/census-l0-u64/census_l0_u64_classify.exe control DATABASE LIMIT WORKER WORKERS BATCH
+  build/census-l0-u64/census_l0_u64_classify.exe control_scoped DATABASE LIMIT WORKER WORKERS BATCH
 
 LIMIT=0 procesa todos los pendientes. Los valores predeterminados son
 WORKER=0, WORKERS=1, BATCH=128. Los workers se reparten por WordID % WORKERS.

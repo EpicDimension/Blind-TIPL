@@ -38,7 +38,7 @@ $studies = (Resolve-Path '/ruta/al/build/con/los/censos-congelados').Path
 .\build.ps1 -D0 -OutputName d0-readers.exe
 $env:L0_GENERIC_EXE = (Resolve-Path build/l0_generic_native/l0-readers.exe).Path
 $env:D0_CPP_EXE = (Resolve-Path build/d0-readers.exe).Path
-python -B -m unittest test_l0_next test_l0_affine_geometric test_l0_affine_integration test_l0_dominant test_l0_dominant_integration
+python -B -m unittest -v UTests.test_l0_next UTests.test_l0_affine_geometric UTests.test_l0_affine_integration UTests.test_l0_dominant UTests.test_l0_dominant_integration
 python -B audit_l0_readers.py $studies $env:L0_GENERIC_EXE build/readers/route1.json --route 1
 python -B audit_l0_readers.py $studies $env:L0_GENERIC_EXE build/readers/route4.json --route 4 --after build/readers/route1.json
 python -B audit_l0_readers.py $studies $env:L0_GENERIC_EXE build/readers/route4-sample.json --route 4 --sample 15 --repeats 64

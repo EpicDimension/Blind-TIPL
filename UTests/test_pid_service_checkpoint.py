@@ -5,7 +5,7 @@ for _p in (_Path(__file__).resolve().parent, _Path(__file__).resolve().parents[1
     if str(_p) not in _sys.path:
         _sys.path.insert(0, str(_p))
 
-from contextlib import closing, redirect_stderr
+from contextlib import closing, nullcontext, redirect_stderr
 import io
 import json
 from pathlib import Path
@@ -15,14 +15,95 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from compiler.backends import EvaluationError, WorkerExited, WorkerMemoryError
+from compiler.backends import CacheDataRejected, EvaluationError, GmpEvaluator, WorkerExited, WorkerMemoryError
 from d0 import Pool
 from native_test_paths import BUILD, native_executable, native_timeout
 from pid import Limits, encode
 from pid_service import execution
+from pid_service.cache import CacheCatalog
 
 
 class ServiceCheckpointProtocolTests(unittest.TestCase):
+    bundle = {"entry": "main.xd", "files": {
+        "main.xd": "program $move(x,y) {0=[x,y] (x||y)}\n$move(3,4)\n",
+    }, "optimize": False}
+
+    def test_startup_failure_is_logged_as_infrastructure_and_has_no_client_path(self):
+        with TemporaryDirectory() as folder:
+            executable = Path(folder)/"missing-d0"
+            secret = Path(folder)/"private-checkpoint.sqlite"
+            engine = execution.CachedGmpEvaluator(executable, checkpoint=secret)
+            for failure in (OSError, RuntimeError, EvaluationError):
+                with self.subTest(failure=failure):
+                    with (patch.object(GmpEvaluator, "_start", side_effect=failure(f"unable to open {secret}")),
+                          self.assertLogs() as logs):
+                        answer = execution.run_bundle(self.bundle, engine)
+                    self.assertEqual(answer, {"returncode": 2, "reason": "worker_lost", "stdout": "",
+                                              "stderr": "pid-service: worker unavailable\n"})
+                    self.assertIn(str(secret), "\n".join(logs.output))
+                    self.assertIsNone(engine._process)
+
+    def test_script_failure_still_has_bundle_location(self):
+        bundle = {"entry": "main.xd", "files": {"main.xd": "17\n$missing(1)\n"}, "optimize": False}
+        answer = execution.run_bundle(bundle, execution.PythonEvaluator())
+        self.assertEqual(answer["reason"], "script")
+        self.assertIn("main.xd:2", answer["stderr"])
+
+    def test_rejected_seed_is_not_rematerialized_before_checkpoint_on_restart(self):
+        with TemporaryDirectory() as folder:
+            base = Path(folder)
+            checkpoint = base/"worker.sqlite"
+            seed = base/"source.sqlite"
+            other = base/"replacement.sqlite"
+            pool = Pool()
+            pool.analyze(7)
+            pool.save(seed)
+            pool.analyze(1)
+            pool.save(other)
+            catalog = CacheCatalog(base/"catalog", max_bytes=1 << 20)
+            rejected, changed = catalog.publish(seed), catalog.publish(other)
+            content = catalog.artifact_path(rejected).read_bytes()
+            # The process that installs a seed may leave before any job
+            # evaluates it. The next process still has to recognize its bytes.
+            installer = execution.CachedGmpEvaluator("unused", checkpoint=checkpoint,
+                                                    cache_catalog=catalog.root, seed=rejected)
+            with execution.own_checkpoint(checkpoint):
+                installer._restore_seed()
+            for _ in range(2):
+                evaluator = execution.CachedGmpEvaluator("unused", checkpoint=checkpoint,
+                                                        cache_catalog=catalog.root, seed=rejected)
+                with (execution.own_checkpoint(checkpoint), patch.object(GmpEvaluator, "_start"),
+                      patch.object(evaluator, "_database", side_effect=CacheDataRejected("invalid fact")),
+                      self.assertLogs()):
+                    evaluator._restore_seed()
+                    evaluator._start()
+                self.assertFalse(checkpoint.exists())
+            quarantine, = base.glob(checkpoint.name+".corrupt-*")
+            self.assertEqual((quarantine/checkpoint.name).read_bytes(), content)
+
+            evaluator = execution.CachedGmpEvaluator("unused", checkpoint=checkpoint,
+                                                    cache_catalog=catalog.root, seed=changed)
+            with (execution.own_checkpoint(checkpoint), patch.object(GmpEvaluator, "_start"),
+                  patch.object(evaluator, "_database") as load):
+                evaluator._restore_seed()
+                evaluator._start()
+            load.assert_called_once_with("load")
+            self.assertEqual(checkpoint.read_bytes(), catalog.artifact_path(changed).read_bytes())
+
+            unrelated = base/"unrelated.sqlite"
+            unrelated_content = catalog.artifact_path(changed).read_bytes()
+            unrelated.write_bytes(unrelated_content)
+            evaluator = execution.CachedGmpEvaluator("unused", checkpoint=unrelated,
+                                                    cache_catalog=catalog.root, seed=rejected)
+            with (execution.own_checkpoint(unrelated), patch.object(GmpEvaluator, "_start"),
+                  patch.object(evaluator, "_database", side_effect=CacheDataRejected("invalid fact")),
+                  self.assertLogs()):
+                evaluator._restore_seed()
+                evaluator._start()
+            quarantine, = base.glob(unrelated.name+".corrupt-*")
+            self.assertEqual((quarantine/unrelated.name).read_bytes(), unrelated_content)
+            self.assertFalse((quarantine/"rejected-seed").exists())
+
     def test_old_native_binary_uses_full_save(self):
         evaluator = execution.CachedGmpEvaluator("legacy", checkpoint=Path("cache.sqlite"))
         evaluator._process = object()
@@ -39,10 +120,16 @@ class ServiceCheckpointProtocolTests(unittest.TestCase):
         stdin = SimpleNamespace(buffer=io.BytesIO(b'{}\n{"checkpoint":true}\n{"checkpoint":true}\n'))
         stdout = SimpleNamespace(buffer=io.BytesIO())
         evaluator = Mock()
+        evaluator._process = object()
+        evaluator._may_checkpoint = True
         evaluator.save.side_effect = (RuntimeError("locked"), {"saved": True})
         args = SimpleNamespace(checkpoint=Path("cache.sqlite"), checkpoint_every=16, work_dir=None)
+        def evaluate(*args, **kwargs):
+            evaluator._checkpoint_used = True
+            return {"returncode": 0}
+
         with (patch.object(execution.sys, "stdin", stdin), patch.object(execution.sys, "stdout", stdout),
-              patch.object(execution, "run_bundle", return_value={"returncode": 0}), self.assertLogs()):
+              patch.object(execution, "run_bundle", side_effect=evaluate), self.assertLogs()):
             execution._serve_slot(evaluator, args)
         self.assertEqual([json.loads(row) for row in stdout.buffer.getvalue().splitlines()],
                          [{"returncode": 0}, {"checkpoint": False}, {"checkpoint": True}])
@@ -54,7 +141,9 @@ class ServiceCheckpointProtocolTests(unittest.TestCase):
                               (MemoryError(), "oom"),
                               (WorkerExited("journal full"), "worker_lost"),
                               (EvaluationError("invalid program"), "script")):
-            with self.subTest(error=error), patch.object(execution, "run_script", side_effect=error) as run:
+            diagnostics = self.assertLogs() if isinstance(error, (WorkerMemoryError, WorkerExited)) else nullcontext()
+            with (self.subTest(error=error), patch.object(execution, "run_script", side_effect=error) as run,
+                  diagnostics):
                 result = execution.run_bundle(bundle, Mock())
                 self.assertEqual((result["returncode"], result["reason"]), (2, reason))
                 run.assert_called_once()
@@ -87,18 +176,43 @@ class ServiceCheckpointProtocolTests(unittest.TestCase):
         stdin = SimpleNamespace(buffer=io.BytesIO(b'{}\n{}\n{"checkpoint":true}\n{}\n'))
         stdout = SimpleNamespace(buffer=io.BytesIO())
         evaluator = Mock()
-        evaluator.save.side_effect = (WorkerExited("journal full"), None, {"saved": True})
+        evaluator._may_checkpoint = True
+        evaluator.save.side_effect = (WorkerExited("journal full"), {"saved": True})
         args = SimpleNamespace(checkpoint=Path("cache.sqlite"), checkpoint_every=1, work_dir=None)
         lost = {"returncode": 2, "reason": "worker_lost"}
         succeeded = {"returncode": 0}
+        replies = iter((lost, succeeded, succeeded))
+
+        def evaluate(*args, **kwargs):
+            answer = next(replies)
+            evaluator._process = None if answer is lost else object()
+            evaluator._checkpoint_used = answer is succeeded
+            return answer
+
         with (patch.object(execution.sys, "stdin", stdin), patch.object(execution.sys, "stdout", stdout),
-              patch.object(execution, "run_bundle", side_effect=(lost, succeeded, succeeded)) as run,
+              patch.object(execution, "run_bundle", side_effect=evaluate) as run,
               self.assertLogs()):
             execution._serve_slot(evaluator, args)
         self.assertEqual([json.loads(row) for row in stdout.buffer.getvalue().splitlines()],
-                         [lost, succeeded, {"checkpoint": False}, succeeded])
+                         [lost, succeeded, {"checkpoint": True}, succeeded])
         self.assertEqual(run.call_count, 3)
-        self.assertEqual(evaluator.save.call_count, 3)
+        self.assertEqual(evaluator.save.call_count, 2)
+
+    def test_slot_does_not_save_for_an_invalid_script_or_failed_start(self):
+        engine = execution.CachedGmpEvaluator("unused", checkpoint=Path("cache.sqlite"))
+        invalid = {"entry": "main.xd", "files": {"main.xd": "$missing(1)\n"}, "optimize": False}
+        payloads = invalid, self.bundle, {"checkpoint": True}
+        stdin = SimpleNamespace(buffer=io.BytesIO(b"".join(execution.encode(row)+b"\n" for row in payloads)))
+        stdout = SimpleNamespace(buffer=io.BytesIO())
+        args = SimpleNamespace(checkpoint=engine.checkpoint, checkpoint_every=1, work_dir=None)
+        with (patch.object(execution.sys, "stdin", stdin), patch.object(execution.sys, "stdout", stdout),
+              patch.object(GmpEvaluator, "_start", side_effect=OSError("private path")),
+              patch.object(engine, "save") as save, self.assertLogs()):
+            execution._serve_slot(engine, args)
+        script, start, checkpoint = map(json.loads, stdout.buffer.getvalue().splitlines())
+        self.assertEqual((script["reason"], start["reason"], checkpoint), ("script", "worker_lost",
+                                                                            {"checkpoint": True}))
+        save.assert_not_called()
 
     def test_seed_requires_checkpoint(self):
         output = io.StringIO()

@@ -164,6 +164,46 @@ class HotD0Tests(unittest.TestCase):
                 for variable in range(len(matrix)):
                     self.assertEqual(engine.first_zero(initial, variable), matrix_zeros(matrix, initial, variable))
 
+    def test_transient_prefix_respects_quota_without_discarding_a_fitting_state(self):
+        from d0_small_power import NumericLimitExceeded, numeric_budget
+
+        raw = ((0, 0, 0, 0), (1, 0, 0, 0), (0, 0, 16, 0), (0, 1, 0, 1))
+        small, large = (1, 0, 0, 1), (1, 0, 1, 4)
+        power = power_oracle(raw, 2)
+        for limit, aggregate in ((8, 256), (9, 13)):
+            with self.subTest(limit=limit, aggregate=aggregate):
+                engine = Pool().from_matrix(raw)
+                with numeric_budget(limit, aggregate_bits=aggregate):
+                    self.assertEqual(engine.apply(small, 2), matvec(power, small))
+                    self.assertIsNone(engine.kernel.transient[3])
+                    with self.assertRaises(NumericLimitExceeded):
+                        engine.apply(large, 2)
+                with numeric_budget(9):
+                    self.assertEqual(engine.apply(large, 2), matvec(power, large))
+                    self.assertIsNotNone(engine.kernel.transient[3])
+                with numeric_budget(limit, aggregate_bits=aggregate):
+                    self.assertEqual(engine.apply(small, 2), matvec(power, small))
+                    with self.assertRaises(NumericLimitExceeded):
+                        engine.apply(large, 2)
+
+    def test_numeric_overflow_in_sparse_totals_has_the_quota_exception(self):
+        from d0_guarded import _add
+        from d0_hot import _Scatter, row_dot
+        from d0_small_power import NumericLimitExceeded, numeric_budget
+        from resources import _debit
+
+        terms, values = ((0, 1), (1, 1)), (7, 1)
+        queries = (
+            ('row', lambda: row_dot(terms, values)),
+            ('scatter', lambda: _Scatter((0, 0)).apply(values, 1)),
+            ('guard', lambda: _add(((0, 7),), ((0, 1),))),
+            ('resource', lambda: _debit(terms, values, 3)),
+        )
+        with numeric_budget(3):
+            for name, query in queries:
+                with self.subTest(name=name), self.assertRaises(NumericLimitExceeded):
+                    query()
+
     def test_rectangular_boundary_with_arbitrary_precision_values(self):
         for matrix in (TRANSIENT, NILPOTENT, GROWING, FANOUT_PREFIX):
             engine = Pool().from_matrix(matrix)

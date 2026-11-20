@@ -1989,16 +1989,16 @@ struct Program::Impl {
         if(!prepare_missing)return nullptr;
         std::optional<CalWord> word;bool shared_word=false;std::size_t word_id=0;
         if(n<=16&&(n+1)<=limits.matrix_cells/(n+1)&&original.size()<=limits.work/(n+1)/(n+1)/phases){
-            word=compile_cal(n,original,x,mask,cap,stop,phases,nullptr,&calendar_input(synthetic,x,cap));
+            word.emplace(compile_cal(n,original,x,mask,cap,stop,phases,nullptr,&calendar_input(synthetic,x,cap)));
             for(const auto&row:word->matrix)if(!bounded_bits(row,limits.coefficient_bits)){word.reset();break;}
-            if(word){auto known=cal_words.find(SharedWord{0,word->data});shared_word=known!=cal_words.end();word_id=shared_word?known->id:cal_words.size();if(shared_word)word->share(known->data,word->epoch_data);else{++stats.calendar_proofs;prepare_cal(*word,limits.coefficient_bits);}}
+            if(word){auto known=cal_words.find(SharedWord{0,word->data});shared_word=known!=cal_words.end();word_id=shared_word?known->id:cal_words.size();if(shared_word)word.emplace(std::move(*word).with_data(known->data));else{++stats.calendar_proofs;prepare_cal(*word,limits.coefficient_bits);}}
         }
         std::ptrdiff_t end=-1;
         if(word){const auto group_key=std::make_pair(word_id,stop?*stop:n);auto group=cal_epoch_groups.find(group_key);const bool new_group=group==cal_epoch_groups.end();std::size_t cost=calendar_record_cost(*word,!shared_word)+(new_group?128:0);
             if(prefix>word->tests.size())throw std::logic_error("calendar trie prefix exceeds original PCs");const auto needed=word->tests.size()-prefix;
             cost+=128*needed;if(needed>limits.regions-cal_roots.size()-cal_nodes.size()-cal_extra_nodes||cost>limits.cache_bytes-cal_bytes||(ledger&&!ledger->reserve(needed,cost)))word.reset();
             else{cal_bytes+=cost;if(!shared_word){share_word(*word);cal_words.emplace(SharedWord{word_id,word->data});}if(new_group)group=cal_epoch_groups.emplace(group_key,SharedEpoch{cal_records.size(),std::make_shared<EpochMap>()}).first;
-                word->orbit_ident=group->second.representative;word->share(word->data,group->second.data);cal_records.push_back(std::move(*word));end=-static_cast<std::ptrdiff_t>(cal_records.size())-1;
+                word->orbit_ident=group->second.representative;word->epoch_data=group->second.data;cal_records.push_back(std::move(*word));end=-static_cast<std::ptrdiff_t>(cal_records.size())-1;
                 for(std::size_t j=cal_records.back().tests.size();j>prefix;--j){const auto&p=cal_records.back().tests[j-1];BinaryNode node;node.form=p.form;form_pool().intern(node.form);node.child[p.positive?1:0]=end;cal_nodes.push_back(std::move(node));end=static_cast<std::ptrdiff_t>(cal_nodes.size());}
             }
         }
@@ -2051,18 +2051,19 @@ struct Program::Impl {
                 auto at=static_cast<std::size_t>(-link-2);if(at>=records||!seen_records.insert(at).second)throw std::invalid_argument("aliased or invalid calendar record");
                 const auto phases=std::get<2>(context.first);if(n>16||(n+1)>limits.matrix_cells/(n+1)||original.size()>limits.work/(n+1)/(n+1)/phases)throw std::invalid_argument("calendar exceeds work profile");
                 Vector zeros(n);const auto& initial_mask=std::get<0>(context.first);Z cap;auto stop=std::get<1>(context.first)==n?std::nullopt:std::optional<std::size_t>(std::get<1>(context.first));
-                auto word=compile_cal(n,original,zeros,initial_mask,cap,stop,phases,&entries[at].first);
-                if(word.tests.size()!=visit.path.size())throw std::invalid_argument("calendar PCs differ from serialized path");
-                for(std::size_t k=0;k<visit.path.size();++k){auto node=visit.path[k].first;if(word.tests[k].positive!=visit.path[k].second||!same_vector(word.tests[k].form,raw[node].form))throw std::invalid_argument("calendar form is not an original PC reader");verified_nodes.insert(node);}
-                for(const auto&row:word.matrix)if(!bounded_bits(row,limits.coefficient_bits))throw std::invalid_argument("calendar matrix exceeds coefficient profile");
-                auto known=cal_words.find(SharedWord{0,word.data});const bool shared=known!=cal_words.end();auto word_id=shared?known->id:cal_words.size();
-                if(shared){if(entries[at].second&&!known->data->proved)throw std::invalid_argument("inconsistent loaded calendar clock states");word.share(known->data,word.epoch_data);}
-                else if(entries[at].second){prepare_cal(word,limits.coefficient_bits);if(!word.proved)throw std::invalid_argument("loaded calendar clock proof failed");}
+                auto candidate=compile_cal(n,original,zeros,initial_mask,cap,stop,phases,&entries[at].first);
+                if(candidate.tests.size()!=visit.path.size())throw std::invalid_argument("calendar PCs differ from serialized path");
+                for(std::size_t k=0;k<visit.path.size();++k){auto node=visit.path[k].first;if(candidate.tests[k].positive!=visit.path[k].second||!same_vector(candidate.tests[k].form,raw[node].form))throw std::invalid_argument("calendar form is not an original PC reader");verified_nodes.insert(node);}
+                for(const auto&row:candidate.matrix)if(!bounded_bits(row,limits.coefficient_bits))throw std::invalid_argument("calendar matrix exceeds coefficient profile");
+                auto known=cal_words.find(SharedWord{0,candidate.data});const bool shared=known!=cal_words.end();auto word_id=shared?known->id:cal_words.size();
+                if(shared&&entries[at].second&&!known->data->proved)throw std::invalid_argument("inconsistent loaded calendar clock states");
+                auto word=shared?std::move(candidate).with_data(known->data):std::move(candidate);
+                if(!shared&&entries[at].second){prepare_cal(word,limits.coefficient_bits);if(!word.proved)throw std::invalid_argument("loaded calendar clock proof failed");}
                 const auto group_key=std::make_pair(word_id,stop?*stop:n);auto group=cal_epoch_groups.find(group_key);const bool new_group=group==cal_epoch_groups.end();
                 cost+=calendar_record_cost(word,!shared)+(new_group?128:0);
                 if(!shared)cal_words.emplace(SharedWord{word_id,word.data});if(new_group)group=cal_epoch_groups.emplace(group_key,SharedEpoch{at,std::make_shared<EpochMap>()}).first;else group->second.representative=std::min(group->second.representative,at);
-                word.orbit_ident=group->second.representative;word.share(word.data,group->second.data);
-                if(cost>limits.cache_bytes)throw std::invalid_argument("calendar exceeds byte profile");restored[at]=std::move(word);
+                word.orbit_ident=group->second.representative;word.epoch_data=group->second.data;
+                if(cost>limits.cache_bytes)throw std::invalid_argument("calendar exceeds byte profile");restored[at].emplace(std::move(word));
             }
         }
         if(seen_nodes.size()!=raw.size()||verified_nodes.size()!=raw.size()||seen_records.size()!=records)throw std::invalid_argument("unreachable or unproved OPEN calendar node");
@@ -3071,6 +3072,7 @@ struct Program::Impl {
         unsigned long credit=short_state?mpz_get_ui(horizon):limits.probe_after?limits.probe_after:1;
         Vector cycle_state;std::vector<std::uint64_t> cycle_small;
         bool cycle_active=false,cycle_is_small=false,slice_attempted=false;Z cycle_date;
+        bool first_stop_probe=true;
         // The large-T flow route already used this calendar. Reuse one
         // useful macro on moderate T only after the scalar route struggles.
         bool calendar_available=!short_state&&limits.accelerate&&n<=16&&has_delta&&proof.kind!=ProofKind::none&&
@@ -3104,11 +3106,15 @@ struct Program::Impl {
                 PassWork(stats).discard_since(before,stats);
             }
             if(limits.accelerate&&!credit&&mpz_cmp_ui(remaining.v,1)>0){
-                // Preserve the STOP checkpoint schedule across optional
-                // probes. State-only execution can retain the narrow lane.
                 if(small){
                     for(std::size_t i=0;i<n;++i)set_u64(x[i],xs[i]);
-                    if(stop){small=false;xs.clear();}
+                    if(stop&&first_stop_probe){
+                        first_stop_probe=false;
+                        if(checked||termination_only){small=false;xs.clear();}
+                        // The total cannot grow and fits in uint64_t. Keep the narrow
+                        // state but renew the cycle sample at the usual probe.
+                        else cycle_active=false;
+                    }
                 }
                 if(jump(x,remaining,answer.steps,stop,answer.terminated,termination_only)){
                     small=false;xs.clear();
@@ -3440,7 +3446,11 @@ struct Program::Impl {
 Program::Program(std::size_t n,const std::vector<pid_row>& rows,const Limits& lim,std::shared_ptr<Ledger> ledger):impl(std::make_shared<Impl>(n,rows,lim,std::move(ledger))){}
 std::size_t Program::width()const{return impl->n;}
 const std::vector<pid_row>& Program::rows()const{return impl->original;}
-Result Program::evaluate(const Vector& x,mpz_srcptr t,std::optional<std::size_t> stop){return impl->evaluate(x,t,stop);}
+Result Program::evaluate(const Vector& x,mpz_srcptr t,std::optional<std::size_t> stop){
+    auto result=impl->evaluate(x,t,stop);
+    numeric_limit::check_state(result.values);
+    return result;
+}
 Zero Program::first_zero(const Vector& x,mpz_srcptr t,std::size_t stop){return impl->first_zero(x,t,stop);}
 std::optional<Zero> Program::first_zero_global(const Vector& input,std::size_t variable){
     return first_zero_global_impl(input,variable,true);

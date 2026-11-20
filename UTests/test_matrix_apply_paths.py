@@ -10,7 +10,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from d0 import Pool
+from d0 import Pool, _nonzero_rows
+from d0_binary import Reader
+from d0_small_power import NumericLimitExceeded, numeric_budget
 from test_d0_sqlite import BUILD, Native
 from test_small_power import binary_power
 
@@ -21,6 +23,66 @@ def applied(matrix, values, steps):
 
 
 class MatrixApplyPathTests(unittest.TestCase):
+    def test_sparse_checked_apply_and_square_respect_exact_bit_limits(self):
+        width = 16
+        for coefficient in (1 << 15, 1 << 70):
+            # The first row is zero, but column zero is used by another row.
+            matrix = tuple(tuple(coefficient if i and j in (i, (i+5) % width) else 0
+                                 for j in range(width)) for i in range(width))
+            values = (coefficient,)*width
+            expected = applied(matrix, values, 1)
+            squared = binary_power(matrix, 2)
+            for operation, output in (('apply', expected), ('power', tuple(v for row in squared for v in row))):
+                bits = max(value.bit_length() for value in output)
+                aggregate = sum(value.bit_length() or 1 for value in output)
+                for limit, total in ((bits, aggregate), (bits-1, aggregate), (bits-2, aggregate),
+                                     (bits, aggregate-1)):
+                    with self.subTest(operation=operation, coefficient=coefficient, bits=limit, total=total):
+                        program = Pool().from_matrix(matrix)
+                        self.assertIsNone(program.kernel.scalar_rows)
+                        call, args = (program.apply, (values,)) if operation == 'apply' else (program.power, (2,))
+                        with numeric_budget(limit, aggregate_bits=total):
+                            if limit == bits and total == aggregate:
+                                actual = call(*args)
+                                if operation == 'power':
+                                    actual = tuple(tuple(map(int, row)) for row in actual)
+                                self.assertEqual(actual, expected if operation == 'apply' else squared)
+                            else:
+                                with self.assertRaises(NumericLimitExceeded):
+                                    call(*args)
+
+    def test_bounded_sparse_square_indexes_three_terms_per_row(self):
+        width = 24
+        coefficient = 1 << 15
+        matrix = tuple(tuple(coefficient if j in (i, (i+5) % width, (i+11) % width) else 0
+                             for j in range(width)) for i in range(width))
+        expected = binary_power(matrix, 2)
+        limit = max(v.bit_length() for row in expected for v in row)
+        aggregate = sum(v.bit_length() or 1 for row in expected for v in row)
+
+        program = Pool().from_matrix(matrix)
+        encoding = Reader(program.kernel.blob)
+        self.assertEqual((encoding.u(), encoding.u(), encoding.u()), (width, 8, 3*width))
+        self.assertIsNone(program.kernel.scalar_rows)
+        with (numeric_budget(coefficient.bit_length(), aggregate_bits=aggregate),
+              patch('d0._nonzero_rows', wraps=_nonzero_rows) as index,
+              self.assertRaises(NumericLimitExceeded)):
+            program.power(2)
+        index.assert_not_called()
+
+        with (numeric_budget(limit, aggregate_bits=aggregate),
+              patch('d0._nonzero_rows', wraps=_nonzero_rows) as index):
+            actual = tuple(map(tuple, program.power(2).tolist()))
+        self.assertEqual(actual, expected)
+        index.assert_called_once_with(program.kernel.array)
+
+        for bits, total in ((limit-1, aggregate), (limit, aggregate-1)):
+            with (self.subTest(bits=bits, aggregate=total),
+                  numeric_budget(bits, aggregate_bits=total)):
+                for prepared in (program, Pool().from_matrix(matrix)):
+                    with self.assertRaises(NumericLimitExceeded):
+                        prepared.power(2)
+
     def test_medium_dense_integer_product_keeps_exact_rows(self):
         width = 24
         a = tuple(tuple((1 << 420)+(i+1)*(j+2) for j in range(width))

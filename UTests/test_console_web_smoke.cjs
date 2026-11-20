@@ -26,6 +26,23 @@ function instrumentWorker() {
         };
         self.addEventListener('message', ({data}) => {
             fault = data.fault;
+            if (data.action === 'init' && (fault === 'NotAllowedError' || fault === 'SecurityError')) {
+                const name = fault;
+                navigator.storage.getDirectory = async () => {
+                    throw new DOMException('Storage unavailable in this test context', name);
+                };
+            }
+            if (data.action === 'init' && fault === 'deny-files') {
+                FileSystemDirectoryHandle.prototype.getFileHandle = async () => {
+                    throw new DOMException('File access unavailable', 'NotAllowedError');
+                };
+            }
+            if (data.action === 'reset' && fault?.startsWith('remove:')) {
+                const name = fault.slice('remove:'.length);
+                FileSystemDirectoryHandle.prototype.removeEntry = async () => {
+                    throw new DOMException('Injected removal failure', name);
+                };
+            }
             if (fault !== 'trap' && fault !== 'observe') return;
             const ccall = engine.ccall;
             const free = engine._free;
@@ -53,15 +70,19 @@ function instrumentWorker() {
     };
 
     window.observations = [];
+    window.workerRequests = [];
     const NativeWorker = Worker;
     window.Worker = class extends NativeWorker {
         constructor(...args) {
             super(...args);
+            window.consoleWorker = this;
             this.addEventListener('message', ({data}) => {
                 if (data.observation) window.observations.push(data.observation);
+                if (data.result) window.lastWorkerResult = data.result;
             });
         }
         postMessage(data, transfer) {
+            window.workerRequests.push(data.action);
             if (window.nextFault?.action === data.action) {
                 data = {...data, fault: window.nextFault.type};
                 window.nextFault = undefined;
@@ -230,6 +251,94 @@ async function main() {
             assert.equal(await source(page), 'cooked');
             assert.deepEqual(await errors(page), []);
         });
+
+        await check('Leaving a disconnected PID', origin, async page => {
+            await submit(page, '7');
+            await submit(page, '1-3 0');
+            const before = await page.evaluate(() => {
+                window.consoleWorker.dispatchEvent(new ErrorEvent('error', {message: 'Worker disconnected'}));
+                return window.workerRequests.length;
+            });
+            await submit(page, '0');
+            assert.equal(await page.locator('#prompt').textContent(), '0>');
+            assert.equal(await page.evaluate(() => window.workerRequests.length), before);
+            assert.deepEqual(await rows(page), sweep);
+            await submit(page, '7');
+            assert.equal(await source(page), 'sqlite');
+            assert.deepEqual(await errors(page), []);
+        }, true);
+
+        for (const name of ['NotAllowedError', 'SecurityError']) {
+            await check('OPFS unavailable with ' + name, origin, async page => {
+                await submit(page, '7', name, 'init');
+                assert.equal(await page.locator('#prompt').textContent(), '2>');
+                assert.equal(await cacheMode(page), 'Caché en memoria');
+                await submit(page, '1-3 0');
+                assert.deepEqual(await rows(page), sweep);
+                assert.deepEqual(await errors(page), []);
+                await reset(page);
+                await submit(page, '7');
+                assert.equal(await cacheMode(page), '');
+                assert.equal(await source(page), 'cooked');
+            }, true);
+        }
+
+        await check('Reset with no OPFS directory', origin, async page => {
+            await reset(page);
+            assert.equal(await page.evaluate(() => window.lastWorkerResult.persistent), true);
+            await submit(page, '7');
+            assert.equal(await source(page), 'cooked');
+        }, true);
+
+        for (const name of ['NotAllowedError', 'SecurityError']) {
+            await check('RAM reset with deletion denied by ' + name, origin, async page => {
+                await submit(page, '7', 'deny-files', 'init');
+                assert.equal(await cacheMode(page), 'Caché en memoria');
+                await page.evaluate(type => { window.nextFault = {type, action: 'reset'}; }, 'remove:' + name);
+                await reset(page);
+                assert.equal(await page.evaluate(() => window.lastWorkerResult.persistent), false);
+                assert.equal(await page.evaluate(() => navigator.locks.request('pid-system-wasm/cache',
+                    {ifAvailable: true}, lock => Boolean(lock))), true);
+                await submit(page, '7');
+                assert.equal(await cacheMode(page), '');
+                assert.equal(await source(page), 'cooked');
+            }, true);
+        }
+
+        await check('A reset respects an existing exclusive OPFS lock', origin, async page => {
+            await page.evaluate(() => new Promise(ready => {
+                window.heldLock = navigator.locks.request('pid-system-wasm/cache', () => new Promise(release => {
+                    window.releaseLock = release;
+                    ready();
+                }));
+            }));
+            page.once('dialog', dialog => dialog.accept());
+            await page.locator('#reset').click();
+            await idle(page);
+            assert.match(await page.evaluate(() => window.lastWorkerResult.error), /otra pestaña/);
+            assert.equal(await page.evaluate(() => navigator.locks.request('pid-system-wasm/cache',
+                {ifAvailable: true}, lock => Boolean(lock))), false);
+            await page.evaluate(() => { window.releaseLock(); return window.heldLock; });
+            await submit(page, '7');
+            assert.equal(await source(page), 'cooked');
+        }, true);
+
+        for (const closed of [false, true]) {
+            await check('Failed deletion preserves the OPFS cache, session closed=' + closed, origin, async page => {
+                await submit(page, '7');
+                await submit(page, '0');
+                if (closed) await submit(page, '0');
+                await page.evaluate(() => { window.nextFault = {type: 'remove:SecurityError', action: 'reset'}; });
+                page.once('dialog', dialog => dialog.accept());
+                await page.locator('#reset').click();
+                await idle(page);
+                assert.equal(await page.evaluate(() => window.lastWorkerResult.error), 'Injected removal failure');
+                assert.equal(await page.evaluate(() => navigator.locks.request('pid-system-wasm/cache',
+                    {ifAvailable: true}, lock => Boolean(lock))), true);
+                await submit(page, '7');
+                assert.equal(await source(page), 'sqlite');
+            }, true);
+        }
 
         for (const action of ['select', 'evaluate']) {
             await check('OPFS quota during ' + action, origin, async page => {

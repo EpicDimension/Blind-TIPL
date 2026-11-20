@@ -165,6 +165,22 @@ def periodic_resource(periods=(11, 13)):
 
 
 class ResourceTests(unittest.TestCase):
+    def test_geometric_crossing_uses_debit_as_well_as_reserve(self):
+        raw = tuple(row for reserve in (4, 5, 6, 7, 7)
+                    for row in (((0, reserve), (), (1,)), ((1,), (), (0,))))
+        raw += (((0,), (), (1, 2)), ((1,), (), (0, 3)), ((2,), (), (0,)), ((3,), (), (0,)))
+        fuel = sum(3**step for step in range(31))+1
+        initial = {0: 1, 1: 0, 2: 0, 3: 0, 4: fuel, 5: fuel, 6: fuel, 7: fuel+1}
+        plan, program, values, labels = prepared(raw, initial)
+        stop = labels[7]  # The largest reserve has the highest debit and runs out first.
+        under, crossing = (literal(program, values, horizon) for horizon in (30, 31))
+        self.assertTrue(all(under[labels[i]] for i in (4, 5, 6, 7)))
+        self.assertEqual(crossing[stop], 0)
+        self.assertEqual(plan.apply(values, 30), under)
+        self.assertEqual(plan.apply(values, 32), literal(program, values, 32))
+        event = plan.evaluate(values, 35, stop_variable=stop)
+        self.assertEqual((event.values, event.steps, event.first_zero), (crossing, 31, 31))
+
     def test_resident_reserves_can_answer_a_bounded_date_from_capped_replay(self):
         _, rows, initial = next(case for case in directed() if case[0] == 'shared_reserve')
         plan, program, values, labels = prepared(rows, initial)

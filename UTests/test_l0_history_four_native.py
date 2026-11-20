@@ -92,6 +92,51 @@ class HistoryFourNative(unittest.TestCase):
         self.assertEqual(plan.run_bounded(stopped, horizon, 2).steps, 2)
         self.assertEqual(plan.first_zero_global(stopped, 2).steps, 2)
 
+    def test_history_keys_after_one_or_many_turns_match_literal_passes(self):
+        rows, width = pending_rows(18446744073693425755)
+        # Both inputs leave a three-phase cycle before STOP. They complete
+        # one and nine turns respectively, then encounter different policies.
+        for initial, stop_at, skipped in (((25, 11, 0, 11, 5, 61), 12, 3),
+                                          ((5, 2, 1, 61, 0, 61), 44, 27)):
+            with self.subTest(initial=initial):
+                plan = GenericPlan(rows, width, ledger=Ledger())
+                self.assertEqual(plan.prepare_history_four(), 2)
+                four = plan._four
+                expected = literal(rows, initial, 50, 0)
+                self.assertEqual(expected.first_zero, stop_at)
+                with patch.object(four, 'cycles', wraps=four.cycles) as anchors:
+                    date = plan.first_zero_global(initial, 0)
+                self.assertEqual((date.status, date.steps, date.certificate), ('FOUND', stop_at, 'history4'))
+                self.assertGreaterEqual(date.stats['jumped_passes'], skipped)
+
+                # An accelerated lookup may skip literal windows. Every key
+                # it actually consults must occur in the same order.
+                state, key, windows = initial, 0, []
+                for step in range(stop_at):
+                    policy = four._find(tuple(state[i] for i in four.names))
+                    key = (key * four.policy_count + policy) % four.policy_count**4
+                    if step >= 3:
+                        windows.append(key)
+                    state = literal(rows, state, 1).values
+                ordered = iter(windows)
+                self.assertTrue(anchors.get.called)
+                for lookup in anchors.get.call_args_list:
+                    self.assertIn(lookup.args[0], ordered)
+
+                full_state = literal(rows, initial, 50).values
+                stopped = plan.run(initial, 50, 0)
+                self.assertEqual((stopped.values, stopped.steps, stopped.first_zero),
+                                 (expected.values, stop_at, stop_at))
+                self.assertEqual(plan.run(initial, 50).values, full_state)
+                recipe, native_date, native_stop, native_state = native_session(rows, width, [
+                    'H', request(0, 0, 2, initial), request(50, 0, 0, initial),
+                    request(50, None, 0, initial),
+                ])
+                self.assertEqual(recipe['kind'], 2)
+                self.assertEqual(native_date, (0, stop_at))
+                self.assertEqual(native_stop, (0, stop_at, *expected.values))
+                self.assertEqual(native_state, (1, 50, *full_state))
+
     def test_all_existing_reader_kinds_against_original_rows(self):
         rng = Random(54493)
         for pid, kind in CASES:

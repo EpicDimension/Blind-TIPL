@@ -5,6 +5,7 @@ for _p in (_Path(__file__).resolve().parent, _Path(__file__).resolve().parents[1
     if str(_p) not in _sys.path:
         _sys.path.insert(0, str(_p))
 
+import gc
 import json
 import os
 import random
@@ -12,6 +13,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import weakref
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -161,6 +165,21 @@ class TreeCompilerTests(unittest.TestCase):
 
 
 class ProgramCompilerTests(unittest.TestCase):
+    def test_in_process_evaluator_releases_pool_and_reopens(self):
+        evaluator = PythonEvaluator(isolated=False)
+        self.assertEqual(evaluator.apply(7, (3, 4)), (0, 7))
+        first_pool = weakref.ref(evaluator._pool)
+        evaluator.close()
+        evaluator.close()
+        gc.collect()
+        self.assertIsNone(first_pool())
+
+        with evaluator.session():
+            self.assertEqual(evaluator.apply(7, (2, 6)), (0, 8))
+            reopened_pool = weakref.ref(evaluator._pool)
+        gc.collect()
+        self.assertIsNone(reopened_pool())
+
     def test_base64_alphabet_order(self):
         self.assertEqual(BASE64_ALPHABET, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ$abcdefghijklmnopqrstuvwxyz_")
 
@@ -360,6 +379,20 @@ class ExpressionCompilerTests(unittest.TestCase):
                 self.assertEqual(compact.pid, pid)
                 self.assertEqual(compact.evaluate(PythonEvaluator()), (value,))
 
+    def test_global_initializers_are_natural_in_both_lowering_modes(self):
+        for optimize in (False, True):
+            for value in (-1, True, "7"):
+                for source in ("$global.1", "$dup($global.1)"):
+                    with self.subTest(optimize=optimize, value=value, source=source):
+                        with self.assertRaisesRegex(ValueError, r"global '\$global'.*nonnegative integers"):
+                            compile_expression(source, self.programs, optimize=optimize,
+                                               globals={"$global": (0, value)})
+            for value in (0, 7):
+                result = compile_expression("$global.1", self.programs, optimize=optimize,
+                                            globals={"$global": (0, value)})
+                expected = compile_expression(str(value), self.programs, optimize=optimize)
+                self.assertEqual(result.to_dict(), expected.to_dict())
+
     def test_neighboring_additions_to_the_same_destination_can_commute(self):
         programs = compile_programs(
             "program $f(a,b,c,d,e,f) {0=[b] (b,e|a,f) (a|d|b) (d|e,f|b) (b,c|a,f|e)}"
@@ -514,6 +547,40 @@ program $branch(x) { 0=[r] 1=[t] [t (x||r)] }
             next(iterator)
         self.assertEqual((rejected.exception.line, rejected.exception.column), (4, 1))
 
+    def test_scripts_reuse_the_pid_without_materializing_a_canonical_tree(self):
+        expression = "$branch($branch(1))"
+        source = self.definitions + expression
+        programs = compile_programs(self.definitions)
+        for optimize in (False, True):
+            with self.subTest(optimize=optimize), instruction_budget(4):
+                program = compile_expression(expression, programs, optimize=optimize)
+                self.assertEqual(program.tree, decode(program.pid))
+                engine = PythonEvaluator(isolated=False)
+                iterator = run_script(source, engine, optimize=optimize)
+                with (patch("compiler.programs.decode", side_effect=AssertionError("decoded final tree")),
+                      patch("compiler.programs.remap_tree", side_effect=AssertionError("copied final tree")),
+                      patch.object(engine, "apply", wraps=engine.apply) as apply):
+                    self.assertEqual(list(iterator), [(1,)])
+                apply.assert_called_once_with(program.pid, program.initial_values())
+
+    def test_unoptimized_pid_quota_is_checked_before_program_construction(self):
+        expression = "$branch($branch(1))"
+        source = self.definitions + expression
+        engine = PythonEvaluator(max_bits=1, isolated=False)
+        bits = compile_expression(expression, compile_programs(self.definitions), optimize=False).pid.bit_length()
+        with patch("compiler.backends._DEFAULT_METADATA_BITS", bits):
+            self.assertEqual(list(run_script(source, engine, optimize=False)), [(1,)])
+        with patch("compiler.backends._DEFAULT_METADATA_BITS", bits-1):
+            with (patch.object(engine, "_check_compiled_input", None),
+                  self.assertRaises(EvaluationError) as late):
+                next(run_script(source, engine, optimize=False))
+            iterator = run_script(source, engine, optimize=False)
+            with (patch("compiler.expressions.make_program", side_effect=AssertionError("constructed program")),
+                  self.assertRaises(EvaluationError) as early):
+                next(iterator)
+            self.assertEqual(str(early.exception), str(late.exception))
+            self.assertEqual((early.exception.line, early.exception.column), (3, 1))
+
     def test_optimized_codec_budget_still_precedes_input_rejection(self):
         engine = PythonEvaluator(max_bits=8, isolated=False)
         source = "256"
@@ -547,6 +614,32 @@ program $branch(x) { 0=[r] 1=[t] [t (x||r)] }
         engine.max_instructions = 1
         self.assertEqual(list(run_script(source, engine, optimize=False)), [(7,)])
 
+    def test_expansion_budget_precedes_lowering_and_preserves_an_emitted_prefix(self):
+        source = 'program $branch(x) { 0=[r] 1=[t] [t (x||r)] }\n5\n$branch($branch(7))'
+        bounded = PythonEvaluator(max_instructions=3, isolated=False)
+        trusted = PythonEvaluator(max_instructions=None, max_bits=None, isolated=False)
+        with patch("compiler.script.DEFAULT_MAX_INSTRUCTIONS", 3):
+            for optimize in (False, True):
+                with self.subTest(optimize=optimize):
+                    output = run_script(source, bounded, optimize=optimize)
+                    self.assertEqual(next(output), (5,))
+                    with (patch("compiler.expressions.remap_tree", side_effect=AssertionError("lowered")),
+                          self.assertRaisesRegex(CompileError, "preparation instruction limit") as failed):
+                        next(output)
+                    self.assertEqual((failed.exception.source_name, failed.exception.line, failed.exception.column),
+                                     ("<stdin>", 3, 1))
+                    self.assertEqual(list(run_script(source, trusted, optimize=optimize)), [(5,), (7,)])
+
+    def test_definition_budget_checks_calls_before_encoding(self):
+        bounded = PythonEvaluator(max_instructions=2, isolated=False)
+        with patch("compiler.script.DEFAULT_MAX_INSTRUCTIONS", 2):
+            run_script("program $f() { [t (x)] }", bounded)
+            with (patch("compiler.programs.encode", side_effect=AssertionError("encoded")),
+                  self.assertRaisesRegex(CompileError, "preparation instruction limit") as failed):
+                run_script("program $f() {\n[t (x)]\n(y) }", bounded)
+        self.assertEqual((failed.exception.source_name, failed.exception.line, failed.exception.column),
+                         ("<stdin>", 3, 1))
+
 
 class _CompilerProcess:
     def run_cli(self, *args, source=None):
@@ -558,6 +651,49 @@ class _CompilerProcess:
 
 
 class CompilerCliTests(_CompilerProcess, unittest.TestCase):
+    def test_script_character_limit_uses_decoded_file_and_stdin_characters(self):
+        from compiler import __main__ as cli
+
+        class ShortReader(StringIO):
+            def read(self, size=-1):
+                if size < 0:
+                    raise AssertionError("unbounded read of bounded stdin")
+                return super().read(min(size, 2))
+
+        source = "#é🙂\n7"
+        engine = PythonEvaluator(max_instructions=1, isolated=False)
+        with (tempfile.TemporaryDirectory() as directory,
+              patch("compiler.script.DEFAULT_MAX_INSTRUCTIONS", 1),
+              patch("compiler.script._SOURCE_CHARS_PER_STATEMENT", len(source)),
+              patch.object(cli, "_evaluator", return_value=engine)):
+            path = Path(directory, "entrée.xd")
+            path.write_text(source, encoding="utf-8-sig")
+            for file in ("-", str(path)):
+                args = cli._interpreter_parser().parse_args([file])
+                with (self.subTest(file=file), patch("sys.stdin", ShortReader("\ufeff"+source)),
+                      redirect_stdout(StringIO()) as output):
+                    cli._run_script(args)
+                    self.assertEqual(output.getvalue(), "7\n")
+            extra = source+" #comment"
+            path.write_text(extra, encoding="utf-8-sig")
+            for file in ("-", str(path)):
+                args = cli._interpreter_parser().parse_args([file])
+                stream = ShortReader("\ufeff"+extra)
+                with self.subTest(file=file):
+                    with (patch("sys.stdin", stream),
+                          patch("compiler.script.run_script", side_effect=AssertionError("root was not bounded")),
+                          self.assertRaisesRegex(CompileError, "source character limit") as failed):
+                        cli._run_script(args)
+                    self.assertEqual((failed.exception.source_name, failed.exception.line, failed.exception.column),
+                                     ("<stdin>" if file == "-" else str(path.resolve()), 1, 1))
+                    if file == "-":
+                        self.assertEqual(stream.tell(), len(source)+2)
+            trusted = PythonEvaluator(max_instructions=None, max_bits=None, isolated=False)
+            with (patch.object(cli, "_evaluator", return_value=trusted), patch("sys.stdin", StringIO("\ufeff"+extra)),
+                  redirect_stdout(StringIO()) as output):
+                cli._run_script(cli._interpreter_parser().parse_args(["-", "--unbounded"]))
+                self.assertEqual(output.getvalue(), "7\n")
+
     def test_cli_roundtrip_and_generated_program(self):
         build = ROOT / "build"
         build.mkdir(exist_ok=True)
@@ -884,6 +1020,87 @@ $later($local($leaf(60)))
         main = self.write("main.xd", '17\nimport "library.xd"\n')
         self.write("library.xd", '19\nimport "main.xd"\n')
         self.assert_compile_failure(self.run_cli(main), "main.xd", "library.xd", "cycle")
+
+    def test_repeated_imports_without_exports_still_print_in_distinct_scopes(self):
+        child = self.write("value.xd", "$v = 9\n$v\n")
+        source = '7\nimport "value.xd"\nimport "value.xd"\n'
+        main = self.write("main.xd", source)
+        engine = PythonEvaluator(max_instructions=6, isolated=False)
+        with patch("compiler.script.DEFAULT_MAX_INSTRUCTIONS", 6):
+            with self.assertRaisesRegex(CompileError, "expanded script statement limit") as failed:
+                run_script(source, engine, path=main)
+            self.assertEqual((failed.exception.source_name, failed.exception.line), (str(child), 2))
+            engine.max_instructions = 7
+            self.assertEqual(list(run_script(source, engine, path=main)), [(7,), (9,), (9,)])
+
+    def test_cached_exports_traverse_names_once_in_a_scope(self):
+        from compiler import script
+
+        visited = []
+
+        class CountNames(dict):
+            def __iter__(self):
+                for name in super().__iter__():
+                    visited.append(name)
+                    yield name
+
+        def tracked_source(*args):
+            frame = original(*args)
+            frame.programs = CountNames()
+            return frame
+
+        original = script._Source
+        names = [f"$f{i}" for i in range(8)]
+        self.write("lib.xd", "\n".join(f"program {name}(x) {{ 0=[y] (x||y) }}" for name in names))
+        self.write("wrap.xd", 'import "lib.xd"\n')
+        source = '$v = 3\nprogram $own(x) { (x) }\n' + 'import "wrap.xd"\n'*8 + '$f0($v)\n'
+        main = self.write("main.xd", source)
+        with patch.object(script, "_Source", tracked_source):
+            self.assertEqual(list(run_script(source, PythonEvaluator(isolated=False), path=main)), [(3,)])
+        self.assertLessEqual(len(visited), len(names))
+
+    def test_reexports_keep_later_definitions_private_to_the_wrapper(self):
+        self.write("lib.xd", "program $base(x) { (x) }")
+        definition = "program $extra(x) { (x) }"
+        self.write("extra.xd", definition)
+        other = self.write("other.xd", 'import "lib.xd"\n$extra(1)')
+        source = 'import "first.xd"\nimport "other.xd"'
+        main = self.write("main.xd", source)
+        for extra in (definition, 'import "extra.xd"'):
+            self.write("first.xd", 'import "lib.xd"\n'+extra)
+            with self.subTest(extra=extra):
+                with self.assertRaisesRegex(CompileError, "unknown") as failed:
+                    run_script(source, PythonEvaluator(isolated=False), path=main)
+                self.assertEqual((failed.exception.source_name, failed.exception.line), (str(other), 2))
+
+    def test_ambient_codec_limit_locates_the_definition_and_preserves_its_type(self):
+        definition = "\n  program $f() { (x) (y) }"
+        child = self.write("lib.xd", definition)
+        source = '7\nimport "lib.xd"'
+        main = self.write("main.xd", source)
+        with instruction_budget(1):
+            with self.assertRaises(CompileError) as failed:
+                run_script(source, PythonEvaluator(isolated=False), path=main)
+            with self.assertRaises(InstructionLimitError) as direct:
+                compile_programs(definition, source_name=str(child))
+            with self.assertRaisesRegex(CompileError, "does not appear in the tree"):
+                compile_programs(definition.replace("$f()", "$f(missing)"), source_name=str(child))
+        for error in (failed.exception, direct.exception):
+            self.assertEqual((error.source_name, error.line, error.column), (str(child), 2, 3))
+            self.assertIsInstance(error.__cause__, InstructionLimitError)
+        self.assertEqual(compile_programs(definition)["$f"].tree, decode(compile_program(definition).pid))
+
+    def test_import_character_budget_counts_each_read_before_parsing(self):
+        self.write("value.xd", "#" * 39 + "\n9\n")
+        source = 'import "value.xd"\nimport "value.xd"\n'
+        main = self.write("main.xd", source)
+        engine = PythonEvaluator(max_instructions=5, isolated=False)
+        with (patch("compiler.script.DEFAULT_MAX_INSTRUCTIONS", 5),
+              patch("compiler.script._SOURCE_CHARS_PER_STATEMENT", 20),
+              self.assertRaisesRegex(CompileError, "expanded script source character limit") as failed):
+            run_script(source, engine, path=main)
+        self.assertEqual((failed.exception.source_name, failed.exception.line, failed.exception.column),
+                         (str(main), 2, 8))
 
     def check_import_diamond(self, *options):
         self.write("lib/base.xd", """\

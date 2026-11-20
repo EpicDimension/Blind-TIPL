@@ -16,7 +16,7 @@ from time import perf_counter
 
 _PROFILE_VARIABLES = (
     'ASAN_OPTIONS', 'UBSAN_OPTIONS', 'PID_TEST_SANITIZED', 'PID_TEST_NATIVE_DIR',
-    'PID_PRIVATE_PYTHON_SQLITE', 'PID_WORKER_MEMORY_MB', 'PID_C_EXE', 'D0_CPP_EXE',
+    'PID_PRIVATE_PYTHON_SQLITE', 'PID_TEST_REQUIRE_MCP', 'PID_WORKER_MEMORY_MB', 'PID_C_EXE', 'D0_CPP_EXE',
     'OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'GOTO_NUM_THREADS', 'PYTHONHASHSEED',
 )
 
@@ -49,7 +49,7 @@ def _environment():
         'processor': platform.processor(),
         'python': {'executable': sys.executable, 'version': sys.version,
                    'sqlite': sqlite3.sqlite_version},
-        'packages': {name: _package_version(name) for name in ('numpy', 'gmpy2', 'ruff')},
+        'packages': {name: _package_version(name) for name in ('numpy', 'gmpy2', 'ruff', 'mcp', 'mariadb')},
         'variables': {name: os.environ[name] for name in _PROFILE_VARIABLES if name in os.environ},
     }
 

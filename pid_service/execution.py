@@ -12,9 +12,10 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from compiler.backends import EvaluationError, GmpEvaluator, PythonEvaluator, WorkerExited, WorkerMemoryError
+from compiler.backends import (CacheDataRejected, EvaluationError, GmpEvaluator, PythonEvaluator,
+                               WorkerExited, WorkerMemoryError)
 from compiler.decimal_io import format_decimal
-from compiler.script import _execute, _validate, run_script
+from compiler.script import _execute, _validate, _work_limit, run_script
 from lifetime import watch_parent
 from pid import _INSTRUCTION_BUDGET
 
@@ -24,6 +25,10 @@ from .trace import JOB_OVERHEAD, TRACE, trace_identifier
 
 _SLOT_OOM_FRAME = encode({"stdout": "", "stderr": "compiler: ran out of memory\n",
                           "returncode": 2, "reason": "oom"}) + b"\n"
+
+
+class _SlotStartupError(EvaluationError):
+    """The evaluator failed before any script operation was sent."""
 
 
 class CachedGmpEvaluator(GmpEvaluator):
@@ -39,11 +44,12 @@ class CachedGmpEvaluator(GmpEvaluator):
         self._seed = seed
         self._service_checkpoint = True
         self._may_checkpoint = True
+        self._checkpoint_used = False
 
     def _restore_seed(self):
         if self.checkpoint is None:
             return
-        from .cache import CacheCatalog, quarantine_orphan_sidecars
+        from .cache import CacheCatalog, quarantine_orphan_sidecars, was_seed_rejected
 
         # The slot's ownership lock covers the absent file and its sidecars.
         quarantine = quarantine_orphan_sidecars(self.checkpoint)
@@ -51,6 +57,9 @@ class CachedGmpEvaluator(GmpEvaluator):
             logging.warning("quarantined orphan slot sidecars at %s", quarantine)
         if self._seed and not self.checkpoint.exists():
             try:
+                if was_seed_rejected(self.checkpoint, self._seed):
+                    logging.warning("skipping previously rejected seed %s for %s", self._seed, self.checkpoint)
+                    return
                 CacheCatalog(self._cache_catalog, max_bytes=1 << 30).materialize(self._seed, self.checkpoint)
             except (OSError, ValueError):
                 logging.exception("cannot materialize seed; starting with a cold slot")
@@ -67,12 +76,42 @@ class CachedGmpEvaluator(GmpEvaluator):
             raise
 
     def _start(self):
+        try:
+            self._start_restored()
+        except (WorkerMemoryError, WorkerExited):
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            raise _SlotStartupError("GMP slot failed to start") from error
+
+    def _start_restored(self):
+        from .cache import CacheCatalog, recover_private_checkpoint
+
         self._may_checkpoint = True
         for attempt in range(2):
             super()._start()
             try:
                 if self.checkpoint is not None and self.checkpoint.is_file():
                     self._database("load")
+                return
+            except CacheDataRejected:
+                self._close(failed=True)
+                rejected_seed = None
+                if self._seed is not None:
+                    try:
+                        # A different process may have installed the seed. Only
+                        # mark the digest if the private standalone image matches.
+                        catalog = CacheCatalog(self._cache_catalog, max_bytes=1 << 30)
+                        if catalog.matches_checkpoint(self._seed, self.checkpoint):
+                            rejected_seed = self._seed
+                    except (OSError, ValueError):
+                        logging.exception("cannot confirm the digest of the rejected slot checkpoint")
+                _, directory = recover_private_checkpoint(self.checkpoint, rejected=True,
+                                                           rejected_seed=rejected_seed)
+                if directory is None:
+                    raise
+                logging.warning("quarantined rejected slot checkpoint at %s", directory)
+                # The configured seed may contain the same rejected record.
+                super()._start()
                 return
             except WorkerExited:
                 # No script operation has been sent. A cold worker can serve
@@ -85,14 +124,17 @@ class CachedGmpEvaluator(GmpEvaluator):
                 self._close(failed=True)
                 if attempt or type(error) is not EvaluationError:
                     raise
-                from .cache import recover_private_checkpoint
-
                 retry, quarantine = recover_private_checkpoint(self.checkpoint)
                 if not retry:
                     raise
                 if quarantine is not None:
                     logging.warning("quarantined invalid slot checkpoint at %s", quarantine)
                     self._restore_seed()
+
+    def _prepare(self, pid, width):
+        identifier = super()._prepare(pid, width)
+        self._checkpoint_used = True
+        return identifier
 
     def save(self):
         if self.checkpoint is None or self._process is None or not self._may_checkpoint:
@@ -185,12 +227,13 @@ class _BundleParseCache:
     def run(self, bundle, evaluator, root, entry, source):
         if _INSTRUCTION_BUDGET.get() is not None:
             return run_script(source, evaluator, path=entry, optimize=bundle["optimize"])
-        key = bundle["entry"], bundle["optimize"], tuple(sorted(bundle["files"].items()))
+        work_limit = _work_limit(evaluator)
+        key = bundle["entry"], bundle["optimize"], work_limit, tuple(sorted(bundle["files"].items()))
         if key != self.key:
             # Evict before parsing the replacement. Syntax/import failures and
             # allocation failures cannot publish a partial validation.
             self.key = self.expressions = None
-            expressions = _validate(source, entry)
+            expressions = _validate(source, entry, work_limit=work_limit)
             relative = tuple(replace(expression, start=replace(
                 expression.start, source_name=Path(expression.start.source_name).relative_to(root).as_posix()))
                 for expression in expressions)
@@ -233,18 +276,20 @@ def run_bundle(payload, evaluator, *, work_dir=None, _parse_cache=None):
                     if remaining < 0:
                         raise ValueError("script output exceeds the service limit")
                     output.append(" ".join(line) + "\n")
+            except (_SlotStartupError, CacheDataRejected, WorkerExited):
+                logging.exception("script evaluator unavailable")
+                return {"stdout": "".join(output), "stderr": "pid-service: worker unavailable\n",
+                        "returncode": 2, "reason": "worker_lost"}
+            except WorkerMemoryError:
+                logging.exception("script evaluator ran out of memory")
+                return {"stdout": "".join(output), "stderr": "compiler: ran out of memory\n",
+                        "returncode": 2, "reason": "oom"}
             except (ValueError, OSError, RuntimeError) as error:
                 # The staged root changes on every run. Keep the compiler's path
                 # and location within the supplied bundle in its diagnostics.
                 diagnostic = str(error).replace(str(root) + os.sep, "")
-                if isinstance(error, WorkerMemoryError):
-                    reason = "oom"
-                elif isinstance(error, WorkerExited):
-                    reason = "worker_lost"
-                else:
-                    reason = "script"
                 return {"stdout": "".join(output), "stderr": f"compiler: {diagnostic}\n",
-                        "returncode": 2, "reason": reason}
+                        "returncode": 2, "reason": "script"}
         return {"stdout": "".join(output), "stderr": "", "returncode": 0}
     except MemoryError:
         return {"stdout": "", "stderr": "compiler: ran out of memory\n", "returncode": 2, "reason": "oom"}
@@ -253,24 +298,26 @@ def run_bundle(payload, evaluator, *, work_dir=None, _parse_cache=None):
 def _serve_slot(evaluator, args):
     parsed = _BundleParseCache()
     dirty = 0
+    checkpoint_source = None
     job = None
 
     def flush():
+        """True when retiring this slot needs no further checkpoint attempt."""
         nonlocal dirty
-        if not args.checkpoint:
-            return False
+        if not dirty:
+            return True
         try:
             with TRACE.span("slot.checkpoint", job=job) if TRACE else nullcontext():
-                saved = evaluator.save()
+                # A missing evaluator or a protected cold session returns None.
+                # Both may retire without replacing the last confirmed file.
+                evaluator.save()
         except (WorkerExited, OSError):
             # The process was invalidated. Only its last confirmed checkpoint remains.
             dirty = 0
             logging.exception("GMP slot lost its worker while checkpointing")
-            return False
+            return True
         except (ValueError, RuntimeError, MemoryError):
             logging.exception("cannot checkpoint the GMP slot")
-            return False
-        if saved is None:
             return False
         dirty = 0
         return True
@@ -289,18 +336,22 @@ def _serve_slot(evaluator, args):
             if isinstance(payload, dict) and len(payload) == 1 and payload.get("checkpoint") is True:
                 answer = {"checkpoint": flush()}
             else:
+                if args.checkpoint:
+                    evaluator._checkpoint_used = False
                 if TRACE and isinstance(payload, dict):
                     job = trace_identifier(payload.pop("trace_job", None))
                     if isinstance(evaluator, TracedGmpEvaluator):
                         evaluator.trace_job = job
                 with TRACE.span("slot.run_bundle", job=job) if TRACE else nullcontext():
                     answer = run_bundle(payload, evaluator, work_dir=args.work_dir, _parse_cache=parsed)
-                if answer.get("reason") == "worker_lost":
-                    dirty = 0
-                else:
-                    dirty += 1
-                    if args.checkpoint and dirty >= args.checkpoint_every:
-                        flush()
+                if args.checkpoint:
+                    source = evaluator._process if getattr(evaluator, "_may_checkpoint", False) else None
+                    if source is not checkpoint_source:
+                        checkpoint_source, dirty = source, 0
+                    if source is not None and evaluator._checkpoint_used:
+                        dirty += 1
+                        if dirty >= args.checkpoint_every:
+                            flush()
                 if TRACE:
                     job = None
                     if isinstance(evaluator, TracedGmpEvaluator):

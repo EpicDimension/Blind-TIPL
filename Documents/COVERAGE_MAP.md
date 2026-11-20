@@ -226,7 +226,7 @@ Los dos mapas usan juntos **8 MiB**, dos bits por PID, dentro de SQLite.
 python -B census_l0.py --validate --samples 20000
 python -B census_l0.py --run
 python -B census_l0.py --query 2420
-python -B -m unittest test_census_l0 -v
+python -B -m unittest -v UTests.test_census_l0
 ```
 
 Los archivos `census_l0_32m.json` y `census_l0_validation.json` conservan cuentas,

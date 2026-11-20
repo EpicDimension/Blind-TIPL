@@ -100,7 +100,7 @@ class NativeGuardStructure(unittest.TestCase):
                                (tree_pack(tuple(record)), guard))
         with Native('--in-process') as native:
             error = native.request(learned_request, allow_error=True)
-            self.assertIn('invalid selected learned object', error['error'])
+            self.assertEqual(error, {'error': 'invalid selected learned object'})
             self.assertEqual(native.request('stats')['handles'], 0)
         with database(path) as connection:
             connection.execute('UPDATE d0_entries SET value=? WHERE owner=? AND slot=80',
@@ -117,8 +117,8 @@ class NativeGuardStructure(unittest.TestCase):
         with Native('--in-process') as native:
             self.assertIn('missing guarded prepared program',
                           native.request(f'load {path}', allow_error=True)['error'])
-            self.assertIn('invalid selected structural object',
-                          native.request(f'loadselected 1 {PID} - - - - {path}', allow_error=True)['error'])
+            self.assertEqual(native.request(f'loadselected 1 {PID} - - - - {path}', allow_error=True),
+                             {'error': 'invalid selected structural object'})
 
     def test_learned_guard_identity_precedes_snapshot_parsing(self):
         path = self.seed('identity-before-snapshot.sqlite')

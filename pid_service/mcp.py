@@ -6,7 +6,7 @@ import sys
 from typing import Annotated
 
 from .client import Client, ClientError
-from .protocol import MAX_RESULT_PAGE_LENGTH, RESULT_PAGE_LENGTH, identifier, validate_bundle
+from .protocol import MAX_RESULT_PAGE_LENGTH, RESULT_PAGE_LENGTH, identifier, job_id_segment, validate_bundle
 
 
 def run_mcp(url, token):
@@ -53,9 +53,9 @@ def run_mcp(url, token):
         except (HTTPException, OSError, ValueError):
             raise ToolError(f"Could not read a PID service response.{retry_hint}") from None
 
-    def checked_id(value, label):
+    def checked_id(value, label, validate=job_id_segment):
         try:
-            return identifier(value)
+            return validate(value)
         except ValueError:
             raise ToolError(f"Invalid {label}. Use 1 to 128 ASCII letters, digits, '.', '_' or '-'.") from None
 
@@ -72,7 +72,7 @@ def run_mcp(url, token):
         except ValueError as error:
             raise ToolError(str(error)) from None
         if key is not None:
-            checked_id(key, "idempotency key")
+            checked_id(key, "idempotency key", identifier)
             retry = " Retry with the same bundle and idempotency key to recover its ID."
         else:
             retry = " Submission may already have reached the service."

@@ -83,6 +83,14 @@ def _gather_product(left, right):
     return tuple(rows)
 
 
+def _nonzero_rows(array):
+    rows = [[] for _ in range(len(array))]
+    i, j = array.nonzero()
+    for row, col, coefficient in zip(i.tolist(), j.tolist(), array[i, j].tolist()):
+        rows[row].append((col, int(coefficient)))
+    return rows
+
+
 def _sparse_product(left, right):
     n = left.size
     for kernel in (left, right):
@@ -91,14 +99,7 @@ def _sparse_product(left, right):
         if reader.u() != 8 or reader.u() > n*n//16:
             return None
 
-    def entries(array):
-        rows = [[] for _ in range(n)]
-        i, j = array.nonzero()
-        for row, col, coefficient in zip(i.tolist(), j.tolist(), array[i, j].tolist()):
-            rows[row].append((col, int(coefficient)))
-        return rows
-
-    a, b = entries(left.array), entries(right.array)
+    a, b = _nonzero_rows(left.array), _nonzero_rows(right.array)
     # Concentrated inputs can still generate many products at low density.
     if sum(len(b[k]) for row in a for k, _ in row) > n*n:
         return None
@@ -803,7 +804,7 @@ class _Matrix:
             aggregate = _AGGREGATE_BITS.get()
             if bound_bits > limit or bound_bits*n > aggregate:
                 result, remaining = [], aggregate
-                for value in self._bounded_rows(values, limit):
+                for value in self._bounded_rows(values, limit, self._bounded_row_index()):
                     remaining -= value.bit_length() or 1
                     if remaining < 0:
                         raise NumericLimitExceeded()
@@ -857,7 +858,35 @@ class _Matrix:
             output = array @ vector
         return tuple(int(v) for v in output)
 
-    def _bounded_rows(self, values, limit):
+    def _bounded_row_index(self, *, packed_sparse=False):
+        if self.scalar_rows is not None:
+            return self.scalar_rows
+        if self.size < 16:
+            return None
+        if self.direct_rows:
+            return _nonzero_rows(self.array)
+        if packed_sparse:
+            reader = Reader(self.blob)
+            reader.u()
+            # Large coefficients can make the encoding sparse even for rows
+            # with many terms. Cap the density and the temporary index size.
+            if reader.u() == 8 and reader.u() <= min(self.size*self.size//4, 4096):
+                return _nonzero_rows(self.array)
+        return None
+
+    def _bounded_rows(self, values, limit, indexed=None):
+        if indexed is not None:
+            for row in indexed:
+                total = 0
+                for column, coefficient in row:
+                    value = values[column]
+                    if value:
+                        check_product_bits(coefficient, value, limit)
+                        total += coefficient*value
+                        if total.bit_length() > limit:
+                            raise NumericLimitExceeded()
+                yield total
+            return
         for row in self.array:
             total = 0
             for coefficient, value in zip(row, values):
@@ -873,8 +902,12 @@ class _Matrix:
         n = self.size
         output = [[0]*n for _ in range(n)]
         remaining = _AGGREGATE_BITS.get()
+        indexed = self._bounded_row_index()
         for column, values in enumerate(other.array.T):
-            for row, value in zip(output, self._bounded_rows(tuple(map(int, values)), limit)):
+            # Reject a failing first column before expanding a larger index.
+            if column == 1 and indexed is None:
+                indexed = self._bounded_row_index(packed_sparse=True)
+            for row, value in zip(output, self._bounded_rows(tuple(map(int, values)), limit, indexed)):
                 remaining -= value.bit_length() or 1
                 if remaining < 0:
                     raise NumericLimitExceeded()

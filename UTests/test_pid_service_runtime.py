@@ -11,13 +11,16 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
-from threading import Event
+from threading import Event, Thread
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from d0 import Pool
 from native_test_paths import BUILD, native_executable, native_timeout
 from pid import Limits
+import lifetime
+from pid_service import runtime
 from pid_service.backup import backup_queue
 from pid_service.cache import CacheCatalog
 from pid_service.runtime import Slot, WorkerOptions, Workers, _forward_stderr
@@ -55,6 +58,225 @@ class ServiceRuntimeTests(unittest.TestCase):
     @staticmethod
     def evaluate(slot, source):
         return slot.execute(source, lambda: True, Event())
+
+    def test_park_after_a_parse_error_keeps_the_confirmed_checkpoint(self):
+        cache = self.directory / "park"
+        with closing(Slot("worker", self.options(cache_dir=cache))) as slot:
+            self.assertEqual(self.evaluate(slot, move(3, 4))["stdout"], "0 7\n")
+            slot.park(Event())
+            self.assertIsNone(slot.process)
+            database, = cache.glob("*.sqlite")
+            confirmed = database.read_bytes()
+            self.assertEqual(self.evaluate(slot, job("program {"))["reason"], "script")
+            slot.park(Event())
+            self.assertIsNone(slot.process)
+            self.assertEqual(database.read_bytes(), confirmed)
+            self.assertEqual(self.evaluate(slot, move(9, 4))["stdout"], "0 13\n")
+
+    def test_linux_park_signals_remaining_group_before_reaping_its_leader(self):
+        events, observed = [], Event()
+        child = Mock(pid=123, returncode=None)
+        child.stdout.readline.return_value = b'{"checkpoint":false}\n'
+
+        def reap(*args, **kwargs):
+            events.append("reap")
+            child.returncode = 0
+            observed.set()
+            return 0
+
+        def observe(kind, pid, flags):
+            self.assertEqual((kind, pid), (kernel.P_PID, child.pid))
+            self.assertEqual(flags & ~kernel.WNOHANG, kernel.WEXITED | kernel.WNOWAIT)
+            events.append("poll-exit" if flags & kernel.WNOHANG else "observe-exit")
+            observed.set()
+            return SimpleNamespace(si_pid=pid)
+
+        def signal_group(pid, signum):
+            self.assertEqual((pid, signum), (child.pid, 9))
+            events.append("signal-after-reap" if child.returncode is not None else "signal-owned-group")
+
+        child.wait.side_effect = child.poll.side_effect = reap
+        kernel = SimpleNamespace(name="posix", environ={}, getpid=os.getpid, killpg=signal_group,
+                                 P_PID=1, WEXITED=1, WNOWAIT=2, WNOHANG=4, waitid=observe)
+        platform = SimpleNamespace(platform="linux", executable=sys.executable)
+        slot = Slot("group-test", WorkerOptions(work_dir=self.directory))
+        with (patch.object(lifetime, "sys", platform), patch.object(runtime, "sys", platform),
+              patch.object(lifetime, "os", kernel), patch.object(runtime, "os", kernel),
+              patch.object(runtime, "signal", SimpleNamespace(SIGKILL=9, SIGCHLD=17, SIG_IGN=1, getsignal=lambda _: 0)),
+              patch.object(lifetime, "current_thread", return_value=object()),
+              patch.object(runtime.subprocess, "Popen", return_value=child) as launch):
+            slot._start("test")
+            self.assertTrue(launch.call_args.kwargs["start_new_session"])
+            try:
+                self.assertTrue(observed.wait(3))
+                slot.park(Event())
+                self.assertIsNone(slot.process)
+            finally:
+                slot.close(force=True)
+        self.assertIn("observe-exit", events)
+        self.assertIn("poll-exit", events)
+        self.assertIn("signal-owned-group", events)
+        self.assertLess(events.index("signal-owned-group"), events.index("reap"))
+        self.assertNotIn("signal-after-reap", events)
+
+    def test_linux_slot_signals_only_an_owned_group(self):
+        kernel = Mock(name="linux")
+        kernel.name = "posix"
+        kernel.WEXITED, kernel.WNOWAIT, kernel.WNOHANG = 1, 2, 4
+        with (patch.object(runtime, "os", kernel), patch.object(lifetime, "os", kernel),
+              patch.object(runtime, "sys", SimpleNamespace(platform="linux")),
+              patch.object(runtime, "signal", SimpleNamespace(SIGKILL=9))):
+            for returncode, error, expected in ((None, None, 1), (0, None, 0),
+                                                (None, ChildProcessError(), 0)):
+                with self.subTest(returncode=returncode, error=error):
+                    child = Mock(pid=123, returncode=returncode)
+                    kernel.waitid.side_effect = error
+                    kernel.waitid.return_value = None
+                    kernel.killpg.reset_mock()
+                    slot = Slot("group-test", WorkerOptions())
+                    slot._kill(child)
+                    slot._kill(child)
+                    self.assertEqual(kernel.killpg.call_count, expected)
+
+    def test_linux_graceful_close_signals_before_reaping_its_leader(self):
+        for exited in (True, False, None):
+            with self.subTest(exited=exited):
+                slot = Slot("group-test", WorkerOptions(ipc_timeout=.01))
+                slot.scratch, slot.process = Mock(), Mock(pid=123, returncode=None)
+                child = slot.process
+                events = []
+
+                def reap(*, timeout):
+                    events.append("reap")
+                    child.returncode = 0
+                    return 0
+
+                child.wait.side_effect = reap
+                kernel = SimpleNamespace(name="posix", killpg=lambda *_: events.append("signal"))
+                with (patch.object(runtime, "os", kernel),
+                      patch.object(runtime, "sys", SimpleNamespace(platform="linux")),
+                      patch.object(runtime, "signal", SimpleNamespace(SIGKILL=9)),
+                      patch.object(runtime, "linux_child_exited", return_value=exited)):
+                    slot.close()
+                self.assertEqual(events, ["reap"] if exited is None else ["signal", "reap"])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux process groups required")
+    def test_linux_graceful_close_retires_only_its_own_descendants(self):
+        from select import select
+
+        sleeper = [sys.executable, "-B", "-c", "import time; time.sleep(8)"]
+        code = ("import subprocess, sys\n"
+                "subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL)\n"
+                "print('ready', flush=True)\n"
+                "sys.stdin.buffer.read()\n")
+        slot = Slot("group-test", WorkerOptions(ipc_timeout=2))
+        with (subprocess.Popen(sleeper, stdin=subprocess.DEVNULL) as unrelated,
+              subprocess.Popen([sys.executable, "-B", "-c", code, *sleeper],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True) as process):
+            try:
+                slot.process, slot.scratch = process, Mock()
+                self.assertTrue(select([process.stdout], [], [], 2)[0])
+                self.assertEqual(process.stdout.readline(), b"ready\n")
+                # The grandchild holds the writer. Keep a separate read end so
+                # closing the Slot's pipes cannot itself produce this EOF.
+                with os.fdopen(os.dup(process.stdout.fileno()), "rb", buffering=0) as reader:
+                    slot.close()
+                    self.assertEqual(process.returncode, 0)
+                    self.assertTrue(select([reader], [], [], 2)[0])
+                    self.assertEqual(reader.read(1), b"")
+                    self.assertIsNone(unrelated.poll())
+            finally:
+                slot.close(force=True)
+                unrelated.terminate()
+
+    def test_linux_slot_rejects_automatic_reaping_before_launch(self):
+        slot = Slot("group-test", WorkerOptions(work_dir=self.directory))
+        with (patch.object(runtime, "sys", SimpleNamespace(platform="linux")),
+              patch.object(runtime, "signal", SimpleNamespace(SIGCHLD=17, SIG_IGN=1, getsignal=lambda _: 1)),
+              patch.object(runtime.subprocess, "Popen") as launch):
+            with self.assertRaisesRegex(OSError, "SIGCHLD"):
+                slot._start("test")
+            launch.assert_not_called()
+
+    def test_graceful_slot_close_waits_before_forcing_its_group(self):
+        for expires in (False, True):
+            with self.subTest(expires=expires):
+                slot = Slot("group-test", WorkerOptions())
+                slot.scratch, slot.process = Mock(), Mock()
+                events = []
+
+                def wait(*, timeout):
+                    events.append(("wait", timeout))
+                    if len(events) == 1 and expires:
+                        raise subprocess.TimeoutExpired("slot", timeout)
+                    return -9 if expires else 0
+
+                slot.process.wait.side_effect = wait
+                with (patch.object(runtime, "sys", SimpleNamespace(platform="win32")),
+                      patch.object(slot, "_kill", side_effect=lambda _: events.append("signal"))):
+                    slot.close()
+                expected = [("wait", 5), "signal"] if expires else [("wait", 5)]
+                self.assertEqual(events, [*expected, ("wait", lifetime._CLOSE_GRACE)])
+
+    def test_stop_ends_the_grace_period_during_late_retirement(self):
+        slot = Slot("stopping", WorkerOptions())
+        slot.scratch, slot.process = Mock(), Mock()
+        slot.release = release = Mock()
+        child, stop = slot.process, Event()
+        child.poll.return_value = None
+        child.stdin.close.side_effect = stop.set
+        with patch.object(runtime, "sys", SimpleNamespace(platform="win32")):
+            slot.close(stop=stop)
+        release.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=lifetime._CLOSE_GRACE)
+
+    def test_park_keeps_only_a_retryable_reply_on_the_live_pipe(self):
+        for frame, retire in ((b'{"checkpoint":false}\n', False), (b'{}\n', True),
+                              (b'{"checkpoint":1}\n', True), (b'{"checkpoint":true}', True),
+                              (b' ' * 256, True), (b'', True)):
+            with self.subTest(frame=frame):
+                slot = Slot("worker", WorkerOptions())
+                slot.process = Mock()
+                slot.process.poll.return_value = None
+                slot.process.stdout.readline.return_value = frame
+                with patch.object(slot, "close") as close, patch.object(runtime, "linux_child_exited", return_value=False):
+                    slot.park(Event())
+                if retire:
+                    close.assert_called_once_with(force=True)
+                else:
+                    close.assert_not_called()
+
+    def test_park_retires_a_slot_that_misses_its_ipc_deadline(self):
+        slot = Slot("worker", WorkerOptions(ipc_timeout=.03))
+        slot.process = process = Mock()
+        slot.scratch = Mock()
+        interrupted = Event()
+        slot.release = Mock(side_effect=interrupted.set)
+
+        def pending(_):
+            self.assertTrue(interrupted.wait(2), "checkpoint deadline did not interrupt the pending read")
+            return b'{"checkpoint":true}\n'
+
+        process.stdout.readline.side_effect = pending
+        with patch("pid_service.runtime.os.killpg", create=True) as kill_group:
+            slot.park(Event())
+        self.assertTrue(interrupted.is_set())
+        self.assertIsNone(slot.process)
+        process.kill.assert_not_called()
+        kill_group.assert_not_called()
+
+    def test_slot_retires_a_worker_with_an_incomplete_result(self):
+        for frame in (b'{}\n', b'{"stdout":"7","stderr":"","returncode":false}\n'):
+            with self.subTest(frame=frame):
+                slot = Slot("worker", WorkerOptions())
+                slot.project = "test"
+                slot.process = Mock()
+                slot.process.stdout.readline.return_value = frame
+                with patch.object(slot, "close") as close:
+                    result = self.evaluate(slot, job("7\n"))
+                self.assertEqual(result["reason"], "worker_lost")
+                self.assertEqual(slot.completed, 0)
+                close.assert_called_once_with(force=True)
 
     def test_native_slot_keeps_confirmed_cache_across_oom_and_reopens(self):
         cache = self.directory / "live"
@@ -193,6 +415,144 @@ class ServiceRuntimeTests(unittest.TestCase):
             workers._evaluate(slot, claimed, "shape", lambda: True)
             remember.assert_not_called()
         workers.on_finished.assert_not_called()
+
+    def test_late_revocation_fences_result_and_preserves_gmp_learning(self):
+        now = [100.]
+        cache, queue = self.directory / "cache", self.directory / "queue.sqlite"
+        store = SQLiteStore(queue, clock=lambda: now[0])
+        submitted = store.submit("test", None, move(5, 2)["payload"])
+        attempt = store.claim("old", 1)
+        options = WorkerOptions(gmp=self.native(), work_dir=self.directory, cache_dir=cache,
+                                job_timeout=native_timeout(8), ipc_timeout=native_timeout(6),
+                                lease_seconds=1, checkpoint_every=16)
+        workers = Workers(store, 1, "worker", options)
+        workers.on_finished = Mock()
+        slot, = workers.slots
+        self.addCleanup(slot.close)
+        self.assertEqual(self.evaluate(slot, move(3, 4))["stdout"], "0 7\n")
+        checkpoint = slot._checkpoint_path("test")
+        self.assertFalse(checkpoint.exists())
+        response_seen, lease_replaced = Event(), Event()
+        durable = {"stdout": "confirmed by replacement\n", "stderr": "", "returncode": 0}
+        errors = []
+
+        def trace(name, **details):
+            if name == "slot.pipe":
+                response_seen.set()
+                self.assertTrue(lease_replaced.wait(5))
+
+        def refresh():
+            if not response_seen.is_set():
+                return True
+            try:
+                now[0] = 101.
+                replacement = store.claim("replacement", 1)
+                self.assertEqual(replacement["id"], submitted["id"])
+                self.assertNotEqual(replacement["attempt"], attempt["attempt"])
+                self.assertTrue(store.finish(replacement["id"], replacement["attempt"], "succeeded", durable))
+                return store.heartbeat(attempt["id"], attempt["attempt"], 1)
+            except Exception as error:
+                errors.append(error)
+                return False
+            finally:
+                lease_replaced.set()
+
+        with (patch.object(runtime, "TRACE", SimpleNamespace(event=trace)),
+              patch.object(runtime, "trace_identifier", return_value=None)):
+            workers._evaluate(slot, attempt, "shape", refresh)
+        self.assertEqual(errors, [])
+        workers.on_finished.assert_not_called()
+        self.assertIsNone(slot.process)
+        self.assertEqual(SQLiteStore(queue).get("test", submitted["id"])["result"], durable)
+        self.assertTrue(checkpoint.is_file())
+        learned = Pool().load(checkpoint, programs=[7])
+        self.assertEqual(learned.analyze(7).apply((6, 4), 1), (0, 10))
+
+    def test_blocked_heartbeat_does_not_delay_stop_or_job_deadline(self):
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                slot = Slot("held", WorkerOptions(lease_seconds=.4, job_timeout=2 if cancelled else .25))
+                slot.project, slot.process, slot.scratch = "test", Mock(), Mock()
+                stop, renewing, release, killed = Event(), Event(), Event(), Event()
+                slot.release = killed.set
+
+                def refresh():
+                    renewing.set()
+                    self.assertTrue(release.wait(5))
+                    return True
+
+                def read(_):
+                    killed.wait(5)
+                    return b""
+
+                slot.process.stdout.readline.side_effect = read
+                answers = []
+                runner = Thread(target=lambda: answers.append(slot.execute(job("7"), refresh, stop)))
+                runner.start()
+                try:
+                    self.assertTrue(renewing.wait(2))
+                    if cancelled:
+                        stop.set()
+                    self.assertTrue(killed.wait(1), "worker was still running behind the database call")
+                    self.assertTrue(runner.is_alive(), "attempt returned with a live heartbeat")
+                finally:
+                    release.set()
+                    killed.set()
+                    runner.join(4)
+                self.assertFalse(runner.is_alive())
+                self.assertEqual(len(answers), 1)
+                self.assertEqual(answers[0] if cancelled else answers[0]["reason"],
+                                 None if cancelled else "timeout")
+
+    def test_startup_fence_uses_one_renewer_and_checks_after_launch(self):
+        slot = Slot("cold", WorkerOptions(lease_seconds=.4, job_timeout=3))
+        first, launched, second = Event(), Event(), Event()
+        release_first, release_second = Event(), Event()
+        process = Mock()
+        process.stdout.readline.return_value = b'{"stdout":"7","stderr":"","returncode":0}\n'
+        slot.release = Mock()
+
+        def start(project):
+            self.assertTrue(first.wait(2))
+            slot.project, slot.process, slot.scratch = project, process, Mock()
+            launched.set()
+
+        def refresh():
+            if not first.is_set():
+                first.set()
+                return release_first.wait(3)
+            second.set()
+            return release_second.wait(3)
+
+        results = []
+        with patch.object(slot, "_start", side_effect=start):
+            runner = Thread(target=lambda: results.append(slot.execute(job("7"), refresh, Event())))
+            runner.start()
+            try:
+                self.assertTrue(launched.wait(2))
+                self.assertFalse(second.wait(.15), "two heartbeats overlapped")
+                release_first.set()
+                self.assertTrue(second.wait(2))
+                process.stdin.write.assert_not_called()
+            finally:
+                release_first.set()
+                release_second.set()
+                runner.join(4)
+                slot.close()
+        self.assertFalse(runner.is_alive())
+        self.assertEqual(results, [{"stdout": "7", "stderr": "", "returncode": 0}])
+
+    def test_startup_error_identifies_the_slot_in_the_service_log(self):
+        workers = Workers(Mock(), 1, "test-worker", WorkerOptions())
+        slot, = workers.slots
+        with (patch.object(slot, "_start", side_effect=OSError("work directory unavailable")),
+              self.assertLogs(level="ERROR") as logs):
+            workers._evaluate(slot, dict(job("7"), id="job", attempt="attempt"), None, lambda: True)
+        self.assertIn("test-worker-0", logs.output[0])
+        self.assertIn("work directory unavailable", logs.output[0])
+        result = workers.queue.finish.call_args.args[3]
+        self.assertEqual(result["reason"], "worker_lost")
+        self.assertNotIn("work directory", result["stderr"])
 
     def test_stderr_forwarder_releases_pipe_at_eof_and_on_read_failure(self):
         for error in (None, OSError("stream lost")):

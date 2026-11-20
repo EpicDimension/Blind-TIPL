@@ -4,7 +4,25 @@
 #include "test_l0_generic_native.cpp"
 #undef main
 #include <random>
+#include <type_traits>
 using namespace d0::l0;
+static void calendar_payload_ownership(){
+    static_assert(!std::is_move_assignable_v<CalWord>);
+    std::optional<CalWord> word(std::in_place);
+    const std::weak_ptr<CalData> previous=word->data;
+    auto shared=std::make_shared<CalData>();
+    auto epochs=std::make_shared<EpochMap>();
+    shared->width=11;
+    word->epoch_data=epochs;
+    word->choices={1,0};
+    word->stop=3;
+    word->orbit_ident=5;
+    word.emplace(std::move(*word).with_data(shared));
+    require(previous.expired() && word->data==shared && &word->matrix==&shared->matrix && word->width==11,
+            "calendar references do not follow the shared payload");
+    require(word->epoch_data==epochs&&word->choices==std::vector<unsigned char>{1,0}&&
+            word->stop==3&&word->orbit_ident==5,"sharing changed the calendar record");
+}
 struct Budget {
     std::size_t nodes=0,bytes=0,maximum=0;
     bool reserve(std::size_t count,std::size_t cost){if(cost>maximum-bytes)return false;nodes+=count;bytes+=cost;return true;}
@@ -25,6 +43,7 @@ static std::size_t graph_check(EpochGraph&original,Budget&saved){
     return closed.size()*4;
 }
 int main(){try{
+    calendar_payload_ownership();
     for(const auto mask:std::array<OrbitMask,8>{0,1,255,256,(UINT64_C(1)<<32)-1,
             UINT64_C(1)<<32,UINT64_C(1)<<63,std::numeric_limits<OrbitMask>::max()}){
         std::string legacy,compact;

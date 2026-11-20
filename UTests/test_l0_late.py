@@ -54,6 +54,19 @@ class LateCalendarTests(unittest.TestCase):
         self.assertTrue(all(call.args[0].value is None for call in sign.call_args_list))
         self.assertEqual(GenericPlan(rows, width, ledger=Ledger(0, 0)).prepare_late(), 0)
 
+    def test_dates_can_reuse_the_width_already_reached_in_the_prefix(self):
+        part = Pool().analyze(PID, L0).parts[0]
+        rows, width = part.word.program, part.word.width
+        plan = GenericPlan(rows, width, ledger=Ledger())
+        self.assertEqual(plan.prepare_late(), 1)
+        values, horizon, stop = (1, 10, 10, 5, 5, 12, 1), 150, 5
+        expected = literal(rows, values, horizon, stop)
+        with numeric_budget(4):
+            result = plan._late.dates(values, horizon, stop)
+            self.assertIsNotNone(result)
+            self.assertEqual((result.status, result.steps), ('FOUND', expected.first_zero))
+            self.assertGreater(result.stats['jumped_passes'], 0)
+
     def test_universal_calendar_matches_original_passes(self):
         rows, width = program(UNIVERSAL_PID)
         plan = GenericPlan(rows, width, ledger=Ledger())

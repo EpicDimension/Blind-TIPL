@@ -30,7 +30,7 @@ Conserva el manifiesto junto a su log y los resultados de esa ejecución.
 ```powershell
 python -B record_validation.py --artifact build/d0.exe --artifact build/pid.exe build/evidence/windows.json -- powershell -NoProfile -File check.ps1
 python -B record_validation.py --artifact build/msvc-asan/d0.exe build/evidence/windows-asan.json -- powershell -NoProfile -File check.ps1 -Sanitize
-python -B record_validation.py --artifact build/d0.exe build/evidence/recovery.json -- python -B -m unittest -v test_native_recovery test_python_worker test_worker_lifecycle
+python -B record_validation.py --artifact build/d0.exe build/evidence/recovery.json -- python -B -m unittest -v UTests.test_native_recovery UTests.test_python_worker UTests.test_worker_lifecycle
 ```
 
 En el perfil SQLite corregido, usa los argumentos de encabezados, biblioteca
@@ -51,6 +51,7 @@ los comandos indicados arriba desde la raíz del repositorio.
 
 | Informe | Evidencia versionada | Material local mencionado |
 | --- | --- | --- |
+| [Mantenimiento v6](MANTENIMIENTO_V6.md) y [tandas 01–02](TANDAS_01_02.md) | [Datos de las sondas](evidencia_mantenimiento_v6_t01_t02.json), [60 sesiones](sesion_mantenimiento_v6.jsonl), [control de lotes](seleccion_limite_lote_v6.jsonl) | Logs originales identificados por huella y [recetas para repetir los perfiles](REPRODUCCION_V6_T01_02.md). |
 | [Estudio de Final, legacy y nuevo](D0_REVIEW.md) | Descripción comparativa, referencias históricas a ficheros y líneas | Fuentes de proyectos hermanos, disponibles por separado. Las líneas citadas corresponden a la revisión de aquel estudio. |
 | [Cuatro grupos](CENSUS64_FOUR_GROUPS.md) y [tanda siguiente](CENSUS64_NEXT_BATCH.md) | Resúmenes del censo, [formato del mapa](CENSUS64_FORMAT.txt), [clasificador](../Codepp/Testing/census_l0_u64_classify.cpp) | SQLite por WordID, mapas binarios y scripts de orquestación de los censos congelados. |
 | [Extensión estructural](L0_STRUCTURAL_EXTENSION.md), [ronda L0](L0_ROUND_RESULTS.md) y [seguimiento L0](L0_FOLLOW_UP_RESULTS.md) | Resultados y criterios de admisión. El banco actual admite corpus compartidos. | Listas congeladas de WordID, drivers de medición y muestras por ronda. |

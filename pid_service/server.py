@@ -1,6 +1,6 @@
 """Versioned gateway for authenticated compiler clients."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedReader, RawIOBase
@@ -8,12 +8,12 @@ import json
 import logging
 import socket
 from itertools import count
-from threading import BoundedSemaphore, Event, Lock, local
+from threading import BoundedSemaphore, Condition, Event, Lock, local
 from time import monotonic, perf_counter_ns
 from urllib.parse import parse_qs, urlsplit
 
 from .protocol import (MAX_RESULT_PAGE_LENGTH, REQUEST_BYTES, RESULT_BYTES,
-                       RESULT_PAGE_LENGTH, encode, identifier, is_terminal, secret_digest, status,
+                       RESULT_PAGE_LENGTH, encode, identifier, is_terminal, job_id_segment, secret_digest, status,
                        validate_bundle)
 from .result_pages import slice_result
 from .store import CapacityError, ConflictError
@@ -28,10 +28,10 @@ _KEEP_AGE = 3
 _KEEP_REQUESTS = 32
 
 
-def _remaining(deadline):
+def _remaining(deadline, phase="request read"):
     seconds = deadline - monotonic()
     if seconds <= 0:
-        raise TimeoutError("request read deadline exceeded")
+        raise TimeoutError(f"{phase} deadline exceeded")
     return seconds
 
 
@@ -50,10 +50,36 @@ class _RequestReader(RawIOBase):
         return size
 
 
+class _ResponseWriter(RawIOBase):
+    def __init__(self, connection):
+        self.connection = connection
+        self.deadline = None
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        if self.deadline is None:
+            self.deadline = monotonic() + _WRITE_TIMEOUT
+        with memoryview(data) as view:
+            sent = 0
+            while sent < len(view):
+                self.connection.settimeout(_remaining(self.deadline, "response write"))
+                size = self.connection.send(view[sent:])
+                if not size:
+                    raise BrokenPipeError("incomplete gateway response")
+                sent += size
+            return sent
+
+
 class HttpError(Exception):
     def __init__(self, status, message):
         super().__init__(message)
         self.status = status
+
+
+class _BodyReadFailed(Exception):
+    """The request transport failed before a complete body was available."""
 
 
 def validate_address(host, port, tls):
@@ -169,11 +195,37 @@ class Gateway(ThreadingHTTPServer):
         self.result_grace_lock = Lock()
         self.tls = tls
         self.wake = wake
+        self._writes = Condition()
+        self._active_writes = 0
+        self._draining = False
         self.request_thread = local()
         if TRACE is not None:
             self.trace_ids = count(1)
             self.trace_connections = {}
         super().__init__(address, Handler)
+
+    @contextmanager
+    def writing(self):
+        with self._writes:
+            if self._draining:
+                raise HttpError(503, "gateway is draining")
+            self._active_writes += 1
+        try:
+            yield
+        finally:
+            with self._writes:
+                self._active_writes -= 1
+                if not self._active_writes:
+                    self._writes.notify_all()
+
+    def begin_drain(self):
+        with self._writes:
+            self._draining = True
+
+    def drain_writes(self, timeout):
+        self.begin_drain()
+        with self._writes:
+            return self._writes.wait_for(lambda: not self._active_writes, timeout)
 
     def process_request(self, request, address):
         if TRACE is not None:
@@ -228,9 +280,11 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         self.rfile.close()
+        self.wfile.close()
         # One readline() or read() can refill the buffer several times.
         # Apply the remaining phase budget to each refill.
         self.rfile = BufferedReader(_RequestReader(self.connection, self.server.request_thread.deadline))
+        self.wfile = _ResponseWriter(self.connection)
         self.kept = False
         self.cutoff = self.rfile.raw.deadline - _HEADER_TIMEOUT + _KEEP_AGE
         self.request_count = 0
@@ -245,6 +299,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle_one_request(self):
         if self.kept:
             self.rfile.raw.deadline = min(monotonic() + _KEEP_IDLE, self.cutoff)
+        self.wfile.deadline = None
         # Errors in parsing, routing, or writing always close a reused connection.
         self.protocol_version = "HTTP/1.0"
         super().handle_one_request()
@@ -259,7 +314,8 @@ class Handler(BaseHTTPRequestHandler):
         logging.debug("HTTP %s", format % args)
 
     def _reuse(self, code):
-        if (self.server.tls is None or self.command != "GET" or self.request_version != "HTTP/1.1"
+        if (self.server._draining or self.server.tls is None
+                or self.command != "GET" or self.request_version != "HTTP/1.1"
                 or self.headers.get_all("Connection") != ["keep-alive"]
                 or self.headers.get("Transfer-Encoding") is not None
                 or self.headers.get("Expect") is not None
@@ -278,7 +334,6 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = not self._reuse(code)
         if not self.close_connection:
             self.protocol_version = "HTTP/1.1"
-        self.connection.settimeout(_WRITE_TIMEOUT)
         started = perf_counter_ns() if TRACE is not None else None
         data = encode(value)
         encoded = perf_counter_ns() if TRACE is not None else None
@@ -305,8 +360,11 @@ class Handler(BaseHTTPRequestHandler):
         if size > REQUEST_BYTES:
             raise HttpError(413, "request is too large")
         deadline = self.rfile.raw.deadline = monotonic() + _BODY_TIMEOUT
-        data = self.rfile.read(size)
-        _remaining(deadline)
+        try:
+            data = self.rfile.read(size)
+            _remaining(deadline)
+        except OSError as error:
+            raise _BodyReadFailed from error
         if len(data) != size:
             raise HttpError(400, "incomplete request")
         try:
@@ -389,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.trace_result = 'publish'
         return signalled
 
-    def _job(self, path, query):
+    def _job(self, path, query, response_scope):
         project = self._authenticate()
         self.authenticated = True
         store = self.server.store
@@ -403,6 +461,7 @@ class Handler(BaseHTTPRequestHandler):
             started = perf_counter_ns() if TRACE is not None else None
             payload = validate_bundle(self._body())
             validated = perf_counter_ns() if TRACE is not None else None
+            response_scope.enter_context(self.server.writing())
             job = store.submit(project, key, payload, max_pending=self.server.max_pending)
             if TRACE is not None:
                 self.trace_job = job['id']
@@ -413,8 +472,9 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.wake is not None:
                     self.server.wake(job)
             return 202, status(job)
-        job_id = identifier(path[2])
+        job_id = job_id_segment(path[2])
         if len(path) == 4 and path[3] == "cancel" and self.command == "POST":
+            response_scope.enter_context(self.server.writing())
             job = store.cancel(project, job_id)
             if job is None:
                 raise HttpError(404, "job not found")
@@ -436,13 +496,13 @@ class Handler(BaseHTTPRequestHandler):
             self.trace_job = job['id']
         return 200, status(job)
 
-    def _route(self):
+    def _route(self, response_scope):
         request = urlsplit(self.path)
         path = request.path.removeprefix("/").split("/")
         if path == ["healthz"] and self.command == "GET":
             return 200, {"status": "ok", "api": 1}
         if path[:2] == ["v1", "jobs"] and len(path) <= 4:
-            return self._job(path, request.query)
+            return self._job(path, request.query, response_scope)
         raise HttpError(404, "unknown route")
 
     def _handle(self):
@@ -454,11 +514,14 @@ class Handler(BaseHTTPRequestHandler):
             self.trace_conn = self.server.request_thread.conn
             self.trace_request = next(self.server.trace_ids)
         code = None
+        response_scope = ExitStack()
         try:
             try:
+                if self.server._draining:
+                    raise HttpError(503, "gateway is draining")
                 if self.kept and self.command != "GET":
                     raise HttpError(405, "reused connections accept only reads")
-                code, body = self._route()
+                code, body = self._route(response_scope)
             except HttpError as error:
                 code, body = error.status, {"error": str(error)}
             except ConflictError as error:
@@ -467,7 +530,8 @@ class Handler(BaseHTTPRequestHandler):
                 code, body = 429, {"error": str(error)}
             except (ValueError, RecursionError) as error:
                 code, body = 400, {"error": str(error)}
-            except OSError:
+            except _BodyReadFailed:
+                self.close_connection = True
                 return
             except Exception:
                 logging.exception("gateway request failed")
@@ -476,6 +540,8 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self.close_connection = True
         finally:
+            # A write remains in flight through the delivery of its response.
+            response_scope.close()
             if TRACE is not None:
                 TRACE.event('http.response', start_ns=started, conn=self.trace_conn,
                             request=self.trace_request, job=self.trace_job, method=self.command,

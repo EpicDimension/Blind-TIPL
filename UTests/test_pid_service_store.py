@@ -53,6 +53,21 @@ class SQLiteStoreTests(unittest.TestCase):
         self.now = 100
         self.store = SQLiteStore(self.path, clock=lambda: self.now)
 
+    def test_trusted_schema_is_off_for_queue_connections_after_reopen(self):
+        def trust(db):
+            return db.execute('PRAGMA trusted_schema').fetchone()[0]
+
+        job = self.store.submit('project', 'key', {'pid': '7'})
+        for wal in (False, True):
+            with self.subTest(wal=wal):
+                store = SQLiteStore(self.path, wal=wal)
+                with store._connection() as direct, store._read_connection() as reader:
+                    self.assertEqual((trust(direct), trust(reader)), (0, 0))
+                with store.readers(), store.writer(), store._read_connection() as pooled:
+                    self.assertEqual(trust(pooled), 0)
+                    self.assertEqual(store._writer.write('check pragma', trust, None), 0)
+                    self.assertEqual(store.get('project', job['id']), job)
+
     def test_project_idempotency_and_capacity(self):
         payload = {'pid': str((1 << 200)+1), 'limits': {'depth': 2, 'deltas': 0}}
         first = self.store.submit('a', 'key', payload, max_pending=1)

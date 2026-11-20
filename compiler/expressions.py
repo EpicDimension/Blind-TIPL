@@ -5,9 +5,9 @@ from dataclasses import dataclass
 
 from pid import _INSTRUCTION_BUDGET, _bounded_events, _tree_events
 
-from .codec import remap_tree
-from .decimal_io import is_decimal, parse_decimal
-from .programs import Program, make_program
+from .codec import encode, remap_tree
+from .decimal_io import _natural, is_decimal, parse_decimal
+from .programs import Program, _check_preparation, make_program
 from .syntax import CompileError, Token, Tokens, is_name, is_program_name
 
 
@@ -106,20 +106,27 @@ def expression_width(actions):
     return len(last.program.outputs) if isinstance(last, _Invoke) and last.output is None else 1
 
 
-def _preflight_input(tree, width, constants, check_input, *, pid=None):
-    if check_input is None:
-        return
-    # An active codec budget would reject during make_program's decode,
-    # before the evaluator checks its input. Count ordinary instructions
-    # and calls in the lowered tree using the same rule.
-    limit = _INSTRUCTION_BUDGET.get()
-    if limit is not None:
-        for _ in _bounded_events(_tree_events(tree), limit):
-            pass
-    if pid is None:
-        check_input(width, constants)
-    else:
-        check_input(width, constants, pid=pid)
+def _resolve_global(action, globals):
+    value = globals[action.name][action.index]
+    if not _natural(value):
+        raise ValueError(f"global {action.name!r} must contain nonnegative integers")
+    return value
+
+
+def _finish_expression(name, tree, constants, outputs, check_input, execution_only, *, encoded=None):
+    if check_input is not None or execution_only:
+        # Check the size of the final tree before reporting an evaluator
+        # quota, including when the script does not keep the canonical tree.
+        limit = _INSTRUCTION_BUDGET.get()
+        if limit is not None:
+            for _ in _bounded_events(_tree_events(tree), limit):
+                pass
+    if check_input is not None:
+        encoded = encode(tree) if encoded is None else encoded
+        pid, indices = encoded
+        check_input(len(indices), constants, pid=pid)
+    return make_program(name, tree, constants=constants, outputs=outputs, encoded=encoded,
+                        _execution_only=execution_only)
 
 
 def _preflight_lowering(actions, check_input):
@@ -144,25 +151,28 @@ def _preflight_lowering(actions, check_input):
 
 
 def compile_parsed_expression(actions, *, name="$result", optimize=True, all_outputs=False, globals=None,
-                              _check_input=None):
+                              _check_input=None, _work_limit=None, _execution_only=False):
     """Lower one validated expression to a PID and its ordered outputs."""
     if globals is not None:
-        actions = tuple(globals[action.name][action.index] if isinstance(action, _Global) else action
+        actions = tuple(_resolve_global(action, globals) if isinstance(action, _Global) else action
                         for action in actions)
     if isinstance(actions[-1], int):
         value = actions[0]
         if optimize:
             sources = (0, 1) if value else (0,)
             tree, constants = ((sources, (), ()),), ((0, value),) if value else ()
-            _preflight_input(tree, len(sources), constants, _check_input)
-            return make_program(name, tree, constants=constants, outputs=(0,))
-        constants = ((0, value),) if value else ()
-        tree = (((0,), (), (1,)),)
-        _preflight_input(tree, 2, constants, _check_input)
-        return make_program(name, tree, constants=constants, outputs=(1,))
+            outputs = (0,)
+        else:
+            constants = ((0, value),) if value else ()
+            tree = (((0,), (), (1,)),)
+            outputs = (1,)
+        return _finish_expression(name, tree, constants, outputs, _check_input, _execution_only)
 
     if not optimize:
         _preflight_lowering(actions, _check_input)
+    if _work_limit is not None:
+        _check_preparation((action.program.tree for action in actions if isinstance(action, _Invoke)),
+                           _work_limit)
     tree, constants, pending = [], [], []
     next_index = 0
     for position, action in enumerate(actions):
@@ -201,10 +211,7 @@ def compile_parsed_expression(actions, *, name="$result", optimize=True, all_out
 
         tree, constants, outputs, encoded = minimize(tuple(tree), constants, outputs)
         constants = tuple(constants)
-        _preflight_input(tree, len(encoded[1]), constants, _check_input, pid=encoded[0])
-    else:
-        _preflight_input(tree, next_index, constants, _check_input)
-    return make_program(name, tree, constants=constants, outputs=outputs, encoded=encoded)
+    return _finish_expression(name, tree, constants, outputs, _check_input, _execution_only, encoded=encoded)
 
 
 def compile_expression(source: str, programs: Mapping[str, Program], *, name: str = "$result",

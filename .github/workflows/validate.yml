@@ -165,6 +165,93 @@ jobs:
           export LD_LIBRARY_PATH="$PWD/build/ci-sqlite${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           python -B check_suite.py --sqlite-profile corrected --timings
 
+  linux-gcc:
+    name: Linux / GCC and Make
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc g++ make binutils libgmp-dev libsqlite3-dev
+          python -m pip install ".[gmp]"
+      - name: Verify incremental builds and external directories
+        run: |
+          gcc --version
+          make --version
+          python -B record_validation.py build/evidence/ci-make.json -- \
+            python -B UTests/validate_make_incremental.py
+      - name: Build the native suite with GCC
+        run: |
+          python -B record_validation.py build/evidence/ci-gcc-build.json -- \
+            make -j2 check-d0-build BUILD_DIR=build/ci-gcc CC=gcc CXX=g++
+      - name: Run the complete suite in four shards
+        run: |
+          python -B record_validation.py --artifact build/ci-gcc/d0 --artifact build/ci-gcc/console \
+            build/evidence/ci-gcc-suite.json -- \
+            python -B check_suite.py --native-dir build/ci-gcc --jobs 4 --timings
+      - name: Archive GCC and Make evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-gcc-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/evidence/ci-*
+          if-no-files-found: ignore
+
+  mariadb:
+    name: MariaDB / InnoDB transactions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mariadb:
+        image: mariadb:11.4.13-noble
+        env:
+          MARIADB_DATABASE: blind_t39
+          MARIADB_USER: blind_test
+          MARIADB_PASSWORD: blind_test_pw
+          MARIADB_RANDOM_ROOT_PASSWORD: "1"
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=2s --health-timeout=5s --health-retries=40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install the MariaDB Python connector
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmariadb-dev pkg-config
+          python -m pip install . 'mariadb==1.1.15'
+      - name: Run the real queue integration tests
+        env:
+          PID_TEST_MARIADB_JSON: >-
+            {"host":"127.0.0.1","port":${{ job.services.mariadb.ports[3306] }},
+            "database":"blind_t39","user":"blind_test","password":"blind_test_pw",
+            "connect_timeout":5,"read_timeout":10,"write_timeout":5}
+        run: |
+          python -B record_validation.py build/evidence/ci-mariadb.json -- \
+            python -B -m unittest -v UTests.test_pid_service_mariadb
+      - name: Archive MariaDB evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-mariadb-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/evidence/ci-mariadb.*
+          if-no-files-found: ignore
+
   wheel:
     name: Installed wheel / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -236,3 +323,5 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/pid-web" playwright@1.62.1
           "$RUNNER_TEMP/pid-web/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/pid-web/node_modules" node UTests/test_console_web_smoke.cjs build/console.html
+      - name: Cross-check the matrix editor in Chromium with the PID codec
+        run: NODE_PATH="$RUNNER_TEMP/pid-web/node_modules" python -B UTests/check_matrix_generator.py

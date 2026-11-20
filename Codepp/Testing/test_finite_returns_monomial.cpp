@@ -14,13 +14,14 @@ static void check_profiles(){
     const auto fixed=simple(num(0),num(0),num(0),num(10));
     const auto slope=simple(num(0),num(0),num(2),num(0));
     const std::vector<Piece> gaps{{num(0),num(2),fixed},{num(5),num(7),fixed}};
-    const auto check=[&](const std::vector<Piece>& left,const std::vector<Piece>& right){
-        const auto merged=merge_profiles(left,right,unit,unit);
+    const auto check=[&](const std::vector<Piece>& left,const std::vector<Piece>& right,
+                         const B& r=num(1),const B& z=num(1)){
+        const auto merged=merge_profiles(left,right,r,z);
         for(long i=0;i<20;++i){
             B point=num(i);
             const auto* a=active(left,point);
             const auto* b=active(right,point);
-            const auto* expected=!a?b:!b?a:value(*a,point,unit,unit)<=value(*b,point,unit,unit)?a:b;
+            const auto* expected=!a?b:!b?a:value(*a,point,r,z)<=value(*b,point,r,z)?a:b;
             const auto* got=active(merged,point);
             if(bool(expected)!=bool(got)||(expected&&!equal(*expected,*got)))
                 throw std::runtime_error("profile minimum mismatch at "+std::to_string(i));
@@ -31,6 +32,18 @@ static void check_profiles(){
     check({{num(8),num(10),slope},{num(0),num(3),fixed},{num(2),num(10),slope},{num(4),num(4),slope}},
           {{num(6),{},fixed},{num(0),num(9),slope}});
     check({{num(0),{},fixed}},{{num(0),num(4),slope},{num(8),num(10),slope}});
+    const auto ties=[&](const Curve& a,const Curve& b,const B& r,const B& z){
+        for(const auto& bounds:{std::pair{0,10},std::pair{1,10},std::pair{0,3}}){
+            const std::vector<Piece> left{{num(bounds.first),num(bounds.second),a}};
+            const std::vector<Piece> right{{num(bounds.first),num(bounds.second),b}};
+            check(left,right,r,z);
+            check(right,left,r,z);
+        }
+    };
+    const auto exponential=simple(num(0),unit,num(0),num(0));
+    ties(exponential,simple(num(0),num(0),num(0),num(4)),unit,num(2));
+    ties(exponential,slope,unit,num(2));
+    ties(simple(num(3),num(0),num(0),num(0)),simple(num(0),unit,num(0),num(3)),num(2),num(3));
 }
 int main(int argc,char**argv)try{
     check_profiles();

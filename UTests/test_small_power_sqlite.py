@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from d0 import Pool
 from d0_binary import tree_pack, tree_unpack
+from d0_small_power import _INTEGER_BITS, numeric_budget
 from test_d0 import matrix_tuple
 from test_d0_sqlite import BUILD, Native, database, snapshot
 from test_small_power import binary_power
@@ -54,7 +55,9 @@ class SmallPowerSQLiteTests(unittest.TestCase):
         short.from_matrix(self.matrix(4)).power(1025)
         long.from_matrix(self.matrix(4)).power(4097)
         long.save(self.path)
-        short.save(self.path)
+        with numeric_budget(8):
+            short.save(self.path)
+            self.assertEqual(_INTEGER_BITS.get(), 8)
         recovered = Pool(self.path)
         self.assertEqual(len(next(iter(recovered._small_powers.values())).ladder), 13)
         self.assertEqual(matrix_tuple(recovered.from_matrix(self.matrix(4)).power(4096)),
@@ -132,8 +135,10 @@ class SmallPowerSQLiteTests(unittest.TestCase):
             sql.execute('UPDATE d0_entries SET value=? WHERE owner=? AND slot=141',
                         (tree_pack(corrupt), owner))
         before = snapshot(self.path)
-        with self.assertRaises(ValueError):
-            short.save(self.path)
+        with numeric_budget(8):
+            with self.assertRaisesRegex(ValueError, 'square identity'):
+                short.save(self.path)
+            self.assertEqual(_INTEGER_BITS.get(), 8)
         self.assertEqual(snapshot(self.path), before)
         with Native() as native:
             handle = native.matrix(self.matrix(4))

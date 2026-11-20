@@ -127,16 +127,20 @@ def _intervals(c, lo, hi, r, z):
         return ((lo, hi),)
     derivative = (c[0]*(r-1), c[1]*(z-1), 0, c[2], c[4])
     a, b = _value(derivative, lo, r, z), _value(derivative, hi-1, r, z)
-    if a*b >= 0:
+    if a == b or (a > 0 and b > 0) or (a < 0 and b < 0):
         return ((lo, hi),)
     left, right = lo, hi-1
-    increasing = a < 0
-    while left < right:
+    increasing = a < b
+    while left <= right:
         mid = (left+right)//2
         v = _value(derivative, mid, r, z)
-        crossed = v >= 0 if increasing else v <= 0
+        if v == 0:
+            # f(mid) == f(mid+1). Give each tied endpoint to its own
+            # monotone span so crossings can also end the tie at mid+2.
+            return ((lo, mid), (mid+1, hi))
+        crossed = v > 0 if increasing else v < 0
         if crossed:
-            right = mid
+            right = mid-1
         else:
             left = mid+1
     return ((lo, left), (left, hi))

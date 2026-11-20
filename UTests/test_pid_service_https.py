@@ -6,7 +6,7 @@ for _p in (_Path(__file__).resolve().parent, _Path(__file__).resolve().parents[1
         _sys.path.insert(0, str(_p))
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import http.client
 from io import BytesIO, StringIO
 import json
@@ -16,7 +16,7 @@ import signal
 import ssl
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep, time
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -28,7 +28,7 @@ from d0 import Pool
 from native_test_paths import native_timeout
 from pid import Limits
 from pid_service import server as gateway_module
-from pid_service.__main__ import main, on_stop
+from pid_service.__main__ import main, on_stop, tls_context
 from pid_service.client import Client, ClientError
 from pid_service.protocol import is_terminal
 from pid_service.server import Gateway
@@ -138,9 +138,10 @@ def _move(x, y):
 
 
 class _TimedSocket:
-    def __init__(self, clock, chunks):
+    def __init__(self, clock, chunks, *, writes=()):
         self.clock = clock
         self.chunks = iter(chunks)
+        self.writes = iter(writes)
         self.timeouts = []
         self.output = bytearray()
         self.closed = False
@@ -163,8 +164,22 @@ class _TimedSocket:
         buffer[:len(data)] = data
         return len(data)
 
+    def send(self, data):
+        delay, count = next(self.writes, (0, len(data)))
+        timeout = self.timeouts[-1]
+        self.clock[0] += min(delay, timeout)
+        if delay > timeout:
+            raise TimeoutError
+        count = min(count, len(data))
+        self.output.extend(data[:count])
+        return count
+
     def sendall(self, data):
-        self.output.extend(data)
+        while data:
+            sent = self.send(data)
+            if not sent:
+                raise BrokenPipeError
+            data = data[sent:]
 
     def shutdown(self, *_):
         pass
@@ -204,6 +219,36 @@ class GatewayBoundaries(unittest.TestCase):
         self.assertEqual(sock.timeouts, [4, 2, 1])
         self.assertEqual(clock[0], 5)
         self.assertEqual(sock.output, b"")
+
+    def test_headers_and_partial_body_share_the_response_budget(self):
+        request = b"GET /healthz HTTP/1.0\r\n\r\n"
+        clock = [0]
+        sock = _TimedSocket(clock, [(0, request)], writes=((3, 4096), (1, 1), (2, 4096)))
+        self._process(clock, sock)
+        self.assertEqual(clock[0], gateway_module._WRITE_TIMEOUT)
+        self.assertTrue(sock.output.endswith(b"\r\n\r\n{"))
+
+    def test_storage_error_returns_unavailable_and_response_disconnect_is_quiet(self):
+        request = self._read_fixture()
+        store = Mock(spec=SQLiteStore)
+        failed = OSError("fixture storage failure")
+        store.get_status.side_effect = failed
+        clock = [0]
+        sock = _TimedSocket(clock, [(0, request)])
+        with self.assertLogs(level="ERROR") as logged:
+            self._process(clock, sock, store)
+        self.assertIs(logged.records[0].exc_info[1], failed)
+        self.assertTrue(sock.output.startswith(b"HTTP/1.0 503"), sock.output)
+        self.assertIn(b"gateway unavailable", sock.output)
+        self.assertNotIn(b"fixture storage failure", sock.output)
+
+        store.get_status.side_effect = None
+        store.get_status.return_value = {"id": "fixture", "state": "queued"}
+        sock = _TimedSocket(clock, [(0, request)])
+        sock.send = Mock(side_effect=BrokenPipeError("peer closed"))
+        with self.assertNoLogs(level="ERROR"):
+            self._process(clock, sock, store)
+        sock.send.assert_called_once()
 
     def test_request_body_has_its_own_cumulative_budget(self):
         header = (f"POST /v1/jobs HTTP/1.0\r\nAuthorization: Bearer {_TOKENS['alpha']}\r\n"
@@ -313,8 +358,10 @@ class GatewayBoundaries(unittest.TestCase):
             cert, key = folder / "cert.pem", folder / "key.pem"
             cert.write_text(_CERTIFICATE, encoding="ascii")
             key.write_text(_DISPOSABLE_KEY, encoding="ascii")
-            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            tls.load_cert_chain(cert, key)
+            tls = tls_context(cert, key)
+            self.assertEqual(tls.minimum_version, ssl.TLSVersion.TLSv1_2)
+            if hasattr(ssl, "OP_NO_RENEGOTIATION"):
+                self.assertTrue(tls.options & ssl.OP_NO_RENEGOTIATION)
             store = SQLiteStore(folder / "queue.sqlite")
             job_id = store.submit("alpha", None, _move(3, 4).request())["id"]
             with (patch.dict(os.environ, SSL_CERT_FILE=str(cert)),
@@ -334,7 +381,7 @@ class GatewayBoundaries(unittest.TestCase):
                         # At most one of four accepted connections may idle.
                         self.assertEqual(secondary.result_page(job_id, limit=8)["id"], job_id)
                         self.assertEqual(len(secondary._reads), 0)
-                        ticket = secondary.submit(_move(9, 5).request())
+                        ticket = secondary.submit(_move(9, 5).request(), key="..")
                         self.assertEqual(ticket["state"], "queued")
                         # Closing the pooled socket simulates a post-response peer disconnect.
                         saved[0].sock.shutdown(2)
@@ -345,10 +392,73 @@ class GatewayBoundaries(unittest.TestCase):
                             self.assertEqual(primary.job(job_id)["id"], job_id)
                         self.assertEqual(len(primary._reads), 0)
                         self.assertEqual(primary.job(job_id)["id"], job_id)
+                        connection, _ = primary._reads[0]
+                        with (patch("pid_service.client.json.loads", side_effect=RecursionError),
+                              self.assertRaises(ClientError) as rejected):
+                            primary.job("missing")
+                        self.assertEqual(rejected.exception.status, 404)
+                        self.assertFalse(primary._reads)
+                        self.assertIsNone(connection.sock)
+
+                        self.assertEqual(primary.job(job_id)["id"], job_id)
+                        gateway.begin_drain()
+                        with self.assertRaisesRegex(ClientError, "draining") as drained:
+                            primary.job(job_id)
+                        self.assertEqual(drained.exception.status, 503)
                     self.assertEqual(len(primary._reads), 0)
                 finally:
                     gateway.shutdown()
                     thread.join()
+
+    def test_drain_waits_for_confirmed_submission_response(self):
+        committed, release = Event(), Event()
+        send = gateway_module.Handler._json
+        drain_writes = Gateway.drain_writes
+        payload = _move(3, 4).request()
+        submission = None
+
+        def pause_after_commit(handler, code, body):
+            if code == 202:
+                committed.set()
+                if not release.wait(10):
+                    raise AssertionError("submission response was not released")
+            return send(handler, code, body)
+
+        def serve_until_draining(gateway, *, poll_interval):
+            nonlocal submission
+            gateway.timeout = 5
+            client = Client(f"http://127.0.0.1:{gateway.server_port}", _TOKENS["alpha"])
+            submission = tasks.submit(client.submit, payload, key="drain-fixture")
+            gateway.handle_request()
+            self.assertTrue(committed.wait(5))
+            gateway.begin_drain()
+            with patch.object(gateway_module.Handler, "_body", side_effect=AssertionError("read late body")):
+                late = tasks.submit(client.submit, payload, key="too-late")
+                gateway.handle_request()
+                with self.assertRaisesRegex(ClientError, "draining"):
+                    late.result(timeout=5)
+
+        def drain_confirmed(gateway, timeout):
+            self.assertEqual(gateway.socket.fileno(), -1)
+            self.assertFalse(drain_writes(gateway, 0))
+            release.set()
+            return drain_writes(gateway, timeout)
+
+        with https_temp("gateway-drain-") as folder:
+            queue = folder / "queue.sqlite"
+            with (ThreadPoolExecutor(max_workers=2) as tasks, redirect_stdout(StringIO()),
+                  patch.dict(os.environ, PID_SERVICE_TOKEN=_TOKENS["alpha"]),
+                  patch("pid_service.__main__.Workers"),
+                  patch.object(Gateway, "serve_forever", serve_until_draining),
+                  patch.object(Gateway, "drain_writes", drain_confirmed),
+                  patch.object(gateway_module.Handler, "_json", pause_after_commit)):
+                try:
+                    self.assertEqual(main(["serve", "--db", str(queue), "--port", "0"]), 0)
+                finally:
+                    release.set()
+                ticket = submission.result(timeout=5)
+                self.assertEqual(ticket["state"], "queued")
+                self.assertEqual(SQLiteStore(queue).submit("default", "drain-fixture", payload)["id"], ticket["id"])
 
     def test_gateway_rejects_unsupported_addresses_and_query_keys(self):
         for host, port, tls, diagnostic in (
@@ -370,6 +480,17 @@ class GatewayBoundaries(unittest.TestCase):
         self.assertTrue(sock.output.startswith(b"HTTP/1.0 400"), sock.output)
         self.assertIn(b"unknown result parameter", sock.output)
         store.get_result.assert_not_called()
+
+    def test_job_route_validates_segments_and_preserves_project_names(self):
+        store = Mock(spec=SQLiteStore)
+        with Gateway(("127.0.0.1", 0), store, {".": "alpha", "..": "beta"}) as gateway:
+            self.assertEqual([project for _, project in gateway.tokens], [".", ".."])
+            handler = Mock(server=gateway, command="GET")
+            handler._authenticate.return_value = "."
+            for segment in (".", ".."):
+                with self.subTest(segment=segment), self.assertRaisesRegex(ValueError, "invalid identifier"):
+                    gateway_module.Handler._job(handler, ["v1", "jobs", segment], "", None)
+            store.get_status.assert_not_called()
 
     def test_client_rejects_invalid_tokens_and_wraps_protocol_errors(self):
         for token in (None, "", "bad\ntoken", "non ascii \N{LATIN SMALL LETTER E WITH ACUTE}", "a" * 513):

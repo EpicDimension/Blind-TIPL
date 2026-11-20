@@ -13,6 +13,9 @@ from unittest.mock import patch
 
 from d0 import Pool
 from d0_guarded import Flow
+from d0_journal import Journal
+from d0_sqlite import checkpoint
+from native_test_paths import BUILD
 from pid import decode, encode
 from test_d0_guarded import L0D0, first_zero, literal, mask_of, matrix_tuple, matvec, remap
 from test_d0_sqlite import Native
@@ -45,6 +48,33 @@ def suffix_only(flow, mask, count):
 
 
 class GuardedCycleProducts(unittest.TestCase):
+    def test_incremental_checkpoint_records_each_new_ordered_product(self):
+        pid, program, values = growing_cycle()
+        mask = mask_of(values)
+        pool = Pool()
+        pool._journal = journal = Journal(True)
+        plan = pool.cook(pid, limits=L0D0)
+        BUILD.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=BUILD) as directory:
+            path = Path(directory)/'guard.sqlite3'
+            for steps in (3, 210, 211, 421, 631):
+                with self.subTest(steps=steps):
+                    before = len(plan.flow.products)
+                    with patch.object(journal, 'flow', wraps=journal.flow) as mark:
+                        power = matrix_tuple(plan.power_for(mask, steps))
+                    self.assertEqual(sum(call.args == (plan.flow, 88) for call in mark.call_args_list),
+                                     len(plan.flow.products) - before)
+                    self.assertGreater(checkpoint(pool, path)['written_bytes'], 0)
+                    for programs in (None, [(pid, L0D0)]):
+                        reopened = Pool().load(path, programs=programs).cook(pid, limits=L0D0)
+                        with patch.object(Flow, '_cycle_chunks', side_effect=AssertionError('recomputed product')):
+                            self.assertEqual(matrix_tuple(reopened.power_for(mask, steps)), power)
+                    self.assertEqual(matvec(power, values), literal(program, values, steps))
+                    retained = journal.retained
+                    plan.power_for(mask, steps)
+                    self.assertEqual(journal.retained, retained)
+                    self.assertEqual(checkpoint(pool, path)['written_bytes'], 0)
+
     def test_ordered_wrap_and_variable_horizons(self):
         pid, program, values = growing_cycle()
         plan = Pool().cook(pid, limits=L0D0)

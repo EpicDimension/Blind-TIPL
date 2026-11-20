@@ -38,14 +38,22 @@ class _SelectedTree:
 
 def object_columns(max_bytes=None):
     """Keep foreign objects addressable without transferring their opaque blobs."""
-    fits = '' if max_bytes is None else f' AND length(data)<={int(max_bytes)}'
-    return ('id,kind,CASE WHEN kind BETWEEN 1 AND 17 THEN hash END,'
-            f'CASE WHEN kind BETWEEN 1 AND 17{fits} THEN data END')
+    known = 'kind BETWEEN 1 AND 17'
+    if max_bytes is None:
+        return f'id,kind,CASE WHEN {known} THEN hash END,CASE WHEN {known} THEN data END'
+    typed = "typeof(data)='blob'"
+    fits = f'{typed} AND length(data)<={int(max_bytes)}'
+    return (f"id,kind,CASE WHEN {known} AND typeof(hash)='blob' THEN hash END,"
+            f'CASE WHEN {known} AND {fits} THEN data END,{typed}')
+
+
+def _check_object_kind(identifier, kind):
+    if type(identifier) is not int or identifier <= 0 or type(kind) is not int or kind <= 0:
+        raise ValueError("invalid D0 cache object")
 
 
 def checked_object(identifier, kind, digest, data):
-    if type(identifier) is not int or identifier <= 0 or type(kind) is not int or kind <= 0:
-        raise ValueError("invalid D0 cache object")
+    _check_object_kind(identifier, kind)
     if kind > 17:
         return kind, None
     if type(data) is not bytes:
@@ -192,20 +200,28 @@ def select(connection, keys, learned, *, tables=None, guard_image_bytes=0, max_b
     if max_bytes is not None:
         # Check individual sizes inside SQLite before copying a row to Python.
         bound = int(max_bytes)
-        fits = f'length(key)+length(value)<={bound}'
-        entry_data = f'CASE WHEN {fits} THEN key END,CASE WHEN {fits} THEN value END'
+        typed = "typeof(key)='blob' AND typeof(value)='blob'"
+        fits = f'{typed} AND length(key)+length(value)<={bound}'
+        # Only a BLOB omitted by the SQL projection exceeds the row budget.
+        entry_data = f'CASE WHEN {fits} THEN key END,CASE WHEN {fits} THEN value END,{typed}'
     sql = f'SELECT owner,slot,{entry_data} FROM d0_entries WHERE owner IN ({{}})'
     if not learned:
         sql += ' AND slot IN (81,82)'
     while pending:
         batch, pending = pending, set()
         word_owners = []
-        for identifier, kind, digest, data in _query_ids(connection, batch,
+        for object_row in _query_ids(connection, batch,
                  f'SELECT {projection} FROM d0_objects WHERE id IN ({{}})'):
+            identifier, kind, digest, data = object_row[:4]
             if max_bytes is not None:
-                if type(kind) is int and kind > 17:
+                _check_object_kind(identifier, kind)
+                if kind > 17:
                     max_bytes -= 64
                 else:
+                    if not object_row[4]:
+                        raise ValueError('expected a D0 cache BLOB')
+                    if type(digest) is not bytes:
+                        raise ValueError('invalid D0 cache object hash')
                     if data is None:
                         raise SelectionLimit
                     max_bytes -= len(data)+64
@@ -239,6 +255,8 @@ def select(connection, keys, learned, *, tables=None, guard_image_bytes=0, max_b
                     reverse = {}
                     for target, blob in _query_ids(connection, _WORD_PLANS,
                               'SELECT id,substr(data,1,32) FROM d0_objects WHERE kind IN ({})'):
+                        if type(blob) is not bytes:
+                            raise ValueError('expected a D0 cache BLOB')
                         reverse.setdefault(_plan_owner(blob), []).append(target)
             if indexed:
                 pending.update(target for target, in _query_ids(connection, map(natural, word_owners),
@@ -250,9 +268,12 @@ def select(connection, keys, learned, *, tables=None, guard_image_bytes=0, max_b
             raise ValueError('missing selected D0 object')
         owners = (i for i in batch if objects[i][0] <= 17) if learned else (
             i for i in batch if objects[i][0] in (6, 8))
-        for row in _query_ids(connection, owners, sql):
+        for entry_row in _query_ids(connection, owners, sql):
+            row = entry_row[:4]
             owner, slot, key, value = row
             if max_bytes is not None:
+                if not entry_row[4]:
+                    raise ValueError('expected a D0 cache BLOB')
                 if key is None:
                     raise SelectionLimit
                 max_bytes -= len(key)+len(value)+64

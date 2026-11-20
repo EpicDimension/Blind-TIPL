@@ -4,7 +4,7 @@ from collections import OrderedDict
 from itertools import chain, islice
 from pathlib import Path
 import sqlite3
-from sys import getsizeof
+from sys import exc_info, getsizeof
 from time import monotonic
 
 import d0_binary as binary
@@ -416,9 +416,24 @@ def contains_program(path, pid, limits):
         connection.close()
 
 
+class _RankDiagonalFactors(tuple):
+    """Complete diagonal factors derived from a persisted rank-one scalar."""
+    __slots__ = ()
+
+    @classmethod
+    def from_scalar(cls, matrix, scalar):
+        if not matrix.diagonal or matrix.size < 3 or len(matrix.live) != 1 or scalar <= 0:
+            raise ValueError("invalid D0 rank-one diagonal coefficient")
+        factors = [0]*matrix.size
+        factors[matrix.live[0]] = scalar*matrix.maximum
+        return cls(factors)
+
+
 def _coefficient_role(matrix, values):
     if isinstance(values, int):
         return 0, (values,)
+    if isinstance(values, _RankDiagonalFactors):
+        return 0, (values[matrix.live[0]]//matrix.maximum,)
     values = tuple(values)
     return (1 if matrix.diagonal else len(values)), values
 
@@ -448,23 +463,22 @@ def _merge_coefficients(matrix, previous, incoming):
     elif matrix.diagonal:
         def diagonal(kind, values):
             if kind == 0 and len(values) == 1 and values[0] is not None:
-                return values if matrix.size == 1 else tuple(
-                    values[0]*int(matrix.array[i, i]) for i in range(matrix.size))
+                return values if matrix.size == 1 else _RankDiagonalFactors.from_scalar(matrix, values[0])
             if kind == 1 and len(values) == matrix.size:
                 return values
-            if kind == 2 and len(values) == 2 and None not in values:
+            if kind == matrix.size == 2 and None not in values:
                 return tuple(values[0]*int(matrix.array[i, i])+values[1]
                              for i in range(matrix.size))
-            if kind == 3 and len(values) == 3 and None not in values:
+            if kind == matrix.size == 3 and None not in values:
                 return tuple(values[0]+values[1]*int(matrix.array[i, i])+
                              values[2]*int(matrix.array[i, i])**2 for i in range(matrix.size))
             raise ValueError("incompatible D0 diagonal coefficient recipe")
         old, new = diagonal(old_role, old), diagonal(role, new)
     elif matrix.rank_factor is not None:
         def factor(kind, values):
-            if kind == 0 and len(values) == 1:
+            if kind == 0 and len(values) == 1 and values[0] is not None:
                 return values[0]
-            if kind == 3 and len(values) == 3 and values[0] == 0:
+            if kind == 3 and len(values) == matrix.size == 3 and values[0] == 0 and None not in values:
                 return values[1]+values[2]*matrix.rank_factor
             raise ValueError("incompatible D0 rank-one coefficient recipe")
         if factor(old_role, old) != factor(role, new):
@@ -477,6 +491,9 @@ def _merge_coefficients(matrix, previous, incoming):
         if known is not None and learned is not None and known != learned:
             raise ValueError("conflicting D0 diagonal coefficient")
         merged.append(known if learned is None else learned)
+    if role == 0 and matrix.size > 1:
+        # Both representations agree. GMP can reuse the complete native scalar.
+        return incoming
     if tuple(merged) == old:
         return previous
     return binary.uint(1)+binary.vector(merged)
@@ -913,6 +930,28 @@ class _SqliteRetryPending(sqlite3.OperationalError):
     """A previous SQLite lock still has an active retry interval."""
 
 
+def _sqlite_cleanup(operation, primary, message, *args, **kwargs):
+    try:
+        operation(*args, **kwargs)
+    except (sqlite3.Error, OSError) as cleanup:
+        if primary is None:
+            raise
+        if hasattr(primary, 'add_note'):
+            primary.add_note(f'{message}: {cleanup}')
+
+
+def _rollback(connection, window, error):
+    try:
+        connection.rollback()
+    except (sqlite3.Error, OSError) as cleanup:
+        if window is not None:
+            window._discard(connection)
+        if error is None:
+            raise
+        if hasattr(error, 'add_note'):
+            error.add_note(f'SQLite rollback failed: {cleanup}')
+
+
 class SqliteWindow:
     """Keep separate read and write handles for a series of transactions."""
 
@@ -939,13 +978,7 @@ class SqliteWindow:
         return self
 
     def __exit__(self, _exc_type, error, _traceback):
-        try:
-            self.close()
-        except (sqlite3.Error, OSError) as cleanup:
-            if error is None:
-                raise
-            if hasattr(error, 'add_note'):
-                error.add_note(f'SQLite window close failed: {cleanup}')
+        _sqlite_cleanup(self.close, error, 'SQLite window close failed')
 
     def close(self):
         handle, reader, identity = self._connection, self._reader, self._identity
@@ -953,26 +986,52 @@ class SqliteWindow:
         self._connection = self._reader = None
         self._wal_path = None
         self._batch_pids = self._wal_retry_pid = 0
+        primary = None
         try:
             if reader is not None:
                 reader.close()
-            if handle is not None and restore and _database_identity(self.path) == identity:
-                self._restore_journal(handle)
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            if handle is not None or restore:
+                _sqlite_cleanup(self._close_writer, primary, 'SQLite writer cleanup failed',
+                                handle, restore, identity)
+
+    def _close_writer(self, handle, restore, identity):
+        primary = None
+        try:
+            if not restore or identity is None or _database_identity(self.path) != identity:
+                return
+            if handle is None:
+                # A failed rollback can retire the writer while the window
+                # still owns the WAL promotion. Never create a replacement.
+                try:
+                    handle = sqlite3.connect(self.path.as_uri()+'?mode=rw', uri=True,
+                                             isolation_level=None, timeout=0)
+                except (sqlite3.Error, OSError):
+                    return
+                if _database_identity(self.path) != identity:
+                    return
+            self._restore_journal(handle)
+        except BaseException as error:
+            primary = error
+            raise
         finally:
             if handle is not None:
-                handle.close()
+                _sqlite_cleanup(handle.close, primary, 'SQLite connection close failed')
 
     @staticmethod
     def _restore_journal(handle):
-        handle.rollback()
-        handle.execute('PRAGMA busy_timeout=0')
-        if not handle.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
-            # Another connection may take the lock after the drain.
-            try:
+        try:
+            handle.rollback()
+            handle.execute('PRAGMA busy_timeout=0')
+            if not handle.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
+                # Another connection may take the lock after the drain.
                 handle.execute('PRAGMA journal_mode=DELETE').fetchone()
-            except sqlite3.OperationalError as error:
-                if not _sqlite_busy(error):
-                    raise
+        except sqlite3.OperationalError as error:
+            if not _sqlite_busy(error):
+                raise
 
     def retry_write(self):
         """Let an explicit save try immediately, keeping the next delay bounded."""
@@ -987,6 +1046,13 @@ class SqliteWindow:
         previous = self._backoff[write]
         delay = 0.025 if previous is None else min(0.25, previous[1]*2)
         self._backoff[write] = monotonic()+delay, delay
+
+    def _discard(self, handle):
+        # release() closes the handle after the current operation.
+        if handle is self._reader:
+            self._reader = None
+        elif handle is self._connection:
+            self._connection = None
 
     def release(self, handle, *, write_denied=False):
         if write_denied and handle is self._connection:
@@ -1062,7 +1128,7 @@ class SqliteWindow:
                 self._wal_path = Path(filename+'-wal')
         except BaseException as error:
             if handle is not None:
-                handle.close()
+                _sqlite_cleanup(handle.close, error, 'SQLite connection close failed')
             if isinstance(error, sqlite3.OperationalError) and _sqlite_busy(error):
                 self._record_busy(write=write)
             raise
@@ -1077,7 +1143,7 @@ _CacheConnection = SqliteWindow
 
 
 def checkpoint_pending(pool):
-    """Whether a resident pool has facts or proofs to checkpoint."""
+    """Check a journaled resident pool for pending facts or new L0 proofs."""
     journal = pool._journal
     if journal:
         return True
@@ -1121,6 +1187,7 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
     if _journal is not None:
         counters.update(objects_visited=0, facts_visited=0, fallback=_force or _journal.full)
     write_denied = False
+    primary = None
     try:
         opened = None
         if _memory is not None:
@@ -1236,9 +1303,11 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
                 elif slot == 112:
                     value = _merge_activity(previous, value)
                 elif slot == 141:
-                    from d0_small_power import merge_snapshots
-                    value = binary.tree_pack(merge_snapshots(
-                        binary.tree_unpack(previous), binary.tree_unpack(value)))
+                    from d0_small_power import merge_snapshots, numeric_budget
+                    # Validate persisted square identities at their original precision.
+                    with numeric_budget(0):
+                        value = binary.tree_pack(merge_snapshots(
+                            binary.tree_unpack(previous), binary.tree_unpack(value)))
                 if previous != value and slot not in (3, 80, 82, 83, 85, 90, 95, 99, 112, 141):
                     raise ValueError("conflicting D0 cache knowledge")
             return value
@@ -1563,16 +1632,18 @@ def save(pool, path, *, connection=None, _journal=None, _force=False, _expected_
         commit()
         return counters
     except BaseException as error:
+        primary = error
         write_denied = _sqlite_write_denied(error)
-        connection.rollback()
+        _rollback(connection, window, error)
         if window is not None and isinstance(error, sqlite3.OperationalError) and _sqlite_busy(error):
             window._record_busy(write=True)
         raise
     finally:
         if window is not None:
-            window.release(connection, write_denied=write_denied)
+            _sqlite_cleanup(window.release, primary, 'SQLite connection close failed',
+                            connection, write_denied=write_denied)
         elif borrowed is None:
-            connection.close()
+            _sqlite_cleanup(connection.close, primary, 'SQLite connection close failed')
 
 
 class _ResidentProofs:
@@ -1609,6 +1680,9 @@ def load_resident(path, request, *, _proof_cache=None, connection=None, _images=
 def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache=None, connection=None,
          _images=None, _memory=None, _max_selected_bytes=None):
     """Read a consistent snapshot into a new pool; never calculate transitions."""
+    if programs is None and _max_selected_bytes is not None:
+        raise ValueError('selection byte budget requires programs')
+
     import d0
     from d0_small_power import _INTEGER_BITS
     from pid import Limits, _integer
@@ -1935,10 +2009,14 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                 if not matrix.coefficients:
                     matrix.coefficients = {}
                 if role == 0:
-                    if (len(values) != 1 or values[0] is None or values[0] < 0 or
-                            not (matrix.size == 1 or matrix.rank_factor is not None)):
+                    if len(values) != 1 or values[0] is None or values[0] < 0:
                         raise ValueError("invalid D0 scalar coefficient")
-                    matrix.coefficients[steps] = values[0]
+                    if matrix.size == 1 or matrix.rank_factor is not None:
+                        matrix.coefficients[steps] = values[0]
+                    elif matrix.diagonal and steps:
+                        matrix.coefficients[steps] = _RankDiagonalFactors.from_scalar(matrix, values[0])
+                    else:
+                        raise ValueError("invalid D0 scalar coefficient")
                 elif role == 1:
                     if (not matrix.diagonal or len(values) != matrix.size or
                             any(v is not None and v < 0 for v in values)):
@@ -2437,22 +2515,30 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
                         (_READER_PREFIX, 'reader:v1;'))
                 else:
                     runtime_keys = chain(('ledger', 'proofs'), (f'{_READER_PREFIX}{i}' for i in generic_records))
+                    typed = "typeof(value)='blob'"
                     value = ('value' if _max_selected_bytes is None else
-                             f'CASE WHEN length(value)<={_max_selected_bytes} THEN value END')
+                             f'CASE WHEN {typed} AND length(value)<={_max_selected_bytes} THEN value END,{typed}')
                     records = _query_ids(connection, runtime_keys,
                                         f'SELECT key,{value} FROM l0_runtime WHERE key IN ({{}})')
-                if _max_selected_bytes is None:
-                    reader_records = dict(records)
-                else:
-                    from d0_sqlite_selection import SelectionLimit
+                try:
+                    if _max_selected_bytes is None:
+                        reader_records = dict(records)
+                    else:
+                        from d0_sqlite_selection import SelectionLimit
 
-                    for runtime_key, value in records:
-                        if value is None:
-                            raise SelectionLimit
-                        _max_selected_bytes -= len(value)+len(runtime_key)+64
-                        if _max_selected_bytes < 0:
-                            raise SelectionLimit
-                        reader_records[runtime_key] = value
+                        for runtime_key, value, is_blob in records:
+                            if not is_blob:
+                                raise ValueError('expected a D0 cache BLOB')
+                            if value is None:
+                                raise SelectionLimit
+                            _max_selected_bytes -= len(value)+len(runtime_key)+64
+                            if _max_selected_bytes < 0:
+                                raise SelectionLimit
+                            reader_records[runtime_key] = value
+                except BaseException as error:
+                    # The traceback can retain a partial query beyond the connection's lifetime.
+                    _sqlite_cleanup(records.close, error, 'SQLite runtime query close failed')
+                    raise
                 if 'ledger' in reader_records:
                     profile_blob = _blob(reader_records.pop('ledger'))
                 if 'proofs' in reader_records:
@@ -2530,18 +2616,26 @@ def load(path, *, programs=None, learned=True, _accept_empty=False, _proof_cache
         raise ValueError("malformed component SQLite cache") from error
     finally:
         _INTEGER_BITS.reset(quota)
-        if window is not None:
+        primary = None if succeeded else exc_info()[1]
+        if borrowed is None:
+            _sqlite_cleanup(connection.close, primary, 'SQLite connection close failed')
+        else:
             try:
                 if connection.in_transaction:
-                    connection.rollback()
-                if succeeded:
+                    _rollback(connection, window, primary)
+                if succeeded and window is not None:
                     window._clear_backoff(write=False)
+            except (sqlite3.Error, OSError) as cleanup:
+                if window is not None:
+                    window._discard(connection)
+                if primary is None:
+                    primary = cleanup
+                    raise
+                if hasattr(primary, 'add_note'):
+                    primary.add_note(f'SQLite read cleanup failed: {cleanup}')
             finally:
-                window.release(connection)
-        elif borrowed is None:
-            connection.close()
-        elif connection.in_transaction:
-            connection.rollback()
+                if window is not None:
+                    _sqlite_cleanup(window.release, primary, 'SQLite connection close failed', connection)
 
 
 def recover_recent(memory, pid, recent, limits):

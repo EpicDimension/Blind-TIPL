@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from d0 import (np, Support, _Cycle, _CycleNode, _Node, _natural, _vector, _public,
                 Evaluation)
 from d0_hot import row_dot
-from d0_small_power import (_INTEGER_BITS, LIMIT_ERROR, NumericLimitExceeded,
+from d0_small_power import (_INTEGER_BITS, NumericLimitExceeded,
                             check_matrix_size, check_state_bits)
 
 
@@ -140,7 +140,7 @@ def _add(left, right):
         if i <= j:
             value = x+y if i == j else x
             if limit and value.bit_length() > limit:
-                raise RuntimeError(LIMIT_ERROR)
+                raise NumericLimitExceeded()
             out.append((i, value))
             a += 1
         if j <= i:
@@ -904,14 +904,18 @@ class GuardedD0:
         finite = self.finite_plan()
         if finite is not None:
             return _public_matrix(finite.power(mask, steps))
-        known = self.flow.products.get((mask, steps))
+        key = mask, steps
+        known = self.flow.products.get(key)
         if known is not None:
             return _public_matrix(known)
         result = None
         for matrix, count in self.flow._cycle_chunks(mask, steps):
             matrix = matrix.power(count) if count != 1 else matrix
             result = matrix if result is None else matrix.product(result)
-        self.flow.products[mask, steps] = result
+        # A single cycle chunk may already have recorded this exact product.
+        if (journal := self.pool._journal) is not None and key not in self.flow.products:
+            journal.flow(self.flow, 88)
+        self.flow.products[key] = result
         return _public_matrix(result)
 
     def trajectory(self, mask):

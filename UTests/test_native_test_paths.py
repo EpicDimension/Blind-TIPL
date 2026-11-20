@@ -69,20 +69,28 @@ class NativePathTests(unittest.TestCase):
                          'test_console_terminal_native'}:
                 (external / (name + SUFFIX)).touch()
             build = folder / 'checkout' / 'build'
+            tests = folder / 'suite'
+            tests.mkdir()
+            for name in ('test_z.py', 'helper.py', 'test_a.py'):
+                (tests / name).touch()
+            (tests / 'test_directory.py').mkdir()
             probe = SimpleNamespace(stdout='test SQLite')
-            result = unittest.TestResult()
+            result = check_suite.SuiteResult(StringIO(), True, 2)
             result.testsRun = 1
             with (
                 patch.object(check_suite, 'BUILD', build),
+                patch.object(check_suite, 'UTESTS', tests),
                 patch.object(check_suite.os, 'chdir'),
                 patch('sys.argv', ['check_suite.py', '--native-dir', str(external)]),
                 patch('d0_sqlite.SqliteWindow.wal_full_available', return_value=False),
                 patch.object(check_suite.subprocess, 'run', return_value=probe),
-                patch.object(check_suite.unittest.defaultTestLoader, 'discover'),
+                patch.object(check_suite.unittest.defaultTestLoader, 'loadTestsFromNames',
+                             return_value=unittest.TestSuite()) as loader,
                 patch.object(check_suite.unittest.TextTestRunner, 'run', return_value=result),
                 redirect_stdout(StringIO()),
             ):
                 self.assertEqual(check_suite.main(), 0)
+            self.assertEqual(tuple(loader.call_args.args[0]), ('test_a', 'test_z'))
             self.assertTrue(build.is_dir())
             self.assertEqual(list(build.iterdir()), [])
             self.assertEqual(Path(os.environ['D0_CPP_EXE']), external.resolve() / ('d0' + SUFFIX))

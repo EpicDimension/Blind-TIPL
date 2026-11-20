@@ -68,23 +68,32 @@ def collect(command, batch, source, db, timeout):
     return metrics, wall_ms
 
 
-def measure(command, folder, pids, warm, use_sqlite, timeout):
+def measure(command, folder, pids, warm, use_sqlite, timeout, *, preload_first=False):
     db = folder/'session.sqlite' if use_sqlite else None
     batch = folder/'session.txt'
     initial = f'{TARGET}\n{FULL}\n\n'
     preload = ''.join(f'{pid}\n1\n\n' for pid in pids)
     repeated = f'{TARGET}\n'+(FULL+'\n')*warm+'\n'
     new_fact = f'{TARGET}\n1\n\n'
-    metrics, wall_ms = collect(command, batch, initial+preload+repeated+new_fact, db, timeout)
+    setup = preload+initial if preload_first else initial+preload
+    metrics, wall_ms = collect(command, batch, setup+repeated+new_fact, db, timeout)
     offset = 3+3*len(pids)
     if len(metrics) != offset+warm+5:
         raise RuntimeError(f'expected {offset+warm+5} metrics, got {len(metrics)}')
-    preloads = metrics[3:offset]
+    if preload_first:
+        preloads, cold = metrics[:offset-3], metrics[offset-3:offset]
+        preload_start_ns = 0  # Includes launching the console when this is its first phase.
+    else:
+        cold, preloads = metrics[:3], metrics[3:offset]
+        preload_start_ns = cold[-1][2]
     warm_samples = metrics[offset+1:offset+warm+1]
     warm_close, _, novel_eval, novel_close = metrics[-4:]
     result = {
         'wall_ms': wall_ms,
-        'preload_ms': (metrics[offset-1][2]-metrics[2][2])/1e6,
+        'preload_ms': (preloads[-1][2]-preload_start_ns)/1e6 if preloads else 0,
+        'initial_select_ms': cold[0][1],
+        'first_evaluate_ms': cold[1][1],
+        'initial_checkpoint_ms': cold[2][1],
         'preload_cook_ms': sum(ms for _, ms, _ in preloads[::3]),
         'preload_evaluate_ms': sum(ms for _, ms, _ in preloads[1::3]),
         'preload_checkpoint_ms': sum(ms for _, ms, _ in preloads[2::3]),
@@ -119,6 +128,8 @@ def main():
     parser.add_argument('--cohort', choices=('mixed', 'uniform'), default='mixed')
     parser.add_argument('--sizes', type=int, nargs='+', default=(250, 2000))
     parser.add_argument('--warm', type=int, default=120)
+    parser.add_argument('--preload-first', action='store_true',
+                        help='also measure the first selection and evaluation of the target after loading the cohort')
     parser.add_argument('--without-sqlite', action='store_true')
     parser.add_argument('--timeout', type=float, default=1800)
     args = parser.parse_args()
@@ -136,9 +147,10 @@ def main():
             if folder.parent != build:
                 raise RuntimeError('unexpected benchmark directory')
             result = measure(command, folder, cohort(args.cohort, size), args.warm,
-                             not args.without_sqlite, args.timeout)
+                             not args.without_sqlite, args.timeout, preload_first=args.preload_first)
             print(json.dumps(dict(engine=args.engine, cohort=args.cohort, pids=size,
-                                  sqlite=not args.without_sqlite, warm=args.warm, **result)), flush=True)
+                                  sqlite=not args.without_sqlite, warm=args.warm,
+                                  preload_first=args.preload_first, **result)), flush=True)
 
 
 if __name__ == '__main__':

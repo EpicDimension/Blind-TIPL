@@ -274,6 +274,7 @@ class SQLiteStore:
                              isolation_level=None)
         try:
             db.row_factory = sqlite3.Row
+            db.execute('PRAGMA trusted_schema=OFF')
             db.execute('PRAGMA synchronous=FULL')
             yield db
         finally:
@@ -382,6 +383,7 @@ class SQLiteStore:
                              check_same_thread=not pooled)
         try:
             db.row_factory = sqlite3.Row
+            db.execute('PRAGMA trusted_schema=OFF')
             db.execute('PRAGMA query_only=ON')
         except BaseException:
             db.close()

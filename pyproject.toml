@@ -3,8 +3,8 @@ requires = ["setuptools>=65.5", "wheel>=0.41"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "blind_tipl"
-version = "0.1.0"
+name = "blind-tipl"
+version = "0.8.0"
 description = "The Integer Programming Language"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,7 +20,7 @@ mariadb = ["mariadb>=1.1,<3"]
 mcp = ["anyio>=4,<5", "mcp>=2.3,<3", "pydantic>=2,<3"]
 
 [tool.setuptools]
-packages = ["pid_system", "compiler", "pid_service"]
+packages = ["pid_system", "pid_service", "compiler"]
 py-modules = [
     "coexistence",
     "components",

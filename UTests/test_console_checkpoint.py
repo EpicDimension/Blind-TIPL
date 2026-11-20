@@ -108,7 +108,8 @@ class CheckpointContract:
             before = snapshot(self.path)
             process.stdin.write(f'{FULL}\n\n')
             process.stdin.flush()
-            read_until(stderr, 'forced checkpoint failure')
+            diagnostic = read_until(stderr, 'forced checkpoint failure')
+            self.assertEqual(diagnostic.count('SQLite:'), 1)
             self.assertEqual(snapshot(self.path), before)
             with database(self.path) as connection:
                 connection.execute('DROP TRIGGER deny_console_fact')
@@ -238,6 +239,61 @@ class PythonCheckpointTests(CheckpointContract, unittest.TestCase):
                 self.assertEqual(trace.count('BEGIN IMMEDIATE'), 2)
         support = Pool().load(self.path).analyze(TARGET).parts[0].word.prepared.support
         self.assertTrue({1, 2, (1 << WIDTH)-1} <= support.nodes.keys())
+
+    def test_failed_batch_maintenance_keeps_debt_through_retry_and_restart(self):
+        from console import _ConsoleWorker
+        from pid_worker import CacheWrites, PythonWorker, _run_request
+
+        for restart in (False, True):
+            with self.subTest(restart=restart), ExitStack() as stack:
+                path = self.folder / f'retry-{restart}.sqlite'
+                options = str(path), True
+                supervisor = stack.enter_context(closing(PythonWorker('console', options)))
+
+                def open_worker():
+                    memory = stack.enter_context(closing(CacheWrites(supervisor.cache.snapshot())))
+                    worker = _ConsoleWorker(options, memory, set(supervisor.pending_disk))
+                    return stack.enter_context(closing(worker))
+
+                worker = open_worker()
+
+                def request(action, *args):
+                    with patch('pid_worker._send') as send:
+                        _run_request('console', worker, worker.memory, None, action, args)
+                    send.assert_called_once()
+                    return supervisor._reply(send.call_args.args[1])
+
+                request('select', TARGET)
+                with database(path) as connection:
+                    connection.execute("CREATE TRIGGER deny_fact BEFORE INSERT ON d0_entries "
+                                       "BEGIN SELECT RAISE(ABORT, 'fixture checkpoint failure'); END")
+                _, result, error = request('evaluate', TARGET, FULL)
+                self.assertIsNotNone(result)
+                self.assertIsNone(error)
+                self.assertEqual(supervisor.pending_disk, {TARGET})
+                with database(path) as connection:
+                    connection.execute('DROP TRIGGER deny_fact')
+
+                with patch.object(type(worker.connection), 'finish_batch_pid',
+                                  side_effect=sqlite3.OperationalError('fixture maintenance failure')):
+                    _, _, error = request('leave', TARGET, False)
+                self.assertEqual(error, 'SQLite: fixture maintenance failure')
+                self.assertEqual(worker.pending_disk, {TARGET})
+                self.assertEqual(supervisor.pending_disk, {TARGET})
+                saved = Pool().load(path, programs=[TARGET]).analyze(TARGET)
+                self.assertIn((1 << WIDTH)-1, saved.parts[0].word.prepared.support.nodes)
+                committed = snapshot(path)
+
+                if restart:
+                    worker.close()
+                    worker = open_worker()
+                _, result, error = request('leave', TARGET, False)
+                self.assertIsNotNone(result)
+                self.assertIsNone(error)
+                self.assertFalse(worker.pending_disk)
+                self.assertFalse(supervisor.pending_disk)
+                self.assertFalse(supervisor.cache.present)
+                self.assertEqual(snapshot(path), committed)
 
     def test_generic_checkpoint_writes_only_new_proofs_and_keeps_failed_suffix(self):
         from d0_journal import Journal

@@ -173,9 +173,17 @@ inline void unique(std::vector<B>&v){std::sort(v.begin(),v.end(),[](const B&a,co
 inline std::vector<std::pair<B,B>> intervals(const Curve&c,const B&lo,const B&hi,const B&r,const B&z){
     invariant(c,r);if(lo>=hi)return {{lo,hi}};
     Curve d=simple(c.c[0]*(r-num(1)),c.c[1]*(z-num(1)),num(0),c.c[2]);
-    B a=value(d,lo,r,z),b=value(d,hi-num(1),r,z);if(sign(a)*sign(b)>=0)return {{lo,hi}};
-    B left=lo,right=hi-num(1);const bool increasing=sign(a)<0;
-    while(left<right){B mid=(left+right)/num(2),v=value(d,mid,r,z);if(increasing?sign(v)>=0:sign(v)<=0)right=mid;else left=mid+num(1);}
+    B a=value(d,lo,r,z),b=value(d,hi-num(1),r,z);
+    if(a==b||sign(a)*sign(b)>0)return {{lo,hi}};
+    B left=lo,right=hi-num(1);
+    const bool increasing=a<b;
+    while(left<=right){
+        B mid=(left+right)/num(2),v=value(d,mid,r,z);
+        // A zero forward difference gives two tied endpoints, one per span.
+        if(zero(v))return {{lo,mid},{mid+num(1),hi}};
+        if(increasing?sign(v)>0:sign(v)<0)right=mid-num(1);
+        else left=mid+num(1);
+    }
     return {{lo,left},{left,hi}};
 }
 inline std::vector<B> crossings(const Curve&c,const B&lo,const Bound&hi,const B&r,const B&z){

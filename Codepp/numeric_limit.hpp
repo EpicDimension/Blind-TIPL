@@ -74,24 +74,42 @@ inline void check_integer(mpz_srcptr value) {
     if (bits && mpz_sizeinbase(value, 2) > bits) exceeded();
 }
 
-// Each factor (n-i)/(k-i) is at least n/k. Using ceil(log2(k))
-// gives a conservative integer bound without allocating a quotient.
+// Prove overflow conservatively, without materializing the coefficient.
 inline bool binomial_exceeds(mpz_srcptr n, unsigned long k, std::uint64_t limit) {
-    if (!limit) return mpz_sgn(n)>=0 && mpz_cmp_ui(n,k)>=0;
-    if (k && mpz_sgn(n) > 0 && mpz_cmp_ui(n, k) > 0) {
-        auto degree = k;
+    const bool negative = mpz_sgn(n) < 0;
+    if (!negative && mpz_cmp_ui(n, k) < 0) return false;
+    if (!limit) return true;
+
+    auto degree = k;
+    bool reduced = negative;
+    if (negative) {
+        // |C(-a,k)| = C(a+k-1,k). Compare a-1 to k without making a+k-1.
+        if (mpz_cmpabs_ui(n, k) <= 0) degree = mpz_get_ui(n) - 1;
+    } else {
         std::uint64_t top;
-        if (try_uint64(n, top)) {
+        reduced = try_uint64(n, top);
+        if (reduced) {
             const auto other = top - degree;
             if (other < degree) degree = static_cast<unsigned long>(other);
         }
-        std::size_t denominator_bits = 0;
-        for (auto value = degree - 1; value; value >>= 1) ++denominator_bits;
-        const auto numerator_bits = mpz_sizeinbase(n, 2) - 1;
-        return numerator_bits > denominator_bits &&
-            degree > (limit - 1) / (numerator_bits - denominator_bits);
     }
-    return false;
+    if (!degree) return false;
+
+    // Each factor (top-i)/(degree-i) is at least top/degree.
+    std::size_t denominator_bits = 0;
+    for (auto value = degree - 1; value; value >>= 1) ++denominator_bits;
+    const auto numerator_bits = mpz_sizeinbase(n, 2) - 1;
+    if (numerator_bits > denominator_bits &&
+        degree > (limit - 1) / (numerator_bits - denominator_bits)) return true;
+
+    if (!reduced) return false;
+    // top >= 2*degree. The central coefficient is the largest of a
+    // row whose sum is 2^(2*degree), so C(top,degree) is at least
+    // 2^(2*degree) / (2*degree+1), and it is also at least 2^degree.
+    // Compare the exponent without forming 2*degree or overflowing.
+    if (degree > limit - 1) return true;
+    const auto loss = denominator_bits + 2;
+    return degree > loss && degree - loss > limit - 1 - degree;
 }
 
 inline void binomial(mpz_ptr out, mpz_srcptr n, unsigned long k) {

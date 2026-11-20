@@ -15,7 +15,7 @@ from pid_worker import (
     PythonWorker, WorkerStopped, _SIZE, _compact_packet, _compact_request,
     _read_cache, _receive, _send,
 )
-from lifetime import WorkerIOTimeout
+from lifetime import WorkerIOTimeout, ipc_deadline
 
 
 _OPTIONS = (10_000, 1 << 20)
@@ -78,6 +78,18 @@ class PythonWorkerDeadline(unittest.TestCase):
         with_owner = patch('pid_worker._own_worker_windows', return_value=None)
         with_owner.start()
         self.addCleanup(with_owner.stop)
+
+    def test_keyboard_interrupt_survives_an_expired_deadline(self):
+        worker = _Worker(b'')
+        with patch('lifetime.Timer') as timer:
+            with self.assertRaises(KeyboardInterrupt):
+                with ipc_deadline(worker, 1):
+                    expire = timer.call_args.args[1]
+                    expire()
+                    raise KeyboardInterrupt
+            timer.return_value.cancel.assert_called_once_with()
+            timer.return_value.join.assert_called_once_with()
+        self.assertEqual(worker.poll(), -1)
 
     def test_handshake_timeout_reaps_and_next_request_starts_again(self):
         stalled = _Worker(_PARTIAL_REPLY, stall=True)

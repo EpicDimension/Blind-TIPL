@@ -17,6 +17,12 @@ _DIGEST = re.compile(r'[0-9a-f]{64}')
 _CHUNK = 1 << 20
 _HEADER = b'SQLite format 3\x00'
 _SIDECARS = ('-journal', '-wal', '-shm')
+_CHECKPOINT_COLUMNS = {
+    'd0_meta': {'key': 'TEXT', 'value': 'TEXT'},
+    'd0_objects': {'id': 'INTEGER', 'kind': 'INTEGER', 'hash': 'BLOB', 'data': 'BLOB'},
+    'd0_entries': {'owner': 'INTEGER', 'slot': 'INTEGER', 'key': 'BLOB', 'value': 'BLOB'},
+    'd0_programs': {'key': 'BLOB', 'value': 'INTEGER'},
+}
 
 
 class CacheArtifactError(ValueError):
@@ -40,16 +46,25 @@ def _stage(directory):
             sidecar.unlink(missing_ok=True)
 
 
+@contextmanager
+def _snapshot_connection(db):
+    with closing(db):
+        db.execute('PRAGMA trusted_schema=OFF')
+        yield db
+
+
 def _connect_readonly(path, *, immutable=False):
     uri = path.absolute().as_uri()+'?mode=ro'
     if immutable:
         uri += '&immutable=1'
-    return closing(sqlite3.connect(uri, uri=True))
+    return _snapshot_connection(sqlite3.connect(uri, uri=True))
 
 
 def _connect_live(path):
     # SQLite must be able to roll back a hot journal before inspecting the
     # source. A clean database on read-only storage is also supported.
+    _regular_file(path)
+    _regular_sidecars(path)
     uri = path.absolute().as_uri()
     try:
         db = sqlite3.connect(uri+'?mode=rw', uri=True)
@@ -62,7 +77,7 @@ def _connect_live(path):
         if not read_only:
             raise
         db = sqlite3.connect(uri+'?mode=ro', uri=True)
-    return closing(db)
+    return _snapshot_connection(db)
 
 
 def _backup_live(source, destination, timeout, check_pages=None):
@@ -94,8 +109,18 @@ def _regular_file(path):
     return info.st_size
 
 
+def _regular_sidecars(path):
+    files = []
+    for sidecar in _sidecars(path):
+        try:
+            _regular_file(sidecar)
+        except FileNotFoundError:
+            continue
+        files.append(sidecar)
+    return files
+
+
 def _inspect_checkpoint(db):
-    db.execute('PRAGMA trusted_schema=OFF')
     db.execute('PRAGMA busy_timeout=50')
     integrity = db.execute('PRAGMA quick_check(1)').fetchall()
     if integrity and integrity != [('ok',)]:
@@ -108,12 +133,17 @@ def _inspect_checkpoint(db):
         _cache_metadata(db)
     except CacheArtifactError:
         return 'preserve'
+    for table, expected in _CHECKPOINT_COLUMNS.items():
+        columns = dict(db.execute('SELECT name, upper(type) FROM pragma_table_info(?)', (table,)))
+        if not expected.items() <= columns.items():
+            return 'preserve'
     return 'ready'
 
 
 def _checkpoint_status(path):
     try:
         _regular_file(path)
+        _regular_sidecars(path)
         with path.open('rb') as main:
             header = main.read(len(_HEADER))
         if header != _HEADER:
@@ -155,10 +185,13 @@ def _checkpoint_status(path):
         return 'preserve'
 
 
-def _quarantine_checkpoint(path, files):
+def _quarantine_checkpoint(path, files, *, rejected_seed=None):
     directory = Path(mkdtemp(prefix=path.name+'.corrupt-', dir=path.parent))
+    marker = directory/'rejected-seed'
     moved = []
     try:
+        if rejected_seed is not None:
+            marker.write_text(rejected_seed, encoding='ascii')
         # Move the main file last. A failed move restores every earlier entry.
         for original in files:
             if os.path.lexists(original):
@@ -168,6 +201,7 @@ def _quarantine_checkpoint(path, files):
     except OSError:
         for original, target in reversed(moved):
             target.rename(original)
+        marker.unlink(missing_ok=True)
         directory.rmdir()
         raise
     return directory
@@ -180,20 +214,40 @@ def quarantine_corrupt_checkpoint(path):
     return _quarantine_checkpoint(path, (*_sidecars(path), path))
 
 
-def recover_private_checkpoint(path):
-    """Recover or isolate a private slot image before retrying native startup."""
+def recover_private_checkpoint(path, *, rejected=False, rejected_seed=None):
+    """Isolate confirmed invalid data under the slot lock; rejected is a typed native load result."""
     state = _checkpoint_status(path)
-    if state == 'replace':
-        directory = _quarantine_checkpoint(path, (*_sidecars(path), path))
+    if state == 'replace' or (rejected and state == 'ready'):
+        directory = _quarantine_checkpoint(path, (*_sidecars(path), path),
+                                           rejected_seed=rejected_seed if rejected else None)
         return True, directory
     return state == 'ready', None
+
+
+def was_seed_rejected(path, digest):
+    """Consult this slot's quarantines while its checkpoint lock is held."""
+    if _DIGEST.fullmatch(digest) is None:
+        return False
+    prefix = path.name+'.corrupt-'
+    for directory in path.parent.iterdir():
+        if not directory.name.startswith(prefix) or not (directory/path.name).is_file():
+            continue
+        try:
+            with (directory/'rejected-seed').open('rb') as marker:
+                if marker.read(65) == digest.encode('ascii'):
+                    return True
+        except FileNotFoundError:
+            continue
+    return False
 
 
 def quarantine_orphan_sidecars(path):
     """Preserve private sidecars whose main file is absent, under the slot lock."""
     if os.path.lexists(path):
+        _regular_file(path)
+        _regular_sidecars(path)
         return None
-    files = tuple(sidecar for sidecar in _sidecars(path) if os.path.lexists(sidecar))
+    files = _regular_sidecars(path)
     return _quarantine_checkpoint(path, files) if files else None
 
 
@@ -259,6 +313,11 @@ class CacheCatalog:
                     destination.write(block)
         return hasher.hexdigest()
 
+    def matches_checkpoint(self, digest, path):
+        """Check a private, standalone image while holding its ownership lock."""
+        self._path(digest)
+        return not any(map(os.path.lexists, _sidecars(path))) and self._digest(path) == digest
+
     def _validate(self, path):
         size = _regular_file(path)
         self._check_size(size)
@@ -270,7 +329,6 @@ class CacheCatalog:
             raise CacheArtifactError('expected a standalone SQLite snapshot')
         try:
             with _connect_readonly(path, immutable=True) as db:
-                db.execute('PRAGMA trusted_schema=OFF')
                 _cache_metadata(db)
                 for query in ('SELECT id,kind,hash,data FROM d0_objects LIMIT 0',
                               'SELECT owner,slot,key,value FROM d0_entries LIMIT 0',
@@ -302,11 +360,9 @@ class CacheCatalog:
 
     def publish(self, source):
         """Snapshot a legacy cache, including its committed WAL data."""
-        source = Path(source).resolve(strict=True)
-        _regular_file(source)
+        source = Path(source).absolute()
         with _stage(self.root) as staged:
-            with _connect_live(source) as db, closing(sqlite3.connect(staged)) as output:
-                db.execute('PRAGMA trusted_schema=OFF')
+            with _connect_live(source) as db, _snapshot_connection(sqlite3.connect(staged)) as output:
                 db.execute('BEGIN')
                 page_size, = db.execute('PRAGMA page_size').fetchone()
                 page_count, = db.execute('PRAGMA page_count').fetchone()

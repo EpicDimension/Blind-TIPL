@@ -147,12 +147,18 @@ con `--cache-catalog` y `--cache-seeds`. El archivo de semillas es un JSON
 que asocia el proyecto con su digest. Un puesto con un checkpoint propio
 lo reutiliza. Las copias de una cola o caché activa permiten a SQLite
 recuperar el journal de rollback cuando el origen admite escritura.
+El archivo de origen y sus auxiliares SQLite deben ser archivos regulares.
 
 El puesto permite recuperar el journal caliente de su checkpoint bajo el
 lock de propiedad. Si SQLite confirma corrupción o que el archivo privado
 carece de la tabla d0_meta, el servicio guarda el archivo y sus auxiliares
 en una carpeta hermana `*.sqlite.corrupt-*`. El puesto intenta arrancar
 de nuevo con la semilla configurada o con una caché vacía. Si el worker GMP
+identifica un registro inválido durante la carga de un checkpoint cuyo
+formato y tablas reconoce el servicio, el puesto conserva esa copia en la
+misma clase de carpeta y arranca en frío. La semilla original puede contener
+el mismo registro. El siguiente checkpoint guarda el aprendizaje nuevo.
+Si el worker GMP
 sale al cargar un checkpoint, el puesto puede arrancar en frío y conserva
 ese archivo para un próximo arranque. Si faltaba el archivo principal,
 los auxiliares huérfanos se conservan en cuarentena antes de materializar
@@ -163,6 +169,9 @@ conservan el checkpoint para poder abrirlo más adelante.
 
 Interrumpe el servidor con Ctrl+C para iniciar un drenaje. Los puestos dejan
 de reclamar trabajo y disponen de `--drain-seconds` para terminar lo activo.
+Durante ese mismo plazo, la puerta rechaza nuevas escrituras y deja responder
+a las que ya se admitieron. Cada respuesta HTTP comparte un máximo de cinco
+segundos de escritura entre cabeceras y cuerpo.
 Tras una interrupción, el servidor reanudado abre la misma cola y reclama
 los trabajos cuyos leases han vencido. Los resultados ya confirmados se
 recuperan por su ID. Los fallos de asignación dentro de GMP conservan el
@@ -172,6 +181,10 @@ termina con `worker_lost`. Un trabajo posterior abre una sesión nueva desde
 el último checkpoint confirmado. Los puestos renuevan el lease durante el
 reciclado y la reparación de la sesión. La cola comprueba el lease al
 confirmar el resultado.
+Una renovación de lease pendiente permite terminar el proceso del puesto por
+cancelación o al vencer el plazo del trabajo. El puesto espera a que termine
+esa operación de la cola antes de cerrar el intento. Configura los plazos de
+conexión y E/S del conector en `--mariadb-config` cuando el servidor use MariaDB.
 
 `--slot-memory-mb` limita la memoria de cada proceso del puesto. En Windows
 se aplica mediante Job Objects y en Linux mediante `RLIMIT_AS`. Un puesto

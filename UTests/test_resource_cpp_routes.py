@@ -112,6 +112,17 @@ class NativeResourceRoutes(unittest.TestCase):
                 self.assertEqual(native.request('stats')['resource_operators'], cold['resource_operators'])
                 check_native(native, identifier)
 
+            for load in ('load', f'loadselectedlearned 1 {plan.pid} 0 - - -'):
+                with self.subTest(load=load), Native('--in-process') as native:
+                    native.request(f'{load} "{native_path.as_posix()}"')
+                    restored = native.request('stats')
+                    self.assertEqual(restored['resource_nodes'], cold['resource_nodes'])
+                    self.assertEqual(restored['resource_operators'], cold['resource_operators'])
+                    identifier = native.request(analyze)['id']
+                    answer = native_query(native, 'applyl0', identifier, values, horizon)
+                    self.assertEqual(tuple(answer['values']), states[horizon])
+                    check_native(native, identifier)
+
             pool = Pool(native_path)
             self.assertGreater(pool.stats()['resource_operators'], 0)
             restored = pool.analyze(plan.pid, L0)
@@ -129,6 +140,109 @@ class NativeResourceRoutes(unittest.TestCase):
                 self.assertEqual(tuple(answer['values']), states[horizon])
                 self.assertEqual(native.request('stats')['resource_nodes'], nodes)
                 check_native(native, identifier)
+
+    def test_wide_restored_blocks_preserve_sparse_edges_and_check_the_debit(self):
+        from d0_binary import Reader, tree_pack
+        from test_d0_sqlite import database, fingerprint
+
+        rows, initial = periodic_resource((37,))
+        initial[1] = 511
+        plan, program, values, labels = prepared(rows, initial)
+        stop, horizon = labels[1], 271
+        expected = literal(program, values, horizon)
+        at_stop = literal(program, values, 259)
+        self.assertTrue(literal(program, values, 258)[stop])
+        self.assertFalse(at_stop[stop])
+        analyze = f'analyze {plan.pid} 0 - - -'
+
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+            path = Path(folder)/'blocks.sqlite'
+            with Native('--in-process') as native:
+                identifier = native.request(analyze)['id']
+                self.assertEqual(tuple(native_query(native, 'applyl0', identifier, values, horizon)['values']),
+                                 expected)
+                native.request(f'save "{path.as_posix()}"')
+            load = f'loadselectedlearned 1 {plan.pid} 0 - - - "{path.as_posix()}"'
+            with Native('--in-process') as native:
+                native.request(load)
+                stats = native.request('stats')
+                self.assertGreater(stats['resource_nodes'], 0)
+                self.assertLess(stats['resource_operators'], stats['resource_nodes'])
+                identifier = native.request(analyze)['id']
+                answer = native_query(native, 'evaluatel0', identifier, values, horizon, stop)
+                self.assertEqual((tuple(answer['values']), answer['steps'], answer['first_zero'],
+                                  answer['terminated']), (at_stop, 259, 259, True))
+
+            with database(path) as db:
+                blocks = db.execute('SELECT key,value FROM d0_entries WHERE slot=103').fetchall()
+                _, wire = max(blocks, key=lambda row: len(tree_unpack(row[0])[1]))
+                operator = Reader(wire).u()
+                blob, = db.execute('SELECT data FROM d0_objects WHERE kind=15 AND id=?',
+                                   (operator,)).fetchone()
+                version, matrix, debits = tree_unpack(blob)
+                first = ((0, 1),) if debits[0] != ((0, 1),) else ((0, 2),)
+                blob = tree_pack((version, matrix, (first, *debits[1:])))
+                db.execute('UPDATE d0_objects SET hash=?,data=? WHERE id=?',
+                           (fingerprint(blob), blob, operator))
+            with Native('--in-process') as native:
+                rejected = native.request(load, allow_error=True)
+                self.assertIn('resource block operator differs', rejected['error'])
+
+    def test_wide_restored_block_mixes_sparse_and_dense_edges(self):
+        from d0_binary import matrix_unpack
+        from test_nonrenewable import rotation
+
+        hub, reserve, scratch, dense_phase, sparse_phase, clock_scratch = range(6)
+        carriers = range(6, 38)
+        first, second, second_scratch = range(38, 41)
+        rows = [((hub, reserve), (), (scratch,)), ((scratch,), (), (hub,))]
+        rows.extend(((source,), (dense_phase,), (hub,)) for source in carriers)
+        for target in carriers:
+            rows.extend((((hub,), (dense_phase,), (target, scratch)),
+                         ((scratch,), (dense_phase,), (hub,))))
+        rows.extend(rotation((dense_phase, sparse_phase), clock_scratch))
+        # Keep the second clock in the same resource plan and make the sparse
+        # mask the canonical start of the cycle.
+        rows.extend((source, (hub,), target)
+                    for source, _, target in rotation((first, second), second_scratch))
+        initial = dict.fromkeys(range(41), 1)
+        initial[reserve] = 10**100
+        for empty in (scratch, dense_phase, clock_scratch, second, second_scratch):
+            initial[empty] = 0
+        plan, program, values, _ = prepared(rows, initial)
+        horizon = 9
+        expected = literal(program, values, horizon)
+        analyze = f'analyze {plan.pid} 0 - - -'
+
+        BUILD.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+            path = Path(folder)/'mixed-resource-block.sqlite'
+            with Native('--in-process') as native:
+                identifier = native.request(analyze)['id']
+                actual = native_query(native, 'applyl0', identifier, values, horizon)
+                self.assertEqual(tuple(actual['values']), expected)
+                native.request(f'save "{path.as_posix()}"')
+            with closing(sqlite3.connect(path)) as db:
+                terms = {}
+                for mask, value in db.execute('SELECT key,value FROM d0_entries WHERE slot=101'):
+                    operator = tree_unpack(value)[3]
+                    payload, = db.execute('SELECT data FROM d0_objects WHERE id=?', (operator,)).fetchone()
+                    matrix = tree_unpack(payload)[1]
+                    payload, = db.execute('SELECT data FROM d0_objects WHERE id=?', (matrix,)).fetchone()
+                    coefficients = matrix_unpack(payload)
+                    terms[tree_unpack(mask)[1]] = sum(bool(v) for row in coefficients for v in row)
+                block_terms = {tuple(terms[mask] for mask in tree_unpack(key)[1])
+                               for key, in db.execute('SELECT key FROM d0_entries WHERE slot=103')}
+            self.assertIn((41, 1129), block_terms)
+
+            for load in ('load', f'loadselectedlearned 1 {plan.pid} 0 - - -'):
+                with self.subTest(load=load), Native('--in-process') as native:
+                    native.request(f'{load} "{path.as_posix()}"')
+                    self.assertEqual(native.request('stats')['resource_nodes'], 2)
+                    identifier = native.request(analyze)['id']
+                    actual = native_query(native, 'applyl0', identifier, values, horizon)
+                    self.assertEqual(tuple(actual['values']), expected)
 
     def test_small_horizons_after_learning_a_huge_period_two_crossing(self):
         raw = (((0, 1), (), (3,)), ((3,), (), (0,)), ((0,), (), (4,)),

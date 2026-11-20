@@ -166,6 +166,7 @@ public:
     Handle& operator=(const Handle&)=delete;
     HANDLE get()const{return value;}
     bool valid()const{return value&&value!=INVALID_HANDLE_VALUE;}
+    HANDLE release(){const auto handle=value;value=nullptr;return handle;}
     void reset(HANDLE handle=nullptr){if(valid())CloseHandle(value);value=handle;}
     HANDLE* out(){return &value;}
 };
@@ -278,8 +279,8 @@ class Process {
 
     bool cancelled()const{return cancellation&&cancellation->stopped();}
 
-    void check_cancelled()const{
-        if(cancelled())throw Lost(interrupted_exit);
+    void check_cancelled(){
+        if(cancelled())lost();
     }
 
     std::size_t pipe_io(bool write,char* data,std::size_t size) {
@@ -309,6 +310,14 @@ class Process {
         return true;
     }
 
+#ifndef _WIN32
+    static pid_t wait_child(pid_t child,int& status,int options) noexcept {
+        pid_t observed;
+        do{observed=::waitpid(child,&status,options);}while(observed<0&&errno==EINTR);
+        return observed;
+    }
+#endif
+
     int close_process(bool kill) noexcept {
         if(cancellation){
             std::lock_guard<std::mutex> lock(monitor_mutex);
@@ -330,11 +339,22 @@ class Process {
         return static_cast<int>(code);
 #else
         if(process<0)return 0;
-        if(kill)terminate_child();
         int status=0;
-        while(waitpid(process,&status,0)<0&&errno==EINTR){}
+        pid_t observed=0;
+        if(!kill){
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            do{
+                observed=wait_child(process,status,WNOHANG);
+                if(observed!=0)break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }while(std::chrono::steady_clock::now()<deadline);
+        }
+        if(observed==0){
+            terminate_child();
+            observed=wait_child(process,status,0);
+        }
         process=-1;
-        return WIFEXITED(status)?WEXITSTATUS(status):-1;
+        return observed>0&&WIFEXITED(status)?WEXITSTATUS(status):-1;
 #endif
     }
     [[noreturn]] void lost() {
@@ -342,7 +362,7 @@ class Process {
         // again until the caller decides what is safe to restore.
         const auto code=close_process(false);
         fault=true;
-        throw Lost(code);
+        throw Lost(cancelled()?interrupted_exit:code);
     }
 public:
     Process()=default;
@@ -397,11 +417,11 @@ public:
         std::wstring command=L"\""+image+L"\" ";
         command.append(mode.begin(),mode.end());
         SECURITY_ATTRIBUTES inherit{sizeof inherit,nullptr,TRUE};
-        Handle input,output,diagnostic;
-        if(!CreatePipe(input.out(),request.out(),&inherit,0)||
-           !CreatePipe(response.out(),output.out(),&inherit,0)||
-           !SetHandleInformation(request.get(),HANDLE_FLAG_INHERIT,0)||
-           !SetHandleInformation(response.get(),HANDLE_FLAG_INHERIT,0))
+        Handle input,writer,reader,output,diagnostic;
+        if(!CreatePipe(input.out(),writer.out(),&inherit,0)||
+           !CreatePipe(reader.out(),output.out(),&inherit,0)||
+           !SetHandleInformation(writer.get(),HANDLE_FLAG_INHERIT,0)||
+           !SetHandleInformation(reader.get(),HANDLE_FLAG_INHERIT,0))
             throw std::runtime_error("cannot create worker pipes");
         const auto error=GetStdHandle(STD_ERROR_HANDLE);
         if(error&&error!=INVALID_HANDLE_VALUE)
@@ -452,6 +472,7 @@ public:
         };
         try{launch();}catch(...){DeleteProcThreadAttributeList(info.lpAttributeList);throw;}
         DeleteProcThreadAttributeList(info.lpAttributeList);
+        request.reset(writer.release());response.reset(reader.release());
 #else
         (void)cap;
         Descriptor input,writer,reader,output;
@@ -544,7 +565,7 @@ public:
             std::memcpy(data.data(),incoming.data()+first,copied);
             first=last=0;
         }
-        catch(...){close_process(true);throw;}
+        catch(...){fault=true;close_process(true);throw;}
         if(!transfer(false,data.data()+copied,data.size()-copied))lost();
         return data;
     }

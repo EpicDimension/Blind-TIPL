@@ -1,0 +1,3382 @@
+{
+  "schema": 1,
+  "source": "Evidencia histórica de mantenimiento-v6, recopilada en T38. Las huellas identifican los archivos originales.",
+  "originals": {
+    "trailing-linux-alpine.log": {
+      "bytes": 5129,
+      "sha256": "d9927a8875c519b4db409d05b67647b1588ab75b1b245a9be86ae5068911797a"
+    },
+    "diferencial-largo.log": {
+      "bytes": 654,
+      "sha256": "5a98b2bb83682a844459fa0c996c78dd2f3d4800d8917d4c881e53d75ba3f3c6"
+    },
+    "matriz-chromium.log": {
+      "bytes": 788,
+      "sha256": "537c32638c766571d6cef78d664aa7f349f3ed5e890d5bebcd66e28dfa4b1e42"
+    },
+    "suite-mantenimiento.log": {
+      "bytes": 475448,
+      "sha256": "824da670e2761ad4772d4932a32b4288f01d25df8a75f71e278d22744b0dd0a8"
+    },
+    "f02-before-python.log": {
+      "bytes": 6707,
+      "sha256": "e3f2d38e5bf8bf2c05675cada55c48613ea904953329ccc90ab8e0e45112cb16"
+    },
+    "f02-before-gmp.log": {
+      "bytes": 65,
+      "sha256": "e6f0a73f7a5c99f6da0d0018fe8be74c81be8c6c016928f70fad60067b7e4966"
+    },
+    "f02-fixtures-gmp.log": {
+      "bytes": 243,
+      "sha256": "9037e56377103190efb8036ba7f90cba1f4e2a9bf3f9713714f4297a42a85dcc"
+    },
+    "t12-f05-base.log": {
+      "bytes": 1580,
+      "sha256": "066aa54fc9e7c72c509f1c89bb4689a09966fd24d93b1839f03703fce81abac9"
+    },
+    "t12-sqlite-corregida.log": {
+      "bytes": 477100,
+      "sha256": "86551b22103eca15bca9e4ff75d87f1a631953f8b3155538b579767a684e826b"
+    },
+    "t12-asan-dirigido-final.log": {
+      "bytes": 10658,
+      "sha256": "a32435b0c9dc205394cf312a67745e8c9684474dc82595ae9c814fd286a4917c"
+    },
+    "t01-t02-linux-final1.log": {
+      "bytes": 6343,
+      "sha256": "6266f9d9a13a624bfb486d5edc944bc07053119ad19fee4c88b7f32514af2d80"
+    },
+    "t12-diferencial-largo.log": {
+      "bytes": 654,
+      "sha256": "3e8ea5b12fda3e227ecb65727ad8e75d1983a671cab267fed8e99ab0ff8760b6"
+    },
+    "t12-protocolo-largo.log": {
+      "bytes": 293,
+      "sha256": "732164b52ef205c12bbdffe9eb86806521a2a96577c69713f84543e5a4f5283e"
+    },
+    "t12-asan.log": {
+      "bytes": 477855,
+      "sha256": "dfd8c689a6d3830ddba60645192f334574db3740f373d4f0183a6ad98a0d0256"
+    },
+    "checkpoint_counts.json": {
+      "bytes": 31256,
+      "sha256": "2c55298c4d226df5a459903e8b22363b4f1d00f4ec14baf0cf88597b63f4a58d"
+    },
+    "novel_fact_rows.log": {
+      "bytes": 4537,
+      "sha256": "6438ccdb73dbb613c139e35759991adecd1b2b228bdcb287d5c83826f5ff1bd6"
+    },
+    "novel_fact_selection.log": {
+      "bytes": 4844,
+      "sha256": "6835d07899e55d3fda54adfe316233e1d62234aab41fd40ec6761f9cd385f62d"
+    },
+    "selection_handle_pairs.log": {
+      "bytes": 7115,
+      "sha256": "ef13af45837ccfa138f124187383f4cf4ca7c4f13079becac4a15437eab81d38"
+    },
+    "t01-historia-cuatro.json": {
+      "bytes": 3367,
+      "sha256": "0b9954fbbe8ae2436bb027aadd1b9419572ed3772faceb036dcae20c33148386"
+    },
+    "f02-recognized.json": {
+      "bytes": 1768,
+      "sha256": "8b76f86e27d7aa7f98e4eddd4bcadb6077435237279fabc15817463b3051b0f3"
+    },
+    "f02-recognized.log": {
+      "bytes": 305,
+      "sha256": "8b7545a6b46b92ffb3a27bb42d791d22c2eda420b2f1da5ede2764344911a729"
+    },
+    "t01-envolvente-oraculo.json": {
+      "bytes": 2719,
+      "sha256": "f7056e9f459efd474f60e3b3097b1bc36478ac721d090e07c2cf7ebc12d5d4b9"
+    },
+    "t01-envolvente-oraculo.log": {
+      "bytes": 72,
+      "sha256": "24880005fe3b339309d517726f75fa68631ffe7157d2b5398488ec9d7ed0a071"
+    },
+    "auditoria-motor-aritmetica-sqlite.json": {
+      "bytes": 3851,
+      "sha256": "5f5e68f1ec402e34505939d498ecef2cd6a0491917cd7b7ccac8509c76659bf2"
+    },
+    "suite-mantenimiento.json": {
+      "bytes": 2104,
+      "sha256": "d2e6e6d3c505b6dcb2a333acd2bfebd2ca6b7288186048489dcee8cf30684e22"
+    },
+    "t01-t02-linux-final1-sources.json": {
+      "bytes": 50070,
+      "sha256": "0b73a014bf413255aa84f7f0fbff474e9908635b65ac91ec1cc30d93a6512a86"
+    }
+  },
+  "v6": {
+    "checkpoint_counts": {
+      "python": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+      "sqlite": "3.54.1",
+      "pid": "6384036600242818039392775720010839491",
+      "workload": "canonical mixed, target first, 3 repeated dense evaluations, sparse input padded, reopen same file",
+      "counters": "logical checkpoint visits and payload bytes only; no-op evaluation skips a checkpoint like the console",
+      "phases": [
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "seed",
+          "objects_visited": 7,
+          "facts_visited": 5,
+          "full_checkpoints": 0,
+          "written_bytes": 465
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "warm",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "new",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "reopen",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "seed",
+          "objects_visited": 8,
+          "facts_visited": 6,
+          "full_checkpoints": 0,
+          "written_bytes": 465
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "warm",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "new",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "reopen",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "seed",
+          "objects_visited": 7,
+          "facts_visited": 5,
+          "full_checkpoints": 0,
+          "written_bytes": 465
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "warm",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "new",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "reopen",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "seed",
+          "objects_visited": 8,
+          "facts_visited": 6,
+          "full_checkpoints": 0,
+          "written_bytes": 465
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "warm",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "new",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "reopen",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "seed",
+          "objects_visited": 7,
+          "facts_visited": 5,
+          "full_checkpoints": 0,
+          "written_bytes": 465
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "warm",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "new",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "reopen",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "seed",
+          "objects_visited": 8,
+          "facts_visited": 6,
+          "full_checkpoints": 0,
+          "written_bytes": 465
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "warm",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "new",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "reopen",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        }
+      ],
+      "operations": [
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "seed",
+          "operation": "select",
+          "objects_visited": 2,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 297
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "seed",
+          "operation": "evaluate",
+          "objects_visited": 5,
+          "facts_visited": 5,
+          "full_checkpoints": 0,
+          "written_bytes": 168,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "seed",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "warm",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "warm",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "new",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "new",
+          "operation": "evaluate",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "new",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "reopen",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "reopen",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 16,
+          "phase": "reopen",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "seed",
+          "operation": "select",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 297
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "seed",
+          "operation": "evaluate",
+          "objects_visited": 6,
+          "facts_visited": 5,
+          "full_checkpoints": 0,
+          "written_bytes": 168,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "seed",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "warm",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "warm",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "new",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "new",
+          "operation": "evaluate",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "new",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "reopen",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "reopen",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 16,
+          "phase": "reopen",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "seed",
+          "operation": "select",
+          "objects_visited": 2,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 297
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "seed",
+          "operation": "evaluate",
+          "objects_visited": 5,
+          "facts_visited": 5,
+          "full_checkpoints": 0,
+          "written_bytes": 168,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "seed",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "warm",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "warm",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "new",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "new",
+          "operation": "evaluate",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "new",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "reopen",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "reopen",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 128,
+          "phase": "reopen",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "seed",
+          "operation": "select",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 297
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "seed",
+          "operation": "evaluate",
+          "objects_visited": 6,
+          "facts_visited": 5,
+          "full_checkpoints": 0,
+          "written_bytes": 168,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "seed",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "warm",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "warm",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "new",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "new",
+          "operation": "evaluate",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "new",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "reopen",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "reopen",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 128,
+          "phase": "reopen",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "seed",
+          "operation": "select",
+          "objects_visited": 2,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 297
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "seed",
+          "operation": "evaluate",
+          "objects_visited": 5,
+          "facts_visited": 5,
+          "full_checkpoints": 0,
+          "written_bytes": 168,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "seed",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "warm",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "warm",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "new",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "new",
+          "operation": "evaluate",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "new",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "reopen",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "reopen",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "python",
+          "background": 1024,
+          "phase": "reopen",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "seed",
+          "operation": "select",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 297
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "seed",
+          "operation": "evaluate",
+          "objects_visited": 6,
+          "facts_visited": 5,
+          "full_checkpoints": 0,
+          "written_bytes": 168,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "seed",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "warm",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "warm",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            608,
+            376,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "warm",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "new",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "new",
+          "operation": "evaluate",
+          "objects_visited": 2,
+          "facts_visited": 1,
+          "full_checkpoints": 0,
+          "written_bytes": 7,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "new",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "reopen",
+          "operation": "select",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "reopen",
+          "operation": "evaluate",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0,
+          "state": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "engine": "gmp",
+          "background": 1024,
+          "phase": "reopen",
+          "operation": "leave",
+          "objects_visited": 0,
+          "facts_visited": 0,
+          "full_checkpoints": 0,
+          "written_bytes": 0
+        }
+      ]
+    },
+    "novel_fact_rows": {
+      "sqlite_version": "3.54.1",
+      "target": "6384036600242818039392775720010839491",
+      "results": [
+        {
+          "background": 16,
+          "written_bytes": 7,
+          "changed_table": "d0_entries",
+          "added": 1,
+          "removed": 0,
+          "owner": 56,
+          "slot": 5,
+          "key_hex": "0101",
+          "value_hex": "0103013a00",
+          "fields": {
+            "mask": 1,
+            "successor": 3,
+            "distance": 1,
+            "cycle_id": 58,
+            "phase": 0
+          },
+          "cycle": {
+            "kind": 4,
+            "support": 56,
+            "states": [
+              3
+            ]
+          },
+          "cold_selection": {
+            "sql_vm_steps": 103,
+            "statements": [
+              "BEGIN",
+              "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+              "SELECT key,value FROM d0_meta",
+              "SELECT key,value FROM d0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "SELECT key,value FROM d0_guard_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "SELECT key,value FROM l0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "ROLLBACK"
+            ],
+            "plans": [
+              {
+                "sql": "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                "plan": [
+                  "SCAN sqlite_master"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_meta",
+                "plan": [
+                  "SCAN d0_meta"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH d0_programs USING PRIMARY KEY (key=?)"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_guard_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH d0_guard_programs USING PRIMARY KEY (key=?)"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM l0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH l0_programs USING PRIMARY KEY (key=?)"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "background": 128,
+          "written_bytes": 8,
+          "changed_table": "d0_entries",
+          "added": 1,
+          "removed": 0,
+          "owner": 191,
+          "slot": 5,
+          "key_hex": "0101",
+          "value_hex": "010301c10100",
+          "fields": {
+            "mask": 1,
+            "successor": 3,
+            "distance": 1,
+            "cycle_id": 193,
+            "phase": 0
+          },
+          "cycle": {
+            "kind": 4,
+            "support": 191,
+            "states": [
+              3
+            ]
+          },
+          "cold_selection": {
+            "sql_vm_steps": 103,
+            "statements": [
+              "BEGIN",
+              "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+              "SELECT key,value FROM d0_meta",
+              "SELECT key,value FROM d0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "SELECT key,value FROM d0_guard_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "SELECT key,value FROM l0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "ROLLBACK"
+            ],
+            "plans": [
+              {
+                "sql": "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                "plan": [
+                  "SCAN sqlite_master"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_meta",
+                "plan": [
+                  "SCAN d0_meta"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH d0_programs USING PRIMARY KEY (key=?)"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_guard_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH d0_guard_programs USING PRIMARY KEY (key=?)"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM l0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH l0_programs USING PRIMARY KEY (key=?)"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "novel_fact_selection": {
+      "sqlite_version": "3.54.1",
+      "target": "6384036600242818039392775720010839491",
+      "results": [
+        {
+          "background": 16,
+          "written_bytes": 7,
+          "changed_table": "d0_entries",
+          "added": 1,
+          "removed": 0,
+          "owner": 56,
+          "slot": 5,
+          "key_hex": "0101",
+          "value_hex": "0103013a00",
+          "fields": {
+            "mask": 1,
+            "successor": 3,
+            "distance": 1,
+            "cycle_id": 58,
+            "phase": 0
+          },
+          "cycle": {
+            "kind": 4,
+            "support": 56,
+            "states": [
+              3
+            ]
+          },
+          "cold_selection": {
+            "handles_before": {
+              "reader_open": true,
+              "writer_open": true,
+              "pids_since_close": 16
+            },
+            "sql_vm_steps_after_acquire": 103,
+            "statements": [
+              "BEGIN",
+              "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+              "SELECT key,value FROM d0_meta",
+              "SELECT key,value FROM d0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "SELECT key,value FROM d0_guard_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "SELECT key,value FROM l0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "ROLLBACK"
+            ],
+            "plans": [
+              {
+                "sql": "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                "plan": [
+                  "SCAN sqlite_master"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_meta",
+                "plan": [
+                  "SCAN d0_meta"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH d0_programs USING PRIMARY KEY (key=?)"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_guard_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH d0_guard_programs USING PRIMARY KEY (key=?)"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM l0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH l0_programs USING PRIMARY KEY (key=?)"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "background": 128,
+          "written_bytes": 8,
+          "changed_table": "d0_entries",
+          "added": 1,
+          "removed": 0,
+          "owner": 191,
+          "slot": 5,
+          "key_hex": "0101",
+          "value_hex": "010301c10100",
+          "fields": {
+            "mask": 1,
+            "successor": 3,
+            "distance": 1,
+            "cycle_id": 193,
+            "phase": 0
+          },
+          "cycle": {
+            "kind": 4,
+            "support": 191,
+            "states": [
+              3
+            ]
+          },
+          "cold_selection": {
+            "handles_before": {
+              "reader_open": false,
+              "writer_open": false,
+              "pids_since_close": 0
+            },
+            "sql_vm_steps_after_acquire": 103,
+            "statements": [
+              "BEGIN",
+              "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+              "SELECT key,value FROM d0_meta",
+              "SELECT key,value FROM d0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "SELECT key,value FROM d0_guard_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "SELECT key,value FROM l0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+              "ROLLBACK"
+            ],
+            "plans": [
+              {
+                "sql": "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                "plan": [
+                  "SCAN sqlite_master"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_meta",
+                "plan": [
+                  "SCAN d0_meta"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH d0_programs USING PRIMARY KEY (key=?)"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM d0_guard_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH d0_guard_programs USING PRIMARY KEY (key=?)"
+                ]
+              },
+              {
+                "sql": "SELECT key,value FROM l0_programs WHERE key IN (x'10c3f52081c288861970cd4d434e85cd0400')",
+                "plan": [
+                  "SEARCH l0_programs USING PRIMARY KEY (key=?)"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "selection_handle_pairs": {
+      "python": "3.11.8",
+      "sqlite": "3.54.1",
+      "target": "6384036600242818039392775720010839491",
+      "method": "fresh session for each arm; hydrate only PID 1; close both SQLite handles in the closed arm; time only _Session.select(TARGET), including cooking but excluding handle close, session setup, evaluation and checkpoints; fixed SQLite file at each size; interleaved paired arms, prewarmed host",
+      "results": [
+        {
+          "background": 16,
+          "db_sha256_before_and_after": "e3d6003d3e98f9d84cce6659345cb6d9f618628a4746a0f84afd91c13574a8fa",
+          "unchanged_database": true,
+          "sparse_result": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "timings_ns": [
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 242100,
+              "closed": 762700
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 660800,
+              "open": 246800
+            },
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 236500,
+              "closed": 659500
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 588800,
+              "open": 234800
+            },
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 322500,
+              "closed": 705700
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 682800,
+              "open": 235200
+            },
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 237400,
+              "closed": 580500
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 636600,
+              "open": 311400
+            }
+          ],
+          "open": {
+            "median_ms": 0.23975000000000002,
+            "q1_ms": 0.236175,
+            "q3_ms": 0.26295,
+            "min_ms": 0.2348,
+            "max_ms": 0.3225
+          },
+          "closed": {
+            "median_ms": 0.66015,
+            "q1_ms": 0.62465,
+            "q3_ms": 0.688525,
+            "min_ms": 0.5805,
+            "max_ms": 0.7627
+          },
+          "paired_closed_minus_open": {
+            "median_ms": 0.39859999999999995,
+            "q1_ms": 0.35127499999999995,
+            "q3_ms": 0.42915,
+            "min_ms": 0.3252,
+            "max_ms": 0.5206
+          },
+          "closed_slower_pairs": 8
+        },
+        {
+          "background": 128,
+          "db_sha256_before_and_after": "b2b5e4d2bee1dccb9750b05e1be63022c0f762b6af91b31ebe4ea6ef4f81b3b6",
+          "unchanged_database": true,
+          "sparse_result": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "timings_ns": [
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 239300,
+              "closed": 703300
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 622900,
+              "open": 242100
+            },
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 252400,
+              "closed": 599000
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 588700,
+              "open": 235100
+            },
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 232200,
+              "closed": 569400
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 695700,
+              "open": 242600
+            },
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 242200,
+              "closed": 595600
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 590400,
+              "open": 290800
+            }
+          ],
+          "open": {
+            "median_ms": 0.24215,
+            "q1_ms": 0.23825,
+            "q3_ms": 0.24505,
+            "min_ms": 0.2322,
+            "max_ms": 0.2908
+          },
+          "closed": {
+            "median_ms": 0.5972999999999999,
+            "q1_ms": 0.589975,
+            "q3_ms": 0.6411,
+            "min_ms": 0.5694,
+            "max_ms": 0.7033
+          },
+          "paired_closed_minus_open": {
+            "median_ms": 0.35350000000000004,
+            "q1_ms": 0.34425,
+            "q3_ms": 0.39887500000000004,
+            "min_ms": 0.2996,
+            "max_ms": 0.464
+          },
+          "closed_slower_pairs": 8
+        },
+        {
+          "background": 1024,
+          "db_sha256_before_and_after": "dc9c93a48fc514001d8072fb0e105fb5c4f703236aa436cdfb2ac55897bfc4fb",
+          "unchanged_database": true,
+          "sparse_result": [
+            233,
+            144,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "timings_ns": [
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 247400,
+              "closed": 602000
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 646500,
+              "open": 247900
+            },
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 285200,
+              "closed": 599600
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 928400,
+              "open": 321700
+            },
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 247400,
+              "closed": 592200
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 581900,
+              "open": 243400
+            },
+            {
+              "order": [
+                "open",
+                "closed"
+              ],
+              "open": 234300,
+              "closed": 687300
+            },
+            {
+              "order": [
+                "closed",
+                "open"
+              ],
+              "closed": 621900,
+              "open": 287700
+            }
+          ],
+          "open": {
+            "median_ms": 0.24765,
+            "q1_ms": 0.2464,
+            "q3_ms": 0.285825,
+            "min_ms": 0.2343,
+            "max_ms": 0.3217
+          },
+          "closed": {
+            "median_ms": 0.61195,
+            "q1_ms": 0.59775,
+            "q3_ms": 0.6567,
+            "min_ms": 0.5819,
+            "max_ms": 0.9284
+          },
+          "paired_closed_minus_open": {
+            "median_ms": 0.3497,
+            "q1_ms": 0.33742500000000003,
+            "q3_ms": 0.4122,
+            "min_ms": 0.3144,
+            "max_ms": 0.6067
+          },
+          "closed_slower_pairs": 8
+        }
+      ]
+    },
+    "windows_manifest": {
+      "schema": 1,
+      "command": [
+        "pwsh",
+        "-NoProfile",
+        "-File",
+        "check.ps1",
+        "-SqliteProfile",
+        "corrected",
+        "-NativeJobs",
+        "2",
+        "-Timings"
+      ],
+      "started_utc": "2026-11-20T09:48:13.593107+00:00",
+      "source": {
+        "commit": "83fb0c0178eedf6a53bb3410671eb4b269830c94",
+        "status": [
+          " M .github/workflows/validate.yml",
+          " M README.md",
+          " M UTests/test_compiler.py",
+          " M UTests/test_pid_differential.py",
+          " M benchmark_console_session.py",
+          " M compiler/backends.py",
+          " M matrix.html",
+          "?? UTests/check_matrix_generator.py",
+          "?? UTests/matrix_browser.cjs"
+        ],
+        "tracked_diff_sha256": "1c635aa985459285ed45f2955145b8659aa34a2d1d19e78449b38de7e2d713a7"
+      },
+      "environment": {
+        "platform": "Windows-10-10.0.19045-SP0",
+        "processor": "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD",
+        "python": {
+          "executable": "<ruta-local>",
+          "version": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+          "sqlite": "3.43.1"
+        },
+        "packages": {
+          "numpy": "2.4.6",
+          "gmpy2": "2.3.1",
+          "ruff": "0.15.16"
+        },
+        "variables": {
+          "OPENBLAS_NUM_THREADS": "1"
+        }
+      },
+      "returncode": 0,
+      "seconds": 252.8898120999802,
+      "log": {
+        "path": "build\\evidence\\suite-mantenimiento.log",
+        "bytes": 475448,
+        "sha256": "824da670e2761ad4772d4932a32b4288f01d25df8a75f71e278d22744b0dd0a8"
+      },
+      "artifacts": [
+        {
+          "path": "build\\d0.exe",
+          "bytes": 3753984,
+          "sha256": "4f016eac61fa83e71c5fe9edd1b4a54176e37625fe7ea36fb8939b35c4e86d6d"
+        },
+        {
+          "path": "build\\console.exe",
+          "bytes": 3753984,
+          "sha256": "3ee55e72eea15a4dc0e0c9a03ed1b3ba415d8315926ce3034e1eb4e2f3501c73"
+        },
+        {
+          "path": "build\\sqlite3.dll",
+          "bytes": 1103872,
+          "sha256": "27bd9f01c54c8a044e6c49fd21f4a29b5b18e9ac9a767dcc8057e66e485f26fb"
+        }
+      ]
+    },
+    "test_summaries": {
+      "trailing-linux-alpine.log": [
+        "Ran 2 tests in 2.712s",
+        "FAILED (failures=2)",
+        "Ran 2 tests in 2.783s",
+        "OK",
+        "Ran 13 tests in 28.355s",
+        "OK"
+      ],
+      "diferencial-largo.log": [
+        "Ran 6 tests in 10.464s",
+        "OK"
+      ],
+      "matriz-chromium.log": [
+        "Ran 5 tests in 4.894s",
+        "OK"
+      ],
+      "suite-mantenimiento.log": [
+        "Timing phase Native build 1.862s",
+        "Ran 1752 tests in 245.070s",
+        "OK (skipped=23)",
+        "Timing phase Runner setup 0.087825s",
+        "Timing phase SQLite profile 0.302671s",
+        "Timing phase Native self-tests (wall time) 3.682541s",
+        "Timing phase Unittest discovery 1.477985s",
+        "Timing phase Unittest (wall time) 245.070177s",
+        "Timing phase Fixtures and runner overhead 0.021410s"
+      ]
+    }
+  },
+  "t01_t02": {
+    "history_four": {
+      "commit": "d46e7f7a71926c0a809faddd74f33a88ea9f020d",
+      "native_driver": "build\\test_l0_generic.exe",
+      "native_sha256": "9cecdf773a5f682c9e19395905e830d3b174f99d158f3c6dffeb048f950126e1",
+      "catalog": [
+        {
+          "pid": 18446744073693309541,
+          "periods": {
+            "1": 2,
+            "4": 2
+          },
+          "compared": 130,
+          "declined": 0
+        },
+        {
+          "pid": 18446744073693425755,
+          "periods": {
+            "1": 4,
+            "3": 1
+          },
+          "compared": 130,
+          "declined": 0
+        },
+        {
+          "pid": 18446744073689298355,
+          "periods": {
+            "1": 3,
+            "2": 1,
+            "3": 1
+          },
+          "compared": 130,
+          "declined": 0
+        },
+        {
+          "pid": 18446744073693488540,
+          "periods": {
+            "1": 4,
+            "2": 1
+          },
+          "compared": 130,
+          "declined": 0
+        },
+        {
+          "pid": 18446744073700091013,
+          "periods": {
+            "1": 6,
+            "2": 1,
+            "4": 1
+          },
+          "compared": 130,
+          "declined": 0
+        },
+        {
+          "pid": 18446744073694441019,
+          "periods": {
+            "1": 7,
+            "3": 1
+          },
+          "compared": 130,
+          "declined": 0
+        },
+        {
+          "pid": 18446744073677215317,
+          "periods": {
+            "1": 10,
+            "2": 2
+          },
+          "compared": 130,
+          "declined": 0
+        }
+      ],
+      "seed": 7403,
+      "total_recipes": 47,
+      "total_compared": 910,
+      "total_declined": 0,
+      "directed": [
+        {
+          "pid": 18446744073693425755,
+          "component_width": 6,
+          "input": [
+            25,
+            11,
+            0,
+            11,
+            5,
+            61
+          ],
+          "stop_index": 0,
+          "horizon": 50,
+          "jumps": [
+            {
+              "start": 5,
+              "turns": 1,
+              "phases": 3
+            }
+          ],
+          "stop_time": 12,
+          "stop_state": [
+            0,
+            0,
+            25,
+            25,
+            205,
+            0
+          ],
+          "full_state": [
+            0,
+            0,
+            0,
+            0,
+            205,
+            0
+          ],
+          "python_certificate": "history4",
+          "python_stats": {
+            "literal_passes": 9,
+            "jumped_passes": 3,
+            "linear_cycles": 1,
+            "linear_depth": 4
+          },
+          "native_bounded": [
+            0,
+            12
+          ],
+          "native_global": [
+            0,
+            12
+          ]
+        },
+        {
+          "pid": 18446744073693425755,
+          "component_width": 6,
+          "input": [
+            5,
+            2,
+            1,
+            61,
+            0,
+            61
+          ],
+          "stop_index": 0,
+          "horizon": 50,
+          "jumps": [
+            {
+              "start": 3,
+              "turns": 7,
+              "phases": 1
+            },
+            {
+              "start": 13,
+              "turns": 9,
+              "phases": 3
+            }
+          ],
+          "stop_time": 44,
+          "stop_state": [
+            0,
+            0,
+            6,
+            6,
+            192,
+            0
+          ],
+          "full_state": [
+            0,
+            0,
+            0,
+            0,
+            192,
+            0
+          ],
+          "python_certificate": "history4",
+          "python_stats": {
+            "literal_passes": 10,
+            "jumped_passes": 34,
+            "linear_cycles": 2,
+            "linear_depth": 4
+          },
+          "native_bounded": [
+            0,
+            44
+          ],
+          "native_global": [
+            0,
+            44
+          ]
+        }
+      ]
+    },
+    "monomial_rational_oracle": {
+      "manifest": {
+        "schema": 1,
+        "command": [
+          "python",
+          "-B",
+          "-c",
+          "from fractions import Fraction\nfrom random import Random\nfrom finite_returns_monomial import _merge_profiles\n\nrng = Random(2026112002)\ncount = samples = 0\nfor _ in range(10000):\n    r, z = rng.randrange(1, 6), rng.randrange(1, 6)\n    a, b = [tuple(rng.randrange(-20, 21) if allowed else 0\n                  for allowed in (r > 1, True, r == 1, True)) + (rng.randrange(1, 8),)\n            for _ in range(2)]\n    lo = rng.randrange(0, 5)\n    hi = lo + rng.randrange(1, 33)\n    left = ((lo, hi, a),)\n    right = ((lo, hi, b),)\n    merged = _merge_profiles(left, right, r, z)\n    for m in range(lo, hi):\n        def exact(c):\n            return Fraction(c[0]*r**m+c[1]*z**m+c[2]*m+c[3],c[4])\n        actual = next(c for start, end, c in merged if start <= m < end)\n        assert actual == min((a,b),key=exact), (r,z,a,b,m,merged)\n        samples += 1\n    count += 1\nprint(f'{count} finite profiles, {samples} integer dates, match the rational oracle')\n"
+        ],
+        "started_utc": "2026-11-20T10:42:25.698474+00:00",
+        "source": {
+          "commit": "d46e7f7a71926c0a809faddd74f33a88ea9f020d",
+          "status": [
+            " M Codepp/Testing/test_finite_returns_monomial.cpp",
+            " M Codepp/d0.cpp",
+            " M Codepp/finite_returns_monomial.hpp",
+            " M UTests/test_d0_sqlite.py",
+            " M UTests/test_finite_returns.py",
+            " M UTests/test_l0_history_four_native.py",
+            " M UTests/test_native_recovery.py",
+            " M d0_sqlite.py",
+            " M finite_returns_monomial.py",
+            "?? Information/TANDAS_01_02.md"
+          ],
+          "tracked_diff_sha256": "e510e035252c9d4dabc8c11c954a066073364f4b4e4a5da35ede3336e08f1910"
+        },
+        "environment": {
+          "platform": "Windows-10-10.0.19045-SP0",
+          "processor": "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD",
+          "python": {
+            "executable": "<ruta-local>",
+            "version": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+            "sqlite": "3.43.1"
+          },
+          "packages": {
+            "numpy": "2.4.6",
+            "gmpy2": "2.3.1",
+            "ruff": "0.15.16"
+          },
+          "variables": {}
+        },
+        "returncode": 0,
+        "seconds": 0.5590637000277638,
+        "log": {
+          "path": "build\\evidence\\t01-envolvente-oraculo.log",
+          "bytes": 72,
+          "sha256": "24880005fe3b339309d517726f75fa68631ffe7157d2b5398488ec9d7ed0a071"
+        },
+        "artifacts": [
+          {
+            "path": "finite_returns_monomial.py",
+            "bytes": 28073,
+            "sha256": "f2eef49d993c0fb45b089782d4ce854e549a0ed43c9e4ef55c1d11772ee9fce0"
+          }
+        ]
+      },
+      "output": "10000 finite profiles, 163552 integer dates, match the rational oracle"
+    },
+    "monomial_public_corpus": {
+      "manifest": {
+        "schema": 1,
+        "started_utc": "2026-11-20T10:43:41.855630+00:00",
+        "source": {
+          "commit": "d46e7f7a71926c0a809faddd74f33a88ea9f020d",
+          "status": [
+            " M Codepp/Testing/test_finite_returns_monomial.cpp",
+            " M Codepp/d0.cpp",
+            " M Codepp/finite_returns_monomial.hpp",
+            " M UTests/test_d0_sqlite.py",
+            " M UTests/test_finite_returns.py",
+            " M UTests/test_l0_history_four_native.py",
+            " M UTests/test_native_recovery.py",
+            " M d0_sqlite.py",
+            " M finite_returns_monomial.py",
+            "?? Information/TANDAS_01_02.md"
+          ],
+          "tracked_diff_sha256": "e510e035252c9d4dabc8c11c954a066073364f4b4e4a5da35ede3336e08f1910"
+        },
+        "environment": {
+          "platform": "Windows-10-10.0.19045-SP0",
+          "processor": "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD",
+          "python": {
+            "executable": "<ruta-local>",
+            "version": "3.11.8 (tags/v3.11.8:db85d51, Feb  6 2024, 22:03:32) [MSC v.1937 64 bit (AMD64)]",
+            "sqlite": "3.43.1"
+          },
+          "packages": {
+            "numpy": "2.4.6",
+            "gmpy2": "2.3.1",
+            "ruff": "0.15.16"
+          },
+          "variables": {}
+        },
+        "returncode": 0,
+        "seconds": 0.5110905000474304,
+        "log": {
+          "path": "build\\evidence\\f02-recognized.log",
+          "bytes": 305,
+          "sha256": "8b7545a6b46b92ffb3a27bb42d791d22c2eda420b2f1da5ede2764344911a729"
+        },
+        "artifacts": [
+          {
+            "path": "build\\evidence\\f02-recognized.py",
+            "bytes": 2217,
+            "sha256": "2a2725d094100e6c81b7beb253371b637f6e17cff362f7067015a31ad71c34ca"
+          }
+        ]
+      },
+      "result": {
+        "candidate_words": 162,
+        "compiled_phase_pairs": 1188,
+        "entries": 324,
+        "recognition_kind_1": 54,
+        "recognition_kind_2": 108,
+        "same_as_literal_cumulative": 15876
+      }
+    },
+    "rank_one_sqlite_control": {
+      "commit": "d46e7f7a71926c0a809faddd74f33a88ea9f020d",
+      "engine_sha256": "4f016eac61fa83e71c5fe9edd1b4a54176e37625fe7ea36fb8939b35c4e86d6d",
+      "sqlite": "3.43.1",
+      "result": {
+        "pid": 10843204387423,
+        "source": [
+          [
+            [
+              1
+            ],
+            [],
+            []
+          ],
+          [
+            [
+              2
+            ],
+            [],
+            []
+          ],
+          [
+            [
+              0
+            ],
+            [],
+            [
+              1,
+              2
+            ]
+          ],
+          [
+            [
+              1
+            ],
+            [],
+            [
+              0
+            ]
+          ],
+          [
+            [
+              2
+            ],
+            [],
+            [
+              0
+            ]
+          ],
+          [
+            [
+              2
+            ],
+            [
+              1
+            ],
+            [
+              0
+            ]
+          ]
+        ],
+        "labels": [
+          1,
+          2,
+          0
+        ],
+        "mask": 7,
+        "steps": 13,
+        "initial": [
+          1,
+          2,
+          3
+        ],
+        "matrix": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            2
+          ]
+        ],
+        "state": [
+          0,
+          0,
+          24576
+        ],
+        "power": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            8192
+          ]
+        ],
+        "slot3": [
+          {
+            "steps": 13,
+            "role": 0,
+            "values": [
+              4096
+            ]
+          }
+        ],
+        "python_reopen": {
+          "opened": false,
+          "error": "ValueError",
+          "message": "invalid D0 scalar coefficient"
+        }
+      }
+    },
+    "linux_sources": {
+      "HEAD": "d46e7f7a71926c0a809faddd74f33a88ea9f020d",
+      "sha256": {
+        "Codepp/Testing/audit_d0_zero_native.cpp": "b46d5fee24b0a1d8089d42452e2c7dbf12b01e832a3afa74eb0cc8d8efc7ab3f",
+        "Codepp/Testing/audit_l0_band_native.cpp": "0b2bc776e9dbd552a7ff2622a72ae8b0a82594b969f4621e38575d4557905013",
+        "Codepp/Testing/audit_l0_memory_native.cpp": "4bd710342846dda9c3005cc9ef8d6a1c45fd66a827b72b757a2876bc00871350",
+        "Codepp/Testing/audit_l0_sharing_native.cpp": "38e353d711fdddba8cf2105c2b0c62320823db6093d798c06559be79acce405b",
+        "Codepp/Testing/audit_l0_wide_native.cpp": "b27474703a1bb7571c5ae69772b7938ecae643859a4debdc12a610102d222d46",
+        "Codepp/Testing/audit_matrix_intern_native.cpp": "3095538363335cf175ea0a4ba18575fc111db784dd4f8a072c3a55a5836767f3",
+        "Codepp/Testing/audit_matrix_power_native.cpp": "edd99b7f19679a08519eae0d499fcc75283955e0ccfe473b79ec325e50e6f967",
+        "Codepp/Testing/audit_resource_programs.cpp": "fea2e47a322a2891d421499bfd8e628dfbb04875f3f95d81a76c0ce7115f501c",
+        "Codepp/Testing/audit_zero_cache_native.cpp": "cd61627d7e7bc0b6a12007ee6af457eb4c4c2fc136bebeca82ec9038d9f89806",
+        "Codepp/Testing/benchmark_calendar_memory.cpp": "b25edbe3b90588bf1705abe3825dba49d43507abd41e1499260f330072630fe8",
+        "Codepp/Testing/benchmark_fibonacci_native.cpp": "05ed5e4bf39c4ddf4b4bbd5b3186d43613ef50b7da1d1246dba54305ca57fd3d",
+        "Codepp/Testing/benchmark_finite_returns_memory.cpp": "a9f698509a0c9adcd1d9a9c8bb1b91808092a1a542d971f1657f8ca1c0b22675",
+        "Codepp/Testing/benchmark_guarded_onepass_native.cpp": "4d356fa2f0683801f46609fda5446d4da0a7751ea3c922cece1171976ae273bd",
+        "Codepp/Testing/benchmark_hot_cook.cpp": "27eeb788c37986d41034907b8fc70d9ef86b5b01083b9c85ba40e94c1c9adb7f",
+        "Codepp/Testing/benchmark_l0_clocks_native.cpp": "4a3eba0970fb0ff0caba77895539510f486bc2848c3b58b46b7dd196e106c278",
+        "Codepp/Testing/benchmark_l0_keys_native.cpp": "51ab0bd41ac3a93ea53cc9813081d85f928f29e4b98300869313fdc477f99f32",
+        "Codepp/Testing/benchmark_matrix_vector_native.cpp": "f13f3b806e6be40f30845f844290204e0cfce2574b22f1245e0bb810e79deeb3",
+        "Codepp/Testing/benchmark_public.cpp": "61fc1b11e8ce1e6ec12dc61dd4f636daf5156f9714b393322e23680758a47114",
+        "Codepp/Testing/benchmark_resource_memory.cpp": "044b777035b109dd154ebb87f235807ee198460f137822796d1ce95ae37c09c4",
+        "Codepp/Testing/benchmark_small_power_cold_native.cpp": "61e169f70f25bf9cd399bb7d043284e0dce8b291bcf9ff33c371dfe35d679d55",
+        "Codepp/Testing/benchmark_small_power_native.cpp": "e5ad0b216b5e9063d4226eb399691c7cf469299c133e9693edd1812a444ce152",
+        "Codepp/Testing/benchmark_support_cycles_native.cpp": "5f38e4cc4cab073ca8e3d2f25de0521cae92ee7d55034ddbbd65c12a2ce55bfd",
+        "Codepp/Testing/census_l0.cpp": "e6de9bd42f1981746c8462bc351a7a0fc37fa9b6c340f8e6a50b360fb5ee30d9",
+        "Codepp/Testing/census_l0_u64.cpp": "4f2f5104e0085e0c33bebce203f4fa25a94d4444361226d833c17a5877cd6249",
+        "Codepp/Testing/census_l0_u64_classify.cpp": "96113023b417f89b5ff8bf03abda6f398d76617c413dfa079b4d53e95245519c",
+        "Codepp/Testing/l0_four_census_test.hpp": "d66a31f79781354f66e41882b882c6b8d7c7529b622a352e4e71a70966c539e6",
+        "Codepp/Testing/l0_next_census_test.hpp": "4dbfaf4d2fafe68d760a9fb8c9ebc672b58aeadeedfae9cd664697988e238a52",
+        "Codepp/Testing/l0_structure_census_test.hpp": "e9b5a6da4fc365c0d5df2d77df7bf7bd55ec1c2949ebe8eb491da7a3a610d089",
+        "Codepp/Testing/test_api.c": "ef76d057878d979a419a87c47e5ec68e5a0511fce13e3579dde672336a704b8f",
+        "Codepp/Testing/test_console_terminal_native.cpp": "ebd2644e724d1977d792de8e6fea02cf6ad7679035ba6a8fdf33e54ef59d5188",
+        "Codepp/Testing/test_cubic_convolution_native.cpp": "0002e7be8f21471212c01a54c096225335ab34a0f7e2e1aba9c79f90c5daaab5",
+        "Codepp/Testing/test_finite_returns_monomial.cpp": "6f75ac3bb8f212480680637a86ac7afb2a7dd86cd4ecb2ea52b1f84c8ebfeed7",
+        "Codepp/Testing/test_finite_returns_native.cpp": "e32bc2025b238c51d89cdbb9ea094c2b6596dbc1f67344e4363184cacbc43df1",
+        "Codepp/Testing/test_finite_returns_sqlite.cpp": "be8ab37b60c00b2ac6b2850a189e7acef8c055efe0095f3a983d8c2e295f20f8",
+        "Codepp/Testing/test_jordan3_native.cpp": "5cbe5536abbf3dc4fc16f1e9522b518df5ce2d4f7f55b1f987316f5d2a41b542",
+        "Codepp/Testing/test_l0_control_native.cpp": "5d624c6442d4a8f9b46cc7d7388a49fb1ac6ed9680811f5f6b8c816ceeddcb3e",
+        "Codepp/Testing/test_l0_core_bound.cpp": "69d61a6b63c848463f96b9b5b3514952a9bd56d0924dba46654a7d5b9619a761",
+        "Codepp/Testing/test_l0_generic_native.cpp": "e34a7d6a6702e7f7643f7e1e254909c7315648b9da1d79e2915d44e0383413a1",
+        "Codepp/Testing/test_l0_lower_reader.cpp": "1566ae8c65f3de4f229893dec580fcee450816993b9b57ed3efda0a132591b31",
+        "Codepp/Testing/test_l0_orbit_lifetimes.cpp": "cf5da494f5a05e2503fe5e63f1934c6bd6eb7424030a00ffab7e7582162905f2",
+        "Codepp/Testing/test_l0_orbit_restore.cpp": "14db381ced1cba76eaf862c2f5d8b24798d83e775fdb9aa6f0ed85dc4c77cdda",
+        "Codepp/Testing/test_l0_topology_native.cpp": "e177b7381ba6eb1d1f02171b052d5079a646bdc12128f0b12e2bea50fffe029c",
+        "Codepp/Testing/test_matrix_intern_native.cpp": "b0e8f329d183beda9eef2144e8769960de114a077e9e261d1f0d932001514b51",
+        "Codepp/Testing/test_plan_prefix_activity.cpp": "f26026e68b7cc91cf8f47eebc66e4a203d901ce66afa0173e011d7ebd0455ee9",
+        "Codepp/Testing/test_positive_fir_native.cpp": "b19753dcfa6a3dd4bf6d1ad8c8aafd7dc952429ba51e9c83f14c834fbc89e9dd",
+        "Codepp/Testing/test_recovery_checkpoint.cpp": "f024b03929f73e8519c92bc4141fad6703dfac8eb7721029f26733a34a9461d6",
+        "Codepp/Testing/test_small_power_native.cpp": "c76ce4525b36c0317a55c83876ba7bb59baf60a98ca8fca22b86b0883f824fc6",
+        "Codepp/Testing/test_sqlite_profile.cpp": "15bdc83478276567c1c4436919412cc10a302e51b8949f61704c56dc05bcf830",
+        "Codepp/coexistence.hpp": "c20f7ce23df86f5e148ba3bb63969cefc07245a602dfb2c62f5d92380ec7ce8c",
+        "Codepp/console.hpp": "a96b5aa3ddf7232e4216a710a1f7fa9463abcfce19aa1ae6526874dd309fccb5",
+        "Codepp/console_input.hpp": "57143fb4019128a3ada4f978e916216be096fd448893a1ff2350ecc42e15cb89",
+        "Codepp/console_mode.hpp": "09743bca202d3e339e899ca413c159d1991596660dc6be84863a13183e75d2f2",
+        "Codepp/console_opfs.c": "abce852e217cf9ae88e7d41bae6f22d29640f90638282bc5322adb38cb0d9ca9",
+        "Codepp/console_opfs.h": "cc25bdc06c41b1feac8401fefac961257c1ffccd7ae9d07c5e2faa5104055436",
+        "Codepp/console_terminal.hpp": "2332b0d58a909d79206d81e30e4fafc312be71a3a0b148dc8548c9341c27b7f8",
+        "Codepp/console_web.cpp": "b5405f599c2884573e720a0c4f5d4ffa366aac89ddc135d26af5b6d663ba51c0",
+        "Codepp/cubic_convolution.hpp": "937633aff96719bde640157d5aa7663dd1c5086cd80a9505e1d96df138757335",
+        "Codepp/d0.cpp": "94947f4c330d837d51abff27d9d1805e5d32bc34fb7e407f1292cf23ff1aaa50",
+        "Codepp/d0.hpp": "c3650a6991f35d45f38fd9d260bba51c77669877832e0d34de37d82282a7819f",
+        "Codepp/d0_activity.hpp": "b51f90d995d111f1f8cb81adc7175aed2f259af90e5a77aabb5cd7fd8646df8f",
+        "Codepp/d0_main.cpp": "5506160b15d3151b9147e7e08e868f1745adf2ef5c7712ca4034dfe0d0184ff8",
+        "Codepp/extensions_sqlite.inc": "a2d76af9f9473d2c4874afb636b23fd1c2b999ad86f8497a5ea90f04e0e88ee2",
+        "Codepp/fibonacci_power.hpp": "f466d7c7a4ffaa26c19be103dcc4ff02c63efbbdd09b19bcefc823032ad1b36d",
+        "Codepp/finite_returns.hpp": "829edcda85bc2eedea8e22b5cb16bc4024ba596de82276b4d11a7e35bfa0f6c8",
+        "Codepp/finite_returns_detail.hpp": "9b66f29277aba49a8ecced508d5e3a62fe99da3680728cdefb0f2d5b77e047cf",
+        "Codepp/finite_returns_monomial.hpp": "e9cbdda3540f3d6e4ebefa718d3237b63d7d22c745a1c7a7fb8a6e70fe27bcb4",
+        "Codepp/finite_returns_plan.hpp": "d8ef0244c502433f35b071570accd22568fe4e554e7c75ba417d808ea6dc772c",
+        "Codepp/finite_returns_recognize.hpp": "ba53fde484c8c333cf131e394b8187ef1eceeb372cec3efa7c2072aae167acb0",
+        "Codepp/finite_returns_sqlite.inc": "f3842375fbd683a86f55da49611d4c39e9929d1c7d0cbe729e1f0d91edaa66c8",
+        "Codepp/hierarchy_accel.hpp": "e3cf438c9c38e6daeb50261d1264b161eb62be61ea27c0bc0d857a9a9057313d",
+        "Codepp/hierarchy_clock.hpp": "9378e29781e8d3df5866138a6de633df135cdac04df23e376d4726e5de4f1124",
+        "Codepp/hierarchy_clock_ray.hpp": "4b8b3e3bb913047d278c146b6921b82404b1b5f44f33c3275325a4dd93d6182d",
+        "Codepp/hierarchy_feedback.hpp": "049b8cd969a3ba5c3a607fe510228ede4c9793027fe269f85049ee6653c43703",
+        "Codepp/hierarchy_feedback_newton.hpp": "9f404a3c1996b14b790456d96c0217b1f03a308a65f03173778c6f96cab4b1a9",
+        "Codepp/hierarchy_feedback_periodic.hpp": "7a7539b63c52f401793e0e4e60582d02f914167b3f4fdd1a3df6e95e75f1e0ae",
+        "Codepp/hierarchy_feedback_polynomial.hpp": "ea331572e902df675a79d8bc9fc8dbf968708e01e686c0e1d64a70839ce8382c",
+        "Codepp/hierarchy_feedback_quadratic.hpp": "4ba26661f290d345becaf276d0794578e65349bc269b0a8702b58b8a14089c42",
+        "Codepp/hierarchy_feedback_ray.hpp": "4a17cbed4dde19ca4fac70446f83cf64aacb601615e108dc2e9415d432b3c25c",
+        "Codepp/hierarchy_learned_sqlite.inc": "ef8f830c4d8f87e2cdcc5ae9f410c18282e3bb4202f10f0342466462ee1bff99",
+        "Codepp/hierarchy_lower.hpp": "c1a8fa941f5af15e0cf3ce9e8bb4607602b9b3cd646fc706981ab4c2034c378d",
+        "Codepp/hierarchy_payments.hpp": "b879470dfe8baf2f2f0e01a6b7400d78e398efabc4b79d7a322d264b1b655f30",
+        "Codepp/hierarchy_quota.hpp": "8dcc4eed576ffc35a94dd526adc276ef2025c10952496b64ce0ad3eebd9d98cb",
+        "Codepp/hierarchy_stop_dag.hpp": "a0203940c973fe27cfd7f716b6ea3b471bbd94aceeae72324ecd86d960c18a21",
+        "Codepp/hierarchy_support_stop.hpp": "2ec5b1e997e3fb96a2cdcf2bef48b4df081390baa7b3d2aa80debb4301343d3d",
+        "Codepp/instruction_limit.hpp": "0980a01a9b57578df7168a293195f72918e2a0168ef35b4de09a74b68fc3804a",
+        "Codepp/jordan3_power.hpp": "7cd4e6af5521fe4101b9211342b154eb2ddc5ed34bee8568b07e063f8b2d8f29",
+        "Codepp/l0_affine_control_detail.hpp": "90f9fd3ba8e6ac66b69e9a3731bc959daaa9310127a5acda6ae1d063ade750e3",
+        "Codepp/l0_affine_geometric_detail.hpp": "d9badfbe281a7179ef48eb1620746b5e1e4d7031b90319425d352bd5d20c1724",
+        "Codepp/l0_algebraic_detail.hpp": "7fd415e61ec2958192675fbae0c43ea295bb64a9293d5b9fa2b716be7bb8ee83",
+        "Codepp/l0_calendar_detail.hpp": "3a1e352ab53ebca16978ef77ce969eb9d984a55f6f01b1989a203fae66c78790",
+        "Codepp/l0_control.cpp": "413f09e2b42c7c81a42198a51880e11a21f3e0370fad8313c47e144a9df27307",
+        "Codepp/l0_control.hpp": "3b2f2d40f487777177cb06a83f8b037fdf27399838081afae5acc1a7752c3abd",
+        "Codepp/l0_control_next_detail.hpp": "691d81b9798de1f88ee7be6426d36aaec35b094c2ed1c94157d4e6c141442638",
+        "Codepp/l0_core_bound.hpp": "8b960239d1de75ceb5b6c94c6b7bacb3cf3b1a87ff4434fa661f52cf21804a25",
+        "Codepp/l0_direct_detail.hpp": "e171a60e8b99f87f78c0959b4a201f8df9061abef9f162e885c56b70dfd630d2",
+        "Codepp/l0_dominant.hpp": "ebc9d4607508d0d87b532aedb911cc35e4491772e8ed941b89e019023d3c706d",
+        "Codepp/l0_dynamic.hpp": "3cb6c322fb8089fb331c545c53aa848ace1330cd391be1bbf6ce07fad03d0f85",
+        "Codepp/l0_flat_detail.hpp": "26297d3f002bd53234bd57b41b605ee2204f5a50ac032e1cad5993f67b5af60b",
+        "Codepp/l0_generic.cpp": "1d283b54f1fce047c7a8c81bf4f0038125b25edec7b8c87fc713c5b6e61ebfe8",
+        "Codepp/l0_generic.hpp": "3bf0eef8029d6f420fb91a86c0cfce7a3b9446070ab83a5ddcebb11b36ecf018",
+        "Codepp/l0_late_symbolic_detail.hpp": "534cd49d4cc4a13abe6ea6f6da57f9bb3cebde699ea5fe682837680e59f30123",
+        "Codepp/l0_linear_detail.hpp": "cec2cfd33498bc6888b40c0d60eafab62be644d8efe206ce06eb68d0cfeea60b",
+        "Codepp/l0_modular_detail.hpp": "f920ac18a41d4d79711933c80d3ae68d7c42947f04e6599b4c167dd516439d45",
+        "Codepp/l0_phase_detail.hpp": "f463af2898ea1b74b2f0b7bad655c44e26242727d1c97ecf6023abcc424cdc65",
+        "Codepp/l0_rows_detail.hpp": "a1b7306956018a5b4c72036b32433027b0ca008f57c210f23d4826001b1ceeea",
+        "Codepp/l0_topology.cpp": "428a66ac2a702a1274e16d0aac6c2a6327861a2822a7b517f4eed74a2def75e4",
+        "Codepp/l0_topology.hpp": "46c064691c3f987f837b6bbb471be82312d14191a2e1ada2b27a38477c91d46e",
+        "Codepp/main.c": "373f621f1ef7ca36e70b0c0473458d126c2ef7c858ece07567507e6182ad06a4",
+        "Codepp/numeric_limit.hpp": "e755bc296972e6575e1d08b6df412f35c0aa5e7d0f6620ccf1cac2b477d25200",
+        "Codepp/pair_phases.hpp": "778840d14b581f0325759ddb8ee22eb40e42763f60c0c50d00f9983dbd9140d4",
+        "Codepp/pair_phases.inc": "b03e6593d4fc6da98a83f14be5228cdec962f2661db891f5869bf469e0b0771f",
+        "Codepp/pid.c": "13b8501d17cbf00d9fe5c715f2d149de5c6900e6a480e681dc7426b9b2519bcc",
+        "Codepp/pid.h": "48f4357c08a2252fa1b2c59a5db397a285dac6a1c290057c2e0a48482223700c",
+        "Codepp/positive_fir.hpp": "1b21bd94dbf2691a6248815d3f330274621c69a122f39c6c3fbc02c68fbfe237",
+        "Codepp/recovery_sqlite.inc": "a1ed3a3fd93831bd47b431f2f817e35c66bd0867e4ed7e1b088bc8783f02cb59",
+        "Codepp/small_power.hpp": "38aabe764d9b051d200e4f074e63332952ae47be73fb4c5495c06f41d6f86c1d",
+        "Codepp/small_power_wide.hpp": "e061ec2fa209f2b7e2744558a802143571af1e1e71cc0b408ed738aa31c7eb19",
+        "Codepp/specialized_sqlite.inc": "84f84d2e0f810b8aac63f0b1734a8769eb5c7316551b9596f3e0efda0031e349",
+        "Codepp/sqlite3.c": "0c657666d819f261cc4007526ad57e1669de9949df7a8ea847aa284a2bf0ee52",
+        "Codepp/sqlite3.h": "d6c84557261893439b341d2e6c35187ae3ea24fbfd843ad94616f72d89242b8c",
+        "Codepp/worker_process.hpp": "99772f96b416b2a6eb90fc9ad25b32d7b82a071110aa8b9fcd1bba1ff366eced",
+        "Makefile": "079a1146a5ae71a35260aae5b4174e9fe94796636fd2ffe9072dc8e1f3d5933c",
+        "UTests/check_calendar_optimizations.py": "592597e9c19edd5e8444f791a5f409892359d9e954d0b35a8d8d1b9b4cd284bd",
+        "UTests/check_enumeration.py": "fcb396cb0cc3f4f28a50e1c926be62248ec5784890f494a3adaba040418aed98",
+        "UTests/check_finite_delta.py": "9dc3b4f2c4474ed4f24899dfa3661a017e428d0b40ae4e9bea18a69044da29b3",
+        "UTests/check_hot_d0.py": "7094ba1fc68c3e725bea9d4aea0193a7c6c27ebe73352b963cd792cda6f11ce5",
+        "UTests/check_installed_native_wheel.py": "b699f0041321074ad89d76d5ba81b23239f711d1887a610838e7d1a893bae5e8",
+        "UTests/check_installed_wheel.py": "c64a999aeeb5f62eae72b72a3024ffdd5bafff910ce677c70d6d3826e15c40ac",
+        "UTests/check_matrix_generator.py": "6953df6fb3508d6c1802f7e4903bce119850fce4fb1031d3ec786020b7ca9cfa",
+        "UTests/check_resources.py": "9cd8b095eeff7ee32cec28a22df42c271be1d15306449aaa25f9e1915bac199c",
+        "UTests/test_audit5_legacy_power.py": "f829f28889f488fe40343b4a67abefd15eedd9a765bf57792caeea78ecd725cb",
+        "UTests/test_c.py": "c70bd37e5e3a4c9564bb0c033c79f81f9cff45fae98486dd6679ffe8a2fd64b8",
+        "UTests/test_cache_resource_optimizations.py": "b2ad71785be2cb8c17ad7e0cbe213ec92319bdc866952176f2c36e4d1d89e040",
+        "UTests/test_calendar_cpp.py": "c2a51230c571bbf295ba7c99f10d8bb20d4a6aa567b1074ba0ebdde6e9bb7b2b",
+        "UTests/test_calendar_optimizations.py": "2683fc7efff38ff1f9082509bc09fcc6e1ffbdf09abbc9850f32b76122270eac",
+        "UTests/test_census_d0.py": "bd8179bd21f4610623e41d4ac0c25acd841dc1ae8cf1c0e72498127a47176b83",
+        "UTests/test_census_l0.py": "6ef8d81fb3b2be8de3ab0e6b7e02bba97de413dee2c3410b30cc74fcd720076b",
+        "UTests/test_census_l0_u64_analysis.py": "f9efdef81b544f240da1b5a22646a216b268d38a39289b24108c349e3dad0275",
+        "UTests/test_codec.py": "90af9a11dc089d2626b15b874777ab84efac2bd100261b8cb1a89228f4fe50f0",
+        "UTests/test_coefficient_squares.py": "73c9239a90a8e9e051d7672935747fa51c1fa3e2c07a0918a88859fe60f39a8f",
+        "UTests/test_compiler.py": "33793d71cd1ee3a8373fc13282ff2417a4d0eed6fb4b8374672221ddf27af422",
+        "UTests/test_compiler_batch_client.py": "cb0115b4e4ce902862f9f8a406849df79a9e0bafd8d8f817909da23542136c6c",
+        "UTests/test_compiler_batch_native.py": "bca7fd4cddf1eacf608aacafd1cf9a8cf2a0af2efc9af5d1604d0b91cb31ffc4",
+        "UTests/test_compiler_decimal.py": "995d4e0e4516d3d688dcdba12e26373946dd8d177d9be69d2ca6382763fca471",
+        "UTests/test_compiler_differential.py": "cb753ea077f39a82eca0ea51bfe9a70e293d15329e909c8e2160a143aaac0dc6",
+        "UTests/test_compiler_projection.py": "29e487e85b7527e98b1f7da8e5dc5b8c28e65aa1a4ddee675178d3c8e9ffa533",
+        "UTests/test_compiler_wire.py": "f5d1c80a2262c8e64c0613ce7e1d6e6adb69d695c307581cee6a5d3871b753ec",
+        "UTests/test_console_block_charge.py": "52272c4d0437cd861a6f95f3c1ab0be0a851f2490c59d30f057e4249bcef47c8",
+        "UTests/test_console_checkpoint.py": "277597d01d742de1ca1f260ef3a8eb291da5c9c1287308564f5007068f64e83b",
+        "UTests/test_cubic_convolution.py": "794c7c9dda42789f37156837414dd417ce44373888514b5a4674292725de4de8",
+        "UTests/test_cycle_phase_zeros.py": "440ac3ee92513430dbfefaebc26252d193c4d2eef381b2fcb40e75d30a28eef5",
+        "UTests/test_d0.py": "ec1b9a4f6967eefa5ae5c32ecbfb3826eb363965ffcf8f4c7ea97a74913a46dd",
+        "UTests/test_d0_cpp.py": "8f29a010aeb9a99f5e63696fbcb52550cb196a0ae1af4de18078ec387f74bb1c",
+        "UTests/test_d0_facts.py": "3ab524021f6b86316ee82fed5769981c0076824c0c230f111541d881081dc7d2",
+        "UTests/test_d0_guarded.py": "08f6fa932220316cd90278528270b55575e1387dde32260260a2207a244339e5",
+        "UTests/test_d0_guarded_sqlite.py": "d9951a5f2c96ad5998d16ab51cd9e0589d2a82a82fb9685b781cdbcf8b5541a8",
+        "UTests/test_d0_input_masks.py": "b2c34ed3534db97cfa2b22695e2d62f89358bd22cb872124a449bb9c883a8d08",
+        "UTests/test_d0_power_action.py": "9e394aa7f9091076a20aa2dace41c0b16f38fb93f4c992e3bfd7a6f627213066",
+        "UTests/test_d0_protocol.py": "3743a075d12c6880b051b06cdc2d870608acdd78bd9a33e60b9afba844d07a5e",
+        "UTests/test_d0_sqlite.py": "2003b956957c98f5936bb5a61bc6e07e4a1341f4cb18b17d1b80e33396e8eb5a",
+        "UTests/test_d0_synthesis.py": "84238519b30328575b6d81fe32855237b8f8b911cb1b61839ab31ab6c8bde44e",
+        "UTests/test_extensions.py": "096d5478cb5e5cf930d92efad7013e49e0362de0b32aa4ccb012c4200ceffc49",
+        "UTests/test_feedback_sqlite.py": "dcd3e506bc608129a6a0049e1026a89879c13a9e841564027b26f6709a86785b",
+        "UTests/test_fibonacci_legacy.py": "9b482f6cc41119b4442531807c1f5211df55d4244811cd1bda8e5acc6b8a1a67",
+        "UTests/test_fibonacci_power.py": "4a6c72cdbe615aefe26951601ce90ee49bf1150ffd1ce285ce9f20184fe1bef8",
+        "UTests/test_finite_d0.py": "955094f170ec82dfe98d909baa88df0616149448e614814529acf0bb6a1a0d11",
+        "UTests/test_finite_d0_sqlite.py": "7c243ff6358c04c3097e8acb1747f2aae97cf81558af9b217edb129c245a928d",
+        "UTests/test_finite_delta.py": "18c9dc0624bd6c6684d01bd540d8addfdd29b4971f069d7a3738e84695396caa",
+        "UTests/test_finite_delta_sqlite.py": "9185b08a9af58b2fb84c3b438213e41bf0241d9cf49a4a618dcb9485e1ae66bb",
+        "UTests/test_finite_returns.py": "3dd4ae471fbe77cf4d97c5e673bd0b03cb40dd8d58e4cf2b45533a0378f614da",
+        "UTests/test_finite_returns_cpp.py": "e348bf7f5c7dc9f5993b6ec95a26c6f43bad461da54d11e6920534183a63ad84",
+        "UTests/test_finite_returns_crosscheck.py": "7c582ab904a3346353692b502e8334c94e7ef3ea5591f016480c5296995f72a1",
+        "UTests/test_fir_after_load.py": "6a0fb6093c6741067bbd5221e4f14e2c6611d279c295c2f00824dadfef5268d8",
+        "UTests/test_gather_unit.py": "75f7f6426ff5a98f472d8b67b453eeac312d1fe9b4ab90341e0d36fe17d8ab37",
+        "UTests/test_guarded_cycle_products.py": "17c77b2cf2f42eff3218c515c3bdfa41e156ab5b7ccffe2fa94b191b9d886dfd",
+        "UTests/test_guarded_onepass.py": "1383c9121a3b445c502f6f52b53098f1877bd5a6644038c0fa65a7a463e21f64",
+        "UTests/test_guarded_restore_integrity.py": "e100948940fd0c19733d23734f9c17d67f4754a5d2748fc0cf41b5dc9ab7e68a",
+        "UTests/test_hierarchy.py": "229a4b735ea296236d23e4f4f1519cee6a4f668454a6d4e0e642ecefba51e604",
+        "UTests/test_hierarchy_autonomous.py": "7ccb3f8f241ef4bbcc9a2a3171c0cf11fcddc0bd38895e21c0f3fe3795aaa3fb",
+        "UTests/test_hierarchy_bounded.py": "be5ca13e9ceccfa30525b0e1c1bd1305954f1878fa4f52f412b8fdd41ff77843",
+        "UTests/test_hierarchy_child_maps.py": "b1fe64e735901ed638df8aa3568ca18922a0110c34e43bbf0eb2ada2ebb6a08c",
+        "UTests/test_hierarchy_clocks.py": "38e859f177469b565d42caf852b82432ac7ae18d6c3b4f1c3a3f31106b813b43",
+        "UTests/test_hierarchy_compact.py": "5c0cf903a10d04ea4c8bec4d58c849c073dbf7432f05b4e2ac022e3de44c4f3a",
+        "UTests/test_hierarchy_composition.py": "be059043606160b7b188de35da1b2bb27782383ce55e3875f0e7660bdd7d5e9c",
+        "UTests/test_hierarchy_feedback.py": "d7f5851b0e2595fbe0102db660f5e6558bc3794586e192d340ce3fe68b35c12e",
+        "UTests/test_hierarchy_feedback_periodic.py": "69192dd7a5539c81df277e6a51d083874db45dd740749271f37dc645b5f97908",
+        "UTests/test_hierarchy_feedback_polynomial.py": "85b0c4fbbc99dd45f2415e62a6f3a589c06d475318924fc34f24bba98febcf16",
+        "UTests/test_hierarchy_flat_stop_validation.py": "7c7df2d410460022e33996d2e17a3f48dfc48061611b22dcfe07da7c0ded5a1f",
+        "UTests/test_hierarchy_native_batch.py": "c3ed34636771fd2cc208d4d1b48011c56ae78d95e2aaf06f9d975b19579a2a68",
+        "UTests/test_hierarchy_payments.py": "ea99c9673d0c16d0c66495c0ccbde24e0b61ccef2ad7ef9a2e850f99f54f56fa",
+        "UTests/test_hierarchy_projection.py": "1999218f520306498f7fb8e38cda51eb789d3cf44c88a28937889d9dcf3582b5",
+        "UTests/test_hierarchy_short_journal.py": "34bd6e9639f81b684b3231cee89ca46b18861ef94acdabba8a5fa610900e141c",
+        "UTests/test_hierarchy_short_learning.py": "60e41f22c24453b6575c6e821ce1ea34af8df8595f7ef308f8897c35905d2c77",
+        "UTests/test_hierarchy_stop_dag.py": "158cd307d5f2a799afd82e49f2cbce41d78a19fbf9ec88faa6a822ca410e0306",
+        "UTests/test_hierarchy_structural.py": "5dcb68076ee3a519ca70125b11a940c44d5088c35878ac05a7416f40385c7457",
+        "UTests/test_hierarchy_tanda4.py": "bc2698b9f0eec9f92762e95f2c5ba1df4ce353b000449a3440f485891cb653c7",
+        "UTests/test_hierarchy_wait.py": "907dd12a1f349910e3ad6085d152cfdaf25aecfcf6aaaafd1ce21a19139ef8f7",
+        "UTests/test_hot_coexistence.py": "44e469a50750b412883f391e73a3125a8c48a553154d1d615d651c64092d5152",
+        "UTests/test_hot_d0.py": "ec314c500b07c1b9112557041b9f063dce368fb7df9774026794e91312a1fd4b",
+        "UTests/test_hot_d0_sqlite.py": "1ed6fcacf8037e022bce53dcd9777b7a28ba832d46b562fb1bb6240e730cb47f",
+        "UTests/test_hot_plan.py": "14cdcdc1b78f11dc49eceb7a8f218a5e7204aa39c3236581c506ab752f390053",
+        "UTests/test_hot_worker_batch.py": "b3d3d66195ebd9e2a4a51b7dccb0421fbe69148d416fe51037a46d905d4e9e3f",
+        "UTests/test_jordan3.py": "7af0b3aa10ff41ff67102266bdc2a4207c5a636ecb28b3fede766e203be34b38",
+        "UTests/test_l0_abstract_kernel.py": "77ffa0ddc27b7ad0aaf7e11aa13155ac6ff64267242c2ffa3714117915e8e397",
+        "UTests/test_l0_additive.py": "d8c5baebe727a1049f34a576ef6eb18589100b3cd59420e2f38242a73c55cc58",
+        "UTests/test_l0_affine_geometric.py": "e4fcffa6479e28432eb369271a547ed6da569616f1bd564e35d1c855c0e548a8",
+        "UTests/test_l0_affine_integration.py": "1dfd913518536247c5be540faedca933d1781075f2bac267a870a0ddffc32fdc",
+        "UTests/test_l0_audit_budgets.py": "cfc0d8cb9953afa6e67218ddc4ba265c1c8184f5c401c6f14b709e96190f2516",
+        "UTests/test_l0_branching_witness.py": "cde279524a08bebbb8ea599af4448b1e32e596293ac4b4138a85d52c7506b744",
+        "UTests/test_l0_calendar_progress.py": "c1cbd79547ffc23b60930ec1ecf1b195b524d2925ce41c16529f10681593332f",
+        "UTests/test_l0_classify.py": "8f8791e9c4c4e5735862775a2a65ed7116cabac27de471563aded51db71e2366",
+        "UTests/test_l0_components.py": "9107a7d66d82afe668cd817edbe5c32006b5eae78ff62e9cbed21cac5324aa46",
+        "UTests/test_l0_composed_face.py": "d20736a76be6e5784780d4a58a0f843de2019b4130af999cab0e319e4f2ab3ba",
+        "UTests/test_l0_control_cross.py": "c21d4ea1519496e007c6883be4591512bfce4173277090f201b7d8e14ef9e2cd",
+        "UTests/test_l0_core_bound.py": "c237c25b2ee27155afa3b6713eee306f936ae4cc44c326e422c37f24fac580d6",
+        "UTests/test_l0_date_only.py": "18c48c35d1371fe01f6cd588b98d05082031a689baaf3e76d15ce790ac5de14c",
+        "UTests/test_l0_dominant.py": "b9439c948a77562cee7cc7c5a7d5d6a77bf2509476e0284c36c2b01223cb9d69",
+        "UTests/test_l0_dominant_integration.py": "bbf71378ef62318db61635568e4bed85e9b60be2683981c5a32deaaaaa587000",
+        "UTests/test_l0_dynamic.py": "f256345fde863d05d851ce923a2d18ca893ffa307bf52ba7bb83f77d52d4f376",
+        "UTests/test_l0_flat.py": "5e4a819fd1186730a8d0b9b980b79603e51db2bf0c3443f1ab7a92ce16381377",
+        "UTests/test_l0_flat_cross.py": "957a01c56bd2c5aef78ffbf7d4218fe086c264adea92fff25d8bd1eacd422148",
+        "UTests/test_l0_flat_quota.py": "25b1f328b08ecadfdac6aa541d3eacc55b4487620decfda113245a3f2c16a39c",
+        "UTests/test_l0_four.py": "6dd6d6b28487ba9fde088698c7b337046527459d38e5e9766721e352c9a0ac31",
+        "UTests/test_l0_generic.py": "ba47ea7aa8bb34128d5a5bb4fc4a6660e3822f0860855502f72df35e51fad2e2",
+        "UTests/test_l0_generic_sqlite.py": "4fd2d73a70f0df6dd4c3758e9a7c63180d7a84ee7357a4755165fab225200b48",
+        "UTests/test_l0_generic_wire.py": "75eeba1baccfbe2b3faf36751ca7a639dadbd28b8087ac81369ec40b2c0866c2",
+        "UTests/test_l0_global.py": "96fd6e5cbd362f6eefa706403ba6f3e63fa28cb6e1210ca66c465498cfb3903e",
+        "UTests/test_l0_history_four_native.py": "682f0d00b52d0476f6b41bdf2a078ff9924584363586e758af63f0a821d68095",
+        "UTests/test_l0_immutable_guards_native.py": "42b722b87db3b26454015782616ffbc5648b908741b9116030516fe0ffecf6a8",
+        "UTests/test_l0_late.py": "629f6c124b7805432f8e28a18ad8109092ed8a4982d2d3731dab544e73d023f9",
+        "UTests/test_l0_linear.py": "c10fd86396dd94d0e9a13175eb857e5898a97ec1bb2210259b4e1acd8fc7e22b",
+        "UTests/test_l0_linear_quota.py": "c605a34482a6640945fad3e30a1de5a868794f18e45a354011bcea59ce39a23a",
+        "UTests/test_l0_lower_reader.py": "3f769748f8437392253b0266cb667a945bac0e36811bff5e729fc401f1293124",
+        "UTests/test_l0_modular_cpp.py": "68475da5a953a028836530263ca7271ecf5b7bbd57651d3a3fb08da2a3949907",
+        "UTests/test_l0_native_storage.py": "39b8ed74f24591026ae719c0be3b0e59a2b8b5c274b87f6ed35c9497a1f97f47",
+        "UTests/test_l0_next.py": "e5fbea705329cc2555194b96be3595e450262d2cc489022ffd7e4989c7b13630",
+        "UTests/test_l0_orbits.py": "27228ad36db6f5c08f06c5dcc4df1946af9b268948fd4c707b00c138bd3b4893",
+        "UTests/test_l0_projective.py": "64bf6fcde9ab80e4f4d1a49d235280bdf2f8483a48c89d7c2576173540536288",
+        "UTests/test_l0_retained_accounting.py": "6e6fcfa9fe50fcad85c477acd0d304017ea08f386a4c53b3d7448e0dac247dea",
+        "UTests/test_l0_scoped_cycles.py": "75860891d3012c9c1e025432155796dfec730227cb3b70e424908577331f0238",
+        "UTests/test_l0_sqlite.py": "1f73bdae44c2ff2e48c1258ccf970005f422842f761605776c601312940cc301",
+        "UTests/test_l0_topology.py": "9d698a7b1c12269e6ba23a93e2d29765c73ed3d13a200b5ee4b6c56a618342a9",
+        "UTests/test_l0_topology_cpp.py": "6f83c12493adaf44fc11c86e624a2396e1fb2d00bc9c69cc9620f41fc604fb86",
+        "UTests/test_l0_total_regression.py": "6b3c9ae853f077ae33ba3c62662fb0de840219132879f294e2842117f3c154af",
+        "UTests/test_legacy_ladders.py": "751bf1ce5c13bf0b418a1269afb9f096a23ec090b1c9c75e8536ece699bf41b8",
+        "UTests/test_matrix_apply_paths.py": "d832910b3a831c1705ab30a4b59c4b945847bdf784698199ace97334b163a490",
+        "UTests/test_matrix_empty_maps.py": "31ae0550c184625d5a4c20cca180ffa782ad9214aa7ef54af96c54a37287cbf8",
+        "UTests/test_matrix_identity_code.py": "2c1b2ed96ade6c1f9163c259f30adda617057026f3db465b4eb0b5f1616b2543",
+        "UTests/test_matrix_project_paths.py": "14959c5896d3bf94387e20e6245dcc9989f729499cf5bff0281d0125c1192bd8",
+        "UTests/test_native_recovery.py": "8fa66674c3bb46f5ef7df12c31302715f096c8ed09dbc31c7288843a62937c07",
+        "UTests/test_native_test_paths.py": "6ae9c57a5949ce4a48faffc4a6b1419541ad913927b34b67920ac497c7033c48",
+        "UTests/test_nonrenewable.py": "eff613b3c5714ba3bd14bf13fb8689cff91a16d54f6a7bfaa60075f6c4fd5218",
+        "UTests/test_nonrenewable_sqlite.py": "aa06ccb99909152e9085e6946c16b89692d301914d4d007338fd08cbd7f2436e",
+        "UTests/test_numeric_materialization.py": "ee66869ad0830d5f0bd9f9a3f20b7e434308c6a1953669193fc94e33d67ff48a",
+        "UTests/test_pair_phases.py": "9419fa8aaf721383baf87efd623f28bc6e90464deb28e8cec2e5c67a5c7a0ace",
+        "UTests/test_pair_phases_cpp.py": "6b5f6b48c69578b32db79c1a82d045792fd85bec68df9aa18a184c2e1a037581",
+        "UTests/test_pid_differential.py": "ffe439d662a579e03f9f5de6ba4cae474db821ba48be919633e9b9146c1b9611",
+        "UTests/test_pid_service_acceptance.py": "4cc42c343846ff0ff22cb12480a785e066fb14caf414d095eecd1f7a3aa853b9",
+        "UTests/test_pid_service_affinity.py": "e585f2df54551c965b810d0561d05a2aaa18541cf2041e5549c7e4844181a0da",
+        "UTests/test_pid_service_cache.py": "568ed126e97d888fcd52567bb3c995ea271a9d0ab29969b1a3de6a9b50f1eccd",
+        "UTests/test_pid_service_checkpoint.py": "4826fc4df7ffca1a5f254b7c6ae278903dd5a32e50d5aaf90d0777f2fd904398",
+        "UTests/test_pid_service_delivery.py": "6cf2921223fdc764524e3e834a839c0bda26c993ed7d8fa418ef7c02bf3e6831",
+        "UTests/test_pid_service_engine.py": "1fa9d7040a95fc08b09e3a5b3fbd998540e570638e76f998a1b72d8d84ab7182",
+        "UTests/test_pid_service_https.py": "f2ab04bdd1a46978e6f20c3361c5559b45bec3669b4296ed0d6a65bbf8de7660",
+        "UTests/test_pid_service_idle.py": "537ee19685d80ae11aa10ff09d9c239d563148e0a76730e1ebd1bfdba1c4d0ce",
+        "UTests/test_pid_service_mariadb.py": "f9dd4c33fb8fbc23d2edf91a767d8be4bca8149af466b98934bc491467b2f89c",
+        "UTests/test_pid_service_mcp.py": "365a3488e653d10faf2b1ce4134204df71eafddd16fd16e4fa60dc04eeca3a56",
+        "UTests/test_pid_service_parse_cache.py": "cef3a3ed78767fa78d7405a4998dfabab89db9096b113ae393f2d513706c3a1e",
+        "UTests/test_pid_service_result_index.py": "f8914e28df2b4a368be92d82c014e07ac693d52937b384d7daaf63cdba765dda",
+        "UTests/test_pid_service_runtime.py": "192ad0a1592b592adaf1521e3221805714c06eace7d15d923b82ac12ba3dbaf2",
+        "UTests/test_pid_service_store.py": "73c6793ae1c91deabff64dcc22bdfec0e6359a0a0b5d8876297a1f9333a05f01",
+        "UTests/test_pid_service_trace.py": "ba88c73bb18a6fc315aa134a24d44c32ebad61b68066e3d32824d8b57cdbee1f",
+        "UTests/test_pid_service_transport.py": "580485fc74c4cc127b1b7972cba2f0d1d2f40afd3f45e823ce9b5a24fc0f8858",
+        "UTests/test_plan_prefix_activity.py": "e22c5c8daba316709a1ba8ad498bae5c70164f8a42084afd1e4d946d20c384f8",
+        "UTests/test_polynomial_sharing.py": "142599a359ac1012919d25e82dfbc206fd94673b459ad17742df07d4a25c8943",
+        "UTests/test_polynomial_sharing_native.py": "6972da6f100dcf20e1484dd55e98ef419c90681ba18722e49eb29e9a43952e0f",
+        "UTests/test_positive_fir.py": "9e53a6c029e5e8bc88d167ce5ac67e0dd8aaff6a8bc40c0e190ff66ba5aaa106",
+        "UTests/test_power_base_cache.py": "ab75db4d18a16cf22f5775d69c12a8b8b2e32d00245f74f172a13742bf32d982",
+        "UTests/test_python_worker.py": "1d4ca27c9c66671041053c6761d61c4c63bfb274729f3950830ade00ab76e3be",
+        "UTests/test_python_worker_deadline.py": "d67fdf954e258ab5aeb6506bd131d86ae59f54177034eacf791996c688d062cb",
+        "UTests/test_rank_profile.py": "f8484d4c578857ba318cb2048e274790d5a4efb24ed5f2e034963fbf19fa5aab",
+        "UTests/test_reductions.py": "6baf1af4289ce294bd6c1a3c600c4620ab4e0f0e3698a46352ae197dda50b4ed",
+        "UTests/test_repl.py": "943573790d639c9a76d2180b8d500d46042bce7fc9935adc26866e9d60b54bd1",
+        "UTests/test_request_budget.py": "bae907d85368ff2b56ceba52e62cd2233ef8c002c4215167284d7d1c5a16368c",
+        "UTests/test_resource_clock_cycles.py": "152f8fff1ee26c20b85bd8638e7841a4ef3805b00fac8a7639cc6beef250e31a",
+        "UTests/test_resource_cpp_routes.py": "ab9c187e00baf61b7fd82bf62c5a33803479e4c38abac0cb46eb44017fbe7ff2",
+        "UTests/test_resource_numeric_kernels.py": "65c3adace9eaefa9d63e86826ee757a5ec2e5a9620c1098990fddf6912d51126",
+        "UTests/test_resource_optimizations_math.py": "a55148f8469c02f7f1fb9ca46f39c96cf8e100eb5fa21f51275a29770e46f538",
+        "UTests/test_resources.py": "1f1c0e6383c5504e752fcf99daaac2c32f79966e60d82b741eca4cb4274e4890",
+        "UTests/test_resources_sqlite.py": "25c83d8eff6b87cf341ccb6daba5cd828f666b276fd8b32b5584fd9774c3c0c5",
+        "UTests/test_revision_six_motor.py": "2c722e7273445301956ae6fb711d0abf3abbfdddb3eee1b82794f80ca468db32",
+        "UTests/test_runtime_optimizations.py": "8033e699e529358fbbe93cc66462c123faba34bf0332df601dae09d1ab0bef2c",
+        "UTests/test_scatter_d0.py": "b305c5e2b7630fb8d970bb49242ea77bad302638778e12b0e55b3807ab02d1c2",
+        "UTests/test_small_power.py": "c7438b1e3cc87cdde0c5f3f21970b8387ad43a4bea5fc624402eef108e0092e5",
+        "UTests/test_small_power2.py": "8d738133971da0a1445c5d21296f20ebca1ec54b59dea930d2935dfbee487181",
+        "UTests/test_small_power_budget.py": "5a9bdf924bfb2a2b4d3eb6aab469aaa262870ab0a80b6406eaac23e040cb47e9",
+        "UTests/test_small_power_cpp.py": "55713502fa41547b4f87951fe181ed38ac89cb32f1bae68cd4c642890d4c9ce0",
+        "UTests/test_small_power_sqlite.py": "3fc1390961a7df28b6b7efb1e8c52cfe75fc2e932cc9544221caf71c11fd1132",
+        "UTests/test_small_power_wide_sqlite.py": "5c5f8650f09c231615490d2a040ce7b22ac204fce52883bcec495a9f86d384bb",
+        "UTests/test_sqlite_component_widths.py": "a7bca503a099d577db52bcc8e395fba9effd26f5e0b45bd72fcaae63c80955fa",
+        "UTests/test_sqlite_connections.py": "276b2c205011e8109033e20d30de34178aaeb206f832d1c69adf4830c7b31052",
+        "UTests/test_sqlite_guard_structure.py": "19437ff63827c4be1b43f4b7b5f87811352d778dc5419efbe181181be66d5f08",
+        "UTests/test_sqlite_layers.py": "7f9e8ebf2579f6c2d94097174cbd692f18adaf43e6b70df3211df969bb92dd90",
+        "UTests/test_sqlite_writer_images.py": "5a3d7acd7565a000b5c7fd694c0adbec30ce428509ea698eb0e9e7089a558180",
+        "UTests/test_support_sqlite_integrity.py": "9f322eb5b84b1d9dcc595daf79e248d5f3d4458224a1fc2f67f1c9e87e3dce42",
+        "UTests/test_technical_text_grammar.py": "174a286f09514bb3dc52d7ee3a7f0f11fb9441712a180f3835725090e0574458",
+        "UTests/test_universal_zero.py": "3ce53c3843ae65be4452d8e77ea2d562767bb85587f8ba088597b62577b2f5ca",
+        "UTests/test_weighted_power.py": "d358018b334e9c4591186892e53663d21fab0c22861ce1463a411b80b429249c",
+        "UTests/test_worker_lifecycle.py": "744ab53bfd72632c6d4af19d0c4a1ca5e92e25c06452090cc64fba946d1dad36",
+        "UTests/test_worker_memory_policy.py": "798dc707bc9061574218148f4782631005abb559a8421d3d0dcc26046e3073fa",
+        "UTests/test_zero_cache.py": "dbf2f1c230bc9055395cd0222be630e14f34fd556d167ecdeac3e6c5c210c009",
+        "UTests/validate_census64.py": "bbc163f14f11add3843ba9712a6c888043cab074fcd47ac3d120665fea74df0b",
+        "UTests/validate_census_l0_u64.py": "eb3f917835cd97a30ea0b95f0b1fa2bb33ae4e9a96b26af75dfe4e03f37c60b6",
+        "UTests/validate_components.py": "19f8cf5e2ec63b3430040e2d4f00a8cc2b28aa8841df69cf90a96877f6adadb0",
+        "UTests/validate_finite_d0.py": "52abeb40062cdb145da08ecd793faae84e548f1bc727c5e6cdd61e468e70c564",
+        "UTests/validate_finite_delta.py": "046c780f4c3b193b7f2b089c3a78313c93b2ca6394d9cbd2a1a4e51f874d60e7",
+        "UTests/validate_guarded_d0.py": "03a8c913559059e12a0bbeebbe97dc7eeacdb095b505f6b648f3cd10dfec7da2",
+        "UTests/validate_hot_d0.py": "59afa35b9bd9c45e7b61d5bafc63f394d91c56c0292ed512dc0e1a8523aca4a3",
+        "UTests/validate_nonrenewable.py": "7cf890816369275f68578e37db3a6723ecde2f8f1dcaabee0546597e5426f955",
+        "UTests/validate_resources.py": "8eb638f937a46a647c4057c22420b122411f7a3b2e482c5bdf853593befcc489",
+        "__init__.py": "4e4dcce3f46dd88519d91eb659bc5582c2acad07d4f678e407064e520bad06f5",
+        "analyze_census_l0_u64.py": "f59b09d4a5af2a0a593a4a0dae9fb414c9a790e7731d611f9b1b659d5b4b6ceb",
+        "audit_d0_zeros.py": "19f984f7e92506438fc5f0eac068166314ac8109d4c37715d51e7a651646a543",
+        "audit_l0_bands.py": "1a7cbed0621f60a026bee406d9613e5695fe91f05092e059167f66c2c7af773f",
+        "audit_l0_memory_native.py": "f3e5fd096b299e6c6e343cd2016df4856917571ef6223d7f0497c2573afd599b",
+        "audit_l0_readers.py": "b989880aa91f2e764b4335a3938e9e4213effcca8357f308776db14dc2b9cec0",
+        "audit_l0_sharing.py": "c0e77c98fd94ff8069bce94b6e2c1a6127853e17378c957138072b9ed610ff13",
+        "audit_l0_structure.py": "75fa746039683c3bd6359a27194e5d676ca34183ef384b333d4793a8633b88cd",
+        "audit_resource_programs.py": "b74b43656808b33f1a6a129de22f8128ca80e5a674c1af6a8f0ac637d48be26c",
+        "benchmark.py": "a9bd1a3e736dba8f79e18945020f5fa58fe9cfa5f31091a2b909fc27d58069ae",
+        "benchmark_adaptive.py": "5b372467846607ed5e7d0dd7b1e7f29a60813d84c0d5dd5af92d021c2a152cb4",
+        "benchmark_cache_d0.py": "1669caf7328b25ea48c5eb511286a1aad3af911699e5ffb0248e798ec6b26225",
+        "benchmark_calendar_cpp.py": "c6b797c171025c7135d2b79a5396608ce2a46cd81db8e8a98049e8cad08dcc38",
+        "benchmark_calendar_memory.py": "e20774716f70da35ff063c42c34eec102d06021b381f0911d80cef8ad9b096cb",
+        "benchmark_calendar_python.py": "35d729b79e874ab5a7ded7dcb45763e5a492747869e7becd15a9f7eae5e0acc5",
+        "benchmark_components.py": "4678abcf7ba7959bcc8c5327e6df8fb4a0ce7a1dd5a201bc32c2742e842e9beb",
+        "benchmark_components_regression.py": "5dce33a2fa887309b3448dd4a72c7a4262de6c3668c91174860971c075b743d4",
+        "benchmark_console_session.py": "4431b51f5fa4322bf9ae7e63fcd3160d8159e9e239cae858a33694ea52c15398",
+        "benchmark_d0.py": "4c894e92644ad19748681ed4de75351aa2103a63c32354f0aacaffb1eca1561f",
+        "benchmark_feedback_plan.py": "7d606e02952b9c33cf3da3cb3af552c7d2708a4a72dd4af0d592e8ba0967675d",
+        "benchmark_finite_d0.py": "c634fd14a3caecb31e4081e4d696b0d9767a45fb4ad5d359724520b06510e988",
+        "benchmark_finite_d0_focus.py": "801aa8f5b90c3860e614bcff0ad9fa94cc100a7b58fe367841a6c9791ae6d495",
+        "benchmark_finite_delta.py": "5ca713c711772d6edb688075bc3faa47d6feed33641fb99ae1cf2456393660f0",
+        "benchmark_finite_returns_native.py": "63bc552c2c0ffb5b0904fd092873e673e70f088438d0a129da8f18494b571f8f",
+        "benchmark_guarded_d0.py": "988100aa6209d60f663c71192e108d806ff9fc3e632d153a6b40ec4855e55a45",
+        "benchmark_hot_cook.py": "51dbf5e8d550d5281110b4ec63042f3071d8f4f5470cce56676b43d600c008b4",
+        "benchmark_hot_d0.py": "aafde78f50caf0d812ae514c61a0e6c3455dd750eca95cf69d434d92b52215db",
+        "benchmark_l0_interning.py": "8f9487726651451ba73d21ab60e11c3b0312feb269aa1ec3e4dbdc5ca7df621e",
+        "benchmark_l0_interning_pair.py": "337eb7ed860fff7e34087005dd0ebe3e4793ff1fcfd9198d844fc2cdcbb48712",
+        "benchmark_l0_keys.py": "6581349f598e1f1aca2556b4c5b4ce369a57e65ea1868a2f4749164e2fd51ce1",
+        "benchmark_l0_orbits.py": "f45b1b7d9ae5bf379903bf357c293595b6e46adcb24b624b1043f92983c56ccd",
+        "benchmark_l0_progress.py": "0f21b3d7bcd549a647ee7195b75ede11fed81a38d8768129d7bf7090192b3bfd",
+        "benchmark_l0_support_memory.py": "2a997a2b586d9e0f804e450fd66f3630e54f1b6912908e1875cfb7fb8625343e",
+        "benchmark_l0_total.py": "ee4a83791d0f5b2695617090a91b5e901202fd950761c04ff127da3017585cce",
+        "benchmark_matrix_intern.py": "a0833d8ca6bba8cd7affd039bfa933b030b3d06554f1b11ca6673de05d82de98",
+        "benchmark_monomial_optimization.py": "79e3b6936a93f95788ea3f36e2f348359df8737ea8d137dd851006b3d7a9682f",
+        "benchmark_nonrenewable.py": "ff4502e473b6a77f643027b5f579dff0f567c692770e71dae9b5b09d24e56eb0",
+        "benchmark_pgo_holdout.py": "37f1737d3a64a718c7b8e9fe82cf770b7858426352c926dbb19b1196c924618b",
+        "benchmark_pid_service.py": "7d3a897dfb38878308f252609bae60cdb2304411a84b2b8ff47f89c27c632417",
+        "benchmark_plan_prefix_activity.py": "7187bb03194a0d6dcdf50a155747ceadd9517d452a6fec0d8dfb8031e844656a",
+        "benchmark_public.py": "d99d92b163e79c541cbb9501895e63cc280529802caed8b180dec111eed8a254",
+        "benchmark_resource_memory.py": "f0be7a2a8076a8a07c4d5508c0eae73a2458b99c8b982e1fe0d45bd5edff87e7",
+        "benchmark_resource_optimizations.py": "70438a3fb63de1ba1b580a9912eac3b3bab67093636bc2382883db26ef06766f",
+        "benchmark_resources.py": "16b68e6ce08180ff46f36b367edc2f1a483d923732c8175de0b8f64d06153daa",
+        "benchmark_resources_regression.py": "a7908a21acc970155648e5b2488b994b24fda0fd79db2fdb4ec621e1237a3363",
+        "benchmark_runtime_optimizations.py": "9c0c91c906fba7597541f49d09330f6efae12f5231b6c33e0b73b458a145e0b8",
+        "benchmark_small_power2.py": "2b7678f0400593b0906e3f62493590f24488ba3b1feab0ebdf79082c79e63421",
+        "benchmark_small_power_sweep.py": "8eb2bb2906c67c97607088d4d2874bce31362b59bec583ec9d425926f50fc865",
+        "benchmark_small_power_wide.py": "8c7dc6749e4fb01c55a38064ad958f2b0833204a020d1d7d4afbaeff6fcc26b1",
+        "benchmark_small_power_wide_native.py": "317c90e717b5ee7d8c1dff0ac4fb539abf5fcf906460395ddc4f9721f3edda36",
+        "benchmark_uniform_d0.py": "2bfacba074d14d5b36414400b96c411a522d7a070b25e8e21983d064b6ef8c59",
+        "benchmark_wal.py": "84df932746e0dc57a09be012c383dd3de4d8a35c581c7b104289f087c3bc2dd2",
+        "benchmark_weighted_power.py": "56a88c1f2c7524097932d37258e668768cc5dc40f60bfa84465696c5ab5e5a04",
+        "build_console.py": "5cbbef9fc388f91c6347f1c7816ce20747617020241b09ec8da3643c1ba77abb",
+        "build_console_emsdk.py": "f7f4d85b8bd4aacddb60c20b91a80fce28c4f7864ad648caeec11b87643ff5ab",
+        "build_console_gmp.py": "95cba33ec97ac39268ea5dbab96016aa3fcb7f51263d4d2ad6faa09ff42e2013",
+        "census_d0.py": "27ec0a04e9378ef47b92f1e89be84c446e8362a66b06b9ff794cb7e0903af950",
+        "census_feedback_plan.py": "cd2e429c1b985b48b856baa8931deecda432c9057b8d522b162a802ac708d2e8",
+        "census_l0.py": "6fd9f5a599e9e4c10bf28e8d1bafbd040e152dcfe470eb2255ce08617e31e657",
+        "census_l0_total.py": "1127c725dd81aa5f5d7f5914e5420dec7f5601e5ba340437369fd06dd32cfc2d",
+        "check_suite.py": "17b250158d778142e87d470290c7d1b4688cb8ba18e251b205bfa172ab752122",
+        "coexistence.py": "25684e05064bc616fe300a0fc6084080fd60ca3b49b4cefc9d8413398d717175",
+        "compiler/__init__.py": "44f9735971b5ccce0c9271ed55526a552507ce0171250531da1bbce6d25ccb12",
+        "compiler/__main__.py": "e2e3c154335da3238a025f19bb23ac605c5f75df3ed4af9716c6caa801a694c1",
+        "compiler/backends.py": "f277adbab0e52ac8bbb5beeba22bf1bfbb41a0cdd63be4cd982ebf0d95be4409",
+        "compiler/codec.py": "8c514da066d074fe30657dc84aefc574025cf1319ed49c0c843298fa2a685e89",
+        "compiler/decimal_io.py": "8145e9c5955f7cd683a9b05bb3590427d253a06f681c58acac654f75daae4703",
+        "compiler/expressions.py": "b732ecdc66c6ac0e823b51be7faa3daf7793a39449bb6c75e0cf368850fd6a18",
+        "compiler/imports.py": "ebe708ce7a760624a3992b68ad7634a6b0b905745afcca2e0912caf56b2e568d",
+        "compiler/optimize.py": "bdb4bdc4bb09d92ba133def0049b3ee5c102ed584e87206698d53f2e8cd79197",
+        "compiler/programs.py": "55b03ec2066731e39c8590dae4bdb2a26cf8241886ad8ac5bbf1a99f0e67e496",
+        "compiler/script.py": "2e8526d2ef7931639c0e32447127adef761dc0cd451b75d9d5fe8106ca8206dd",
+        "compiler/syntax.py": "00bc92a246a2fb80f308c3d69d34dc4f5aa1fdf442bf514836eeffab1ff4e6fc",
+        "components.py": "3a9458ab2a4e800f2d4e397296f04303a443df15cff62c3c42d3eba600f5c08e",
+        "console.py": "df8458b7eae7345420c01063fe66673709e23edba7e3deff2089aca341665ab2",
+        "d0.py": "5123b1f639907084f7ff114fa4273d20337c7696f13c24cd7328aa2ad191c853",
+        "d0_activity.py": "4cdf18a1bbc57544b81ab767d0a9d0f3fbd51c739639efd7be2b4d797607f802",
+        "d0_binary.py": "a77f88087705cf868c44ae98335f9278098be8eaebf9870bae3a2bb8a65c9a46",
+        "d0_guarded.py": "8342fac83de214edacaff57bfcca0e9825445902541c64f400cf91f55a2f0169",
+        "d0_hot.py": "c3a5e193a5b5e1d13651a5b248876b7b4511942650b6a243331fcb07aa0d514e",
+        "d0_journal.py": "e136cc454ae31ef09bb6d27493e595f6e283a279b6f7beeebe432db725877e67",
+        "d0_small_power.py": "5d7806bcd474afd70f42601680a404de7b3bcedb9593a852b4a96ddf8bba6a2d",
+        "d0_sqlite.py": "f94f09fbdde46a645e9ca706afcadf2c34575f6a6e7f7f36a72cef90e4f6c3a4",
+        "d0_sqlite_selection.py": "cdef71a4f4802e1431134126c86b9296a782c752027630ebdb9aaff5842feaa1",
+        "d0_synthesis.py": "8a16886c6bfbdd63c68c1bca247353285e65badd78177c70cd500afea9206c10",
+        "extensions.py": "6e39103316797a6d27b78e9185c5245a641bfd25ac480e9bdd5c7cfea9ef2d72",
+        "finite_d0.py": "25fc3ed9b56f93a0ed4e92719985a078366a7c83907a56554cd11f0f3bb126b1",
+        "finite_delta.py": "be80b55726c7906e69ccaa5344e4debb0056fe0606b2c4ed69067907bf0e690e",
+        "finite_returns.py": "9d2eaef9d93a16b11e8f44b67c9c64facba0009e7e270cb35d44c3310740e1be",
+        "finite_returns_monomial.py": "f2eef49d993c0fb45b089782d4ce854e549a0ed43c9e4ef55c1d11772ee9fce0",
+        "hierarchy.py": "1b4e3c7629e341d94f38da5e419ad3f1bafcd8f87df22644127550f7a97421c4",
+        "hierarchy_clock.py": "ac4c031123e2be1736fed7d5829396c791f61bed2efaeb12f5139107e4e73990",
+        "hierarchy_clock_ray.py": "4f95a47f58a54ac907b5f3724f6d72b47b7922ed458d4a0da83dea621fb9d7fb",
+        "hierarchy_feedback.py": "1e606715a72b9f537a158d7fc746bcf13ec85baf499c17c4d66594d7340ddda6",
+        "hierarchy_feedback_newton.py": "4fa037f7dd19455d20d6c37dcbbc0f83b4fcf11e5e595918ab495d8c4553fe43",
+        "hierarchy_feedback_periodic.py": "af00ed356d1b78ad6f41c7ace8043a7f71743d8e0c0ee34bda67651f92160ed7",
+        "hierarchy_feedback_quadratic.py": "b48cad0e52fe77b33527ad16664691b5353fce6b977fc052510a29f5909a851a",
+        "hierarchy_feedback_ray.py": "160c0340a50ddcf57a9fe6ea02ef7d12a12d0c798d5b8ae3ec6002109a6e5eee",
+        "hierarchy_feedback_split.py": "e1bcd07619abb6931dcec0ec928ea636ab11a8fdfa1b93574338213e1e1dcdb2",
+        "hierarchy_lower.py": "2dc568a7908422ee3f06da698b5bf1ae151b72c59ca093b831555a6a3c931cd4",
+        "hierarchy_payments.py": "6e7d219e32ef449c908ef3589db678f678beaa23c713a4b350c89ca1fc0eb37c",
+        "hierarchy_quota.py": "d4f8075b2545ddf7ae40bb84be2303609c95fb7176775eaae39e1f8ae2cb654b",
+        "hierarchy_siblings.py": "bb930a29329d6325703eb8a1366b353c853c7af9370b12300b884c948e8ee0fd",
+        "hierarchy_stop_dag.py": "22bb9baa94f830df517cbaff2d427d89dabf8eaea55d8ca74d0707cf91320b80",
+        "hierarchy_support.py": "284fca97555e1ae1f53393e6616d077ebdcd152f2c000d887b5de4b2793051aa",
+        "l0_affine_geometric.py": "09cf6f0d027d897df58d85e1e8df38b87f40e7865dd88f361d7b637891493e4a",
+        "l0_bounds.py": "49b62543d4a5a1cf558f1ade2eca71557ad8c8a2905e83417025ab0eda083684",
+        "l0_calendar.py": "637c8526cab275020c5d274f956720ef878169cbf0f65ba315bd2aa8fca14f95",
+        "l0_classify.py": "fe8926c74a4150fa29bc20bc74e7e2e28f2a747a0f6e3adf4df7b9e49ff002da",
+        "l0_clocks.py": "84ed30103999883b526ebfd550cd001f043160f2178d1b09a61500ed93edf42a",
+        "l0_dominant.py": "be644166dba3c9b252aed13a020262218b6097889e8405d8a3d4fd86886d9453",
+        "l0_dynamic.py": "e408d06fae0aa968711ca35fd2fbf0f20b0fa66ccfed23a6c6176947ab3e72af",
+        "l0_extended.py": "a67bd6278b7a4b1a4f9ec86b2ec6f11ca2775b0614b25be7128909f1a1539505",
+        "l0_flat.py": "a1c9a8c79a7f08c6726d906d584bc1cdf82de0b30081fb83d5d605552d9c9a03",
+        "l0_generic.py": "8fbb33bfd8c222dccf981e378b42823ee833814b720868f11f90cf90652cbf68",
+        "l0_history_four.py": "85954531823e17ec504895d3eda2a98951c409b6f8145e1be8dc9d017e195ce9",
+        "l0_late.py": "5362d67b68e8447c7b36ede954d4146fe03ec14688754db9dc6489994bc432b8",
+        "l0_linear.py": "cb6466e60a020eb37cd96fb48b204170ce1f20f6e2ba3ae640e003388715a5c9",
+        "l0_orbits.py": "765f73bde821a9a36d3247677572c53fffb577d56339211c895cb6b1b0771bd3",
+        "l0_phase.py": "9b0d022f565ce891e2409f3288132320ab86e8d7046b8a6e733861bcbe5c86a5",
+        "l0_projection.py": "12fe96a6694350f69bb7f244988da699eb8bad5b8e4434b929c0e1523a4751c3",
+        "l0_proof_tail.py": "99eb4dfef2a1a122459e1d7efd20c898f7c039b62fd64a58aaa522425f0d9482",
+        "l0_topology.py": "182d8f0665e90193bc478be49cdafcc51f49ad3838fc730837af5efd0e702ee1",
+        "l0_words.py": "80abc1c7b2a95595f228ab1e4999a763380f709800e31840f594622dc77379b8",
+        "lifetime.py": "7250fafc6d1f32b76bc43fa62f0998e2d241ff72f62bf8eceb3beaa6661720c3",
+        "native_test_paths.py": "7005d262ebaa86bb01dd4ff97a96ea2c03e83735256a56aecb8fa7c8ca101309",
+        "nonrenewable.py": "4878f9184fcafa854f41563d97f9db15fb8239e961db79523b8070b82e25e0a0",
+        "pair_phases.py": "c806a0139900d3f52209a8dce1907fbd9d277838bdf9bc6d56037756332397e9",
+        "pgo_workload.py": "ef5f8d148f76f19a40e0980ee18cdafbcc87c57f55cd2416c5d447d073e21ab6",
+        "pid.py": "33f86591147dd094fb9f827319da72a10008edc10ecd6b98b492e752c76846a6",
+        "pid_service/__init__.py": "735da5fc9db56b4f4c3e5a3403ee694326d70bd6b9bcd365abbdc812fb29c381",
+        "pid_service/__main__.py": "d0818a6ce407a63db7020f2632fe16e87bdabc3707fb3d9e6476e2d6ca0d58ec",
+        "pid_service/backup.py": "b063cbdb4acebecdcbed1841c8da01a520d95497ea9fb99af988d374ca8133b4",
+        "pid_service/cache.py": "78835ed6071a653a9b68916e9db24e2c970ba33a717d7c35d4d4e15defaa80d6",
+        "pid_service/client.py": "6302277c0a2f2675ade82d4e7ea713825fc0736ac100b61d350947f5ac4fcb36",
+        "pid_service/execution.py": "fe1cb50bf05836192c033f5c4987dd9468927550c3c31e7aa55d91711f4c849d",
+        "pid_service/mariadb.py": "0b7f4e7998e0c4a9e0d8022f0c8b82af32cea9a3119a8da5ad5db56d4eb97395",
+        "pid_service/mcp.py": "10996d7cf6226ca1742097632e49fdf60194c6d13364e902f2fa19018c716882",
+        "pid_service/protocol.py": "209d8b914e6ae718666d9e5105e66493237065e23c6b3b1be5617046f0cb529c",
+        "pid_service/result_pages.py": "d0bcbdb83b36b2cc3e8c732bab48da073a4dd5b803380a8f24449b1fdd965f85",
+        "pid_service/runtime.py": "3bc58a6ea96e00a9ab22f09e55485238252246f2b9e311fe66cc1ae7e90e24ca",
+        "pid_service/server.py": "2aa726edd0aaacf5d7680c075d1b967b9af5a9c7ea4e9fad874cf32debf018a2",
+        "pid_service/sqlite_writer.py": "88afaf3f93346ebde9bdc3443f3b85232f65ac08234fe6e9e61a1ad38b86db7e",
+        "pid_service/store.py": "2cb93da693b61642f9c71f439a4cd5e87582845f23f5482c77b66cd92f201841",
+        "pid_service/trace.py": "8bac3cd8b780caa3486250d8c0a8b1f83bf95d36bd885adc66788cd72c8de133",
+        "pid_system/__init__.py": "1011c92e99199ee582cfe3daaa0f65ac3e6910abf609b924f2b6ec5a967a150f",
+        "pid_system/_gmp.py": "157ad247b3bf5a14767dce6c33f474e45be310d47607a678e9f15f991da4792c",
+        "pid_system/engine.py": "c950db1d6c83347291a9c1fb043fcc240815f96db95d62ba245830be951fa8cb",
+        "pid_worker.py": "77d4f3fee6ce3353736b20fd535b82cfbb6cfad1bba6700bd16460365f8ef73e",
+        "positive_fir.py": "1de23fce5a888f0f18d41ab4cbd1ecfd24028694a364c952ac170863761d56f2",
+        "record_validation.py": "72c74d7370b4148778781db490385c10dd107f08ac19c446ff62e4b2d2062d23",
+        "reductions.py": "163c615f4bf7a231cf771dbbfc2308b7b824af979c34edb88c39713916d8c462",
+        "resources.py": "9bd9058d7ff968cef9082f7107a83491e0588d5a4292b10f98eea79e5b7ff062",
+        "run_census_l0_u64.py": "e7917230d3c3fd6fd2b38dfaa85113c488c747ac093a721c9ce30cf71137c4d5",
+        "run_census_l0_u64_control.py": "da0c9927205cd12dea3dc880c5879da34391b8ceb1a6022163f80985084cd744",
+        "run_census_l0_u64_next.py": "a17c7084fc47c8b5cf9199c0a32d87c3ab912f489edf990fb2646ff4cd94c191",
+        "setup.py": "5afcf0819366e2a2c5c2ccfca128425a54e8d8f714971e7dd00edbe212f91cad"
+      },
+      "tracked_diff_sha256": "e510e035252c9d4dabc8c11c954a066073364f4b4e4a5da35ede3336e08f1910"
+    },
+    "test_summaries": {
+      "f02-before-python.log": [
+        "Ran 1 test in 0.002s",
+        "FAILED (failures=6)"
+      ],
+      "f02-before-gmp.log": [],
+      "f02-fixtures-gmp.log": [
+        "Ran 1 test in 0.227s",
+        "OK"
+      ],
+      "t12-f05-base.log": [
+        "Ran 1 test in 16.957s",
+        "FAILED (errors=1)"
+      ],
+      "t12-sqlite-corregida.log": [
+        "Timing phase Native build 2.088s",
+        "Ran 1758 tests in 246.596s",
+        "OK (skipped=23)",
+        "Timing phase Runner setup 0.092937s",
+        "Timing phase SQLite profile 0.354237s",
+        "Timing phase Native self-tests (wall time) 3.919872s",
+        "Timing phase Unittest discovery 0.774116s",
+        "Timing phase Unittest (wall time) 246.596420s",
+        "Timing phase Fixtures and runner overhead 0.023658s"
+      ],
+      "t12-asan-dirigido-final.log": [
+        "Ran 70 tests in 10.917s",
+        "OK"
+      ],
+      "t01-t02-linux-final1.log": [
+        "Ran 8 tests in 9.488s",
+        "OK"
+      ],
+      "t12-diferencial-largo.log": [
+        "Ran 6 tests in 10.131s",
+        "OK"
+      ],
+      "t12-protocolo-largo.log": [
+        "Ran 2 tests in 1.950s",
+        "OK"
+      ],
+      "t12-asan.log": [
+        "Timing phase Native build 77.643s",
+        "Ran 1757 tests in 544.595s",
+        "OK (skipped=30)",
+        "Timing phase Runner setup 0.095041s",
+        "Timing phase SQLite profile 0.454000s",
+        "Timing phase Native self-tests (wall time) 47.760503s",
+        "Timing phase Unittest discovery 0.721512s",
+        "Timing phase Unittest (wall time) 544.595412s",
+        "Timing phase Fixtures and runner overhead 0.045773s"
+      ]
+    }
+  }
+}

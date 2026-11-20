@@ -20,7 +20,7 @@ from unittest.mock import patch
 from compiler.backends import GmpEvaluator, WorkerExited, WorkerMemoryError
 from compiler.decimal_io import format_decimal
 from d0 import Pool
-from native_test_paths import BUILD, native_timeout
+from native_test_paths import BUILD, native_sanitized, native_timeout
 from pid import encode
 from test_request_budget import require_native
 
@@ -315,7 +315,7 @@ class NativeCompilerWireTests(unittest.TestCase):
             self.assertEqual(Pool().load(saved, programs=[7]).analyze(7)
                              .evaluate((3, 4), horizon, stop_variable=0), expected)
 
-    @unittest.skipUnless(os.name == 'nt' and not os.getenv('PID_TEST_SANITIZED'),
+    @unittest.skipUnless(os.name == 'nt' and not native_sanitized(),
                          'requires a Windows Job memory limit without ASan')
     def test_real_oom_keeps_confirmed_binary_learning(self):
         with (patch.dict(os.environ, PID_WORKER_MEMORY_MB='96'),

@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from d0 import Pool
-from native_test_paths import BUILD, native_timeout
+from native_test_paths import BUILD, native_sanitized, native_timeout
 from pid import encode
 from test_compiler_wire import HELLO, LENGTH, compact_state, frame, magnitudes_filling, read_json
 from test_request_budget import require_native
@@ -225,7 +225,7 @@ class CompilerBatchNative(unittest.TestCase):
             reloaded = Pool().load(target, programs=[7]).analyze(7)
             self.assertEqual(reloaded.evaluate((3, 4), 1 << 96, stop_variable=0), original)
 
-    @unittest.skipUnless(os.name == 'nt' and not os.getenv('PID_TEST_SANITIZED'),
+    @unittest.skipUnless(os.name == 'nt' and not native_sanitized(),
                          'requires a Windows Job memory limit without ASan')
     def test_real_oom_keeps_the_batch_prefix_and_analysis_handle(self):
         with patch.dict(os.environ, PID_WORKER_MEMORY_MB='96'):

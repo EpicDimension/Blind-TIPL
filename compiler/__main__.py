@@ -7,11 +7,16 @@ from pathlib import Path
 
 from . import compile_expression, compile_programs, compile_tree, decompile, format_program, format_tree
 from .decimal_io import format_decimal, parse_decimal
+from .imports import read_source
+from .syntax import Token
 
 
-def _read(path):
-    return (sys.stdin.read().removeprefix("\ufeff") if path == "-" else
-            Path(path).read_text(encoding="utf-8-sig"))
+def _read(path, *, character_limit=None):
+    token = Token("", 1, 1, _source_name(path))
+    if path == "-":
+        return read_source(sys.stdin, token, character_limit, strip_bom=True)
+    with Path(path).open(encoding="utf-8-sig") as source:
+        return read_source(source, token, character_limit)
 
 
 def _source_name(path):
@@ -91,10 +96,11 @@ def _interpreter_parser():
 
 
 def _run_script(args):
-    from .script import run_script
+    from .script import DEFAULT_MAX_INSTRUCTIONS, _source_character_limit, run_script
 
     path = None if args.file == "-" else Path(args.file).resolve()
-    source = _read("-" if path is None else path)
+    character_limit = _source_character_limit(None if args.unbounded else DEFAULT_MAX_INSTRUCTIONS)
+    source = _read("-" if path is None else path, character_limit=character_limit)
     evaluator = _evaluator(args)
     results = run_script(source, evaluator, optimize=args.optimize, path=path)
     with evaluator.session():

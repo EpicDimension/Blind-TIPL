@@ -60,6 +60,21 @@ def at_cache_capacity(worker):
 
 
 class PythonRecovery(unittest.TestCase):
+    def test_compiler_uses_its_own_aggregate_numeric_budget(self):
+        from compiler.backends import _CompilerWorker
+        from d0_small_power import _AGGREGATE_BITS, numeric_budget
+
+        with (closing(CacheWrites()) as memory,
+              PythonEvaluator(max_bits=8, isolated=False).session() as local,
+              numeric_budget(8, aggregate_bits=2)):
+            handler = _CompilerWorker((100_000, 8), memory)
+            for evaluate in (local.apply, handler.apply):
+                with self.subTest(evaluate=evaluate):
+                    self.assertEqual(evaluate(7, (3, 4)), (0, 7))
+                    with self.assertRaises(EvaluationError):
+                        evaluate(7, (255, 1))
+                    self.assertEqual(_AGGREGATE_BITS.get(), 2)
+
     def test_compiler_unary_wire_distinguishes_cache_changes_and_wide_results(self):
         from compiler.backends import _CompilerWorker
         from pid_worker import (_COMPACT_APPLY, _COMPACT_FLAG, _compact_response,
@@ -665,6 +680,49 @@ class PythonRecovery(unittest.TestCase):
             self.assertEqual({pid for pid, _ in recovered._analyses}, {7})
             self.assertIn(3, recovered.analyze(7).parts[0].word.prepared.support.nodes)
             self.assertFalse(cache.in_transaction)
+
+    def test_recent_recovery_distinguishes_null_blobs_from_oversized_rows(self):
+        from d0_journal import Journal
+        from d0_sqlite import _program_key, checkpoint, recover_recent
+        from pid import Limits, encode
+        from test_l0_generic_sqlite import RECURRENT
+
+        other = encode(RECURRENT)[0]
+        pool = Pool()
+        pool._journal = Journal(True)
+        pool.analyze(other).parts[0].word.generic().run((7, 3, 0), 32)
+        pool.analyze(7).apply((3, 4))
+        with closing(CacheWrites()) as source:
+            checkpoint(pool, None, _memory=source)
+            image = source.snapshot()
+        for table, column in (('d0_objects', 'data'), ('d0_entries', 'key'),
+                              ('d0_entries', 'value'), ('l0_runtime', 'value')):
+            with self.subTest(table=table, column=column), closing(CacheWrites(image)) as cache:
+                db = cache.connection
+                owner, = db.execute('SELECT value FROM l0_programs WHERE key=?',
+                                    (_program_key(other, Limits()),)).fetchone()
+                if table == 'd0_objects':
+                    statement, args = 'UPDATE d0_objects SET data=NULL WHERE id=?', (owner,)
+                elif table == 'd0_entries':
+                    statement = 'INSERT INTO d0_entries VALUES(?,250,?,?)'
+                    args = (owner, None, b'x') if column == 'key' else (owner, b'x', None)
+                else:
+                    statement, args = "UPDATE l0_runtime SET value=NULL WHERE key='ledger'", ()
+                with self.assertRaises(sqlite3.IntegrityError):
+                    db.execute(statement, args)
+                # A snapshot with a weakened schema can contain a genuine NULL.
+                db.execute(f'CREATE TABLE replacement AS SELECT * FROM {table}')
+                db.execute(f'DROP TABLE {table}')
+                db.execute(f'ALTER TABLE replacement RENAME TO {table}')
+                self.assertEqual(db.execute(statement, args).rowcount, 1)
+                with self.assertRaisesRegex(ValueError, 'expected a D0 cache BLOB'):
+                    recover_recent(cache, 7, (other,), Limits())
+                self.assertFalse(cache.in_transaction)
+                recovered = recover_recent(cache, 7, (), Limits())
+                self.assertEqual(recovered.analyze(7).apply((3, 4)), (0, 7))
+                db.execute(f'UPDATE {table} SET {column}=zeroblob(?) WHERE {column} IS NULL', (256 << 10,))
+                bounded = recover_recent(cache, 7, (other,), Limits())
+                self.assertEqual({pid for pid, _ in bounded._analyses}, {7})
 
     def test_recent_proof_restore_does_not_checkpoint_clean_query(self):
         from compiler.backends import _CompilerWorker

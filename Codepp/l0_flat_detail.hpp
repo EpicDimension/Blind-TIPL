@@ -93,9 +93,12 @@ std::shared_ptr<FlatCooked> cook_flat(std::size_t width,const std::vector<pid_ro
         for(std::size_t j=leaf.predicates.size();j>prefix;--j){const auto&p=leaf.predicates[j-1];BinaryNode node;node.form=p.form;node.child[p.positive?1:0]=end;out->nodes.push_back(std::move(node));end=static_cast<std::ptrdiff_t>(out->nodes.size());}
         if(parent<0)out->root=end;else out->nodes[static_cast<std::size_t>(parent)].child[branch?1:0]=end;
     }
-    for(const auto&recipe:control.recipes){FlatCycle cycle;cycle.nodes=recipe.nodes;
-        for(std::size_t q=0;q<recipe.period;++q)for(auto node:recipe.nodes)cycle.policies.push_back(control.regions[node].decisions);
-        cycle.word=compile_policies(n,out->projected,cycle.policies);cycle.stops.resize(n);
+    for(const auto&recipe:control.recipes){
+        std::vector<std::vector<unsigned char>> policies;
+        for(std::size_t q=0;q<recipe.period;++q)for(auto node:recipe.nodes)policies.push_back(control.regions[node].decisions);
+        auto word=compile_policies(n,out->projected,policies);
+        FlatCycle cycle{recipe.nodes,std::move(policies),std::move(word),{}};
+        cycle.stops.resize(n);
         std::map<std::string,std::size_t> forms;for(std::size_t j=0;j<cycle.word.forms.size();++j)forms.emplace(wire_form(cycle.word.forms[j]),j);
         auto prefix=identity(n);
         for(std::size_t q=0;q<recipe.period;++q)for(auto node:recipe.nodes){Dense next;for(const auto&row:control.regions[node].matrix)next.push_back(rowmul(row,prefix));prefix=std::move(next);

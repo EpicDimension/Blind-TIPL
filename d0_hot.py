@@ -1,6 +1,7 @@
 """Input-independent numeric summaries for the existing exact D0 engines."""
 
-from d0_small_power import _INTEGER_BITS, LIMIT_ERROR, check_product_bits
+from d0_small_power import (_AGGREGATE_BITS, _INTEGER_BITS, MATRIX_CELLS,
+                            NumericLimitExceeded, check_product_bits)
 
 
 class _Scatter:
@@ -34,7 +35,7 @@ class _Scatter:
             if target >= 0:
                 output[target] += value
                 if limit and output[target].bit_length() > limit:
-                    raise RuntimeError(LIMIT_ERROR)
+                    raise NumericLimitExceeded()
         return tuple(output)
 
     def snapshot(self):
@@ -117,7 +118,7 @@ def row_dot(row, values):
             check_product_bits(coefficient, value, limit)
             total += coefficient*value
             if total.bit_length() > limit:
-                raise RuntimeError(LIMIT_ERROR)
+                raise NumericLimitExceeded()
         return total
     if len(row) == 1:
         column, coefficient = row[0]
@@ -156,6 +157,36 @@ def transient_shape(matrix):
             tuple(i for i, count in enumerate(pending) if count))
 
 
+def _transient_prefix(matrix, length, indices):
+    limit = _INTEGER_BITS.get()
+    cells = matrix.size*len(indices)
+    remaining = _AGGREGATE_BITS.get()-cells
+    if limit and (cells > MATRIX_CELLS or remaining < 0):
+        raise NumericLimitExceeded()
+    rows = sparse_rows(matrix)
+    prefix = []
+    for i in indices:
+        selected = {i: 1}
+        for _ in range(length):
+            output = {}
+            for j, coefficient in selected.items():
+                for column, value in rows[j]:
+                    if limit:
+                        check_product_bits(coefficient, value, limit)
+                    total = output.get(column, 0)+coefficient*value
+                    if limit and total.bit_length() > limit:
+                        raise NumericLimitExceeded()
+                    output[column] = total
+            selected = output
+        if limit:
+            # The rectangle already charged one bit per cell, including zeros.
+            remaining -= sum(value.bit_length()-1 for value in selected.values())
+            if remaining < 0:
+                raise NumericLimitExceeded()
+        prefix.append(tuple(sorted(selected.items())))
+    return tuple(prefix)
+
+
 def transient(matrix, steps):
     """A^k restricted to surviving rows, followed by its permanent kernel.
 
@@ -176,22 +207,17 @@ def transient(matrix, steps):
             known = matrix.transient = length, (), None, ()
             matrix._learn(90)
         else:
-            rows = sparse_rows(matrix)
-            prefix = []
-            for i in indices:
-                selected = {i: 1}
-                for _ in range(length):
-                    output = {}
-                    for j, coefficient in selected.items():
-                        for column, value in rows[j]:
-                            output[column] = output.get(column, 0)+coefficient*value
-                    selected = output
-                prefix.append(tuple(sorted(selected.items())))
+            try:
+                prefix = _transient_prefix(matrix, length, indices)
+            except NumericLimitExceeded:
+                # The profile is optional. Evaluate the actual input instead
+                # of rejecting it for the size of inactive coefficients.
+                return None
             kernel = matrix.pool._matrix(tuple(tuple(int(matrix.array[i, j]) for j in indices)
                                                for i in indices))
             if kernel.size >= 17:
                 kernel._prepare_permutation()
-            known = matrix.transient = length, indices, kernel, tuple(prefix)
+            known = matrix.transient = length, indices, kernel, prefix
             matrix._learn(90, owned=40+sum(40+56*len(row) for row in prefix))
     return known
 

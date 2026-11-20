@@ -74,10 +74,12 @@ def _stopped(error, code):
     return error
 
 
-def _worker_memory_limit():
-    value = os.environ.get('PID_WORKER_MEMORY_MB')
+def _worker_memory_limit(environment=None):
+    if environment is None:
+        environment = os.environ
+    value = environment.get('PID_WORKER_MEMORY_MB')
     if value is None:
-        if os.environ.get('PID_TEST_SANITIZED') == '1':
+        if environment.get('PID_TEST_SANITIZED') == '1':
             return 0
         # Linux NumPy/BLAS may reserve substantial virtual memory for its
         # threads. Use the explicit address-space ceiling there.
@@ -103,7 +105,7 @@ def _limit_worker():
 
 
 def _own_worker_windows(pid, limit):
-    from ctypes import Structure, WinDLL, WinError, byref, sizeof, c_size_t
+    from ctypes import Structure, WinDLL, WinError, byref, c_size_t, get_last_error, sizeof
     from ctypes.wintypes import BOOL, DWORD, HANDLE, LARGE_INTEGER, LPCWSTR, LPVOID, ULONG
 
     class Basic(Structure):
@@ -133,7 +135,7 @@ def _own_worker_windows(pid, limit):
     # abrupt exit kills the worker, even if the worker is busy evaluating.
     job = kernel.CreateJobObjectW(None, None)
     if not job:
-        raise WinError()
+        raise WinError(get_last_error())
     try:
         limits = Extended()
         limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -141,13 +143,13 @@ def _own_worker_windows(pid, limit):
             limits.basic.flags |= 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
             limits.process_memory = limit
         if not kernel.SetInformationJobObject(job, 9, byref(limits), sizeof(limits)):
-            raise WinError()
+            raise WinError(get_last_error())
         child = kernel.OpenProcess(0x0101, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
         if not child:
-            raise WinError()
+            raise WinError(get_last_error())
         try:
             if not kernel.AssignProcessToJobObject(job, child):
-                raise WinError()
+                raise WinError(get_last_error())
         finally:
             kernel.CloseHandle(child)
     except BaseException:
@@ -487,13 +489,14 @@ class PythonWorker:
         options = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | (
             subprocess.CREATE_NO_WINDOW if self.service == 'console' and self.options[1] else 0)} if windows
                    else {'start_new_session': True})
-        limit = _worker_memory_limit() if windows else 0
+        environment = _child_environment()
+        limit = _worker_memory_limit(environment)
         args = [sys.executable, '-B', str(Path(__file__).resolve()), self.service]
         if sys.platform == 'linux':
             args.append(str(os.getpid()))
         self.process = start_worker(
             subprocess.Popen, args,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=_child_environment(), **options,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment, **options,
         )
         try:
             if windows:
@@ -686,6 +689,12 @@ class PythonWorker:
                             # No block reached stdin. Give the same rows one
                             # replacement handshake before assigning a failure.
                             self._start()
+                    except ValueError as exc:
+                        # Invalid startup options affect this row without
+                        # submitting anything to a worker.
+                        cursor += 1
+                        yield exc
+                        continue
                     except (WorkerStopped, OSError, sqlite3.Error, MemoryError) as exc:
                         cursor += 1
                         yield self._failure(exc)

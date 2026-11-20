@@ -19,6 +19,7 @@ _CALL_IDS = {shape: 18 + i for i, shape in enumerate(CALL_SHAPES)}
 FORMAT_ID = "pid-tree-v1"
 DEFAULT_MAX_INSTRUCTIONS = 100_000
 _INSTRUCTION_BUDGET = ContextVar("pid_instruction_budget", default=None)
+_BLOCK_WEIGHT = 1 << 1023
 
 
 class InstructionLimitError(ValueError):
@@ -361,7 +362,22 @@ def _rank_roles(groups, labels, blocked, maximum):
 def _write(events, limits):
     result, weight, deltas, children = 0, 1, 0, 0
     labels, blocked, stack, first = {}, [], [], False
+    blocks, block_count = None, 0
     for kind, raw in events:
+        if weight >= _BLOCK_WEIGHT:
+            # Each block represents prefix + scale * continuation. Combine
+            # adjacent blocks of equal length (in blocks) like binary carries.
+            if blocks is None:
+                blocks = []
+            block_count += 1
+            count = block_count
+            while count % 2 == 0:
+                prefix, scale = blocks.pop()
+                result = prefix + scale*result
+                weight *= scale
+                count //= 2
+            blocks.append((result, weight))
+            result, weight = 0, 1
         capacity = None if limits.max_variables is None else limits.max_variables - len(blocked)
         calls = ((limits.max_depth is None or len(stack) < limits.max_depth)
                  and (limits.max_children is None or children < limits.max_children))
@@ -394,6 +410,9 @@ def _write(events, limits):
         else:
             deltas += sid & 1
             first = False
+    while blocks:
+        prefix, scale = blocks.pop()
+        result = prefix + scale*result
     return result, labels
 
 

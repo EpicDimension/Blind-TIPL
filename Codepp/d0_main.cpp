@@ -651,6 +651,8 @@ static void run_compiler_apply(d0::Engine& engine,std::string_view bytes,Respons
         [&](std::size_t i)->mpz_srcptr{return state[i].v;});
 }
 
+static bool is_worker_operation(std::string_view line,std::string_view operation);
+
 static bool respond(d0::Engine& engine, std::string_view line,
                     ResponseBuffer& buffer, std::ostream& response,
                     const RequestBudget& budget, bool long_line=false, PublishedIds* ids=nullptr,
@@ -675,7 +677,10 @@ static bool respond(d0::Engine& engine, std::string_view line,
     } catch (const std::exception& error) {
         buffer.reset();
         response.clear();
-        error_json(response,error.what());
+        const bool rejected=!typed&&dynamic_cast<const d0::InvalidCacheData*>(&error)&&
+            (is_worker_operation(line,"load")||is_worker_operation(line,"loadselected")||
+             is_worker_operation(line,"loadselectedlearned"));
+        error_json(response,error.what(),rejected?"invalid_cache_data":"");
         return false;
     }
     return true;

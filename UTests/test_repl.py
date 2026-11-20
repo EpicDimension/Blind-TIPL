@@ -5,7 +5,7 @@ for _p in (_Path(__file__).resolve().parent, _Path(__file__).resolve().parents[1
     if str(_p) not in _sys.path:
         _sys.path.insert(0, str(_p))
 
-from contextlib import ExitStack, closing, redirect_stdout
+from contextlib import ExitStack, closing, nullcontext, redirect_stdout
 import io
 import json
 import os
@@ -639,6 +639,145 @@ class ConsoleContract:
 
 
 class PythonReplTests(ConsoleContract, unittest.TestCase):
+    def test_ctrl_c_at_selection_and_evaluation_returns_to_the_right_prompt(self):
+        import console
+
+        session = console._ManagedSession(None, batch=False)
+        replies = iter((
+            ('select_decimal', True, (7, (2, 0, 0))),
+            ('select_decimal', False, (7, (2, 0, 0))),
+            ('evaluate', True, ('0 7', 0, 0)),
+            ('evaluate', False, ('0 11', 0, 0)),
+            ('leave', False, (0, 0)),
+        ))
+        prompts, dropped = [], []
+        woken = Event()
+        lines = iter(('7', '7', '3 4', '5 6', '0', '0'))
+
+        def call(action, *args):
+            expected, interrupted, result = next(replies)
+            self.assertEqual(action, expected)
+            if interrupted:
+                woken.clear()
+                signal.raise_signal(signal.SIGINT)
+                self.assertTrue(woken.wait(2), 'interrupt did not wake the simulated pipe reader')
+            return result
+
+        def read(prompt, history):
+            prompts.append(prompt)
+            return next(lines)
+
+        session.worker = SimpleNamespace(process=SimpleNamespace(kill=woken.set), call=call,
+                                         drop=lambda: dropped.append(True))
+        terminal = SimpleNamespace(tty=False, read=read)
+        with (patch.object(console, '_console_interrupt', side_effect=lambda *a, **kw: nullcontext()),
+              redirect_stdout(io.StringIO()) as out, session.interrupts()):
+            self.assertEqual(console._run_session_loop(session, terminal, None, False, None), 0)
+        self.assertEqual(prompts, ['0> ', '0> ', '2> ', '2> ', '2> ', '0> '])
+        self.assertEqual(len(dropped), 2)
+        self.assertIn('0 11', out.getvalue().splitlines())
+        self.assertNotIn('0 7', out.getvalue().splitlines())
+
+    def test_ctrl_c_character_cancels_the_terminal_draft(self):
+        from console import _Terminal
+
+        keys = iter(('3', '\x03', '4', '\n'))
+        with redirect_stdout(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                _Terminal._edit('2> ', (), lambda: next(keys))
+            self.assertEqual(_Terminal._edit('2> ', (), lambda: next(keys)), '4')
+
+    def test_worker_watch_observes_an_interrupt_received_during_setup(self):
+        import console
+
+        session = console._ManagedSession(None, batch=False)
+        killed = Event()
+        session.worker = SimpleNamespace(process=SimpleNamespace(kill=killed.set))
+        session._stop_evaluation(None, None)
+        with patch.object(console, '_console_interrupt', return_value=nullcontext()), session._watch_worker():
+            self.assertTrue(killed.wait(2))
+
+    def test_win32_callback_is_retired_before_the_next_request(self):
+        import console
+
+        handlers, stopped = [], []
+
+        def register(handler, install):
+            if handler is not None:
+                if install:
+                    handlers.append(handler)
+                else:
+                    handlers.remove(handler)
+            return True
+
+        kernel = SimpleNamespace(GetStdHandle=lambda _: 0, GetConsoleMode=lambda *_: False,
+                                 SetConsoleCtrlHandler=register)
+        with (patch.object(console.os, 'name', 'nt'),
+              patch.object(console, '_win32_console_api', return_value=(kernel, lambda callback: callback))):
+            for request in ('first', 'second'):
+                stop = lambda *_, target=request: stopped.append(target)
+                with console._console_interrupt(stop, True, redirected=True):
+                    handler, = handlers
+                    self.assertFalse(handler(2))
+                    self.assertTrue(handler(0))
+                self.assertEqual(handlers, [])
+            self.assertEqual(stopped, ['first', 'second'])
+
+    def test_interrupted_sweep_keeps_its_confirmed_row_and_one_metric(self):
+        import console
+
+        session = console._ManagedSession(None, batch=False)
+        session.pid = 7
+
+        def request(*args):
+            yield '0 7'
+            yield (0, 0)
+            signal.raise_signal(signal.SIGINT)
+            yield '0 8'
+
+        session.worker = SimpleNamespace(process=None, request=request, drop=lambda: None)
+        with (patch.object(console, '_console_interrupt', side_effect=lambda *a, **kw: nullcontext()),
+              redirect_stdout(io.StringIO()) as out, session.interrupts()):
+            with self.assertRaises(KeyboardInterrupt):
+                session.evaluate(console._Selected(7, 2), '3-4 4', None)
+        self.assertEqual(out.getvalue().splitlines(), ['0 7', ZERO_METRIC])
+
+    def test_ctrl_c_keeps_the_accepted_recovery_rows_with_their_disk_debt(self):
+        import console
+
+        class InterruptingConnection:
+            def __init__(self, connection, stage):
+                self.connection, self.stage = connection, stage
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+            def execute(self, sql, parameters=()):
+                if self.stage == 'insert' and sql.startswith('INSERT'):
+                    signal.raise_signal(signal.SIGINT)
+                return self.connection.execute(sql, parameters)
+
+            def commit(self):
+                self.connection.commit()
+                if self.stage == 'commit':
+                    signal.raise_signal(signal.SIGINT)
+
+        for stage in ('insert', 'commit'):
+            with self.subTest(stage=stage), patch.object(console, 'os', SimpleNamespace(name='posix')):
+                session = console._ManagedSession('unused.sqlite', batch=False)
+                self.addCleanup(session.worker.close)
+                cache = session.worker.cache
+                connection = cache.connection
+                connection.execute('CREATE TABLE confirmed (value INTEGER)')
+                cache._connection = InterruptingConnection(connection, stage)
+                reply = (True, '0 7', [('INSERT INTO confirmed VALUES (?)', (7,))], 7, None)
+                with session.interrupts(), self.assertRaises(KeyboardInterrupt):
+                    with session._interactive_request():
+                        session.worker._reply(reply)
+                self.assertEqual(connection.execute('SELECT value FROM confirmed').fetchall(), [(7,)])
+                self.assertTrue(cache.present)
+                self.assertEqual(session.worker.pending_disk, {7})
+
     def test_console_uses_local_decimal_conversion(self):
         import console
 

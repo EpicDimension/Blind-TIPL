@@ -82,6 +82,10 @@ def _public_identity(job):
     return job
 
 
+class _RolledBackDeadlock(Exception):
+    """InnoDB aborted a statement and rollback completed before any COMMIT."""
+
+
 class MariaDBStore:
     """Use Connector/Python connection options or a fresh DB-API connection factory."""
 
@@ -113,16 +117,22 @@ class MariaDBStore:
             yield db, cursor
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self, *, retry_deadlock=False):
         with self._connection() as (db, cursor):
             cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
             cursor.execute('START TRANSACTION')
+            committing = False
             try:
                 yield cursor
+                committing = True
                 db.commit()
-            except BaseException:
+            except BaseException as error:
+                rolled_back = False
                 with suppress(Exception):
                     db.rollback()
+                    rolled_back = True
+                if retry_deadlock and not committing and rolled_back and getattr(error, 'errno', None) == 1213:
+                    raise _RolledBackDeadlock from error
                 raise
 
     @staticmethod
@@ -147,7 +157,8 @@ class MariaDBStore:
         limit = _pending_limit(max_pending)
         project_digest = _digest(project)
         key_digest = None if key is None else _digest(key)
-        with self._transaction() as cursor:
+
+        def write(cursor):
             # All submissions take this lock, including those without a quota.
             # A digest collision only adds contention. Comparisons remain exact.
             cursor.execute('INSERT INTO pid_service_projects (digest) VALUES (?) '
@@ -173,6 +184,13 @@ class MariaDBStore:
                            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
                            (id, project_digest, project, key_digest, key, encoded, now, now))
             return _returned_job(self._find(cursor, id))
+
+        try:
+            with self._transaction(retry_deadlock=True) as cursor:
+                return write(cursor)
+        except _RolledBackDeadlock:
+            with self._transaction() as cursor:
+                return write(cursor)
 
     def get(self, project, id):
         project = _bytes(project)

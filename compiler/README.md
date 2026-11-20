@@ -144,9 +144,10 @@ Las expresiones pueden abarcar varias líneas. Los espacios separan
 instrucciones de nivel superior. Cada expresión sin asignar imprime una
 línea con sus valores separados por espacios. El intérprete comprueba el
 script y todas sus importaciones antes de ejecutar la primera expresión.
-Un error de compilación indica archivo, línea y columna y deja la salida
-vacía. La extensión sugerida es `.XD`. El intérprete también acepta `.txt`
-y otras extensiones.
+Un error durante esa comprobación indica archivo, línea y columna y deja
+la salida vacía. Un error al preparar una expresión durante la ejecución
+conserva las líneas ya emitidas. La extensión sugerida es `.XD`. El
+intérprete también acepta `.txt` y otras extensiones.
 
 ### Importaciones
 
@@ -208,9 +209,20 @@ viajan en binario hasta el trabajador GMP, incluso si el resultado
 supera 64 bits. Con un ejecutable anterior, el compilador usa el
 protocolo de texto.
 La ejecución usa un presupuesto de instrucciones nuevas y de magnitudes.
+Para preparar un script con un adaptador limitado, el compilador toma el
+mayor entre el límite de instrucciones del adaptador y el predeterminado
+de 100.000. Este máximo se aplica a las sentencias visitadas en todo el
+script, incluidas las importaciones, y a las instrucciones de cada
+definición o expresión antes de optimizarla o codificarla. El total de
+caracteres de los archivos leídos durante la preparación se limita a 128
+veces ese máximo, contando cada lectura de un archivo sin exportaciones.
+Cada CALL cuenta como una instrucción y cada RETURN queda fuera del cómputo.
+El presupuesto de análisis del motor se aplica después y sigue permitiendo
+reutilizar análisis ya preparados.
 Para trabajos de confianza, `--unbounded` lo desactiva en el intérprete,
 `program run` y `expr run`. En la API, pasa `max_instructions=None` y
-`max_bits=None` al adaptador para hacer lo mismo.
+`max_bits=None` al adaptador para desactivar los presupuestos. En el
+intérprete también desactiva el límite de preparación del script.
 Con `gmpy2` disponible, `PythonEvaluator` ejecuta el motor en un trabajador
 persistente y conserva los hechos confirmados en una caché en RAM de hasta
 64 MiB de páginas SQLite. Tras perder el trabajador, una llamada posterior
@@ -242,14 +254,14 @@ construye el vector del motor.
 `Program.evaluate` devuelve las salidas seleccionadas con un adaptador de
 `compiler.backends`.
 
-Desde el checkout, ejecuta `python -B -m unittest test_compiler` para comprobar
+Desde el checkout, ejecuta `python -B -m unittest UTests.test_compiler` para comprobar
 la sintaxis, el PID y las expresiones. La prueba GMP usa `build/d0.exe`
 en Windows, `build/d0` en otros sistemas o el ejecutable indicado en
 `D0_CPP_EXE`.
 
 ```text
-python -B test_compiler_differential.py --mode fast --require-native
-python -B test_compiler_differential.py --mode long --require-native
+python -B UTests/test_compiler_differential.py --mode fast --require-native
+python -B UTests/test_compiler_differential.py --mode long --require-native
 ```
 
 El banco diferencial genera cuerpos y expresiones con semillas fijas. Ejecuta

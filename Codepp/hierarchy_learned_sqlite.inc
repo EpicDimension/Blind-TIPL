@@ -165,7 +165,7 @@ static void select_learned(Sql& sql,std::unordered_set<sqlite3_int64>& verified,
     }
     Statement insert(sql,"INSERT INTO temp.selected_objects VALUES(?1)");
     const auto enqueue=[&](sqlite3_int64 id){
-        if(id<=0)throw std::invalid_argument("invalid selected learned object reference");
+        if(id<=0)throw InvalidCacheData("invalid selected learned object reference");
         if(seen.insert(id).second){
             queue.push_back(id);
             insert.id(1,id);insert.step();insert.reset();
@@ -186,9 +186,10 @@ static void select_learned(Sql& sql,std::unordered_set<sqlite3_int64>& verified,
     for(std::size_t at=0;at<queue.size();++at){
         const auto id=queue[at];
         object.id(1,id);
-        if(object.step()!=SQLITE_ROW)throw std::invalid_argument("missing selected learned object");
+        if(object.step()!=SQLITE_ROW)throw InvalidCacheData("missing selected learned object");
         const auto kind=object.id(0);
-        if(kind<1||kind>17)throw std::invalid_argument("invalid selected learned object");
+        if(kind<1)throw InvalidCacheData("invalid selected learned object");
+        if(kind>17)throw std::invalid_argument("invalid selected learned object");
         if(kind==5||sqlite3_column_type(object.p,2)!=SQLITE_NULL){
             if(verified.insert(id).second)check_object_hash(object,1,2);
             const auto data=object.blob_view(2);
@@ -236,9 +237,9 @@ static void select_learned(Sql& sql,std::unordered_set<sqlite3_int64>& verified,
         entries.id(1,id);
         while(entries.step()==SQLITE_ROW){
             const auto slot=entries.id(0);
-            const auto value=entries.blob_view(2);
+            const auto value=entries.cache_blob(2);
             if(slot!=129){
-                select_learned_entry(slot,entries.blob_view(1),value,enqueue);
+                select_learned_entry(slot,entries.cache_blob(1),value,enqueue);
                 continue;
             }
             const auto support=selected_support_blob(read_tree(value));
