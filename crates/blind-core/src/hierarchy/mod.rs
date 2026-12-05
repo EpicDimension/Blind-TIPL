@@ -9,7 +9,7 @@ use blind_ir::{
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
-use crate::l0::eval_l0_component;
+use crate::l0::eval_l0_collaborative;
 use crate::literal::{check_state_budget, step_ops_nat};
 use crate::pool::Pool;
 use crate::types::{EvalError, EvalResult, StopResult};
@@ -186,7 +186,7 @@ fn eval_flat_cached(
             stop_variable,
         );
     }
-    eval_l0_component(
+    eval_l0_collaborative(
         ops,
         region.width,
         initial,
