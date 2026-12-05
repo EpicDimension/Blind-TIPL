@@ -450,29 +450,26 @@ pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
     }
 
     // Build full flow graph (edges: source -> target for ALL ops).
-    // A variable is in the structurally finite closure `F` iff:
-    //  - it is NOT a target of any delta, AND
-    //  - it is NOT in a cyclic SCC of the full flow graph, AND
-    //  - all predecessors in the flow graph are also in `F`.
-    // Wait: wait a second! Can a D0 instruction transfer `a -> b` WITHOUT emptying `a`?
-    // No! Every D0 instruction `(s -> t)` EMPTIES `s` completely (when guard passes)!
-    // Can `a -> b` with guard stay positive? Only if `a` is refilled later in the same pass or next pass!
-    // What if `a` has NO incoming edge from a cycle (it's in a DAG)? Then `a` only receives a finite number
-    // of rounds of supply before all upstream finite sources drain!
+    // Exact finite-supply DAG theorem:
+    // A variable `v` has finite total lifetime inflow (`is_finite[v] = true`) iff:
+    //  - `v` is in a singleton acyclic SCC of `full_adj` (not in any cycle or self-loop), AND
+    //  - EVERY writer `op` producing into `v` produces at most finite total supply:
+    //    - if `!op.is_delta()`: `is_finite[op.sources[0]]` is `true`;
+    //    - if `op.is_delta()`: AT LEAST ONE source (`is_finite[s0] || is_finite[s1]`) is `true`,
+    //      because `min(s0, s1)` consumes every transferred unit from BOTH `s0` and `s1`.
     let mut full_adj: Vec<Vec<usize>> = vec![Vec::new(); width];
     let mut d0_adj: Vec<Vec<usize>> = vec![Vec::new(); width];
     let mut d0_preds: Vec<Vec<usize>> = vec![Vec::new(); width];
-    let mut full_preds: Vec<Vec<usize>> = vec![Vec::new(); width];
-    let mut delta_targets = vec![false; width];
+    let mut writers_of: Vec<Vec<usize>> = vec![Vec::new(); width];
 
-    for op in ops {
+    for (op_idx, op) in ops.iter().enumerate() {
+        for &t in op.target_slice() {
+            writers_of[t as usize].push(op_idx);
+        }
         for &s in op.src_slice() {
             for &t in op.target_slice() {
                 full_adj[s as usize].push(t as usize);
-                full_preds[t as usize].push(s as usize);
-                if op.is_delta() {
-                    delta_targets[t as usize] = true;
-                } else {
+                if !op.is_delta() {
                     d0_adj[s as usize].push(t as usize);
                     d0_preds[t as usize].push(s as usize);
                 }
@@ -489,11 +486,18 @@ pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
             continue;
         }
         let v = scc[0];
-        let self_loop = full_adj[v].contains(&v);
-        if self_loop || delta_targets[v] {
+        if full_adj[v].contains(&v) {
             continue;
         }
-        if full_preds[v].iter().all(|&p| is_finite[p]) {
+        let all_writers_finite = writers_of[v].iter().all(|&op_idx| {
+            let op = &ops[op_idx];
+            if op.is_delta() {
+                is_finite[op.sources[0] as usize] || is_finite[op.sources[1] as usize]
+            } else {
+                op.nsrc == 1 && is_finite[op.sources[0] as usize]
+            }
+        });
+        if all_writers_finite {
             is_finite[v] = true;
         }
     }

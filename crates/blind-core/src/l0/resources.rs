@@ -129,6 +129,39 @@ pub fn eval_pure_d0(
     gf.evaluate(initial, steps, stop_variable, budget)
 }
 
+#[inline]
+fn op_can_fire(op: &CompactOp, pos: &[bool]) -> bool {
+    op.src_slice().iter().all(|&s| pos[s as usize])
+        && op.guard_slice().iter().all(|&g| pos[g as usize])
+}
+
+/// Exact monotone positivity closure over `ops` starting from `{v : state[v] > 0}`.
+fn reachable_from_state(ops: &[CompactOp], width: usize, state: &[Nat]) -> Vec<bool> {
+    let mut pos = vec![false; width];
+    for (i, v) in state.iter().enumerate() {
+        if !v.is_zero() {
+            pos[i] = true;
+        }
+    }
+    loop {
+        let mut changed = false;
+        for op in ops {
+            if op_can_fire(op, &pos) {
+                for &t in op.target_slice() {
+                    if !pos[t as usize] {
+                        pos[t as usize] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    pos
+}
+
 fn eval_finite_supply(
     ops: &[CompactOp],
     width: usize,
@@ -138,31 +171,35 @@ fn eval_finite_supply(
     budget: &BitBudget,
     enable_dynamic: bool,
 ) -> Result<EvalResult, EvalError> {
-    // Check which variables belong to the finite closure (actually non-delta-target DAG).
-    // Once all delta instructions have a zero source that cannot be replenished by any D0 op,
-    // the remainder is PureD0 on the non-delta instructions!
+    // Once all deltas are permanently unreachable under exact monotone positivity closure,
+    // the remainder is PureD0 on the non-delta instructions (or a Never no-op if d0_only is empty).
     let d0_only: Vec<CompactOp> = ops.iter().copied().filter(|op| !op.is_delta()).collect();
-    let deltas: Vec<&CompactOp> = ops.iter().filter(|op| op.is_delta()).collect();
-
-    // Precompute which variables can ever receive supply from D0-only ops.
-    let mut has_d0_producer = vec![false; width];
-    for op in &d0_only {
-        for &t in op.target_slice() {
-            has_d0_producer[t as usize] = true;
-        }
-    }
+    let mut live_ops: Vec<CompactOp> = ops.to_vec();
 
     let mut state = initial.to_vec();
     let mut done = Nat::ZERO;
     let mut rem = steps.clone();
 
-    // Run up to 64 bounded passes to drain immediate finite/nonrenewable deltas,
-    // checking after each pass whether all deltas are permanently dead.
+    let pos0 = reachable_from_state(&live_ops, width, &state);
+    live_ops.retain(|op| !op.is_delta() || op_can_fire(op, &pos0));
+    if !live_ops.iter().any(|op| op.is_delta()) {
+        if d0_only.is_empty() {
+            return Ok(EvalResult {
+                values: state,
+                steps: steps.clone(),
+                first_zero: StopResult::Never,
+                terminated: false,
+            });
+        }
+        return eval_pure_d0(&d0_only, width, &state, &rem, stop_variable, budget);
+    }
+
+    // Drain multi-stage finite DAGs until zero deltas remain reachable (or stalled for width + 8 passes).
+    let max_stalled = width + 8;
     let mut stalled_without_delta = 0usize;
-    while !rem.is_zero() && stalled_without_delta < 8 {
+    while !rem.is_zero() && stalled_without_delta < max_stalled {
         let mut any_delta_fired = false;
-        let mut all_deltas_permanently_dead = true;
-        for op in ops {
+        for op in &live_ops {
             if op.is_delta() {
                 let guards_ok = op
                     .guard_slice()
@@ -191,21 +228,10 @@ fn eval_finite_supply(
             }
         }
 
-        // Check if every delta has at least one source that is zero and has no positive ancestor in finite closure.
-        // Conservative exact check: if NO variable with a D0 producer or delta source is positive, or if every delta
-        // has a source with zero value and zero D0 producer:
-        for d in &deltas {
-            let s0 = d.sources[0] as usize;
-            let s1 = d.sources[1] as usize;
-            let dead0 = state[s0].is_zero() && !has_d0_producer[s0];
-            let dead1 = state[s1].is_zero() && !has_d0_producer[s1];
-            if !dead0 && !dead1 {
-                all_deltas_permanently_dead = false;
-                break;
-            }
-        }
+        let pos = reachable_from_state(&live_ops, width, &state);
+        live_ops.retain(|op| !op.is_delta() || op_can_fire(op, &pos));
 
-        if all_deltas_permanently_dead {
+        if !live_ops.iter().any(|op| op.is_delta()) {
             if rem.is_zero() {
                 break;
             }
@@ -249,9 +275,9 @@ fn eval_finite_supply(
     }
 
     let mut tail = if enable_dynamic {
-        crate::l0::dynamic::eval_l0_dynamic(ops, width, &state, &rem, stop_variable, budget)?
+        crate::l0::dynamic::eval_l0_dynamic(&live_ops, width, &state, &rem, stop_variable, budget)?
     } else {
-        let region = blind_ir::region_from_flat_ops(ops.to_vec(), width);
+        let region = blind_ir::region_from_flat_ops(live_ops, width);
         eval_region_literal(&region, &state, &rem, stop_variable, budget)?
     };
     tail.steps = done.add_ref(&tail.steps);
