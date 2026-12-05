@@ -2,7 +2,7 @@
 
 > **The Integer Programming Language (TIPL) — Speed, with Memory as the final word.**
 
-Blind-A4 is a clean-slate, high-performance Rust + Python engine for compiling, analyzing, accelerating, and caching programs encoded under the immutable `pid-tree-v1` bijection and the `.xd` textual language.
+Blind-A4 is a clean-slate, high-performance Rust + Python engine for compiling, analyzing, accelerating, synthesizing, and caching programs encoded under the immutable `pid-tree-v1` bijection and the `.xd` textual language.
 
 Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter-machine tree operating on $\mathbb{N}^W$. Blind-A4 executes those programs at astronomical horizons ($T = 10^{12}$ and beyond) without losing exactness, while bounding RAM via content-addressed structural interning and persisting durable mathematical facts to SQLite WAL.
 
@@ -11,14 +11,16 @@ Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter
 ## Architecture (5 Clean Layers)
 
 ```text
-  .xd Compiler / Python API / Benchmarks  (python/blind_a4)
+  .xd Direct RPN PID Interpreter / Python API / Benchmarks  (python/blind_a4)
                        │  C ABI (cdylib + ctypes, zero pipe/JSON IPC tax)
                        ▼
-  [5] blind-cli & blind-ffi   ── REPL, batch/eval, census, stable C ABI (incl. attach/flush disk)
-  [4] blind-store             ── Versioned SQLite WAL v2 (pid_index + delta saves + LRU pruning)
-  [3] blind-core              ── Collaborative L0 phase + pair contraction (0 GeneralL0 in 1..100k),
-                                 D0 matrix/SCC/GuardFlow/CRT dormancy, L1 (M, B) lifting & summaries
-  [2] blind-ir                ── Canonical RegionIr + IrHash + dead-at-cut + reservoir DAG closure
+  [5] blind-cli & blind-ffi   ── REPL, batch/eval, parallel quotient census,
+                                 synth-matrix, leaf-matrix, stable C ABI
+  [4] blind-store             ── Versioned SQLite WAL v3 (pid_index + reverse_pids + delta saves + LRU)
+  [3] blind-core              ── Collaborative L0 phase + pair contraction + cross-pass/linear resolve,
+                                 D0 matrix/SCC/GuardFlow/CRT RelayStack/ROBDD LeafMatrix + synthesis,
+                                 L1 (M, B) lifting, depth-2+ folding & guarded flat-delta dispatch
+  [2] blind-ir                ── Canonical RegionIr + IrHash + dead-at-cut/post-pass1 + reservoir closure
   [1] blind-codec + bigint    ── Immutable pid-tree-v1 bijection + SmallNat (u64 inline -> BigUint)
 ```
 
@@ -43,11 +45,18 @@ cargo run --release -p blind-cli -- eval 7 --input "3 4" --steps 2 --stop 0 --db
 # Interactive console (0> prompt, ranges 1-10, highlights (x), KB/ms metrics)
 cargo run --release -p blind-cli -- repl --db cache.sqlite --max-ram-mb 128
 
-# Fast orthogonal engine coverage census over 100,000 L0 PIDs
-cargo run --release -p blind-cli -- census --l0 --start 1 --count 100000
+# Parallel orthogonal engine coverage census over 1,000,000 L0 PIDs with ROBDD quotienting
+cargo run --release -p blind-cli -- census --l0 --start 1 --count 1000000 --quotient
+
+# Synthesize a canonical D0 PID from a matrix (or find a shortest 0-aux word)
+cargo run --release -p blind-cli -- synth-matrix --matrix "[[0,1],[1,1]]"
+cargo run --release -p blind-cli -- synth-matrix --matrix "[[0,1,0],[1,1,1],[0,0,0]]" --shortest
+
+# Compile a guarded D0 PID into its canonical ROBDD LeafMatrix (and resynthesize)
+cargo run --release -p blind-cli -- leaf-matrix 3 --l0 --resynth
 ```
 
-### 3. Run Python Tests, `.xd` Compiler & North Star Benchmarks
+### 3. Run Python Tests, `.xd` Interpreter & North Star Benchmarks
 
 ```powershell
 $env:PYTHONPATH = "python"
@@ -57,7 +66,7 @@ python benchmarks/run.py --mode quick --save benchmarks/results/latest.json
 python benchmarks/run.py --mode quick --compare benchmarks/results/latest.json
 ```
 
-In Python, `blind_a4.census(...)` exposes the orthogonal coverage census (`100.00%` static/pair L0 coverage on `1..100,000`), `Pool.attach_disk(path)` / `Pool.flush_disk()` maintain persistent v2 WAL sessions with zero-decode cold reloads, and `Pool.prune_disk(path, max_bytes)` enforces SQLite payload caps.
+In Python, `blind_a4.census(..., threads=..., quotient=True)` runs the parallel structural census and ROBDD quotient analysis, `blind_a4.synthesize_matrix` / `blind_a4.leaf_matrix` / `blind_a4.synthesize_leaf_matrix` expose matrix & ROBDD synthesis, and `Pool.attach_disk(path)` / `Pool.flush_disk()` / `Pool.lookup_matrix_pid(hash)` / `Pool.lookup_leaf_matrix_pid(hash)` / `Pool.prune_disk(path, max_bytes)` manage persistent v3 WAL sessions.
 
 ## Contributing & AI Benchmark Rules
 
