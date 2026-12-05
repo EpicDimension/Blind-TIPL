@@ -35,8 +35,25 @@ impl MaskKey {
         }
     }
 
+    #[inline]
+    #[must_use]
+    pub fn from_u64(mask: u64) -> Self {
+        Self {
+            words: smallvec::smallvec![mask],
+        }
+    }
+
     #[must_use]
     pub fn from_state(state: &[Nat]) -> Self {
+        if state.len() <= 64 {
+            let mut mask = 0u64;
+            for (i, v) in state.iter().enumerate() {
+                if !v.is_zero() {
+                    mask |= 1u64 << i;
+                }
+            }
+            return Self::from_u64(mask);
+        }
         let mut key = Self::zeros(state.len());
         for (i, v) in state.iter().enumerate() {
             if !v.is_zero() {
@@ -67,6 +84,9 @@ impl MaskKey {
     #[inline]
     #[must_use]
     pub fn bit_and(&self, mask: &Self) -> Self {
+        if self.words.len() == 1 && mask.words.len() == 1 {
+            return Self::from_u64(self.words[0] & mask.words[0]);
+        }
         let words = self
             .words
             .iter()
@@ -101,17 +121,33 @@ impl SupportMatrix {
     pub fn from_nat_matrix(m: &NatMatrix) -> Self {
         debug_assert_eq!(m.rows, m.cols);
         let w = m.cols;
-        let mut cols_reach = vec![MaskKey::zeros(w); w];
         let mut h = Hasher128::new();
         h.write_u64(w as u64);
-        for (c, col_mask) in cols_reach.iter_mut().enumerate().take(w) {
-            for r in 0..w {
-                if !m.get(r, c).is_zero() {
-                    col_mask.set(r);
-                    h.write_u64((r * w + c) as u64);
+        let cols_reach = if w <= 64 {
+            let mut cols = Vec::with_capacity(w);
+            for c in 0..w {
+                let mut col_mask = 0u64;
+                for r in 0..w {
+                    if !m.get(r, c).is_zero() {
+                        col_mask |= 1u64 << r;
+                        h.write_u64((r * w + c) as u64);
+                    }
+                }
+                cols.push(MaskKey::from_u64(col_mask));
+            }
+            cols
+        } else {
+            let mut cols = vec![MaskKey::zeros(w); w];
+            for (c, col_mask) in cols.iter_mut().enumerate().take(w) {
+                for r in 0..w {
+                    if !m.get(r, c).is_zero() {
+                        col_mask.set(r);
+                        h.write_u64((r * w + c) as u64);
+                    }
                 }
             }
-        }
+            cols
+        };
         Self {
             width: w,
             cols_reach,
@@ -119,8 +155,26 @@ impl SupportMatrix {
         }
     }
 
+    #[inline]
+    #[must_use]
+    pub fn step_u64(&self, mut in_u64: u64) -> u64 {
+        debug_assert!(self.width <= 64);
+        let mut out = 0u64;
+        while in_u64 != 0 {
+            let col = in_u64.trailing_zeros() as usize;
+            if col < self.width {
+                out |= self.cols_reach[col].words[0];
+            }
+            in_u64 &= in_u64 - 1;
+        }
+        out
+    }
+
     #[must_use]
     pub fn step(&self, mask: &MaskKey) -> MaskKey {
+        if self.width <= 64 {
+            return MaskKey::from_u64(self.step_u64(mask.words[0]));
+        }
         let mut next = MaskKey::zeros(self.width);
         for (wi, &word) in mask.words.iter().enumerate() {
             let mut w = word;
@@ -195,33 +249,40 @@ impl SupportGraph {
         if self.nodes.contains_key(start) {
             return;
         }
+        if self.matrix.width <= 64 && start.words.len() == 1 {
+            self.ensure_orbit_u64(start.words[0]);
+            return;
+        }
         let mut path: Vec<MaskKey> = Vec::new();
         let mut pos_map: FxHashMap<MaskKey, usize> = FxHashMap::default();
         let mut cur = start.clone();
 
         loop {
-            if let Some(existing) = self.nodes.get(&cur).cloned() {
+            if let Some((edist, ecid, eoff)) = self
+                .nodes
+                .get(&cur)
+                .map(|e| (e.dist_to_cycle, e.cycle_id, e.cycle_offset))
+            {
                 // Attach tail `path` into `existing`'s already-known cycle!
-                let cycle_len = self.cycles[existing.cycle_id].len();
+                let cycle_len = self.cycles[ecid].len();
                 for (i, m) in path.iter().enumerate().rev() {
-                    let dist = path.len() - i + existing.dist_to_cycle;
+                    let dist = path.len() - i + edist;
                     let next_m = if i + 1 < path.len() {
                         path[i + 1].clone()
                     } else {
                         cur.clone()
                     };
-                    let offset = if existing.dist_to_cycle == 0 {
-                        (existing.cycle_offset + cycle_len - ((path.len() - i) % cycle_len))
-                            % cycle_len
+                    let offset = if edist == 0 {
+                        (eoff + cycle_len - ((path.len() - i) % cycle_len)) % cycle_len
                     } else {
-                        existing.cycle_offset
+                        eoff
                     };
                     self.nodes.insert(
                         m.clone(),
                         SupportNode {
                             next: next_m,
                             dist_to_cycle: dist,
-                            cycle_id: existing.cycle_id,
+                            cycle_id: ecid,
                             cycle_offset: offset,
                         },
                     );
@@ -285,30 +346,194 @@ impl SupportGraph {
         }
     }
 
+    fn ensure_orbit_u64(&mut self, start: u64) {
+        let mut path: Vec<u64> = Vec::new();
+        let mut pos_map: FxHashMap<u64, usize> = FxHashMap::default();
+        let mut cur = start;
+
+        loop {
+            let cur_key = MaskKey::from_u64(cur);
+            if let Some((edist, ecid, eoff)) = self
+                .nodes
+                .get(&cur_key)
+                .map(|e| (e.dist_to_cycle, e.cycle_id, e.cycle_offset))
+            {
+                let cycle_len = self.cycles[ecid].len();
+                for (i, &m) in path.iter().enumerate().rev() {
+                    let dist = path.len() - i + edist;
+                    let next_u64 = if i + 1 < path.len() { path[i + 1] } else { cur };
+                    let offset = if edist == 0 {
+                        (eoff + cycle_len - ((path.len() - i) % cycle_len)) % cycle_len
+                    } else {
+                        eoff
+                    };
+                    self.nodes.insert(
+                        MaskKey::from_u64(m),
+                        SupportNode {
+                            next: MaskKey::from_u64(next_u64),
+                            dist_to_cycle: dist,
+                            cycle_id: ecid,
+                            cycle_offset: offset,
+                        },
+                    );
+                }
+                return;
+            }
+
+            if let Some(&cyc_start) = pos_map.get(&cur) {
+                let raw_cycle = &path[cyc_start..];
+                let min_pos = raw_cycle
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|&(_, &v)| v)
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                let clen = raw_cycle.len();
+                let mut rotated = Vec::with_capacity(clen);
+                for &v in &raw_cycle[min_pos..] {
+                    rotated.push(MaskKey::from_u64(v));
+                }
+                for &v in &raw_cycle[..min_pos] {
+                    rotated.push(MaskKey::from_u64(v));
+                }
+                let cid = self.cycles.len();
+                self.cycles.push(rotated);
+
+                for i in cyc_start..path.len() {
+                    let rel = i - cyc_start;
+                    let offset = (rel + clen - min_pos) % clen;
+                    let next_u64 = if i + 1 < path.len() {
+                        path[i + 1]
+                    } else {
+                        path[cyc_start]
+                    };
+                    self.nodes.insert(
+                        MaskKey::from_u64(path[i]),
+                        SupportNode {
+                            next: MaskKey::from_u64(next_u64),
+                            dist_to_cycle: 0,
+                            cycle_id: cid,
+                            cycle_offset: offset,
+                        },
+                    );
+                }
+                for i in (0..cyc_start).rev() {
+                    let dist = cyc_start - i;
+                    self.nodes.insert(
+                        MaskKey::from_u64(path[i]),
+                        SupportNode {
+                            next: MaskKey::from_u64(path[i + 1]),
+                            dist_to_cycle: dist,
+                            cycle_id: cid,
+                            cycle_offset: (clen - min_pos) % clen,
+                        },
+                    );
+                }
+                return;
+            }
+
+            pos_map.insert(cur, path.len());
+            let next = self.matrix.step_u64(cur);
+            path.push(cur);
+            cur = next;
+        }
+    }
+
     /// Exact first-zero query on the support orbit from `start`.
     pub fn first_zero(&mut self, start: &MaskKey, stop_var: usize) -> StopResult {
         if !start.test(stop_var) {
             return StopResult::Found(Nat::ZERO);
         }
         self.ensure_orbit(start);
-        let start_node = self.nodes.get(start).unwrap().clone();
-        let mut cur = start.clone();
-        for step in 0..start_node.dist_to_cycle {
+        let dist = self.nodes.get(start).unwrap().dist_to_cycle;
+        let mut cur = start;
+        for step in 0..dist {
             if !cur.test(stop_var) {
                 return StopResult::Found(Nat::from_u64(step as u64));
             }
-            cur = self.nodes[&cur].next.clone();
+            cur = &self.nodes[cur].next;
         }
-        let cyc_entry = self.nodes.get(&cur).unwrap();
+        let cyc_entry = &self.nodes[cur];
         let cyc = &self.cycles[cyc_entry.cycle_id];
         let clen = cyc.len();
         let offset = cyc_entry.cycle_offset;
         for d in 0..clen {
             let m = &cyc[(offset + d) % clen];
             if !m.test(stop_var) {
-                return StopResult::Found(Nat::from_u64((start_node.dist_to_cycle + d) as u64));
+                return StopResult::Found(Nat::from_u64((dist + d) as u64));
             }
         }
         StopResult::Never
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_shifted_matrices() -> (SupportMatrix, SupportMatrix) {
+        // 8x8 graph: 0 -> 1 -> 2 -> 3 <-> 4, 5 -> 6 (self-loop), 7 -> 0.
+        // Embed the exact same transitions into 64x64 and 65x65 (which forces multi-word path).
+        let edges = [
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 4),
+            (4, 3),
+            (5, 6),
+            (6, 6),
+            (7, 0),
+        ];
+        let make = |n: usize| {
+            let mut data = vec![Nat::ZERO; n * n];
+            for &(c, r) in &edges {
+                data[r * n + c] = Nat::ONE;
+            }
+            SupportMatrix::from_nat_matrix(&NatMatrix::from_dense(n, n, data))
+        };
+        (make(64), make(65))
+    }
+
+    #[test]
+    fn u64_fast_path_matches_generic_across_widths() {
+        let (m64, m65) = build_shifted_matrices();
+        let mut g64 = SupportGraph::new(m64);
+        let mut g65 = SupportGraph::new(m65);
+
+        let mut s64_a = MaskKey::zeros(64);
+        let mut s65_a = MaskKey::zeros(65);
+        for bit in [0usize, 5, 7] {
+            s64_a.set(bit);
+            s65_a.set(bit);
+        }
+
+        // Step parity
+        let next64 = g64.matrix.step(&s64_a);
+        let next65 = g65.matrix.step(&s65_a);
+        assert_eq!(next64.words[0], next65.words[0]);
+        assert_eq!(g64.matrix.step_u64(s64_a.words[0]), next64.words[0]);
+
+        // Orbit & first_zero parity across multiple stop vars
+        for sv in 0..8 {
+            assert_eq!(
+                g64.first_zero(&s64_a, sv),
+                g65.first_zero(&s65_a, sv),
+                "first_zero mismatch for sv={sv}"
+            );
+        }
+
+        // Attach a second starting mask whose tail merges into the already-populated cycle.
+        let mut s64_b = MaskKey::zeros(64);
+        let mut s65_b = MaskKey::zeros(65);
+        s64_b.set(1);
+        s65_b.set(1);
+        for sv in 0..8 {
+            assert_eq!(
+                g64.first_zero(&s64_b, sv),
+                g65.first_zero(&s65_b, sv),
+                "merged tail mismatch for sv={sv}"
+            );
+        }
+        assert_eq!(g64.cycles.len(), g65.cycles.len());
     }
 }
