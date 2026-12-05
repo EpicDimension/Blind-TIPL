@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from operator import index as op_index
 from pathlib import Path
 
-from ._native import BlindProgramMetaC, get_native
+from ._native import BlindLimitsC, BlindProgramMetaC, get_native
 
 FORMAT_ID = "pid-tree-v1"
 DEFAULT_MAX_INSTRUCTIONS = 100_000
@@ -228,6 +228,97 @@ def census(
     )
     d = nat.take_json(ptr)
     d.pop("ok", None)
+    return d
+
+
+def _take_out_json(nat, rc: int, out_ptr: ctypes.c_void_p) -> dict:
+    if out_ptr.value:
+        d = nat.take_json(out_ptr.value)
+        d.pop("ok", None)
+        return d
+    raise RuntimeError(f"native FFI call failed (code {rc})")
+
+
+def synthesize_matrix(matrix, shortest: bool = False) -> dict:
+    rows = list(matrix)
+    n = len(rows)
+    if n == 0:
+        raise ValueError("matrix must be nonempty")
+    payload = []
+    for r_idx, row in enumerate(rows):
+        row_list = list(row)
+        if len(row_list) != n:
+            raise ValueError(f"matrix must be square ({n}x{n}), row {r_idx} has len {len(row_list)}")
+        encoded_row = []
+        for entry in row_list:
+            if isinstance(entry, bool):
+                raise TypeError("matrix entries must be integers")
+            iv = op_index(entry)
+            if iv < 0:
+                raise ValueError("matrix entries must be nonnegative")
+            encoded_row.append(str(iv))
+        payload.append(encoded_row)
+
+    nat = get_native()
+    out_ptr = ctypes.c_void_p(0)
+    rc = nat.lib.blind_synth_matrix_json(
+        json.dumps(payload).encode("utf-8"),
+        1 if shortest else 0,
+        ctypes.byref(out_ptr),
+    )
+    d = _take_out_json(nat, rc, out_ptr)
+    d["pid"] = int(d["pid"])
+    return d
+
+
+def leaf_matrix(
+    pid: int,
+    limits: Limits | None = None,
+    resynth: bool = False,
+) -> dict:
+    if isinstance(pid, bool):
+        raise TypeError("pid must be an integer")
+    pid_i = op_index(pid)
+    if pid_i < 1:
+        raise ValueError("pid must be >= 1")
+    if limits is not None and not isinstance(limits, Limits):
+        raise TypeError("limits must be Limits or None")
+
+    lim_ptr = None
+    if limits is not None:
+        lim_c = BlindLimitsC(
+            -1 if limits.max_depth is None else limits.max_depth,
+            -1 if limits.max_deltas is None else limits.max_deltas,
+            -1 if limits.max_variables is None else limits.max_variables,
+            -1 if limits.max_children is None else limits.max_children,
+        )
+        lim_ptr = ctypes.byref(lim_c)
+
+    nat = get_native()
+    out_ptr = ctypes.c_void_p(0)
+    rc = nat.lib.blind_leaf_matrix_json(
+        str(pid_i).encode("ascii"),
+        lim_ptr,
+        1 if resynth else 0,
+        ctypes.byref(out_ptr),
+    )
+    d = _take_out_json(nat, rc, out_ptr)
+    if "synthesis" in d:
+        d["synthesis"]["pid"] = int(d["synthesis"]["pid"])
+    return d
+
+
+def synthesize_leaf_matrix(expr: str) -> dict:
+    if not isinstance(expr, str):
+        raise TypeError("expr must be a string")
+    nat = get_native()
+    out_ptr = ctypes.c_void_p(0)
+    rc = nat.lib.blind_synth_leaf_matrix_json(
+        expr.encode("utf-8"),
+        ctypes.byref(out_ptr),
+    )
+    d = _take_out_json(nat, rc, out_ptr)
+    d["pid"] = int(d["pid"])
     return d
 
 
@@ -590,6 +681,30 @@ class Pool:
         d = self._nat.take_json(ptr)
         return int(d["deleted"])
 
+    def _lookup_reverse_pid(self, kind: int, hash_hex: str) -> int | None:
+        if not self._ptr:
+            raise RuntimeError("Pool is closed")
+        if not isinstance(hash_hex, str):
+            raise TypeError("hash_hex must be a string")
+        out_ptr = ctypes.c_void_p(0)
+        rc = self._nat.lib.blind_pool_lookup_reverse_pid(
+            self._ptr,
+            kind,
+            hash_hex.encode("ascii"),
+            ctypes.byref(out_ptr),
+        )
+        if rc == 1:
+            return int(self._nat.take_cstr(out_ptr.value))
+        if rc == 0:
+            return None
+        raise ValueError(f"invalid reverse PID lookup (kind={kind}, hash_hex={hash_hex!r})")
+
+    def lookup_matrix_pid(self, hash_hex: str) -> int | None:
+        return self._lookup_reverse_pid(1, hash_hex)
+
+    def lookup_leaf_matrix_pid(self, hash_hex: str) -> int | None:
+        return self._lookup_reverse_pid(2, hash_hex)
+
 
 __all__ = [
     "AnalyzedProgram",
@@ -603,5 +718,8 @@ __all__ = [
     "census",
     "decode",
     "encode",
+    "leaf_matrix",
+    "synthesize_leaf_matrix",
+    "synthesize_matrix",
     "translate",
 ]

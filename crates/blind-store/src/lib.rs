@@ -253,6 +253,33 @@ fn write_pid_index_rows<'a>(
     Ok(written)
 }
 
+fn write_reverse_pid_rows<'a>(
+    tx: &Transaction<'_>,
+    now: i64,
+    items: impl Iterator<Item = (u8, [u8; 16], &'a Nat)>,
+) -> Result<usize, StoreError> {
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO reverse_pids (kind, hash, min_pid_dec, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(kind, hash) DO UPDATE SET min_pid_dec = CASE
+             WHEN LENGTH(excluded.min_pid_dec) < LENGTH(reverse_pids.min_pid_dec)
+               OR (LENGTH(excluded.min_pid_dec) = LENGTH(reverse_pids.min_pid_dec)
+                   AND excluded.min_pid_dec < reverse_pids.min_pid_dec)
+             THEN excluded.min_pid_dec ELSE reverse_pids.min_pid_dec END,
+             updated_at = excluded.updated_at",
+    )?;
+    let mut written = 0usize;
+    for (kind, hash, pid) in items {
+        stmt.execute(params![
+            i64::from(kind),
+            hash.as_slice(),
+            pid.to_decimal_string(),
+            now
+        ])?;
+        written += 1;
+    }
+    Ok(written)
+}
+
 /// Versioned SQLite WAL disk store for canonical mathematical mnemotechnics.
 pub struct DiskStore {
     conn: Connection,
@@ -282,6 +309,7 @@ impl DiskStore {
         written += write_summary_rows(&tx, now, pool.summary_entries())?;
         written += write_d0_link_rows(&tx, now, pool.d0_links())?;
         written += write_pid_index_rows(&tx, now, pool.pid_index_entries())?;
+        written += write_reverse_pid_rows(&tx, now, pool.reverse_pid_entries())?;
 
         tx.commit()?;
         pool.clear_dirty();
@@ -330,6 +358,7 @@ impl DiskStore {
                 .filter_map(|h| pool.get_d0_link(h).map(|pair| (h, pair))),
         )?;
         written += write_pid_index_rows(&tx, now, pool.dirty_pid_index_entries())?;
+        written += write_reverse_pid_rows(&tx, now, pool.dirty_reverse_pid_entries())?;
 
         tx.commit()?;
         pool.clear_dirty();
@@ -434,6 +463,23 @@ impl DiskStore {
                 let ih = read_hash16(&hb, "ir hash")?;
                 pool.insert_loaded_pid_index(pid, limits, IrHash(ih));
                 loaded += 1;
+            }
+        }
+
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT kind, hash, min_pid_dec FROM reverse_pids ORDER BY updated_at DESC",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let kind: i64 = row.get(0)?;
+                let hash = read_hash16(&row.get::<_, Vec<u8>>(1)?, "reverse_pids hash")?;
+                let pid =
+                    Nat::from_decimal_str(&row.get::<_, String>(2)?).map_err(StoreError::Decode)?;
+                if let Ok(k) = u8::try_from(kind) {
+                    pool.insert_loaded_reverse_pid(k, hash, pid);
+                    loaded += 1;
+                }
             }
         }
 
@@ -572,9 +618,19 @@ impl DiskStore {
                 "DELETE FROM pid_index WHERE ir_hash NOT IN (SELECT ir_hash FROM ir_programs)",
                 [],
             )?;
+            let orphan_rev_deleted = tx.execute(
+                "DELETE FROM reverse_pids
+                 WHERE (NOT EXISTS (SELECT 1 FROM ir_programs) AND NOT EXISTS (SELECT 1 FROM matrices))
+                    OR (kind = 1 AND hash NOT IN (SELECT mat_hash FROM matrices)
+                        AND hash NOT IN (SELECT mat_hash FROM d0_links)
+                        AND min_pid_dec NOT IN (SELECT pid_dec FROM pid_index))
+                    OR (kind = 2 AND min_pid_dec NOT IN (SELECT pid_dec FROM pid_index))",
+                [],
+            )?;
             tx.commit()?;
 
-            total_deleted += round_deleted + orphan_d0_deleted + orphan_pid_deleted;
+            total_deleted +=
+                round_deleted + orphan_d0_deleted + orphan_pid_deleted + orphan_rev_deleted;
             if round_deleted == 0 {
                 break;
             }
@@ -594,16 +650,26 @@ impl DiskStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    #[test]
-    fn sqlite_wal_save_and_reload_roundtrip() {
-        let mut path = std::env::temp_dir();
+    fn tmp_db(tag: &str) -> PathBuf {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        path.push(format!("blind_a4_store_test_{stamp}.sqlite"));
+        std::env::temp_dir().join(format!("blind_a4_{tag}_{stamp}.sqlite"))
+    }
+
+    fn rm_db(path: &Path) {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+    }
+
+    #[test]
+    fn sqlite_wal_save_and_reload_roundtrip() {
+        let path = tmp_db("store_test");
 
         {
             let mut pool = Pool::default();
@@ -648,19 +714,12 @@ mod tests {
             assert_eq!(res.steps, Nat::from_u64(1));
         }
 
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        rm_db(&path);
     }
 
     #[test]
     fn sqlite_wal_incremental_delta_save() {
-        let mut path = std::env::temp_dir();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        path.push(format!("blind_a4_delta_test_{stamp}.sqlite"));
+        let path = tmp_db("delta_test");
 
         {
             let mut pool = Pool::default();
@@ -729,19 +788,12 @@ mod tests {
             assert_eq!(store.save_pool_delta(&mut pool2).unwrap(), 0);
         }
 
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        rm_db(&path);
     }
 
     #[test]
     fn sqlite_wal_prune_lru_and_checkpoint_truncate() {
-        let mut path = std::env::temp_dir();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        path.push(format!("blind_a4_prune_test_{stamp}.sqlite"));
+        let path = tmp_db("prune_test");
 
         let mut store = DiskStore::open(&path).unwrap();
         let mut pool = Pool::default();
@@ -795,19 +847,12 @@ mod tests {
         store.checkpoint_truncate().unwrap();
 
         drop(store);
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        rm_db(&path);
     }
 
     #[test]
     fn sqlite_wal_pid_index_zero_decode_reload() {
-        let mut path = std::env::temp_dir();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        path.push(format!("blind_a4_pid_index_test_{stamp}.sqlite"));
+        let path = tmp_db("pid_index_test");
 
         let expected_values;
         {
@@ -859,8 +904,81 @@ mod tests {
             assert_eq!(res.values, expected_values);
         }
 
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        rm_db(&path);
+    }
+
+    #[test]
+    fn reverse_pids_roundtrips_keeping_minimum_pid() {
+        use blind_codec::{encode, Node, Row};
+        use blind_core::d0::compile_leaf_matrix;
+        use smallvec::smallvec;
+        let path = tmp_db("rev_pids");
+        let r = |s, g: &[u32], t: &[u32]| Node::Ordinary(Row::new(smallvec![s], g, t));
+        let (pid_small, _) = encode(
+            &[r(1, &[0], &[2]), r(2, &[0], &[1]), r(3, &[], &[])],
+            &Limits::default(),
+        )
+        .unwrap();
+        let (pid_big, _) = encode(
+            &[
+                r(1, &[0], &[2]),
+                r(1, &[0, 3], &[2]),
+                r(2, &[0], &[1]),
+                r(3, &[], &[]),
+            ],
+            &Limits::default(),
+        )
+        .unwrap();
+        assert!(pid_small < pid_big);
+
+        let lm_hash = {
+            let mut p1 = Pool::default();
+            let ir_big = p1.analyze(&pid_big, &Limits::default(), None).unwrap();
+            let lm = compile_leaf_matrix(ir_big.flat_ops().unwrap(), ir_big.width, 8).unwrap();
+            let ir7 = p1
+                .analyze(&Nat::from_u64(7), &Limits::default(), None)
+                .unwrap();
+            let _ = p1
+                .evaluate(
+                    &ir7,
+                    &[Nat::from_u64(2), Nat::from_u64(3)],
+                    &Nat::from_u64(10),
+                    Some(0),
+                )
+                .unwrap();
+            DiskStore::open(&path)
+                .unwrap()
+                .save_pool_delta(&mut p1)
+                .unwrap();
+            lm.hash
+        };
+        {
+            let mut store = DiskStore::open(&path).unwrap();
+            let mut p2 = Pool::default();
+            store.load_into_pool(&mut p2).unwrap();
+            assert_eq!(p2.lookup_leaf_matrix_pid(&lm_hash), Some(&pid_big));
+            p2.analyze(&pid_small, &Limits::default(), None).unwrap();
+            assert_eq!(p2.lookup_leaf_matrix_pid(&lm_hash), Some(&pid_small));
+            assert!(store.save_pool_delta(&mut p2).unwrap() >= 1);
+        }
+        {
+            let mut store = DiskStore::open(&path).unwrap();
+            let mut p3 = Pool::default();
+            store.load_into_pool(&mut p3).unwrap();
+            assert_eq!(p3.lookup_leaf_matrix_pid(&lm_hash), Some(&pid_small));
+            let ir7 = p3
+                .analyze(&Nat::from_u64(7), &Limits::default(), None)
+                .unwrap();
+            let mhash = NatMatrix::from_d0_ops(ir7.flat_ops().unwrap(), 2).hash;
+            assert_eq!(p3.lookup_matrix_pid(&mhash), Some(&Nat::from_u64(7)));
+
+            let mut p_big = Pool::default();
+            p_big.analyze(&pid_big, &Limits::default(), None).unwrap();
+            store.save_pool_delta(&mut p_big).unwrap();
+            let mut p4 = Pool::default();
+            store.load_into_pool(&mut p4).unwrap();
+            assert_eq!(p4.lookup_leaf_matrix_pid(&lm_hash), Some(&pid_small));
+        }
+        rm_db(&path);
     }
 }

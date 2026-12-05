@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Result};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 pub fn initialize_schema(conn: &Connection) -> Result<()> {
     let current_ver: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -57,6 +57,14 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
                 ir_hash BLOB NOT NULL,
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (pid_dec, limits_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS reverse_pids (
+                kind INTEGER NOT NULL,
+                hash BLOB NOT NULL,
+                min_pid_dec TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (kind, hash)
             );
             ",
         )?;

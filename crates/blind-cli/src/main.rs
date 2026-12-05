@@ -1,7 +1,12 @@
 use blind_bigint::Nat;
 use blind_codec::{decode, translate, Limits, Node};
 use blind_core::census::{run_census_with_options, QuotientClass};
+use blind_core::d0::{
+    compile_leaf_matrix, format_leaf_matrix, shortest_matrix_word, synthesize_leaf_matrix,
+    synthesize_matrix, MatrixSynthesis, NatMatrix,
+};
 use blind_core::{CensusReport, Pool, PoolConfig, StopResult};
+use blind_ir::{lower_tree, prune_dead_at_cut, CompactOp};
 use blind_store::DiskStore;
 use clap::{Parser, Subcommand};
 use std::io::{self, BufRead, Write};
@@ -101,6 +106,31 @@ enum Commands {
         threads: Option<usize>,
         #[arg(long)]
         quotient: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Synthesize a canonical D0 PID realizing an integer transition matrix
+    SynthMatrix {
+        #[arg(long)]
+        matrix: String,
+        #[arg(long)]
+        shortest: bool,
+        #[arg(long)]
+        max_ops: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compile canonical ROBDD LeafMatrix for a flat D0 PID (and optionally resynthesize)
+    LeafMatrix {
+        pid: String,
+        #[arg(long)]
+        l0: bool,
+        #[arg(long)]
+        d0: bool,
+        #[arg(long)]
+        depth: Option<u64>,
+        #[arg(long)]
+        resynth: bool,
         #[arg(long)]
         json: bool,
     },
@@ -280,6 +310,93 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 print_census_json(&report);
             } else {
                 print_census_markdown(&report);
+            }
+        }
+        Commands::SynthMatrix {
+            matrix,
+            shortest,
+            max_ops,
+            json,
+        } => {
+            let mat = parse_matrix_literal(&matrix)?;
+            let syn = if shortest {
+                if let Some(s) = shortest_matrix_word(&mat, 200_000, max_ops) {
+                    s
+                } else {
+                    synthesize_matrix(&mat, max_ops)?
+                }
+            } else {
+                synthesize_matrix(&mat, max_ops)?
+            };
+            if json {
+                print_synth_json(&syn, &mat.hash.0);
+            } else {
+                print_synth_text(&syn)?;
+            }
+        }
+        Commands::LeafMatrix {
+            pid,
+            l0,
+            d0,
+            depth,
+            resynth,
+            json,
+        } => {
+            let n = Nat::from_decimal_str(&pid)?;
+            let lim = Limits {
+                max_depth: depth.or_else(|| l0.then_some(0)),
+                max_deltas: d0.then_some(0),
+                ..Limits::default()
+            };
+            lim.validate()?;
+            let nodes = decode(&n, &lim, None)?;
+            let ir = lower_tree(&nodes)?;
+            if ir.depth > 0 || ir.has_calls {
+                return Err("leaf-matrix requires a flat depth-0 program without calls".into());
+            }
+            let raw_ops = ir.flat_ops().unwrap_or(&[]);
+            let pruned;
+            let ops = if ir.has_deltas {
+                pruned = prune_dead_at_cut(raw_ops, ir.width);
+                if pruned.iter().any(CompactOp::is_delta) {
+                    return Err("leaf-matrix does not support programs with live deltas".into());
+                }
+                &pruned[..]
+            } else {
+                raw_ops
+            };
+            let lm = compile_leaf_matrix(ops, ir.width, 12)
+                .ok_or("failed to compile LeafMatrix (too many guard variables)")?;
+            let hash_hex = hex16(&lm.hash.0);
+            let formatted = format_leaf_matrix(&lm);
+            let syn = if resynth {
+                Some(synthesize_leaf_matrix(&lm, None)?)
+            } else {
+                None
+            };
+            if json {
+                print_leaf_matrix_json(
+                    lm.width,
+                    &hash_hex,
+                    lm.nodes.len(),
+                    lm.root,
+                    &formatted,
+                    syn.as_ref(),
+                );
+            } else {
+                println!("hash: {hash_hex}");
+                println!("width: {}", lm.width);
+                println!("nodes: {}", lm.nodes.len());
+                println!("{formatted}");
+                if let Some(ref s) = syn {
+                    println!("resynth_pid: {}", s.pid.to_decimal_string());
+                    println!(
+                        "resynth_width: {} (auxiliaries: {})",
+                        s.width, s.auxiliaries
+                    );
+                    println!("indexmap: {:?}", s.indexmap);
+                    println!("ops: {}", s.ops.len());
+                }
             }
         }
     }
@@ -613,4 +730,128 @@ fn format_highlighted(vals: &[Nat], highlights: &[bool]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn hex16(bytes: &[u8; 16]) -> String {
+    let mut s = String::with_capacity(32);
+    for b in bytes {
+        use core::fmt::Write;
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+fn parse_matrix_literal(input: &str) -> Result<NatMatrix, Box<dyn std::error::Error>> {
+    let mut s = input.trim();
+    s = s
+        .strip_prefix('[')
+        .ok_or("matrix must start with '['")?
+        .trim_start();
+    let mut rows: Vec<Vec<Nat>> = Vec::new();
+    while !s.starts_with(']') {
+        if !rows.is_empty() {
+            s = s
+                .strip_prefix(',')
+                .ok_or("expected ',' between rows")?
+                .trim_start();
+        }
+        s = s
+            .strip_prefix('[')
+            .ok_or("expected '[' for row")?
+            .trim_start();
+        let mut row = Vec::new();
+        while !s.starts_with(']') {
+            if !row.is_empty() {
+                s = s
+                    .strip_prefix(',')
+                    .ok_or("expected ',' between entries")?
+                    .trim_start();
+            }
+            let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+            if end == 0 {
+                return Err("expected nonnegative integer in matrix".into());
+            }
+            row.push(Nat::from_decimal_str(&s[..end])?);
+            s = s[end..].trim_start();
+        }
+        s = s.strip_prefix(']').ok_or("expected ']'")?.trim_start();
+        rows.push(row);
+    }
+    s = s.strip_prefix(']').ok_or("expected closing ']'")?.trim();
+    if !s.is_empty() {
+        return Err("unexpected trailing characters after matrix".into());
+    }
+    let n = rows.len();
+    if n == 0 || rows.iter().any(|r| r.len() != n) {
+        return Err("matrix must be nonempty and square".into());
+    }
+    let data: Vec<Nat> = rows.into_iter().flatten().collect();
+    Ok(NatMatrix::from_dense(n, n, data))
+}
+
+fn format_ops_json(ops: &[CompactOp]) -> String {
+    let fmt_u32 = |xs: &[u32]| xs.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    ops.iter()
+        .map(|op| {
+            format!(
+                "[[{}],[{}],[{}]]",
+                fmt_u32(op.src_slice()),
+                fmt_u32(op.guard_slice()),
+                fmt_u32(op.target_slice())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn print_synth_json(syn: &MatrixSynthesis, mat_hash: &[u8; 16]) {
+    let idx: Vec<String> = syn.indexmap.iter().map(u32::to_string).collect();
+    println!("{{");
+    println!("  \"pid\": \"{}\",", syn.pid.to_decimal_string());
+    println!("  \"width\": {},", syn.width);
+    println!("  \"auxiliaries\": {},", syn.auxiliaries);
+    println!("  \"indexmap\": [{}],", idx.join(", "));
+    println!("  \"ops\": [{}],", format_ops_json(&syn.ops));
+    println!("  \"matrix_hash\": \"{}\"", hex16(mat_hash));
+    println!("}}");
+}
+
+fn print_synth_text(syn: &MatrixSynthesis) -> Result<(), Box<dyn std::error::Error>> {
+    println!("pid: {}", syn.pid.to_decimal_string());
+    println!("width: {} (auxiliaries: {})", syn.width, syn.auxiliaries);
+    println!("indexmap: {:?}", syn.indexmap);
+    println!("ops: {}", syn.ops.len());
+    let tree = decode(&syn.pid, &Limits::d0(), None)?;
+    print!("{}", format_nodes(&tree, 0));
+    Ok(())
+}
+
+fn print_leaf_matrix_json(
+    width: usize,
+    hash_hex: &str,
+    node_count: usize,
+    root: usize,
+    formatted: &str,
+    syn: Option<&MatrixSynthesis>,
+) {
+    println!("{{");
+    println!("  \"width\": {width},");
+    println!("  \"hash_hex\": \"{hash_hex}\",");
+    println!("  \"node_count\": {node_count},");
+    println!("  \"root\": {root},");
+    let escaped = formatted.replace('\\', "\\\\").replace('"', "\\\"");
+    if let Some(s) = syn {
+        let idx: Vec<String> = s.indexmap.iter().map(u32::to_string).collect();
+        println!("  \"formatted\": \"{escaped}\",");
+        println!("  \"synthesis\": {{");
+        println!("    \"pid\": \"{}\",", s.pid.to_decimal_string());
+        println!("    \"width\": {},", s.width);
+        println!("    \"auxiliaries\": {},", s.auxiliaries);
+        println!("    \"indexmap\": [{}],", idx.join(", "));
+        println!("    \"ops\": [{}]", format_ops_json(&s.ops));
+        println!("  }}");
+    } else {
+        println!("  \"formatted\": \"{escaped}\"");
+    }
+    println!("}}");
 }
