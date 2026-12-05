@@ -1,0 +1,38 @@
+# ADR 0005: Collaborative Phase Engines, Exact Finite-DAG Closure & Sparse Hierarchy Scaling (v0.2.0)
+
+## Context
+In v0.1.0, D0 (`NatMatrix`, `SupportGraph`, `GuardFlowPlan`), L0 topology solvers (`Nonrenewable`, `FiniteSupply`, `ResourceLoop`), `DynamicInductor`, hierarchical `ChildSummary`, and SQLite persistence operated largely as separate single-shot dispatch paths. Programs crossing regime boundaries (dormant deltas waking after long D0 warmups, active deltas exhausting into D0 cycles, or acyclic delta targets inside finite DAGs), wide sparse D0 cores (`n > 4`), and multi-level `CALL` patterns (disjoint autonomous subprograms, order-3 unipotent loops, guarded flat children, period-2 loops) left significant asymptotic performance on the table.
+
+## Decision
+
+### 1. Collaborative L0 Phase Handoff (`l0/phase.rs` & `GuardFlowPlan`)
+Route flat L0 evaluation through `eval_l0_collaborative` in `crates/blind-core/src/l0/phase.rs`, which iterates a bidirectional state-dependent phase loop:
+1. **Monotone Positivity Dead-Op Pruning (`prune_dead_ops`)**: computes forward positivity reachability from the current state and permanently drops unreachable instructions. If no live ops remain, returns `StopResult::Never` (when `stop_variable` is nonzero); if zero live deltas remain, delegates immediately to `eval_pure_d0`.
+2. **Dormant-Delta D0 Handoff**: when `any_delta_can_fire_in_pass` is `false` for the entry `MaskKey`, constructs the minimal intra-pass backward `delta_trigger_cone` and delegates the non-delta D0 subprogram to `GuardFlowPlan::evaluate_until_predicate` (`crates/blind-core/src/d0/guard_flow.rs`), jumping across arbitrary D0 dormancy (and D0 mask cycles) until a delta can fire, `stop_variable` zeroes, or a cycle closes without waking any delta.
+3. **Same-Face Run-Length Batching in `GuardFlowPlan`**: steps bitwise `u64` masks (`width <= 64` fast path, `MaskKey` general path) through lazily compiled `SupportMatrix` transitions (`compile_face_support`) to measure maximal homogeneous face spans (up to `65,536` steps), flushing small spans (`run_len <= 16`) via in-place `try_step_ops_u64` / `step_ops_nat` and larger spans with a single lazy `NatMatrix::apply_power` (`ensure_face_matrix`), plus full cycle-matrix powering when a mask cycle closes.
+4. **Active-Delta Dispatch**: delegates `Nonrenewable`, `FiniteSupply`, and `ResourceLoop` to `eval_l0_component` (`l0/resources.rs`, with $O(1)$ stationary debit and $O(\log k)$ `(M^{2^i}, debit_row * S_{2^i})` doubling), or steps bounded active bursts (`ACTIVE_PROBE_BURST = 8`) + unified `try_dynamic_leap_phase` (`l0/dynamic.rs`: Newton period-1 degrees `1..=4`, period-2/3 degrees `1..=3`, and exact affine-geometric `GeoExpr`) for `GeneralL0`, returning control to D0 whenever deltas exhaust or go dormant.
+
+### 2. Exact Finite-DAG Closure Including Acyclic Delta Targets (`blind-ir/src/decompose.rs`)
+In `classify_l0_topology`, construct the full directed flow graph `full_adj` (`source -> target` across all ops) and traverse Tarjan SCCs in topological order:
+- A variable `v` has bounded total lifetime inflow (`is_finite[v] == true`) iff `v` is a singleton acyclic SCC of `full_adj` (no self-loop) **and** every writer `op` into `v` produces bounded total supply:
+  - for unary D0 (`nsrc == 1`), `is_finite[s0]` holds;
+  - for binary delta (`nsrc == 2`), **at least one** source satisfies `is_finite[s0] || is_finite[s1]`.
+- **Proof sketch:** Since a delta instruction transfers `amount = min(x[s0], x[s1])` and subtracts `amount` from *both* `s0` and `s1`, the cumulative amount ever transferred by that delta is bounded above by the initial value plus bounded lifetime inflows of the finite source. When `v` itself is acyclic and all its writers have bounded lifetime output, `v`'s total lifetime inflow is finite, so downstream deltas fed by `v` also terminate in finite total work.
+- **Verified L0 coverage (`blind census --l0 --start 1 --count 100000`):** `GeneralL0` drops to **579 PIDs (0.58%)** across `1..100,000` (`NonrenewableL0` 57.02%, `FiniteSupplyL0` 23.43%, `GuardFlowD0` 14.09%, `ResourceLoopDeltaClosed` 4.31%, `PureD0Unguarded` 0.52%, `ResourceLoopAutonomousD0` 0.05%).
+
+### 3. Tarjan SCC / Sparse CSR Matrix Powering (`d0/scc.rs`) & Hierarchical Composition
+- **Sparse & Decomposed D0 Powering (`try_apply_scc_power` in `crates/blind-core/src/d0/scc.rs`)**: for `n > 4` and `steps >= 8`, restricts to variables reachable from nonzero inputs, proves zero output in $O(n)$ when Tarjan SCCs show strict nilpotency (`steps >= n`), splits independent weakly-connected components to hit `n <= 4` Cayley-Hamilton / functional graph engines, and falls back to `CsrMatrix` binary powering when `n >= 8` and `nnz * 4 < n * n`.
+- **Hierarchical Scaling (`hierarchy/mod.rs`, `hierarchy/summary.rs`, `hierarchy/inductive.rs`)**:
+  - **Autonomous child payment accumulation (`try_eval_autonomous_calls`)**: unguarded `CallNode`s whose `local_to_parent` variables are disjoint from the rest of the region (and distinct from `timer`, `counter`, and `stop_variable`) are collapsed into counter/shadow payment accumulators in a simpler `parent_driver`, then each child evaluates **once** for its exact `total_payments`.
+  - **Unipotent order-2 & order-3 symbolic composition (`apply_unipotent_poly_timer`)**: evaluates `M^B(k) * sub_in(k)` symbolically for `PureD0` children when `(M - I)^2 == 0` or `(M - I)^3 == 0` (peeling transient zero-row `.xd` temporaries and single initial passes when needed).
+  - **Guarded flat children & period-2 induction**: `eval_guarded_d0_const_timer` accelerates guarded `PureD0` children under constant timers via mask-cycle detection; `eval_region_inductive` adds stride-2 (`try_period2_induction`, deg `1..=2` with odd-phase `stop_variable` soundness) and `run_brent_core_probe` (Brent cycle detection on core variables + linear scaling of `write_only` observers).
+
+### 4. Orthogonal Coverage Census & Incremental Mnemotechnics
+- **`blind census` (`crates/blind-core/src/census.rs`)**: `classify_region_engine` and `run_census` classify PID ranges across all engine tiers without matrix compilation (exposed via `blind census` CLI, `blind_census_json` FFI, and `blind_a4.census`), scanning 100,000 PIDs in ~173–184 ms (>540k PIDs/s).
+- **Incremental SQLite WAL & LRU Pruning (`Pool` & `blind-store`)**: `Pool` caches `RegionDecomposition` in `decomp_cache` under `max_ram_bytes` LRU eviction and tracks dirty hashes (`dirty_irs`, `dirty_matrices`, `dirty_supports`, `dirty_summaries`, `dirty_d0_links`). `DiskStore` (`crates/blind-store/src/lib.rs`) adds `save_pool_delta`, `prune_lru` (evicting oldest `updated_at` rows across payload tables down to `max_payload_bytes` plus orphaned `d0_links`), and `checkpoint_truncate` (`PRAGMA wal_checkpoint(TRUNCATE)`), wired to `Pool.save` and `Pool.prune_disk`.
+
+## Consequences
+- Multi-phase L0 programs, wide sparse D0 cores, and nested `.xd` / `L1+` call hierarchies achieve large speedups without compromising exact $\mathbb{N}^W$ semantics, `BitBudget` enforcement, or bounded RAM/disk ceilings.
+- **Next Clean Frontier (Future v0.3+):**
+  - **Synchronized pair contraction & cyclic feedback (`GeneralL0` 0.58% tail):** small cyclic delta families such as L0 PID `4693` (`(0||1,2)`, `(1,2||0)`) and PID `5990` (`(0,1||2,3)`, `(2,3||0)`) preserve difference invariants ($u - v$) across balanced feeding and `min(u, v)` contraction while cycling back into a producer; algebraic invariant extraction for these cycles is left for v0.3+.
+  - **Cross-depth `ChildSummary` algebra:** extending `ChildSummary` beyond `PureD0` to closed-form guarded/affine summaries across deeper `L1 -> L2+` call graphs.

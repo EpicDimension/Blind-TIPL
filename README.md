@@ -14,11 +14,11 @@ Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter
   .xd Compiler / Python API / Benchmarks  (python/blind_a4)
                        │  C ABI (cdylib + ctypes, zero pipe/JSON IPC tax)
                        ▼
-  [5] blind-cli & blind-ffi   ── REPL, batch runner, stable C ABI
-  [4] blind-store             ── Versioned SQLite WAL disk mnemotechnics
-  [3] blind-core              ── D0 matrix/support/GuardFlow, L0 topology/resources,
-                                 Dynamic finite-difference induction, Multi-level summaries
-  [2] blind-ir                ── Canonical RegionIR + IrHash (decoupled from PID & Limits)
+  [5] blind-cli & blind-ffi   ── REPL, batch/eval, census, stable C ABI
+  [4] blind-store             ── Versioned SQLite WAL (delta saves + LRU disk pruning)
+  [3] blind-core              ── Collaborative L0 phase engine, D0 matrix/SCC/GuardFlow,
+                                 Dynamic poly/geometric induction, Multi-level summaries
+  [2] blind-ir                ── Canonical RegionIr + IrHash + finite-DAG topology closure
   [1] blind-codec + bigint    ── Immutable pid-tree-v1 bijection + SmallNat (u64 inline -> BigUint)
 ```
 
@@ -42,6 +42,9 @@ cargo run --release -p blind-cli -- eval 7 --input "3 4" --steps 2 --stop 0 --db
 
 # Interactive console (0> prompt, ranges 1-10, highlights (x), KB/ms metrics)
 cargo run --release -p blind-cli -- repl --db cache.sqlite --max-ram-mb 128
+
+# Fast orthogonal engine coverage census over 100,000 L0 PIDs
+cargo run --release -p blind-cli -- census --l0 --start 1 --count 100000
 ```
 
 ### 3. Run Python Tests, `.xd` Compiler & North Star Benchmarks
@@ -50,8 +53,11 @@ cargo run --release -p blind-cli -- repl --db cache.sqlite --max-ram-mb 128
 $env:PYTHONPATH = "python"
 python -m unittest discover -s tests -v
 python -m blind_a4.compiler examples/binomial_inverse.xd
-python benchmarks/run.py --mode quick
+python benchmarks/run.py --mode quick --save benchmarks/results/latest.json
+python benchmarks/run.py --mode quick --compare benchmarks/results/latest.json
 ```
+
+In Python, `blind_a4.census(...)` exposes the orthogonal coverage census and `Pool.prune_disk(path, max_bytes)` enforces SQLite payload caps.
 
 ## Contributing & AI Benchmark Rules
 
