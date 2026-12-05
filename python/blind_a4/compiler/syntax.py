@@ -1,21 +1,23 @@
 """Shared lexer and source diagnostics for `.xd` trees, programs, and scripts."""
 
+from __future__ import annotations
+
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 BASE64_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ$abcdefghijklmnopqrstuvwxyz_"
 _NAME_CHARS = re.escape(BASE64_ALPHABET)
-_NAME = re.compile(rf"[{_NAME_CHARS}]+")
-_PROGRAM_NAME = re.compile(rf"\$[{_NAME_CHARS}]+")
-_TOKEN = re.compile(rf'"[^"\r\n]*"|\#[^\r\n]*|[{_NAME_CHARS}]+|\r\n|[\r\n]|[^\S\r\n]+|.')
+_NAME_SET = frozenset(BASE64_ALPHABET)
+_FAST_TOKEN = re.compile(rf'"[^"\r\n]*"|[{_NAME_CHARS}]+|\#[^\r\n]*|\r\n|[\r\n]|\S')
 
 
 def is_name(text: str) -> bool:
-    return _NAME.fullmatch(text) is not None
+    return bool(text) and _NAME_SET.issuperset(text)
 
 
 def is_program_name(text: str) -> bool:
-    return _PROGRAM_NAME.fullmatch(text) is not None
+    return len(text) >= 2 and text[0] == "$" and _NAME_SET.issuperset(text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,47 +41,71 @@ class CompileError(ValueError):
         super().__init__(f"{token.location}: {message}")
 
 
-def _scan(source: str, source_name: str | None):
-    line, column = 1, 1
-    for match in _TOKEN.finditer(source):
+def _scan_tokens(source: str, source_name: str | None) -> tuple[Token, ...]:
+    tokens: list[Token] = []
+    append = tokens.append
+    line = 1
+    line_start = 0
+    token_cls = Token
+    for match in _FAST_TOKEN.finditer(source):
         text = match[0]
-        if text[0] in "\r\n":
-            line, column = line + 1, 1
-            continue
-        if not text.startswith("#") and not text.isspace():
-            yield Token(text, line, column, source_name)
-        column += len(text)
-    yield Token("", line, column, source_name)
+        ch = text[0]
+        if ch in "\r\n":
+            line += 1
+            line_start = match.end()
+        elif ch != "#":
+            append(token_cls(text, line, match.start() - line_start + 1, source_name))
+    append(token_cls("", line, len(source) - line_start + 1, source_name))
+    return tuple(tokens)
+
+
+@lru_cache(maxsize=64)
+def _scan_cached(source: str, source_name: str | None) -> tuple[Token, ...]:
+    return _scan_tokens(source, source_name)
 
 
 class Tokens:
+    __slots__ = ("_tokens", "_last", "_pos", "previous")
+
     def __init__(self, source: str, source_name: str | None = None) -> None:
-        self._tokens = iter(_scan(source, source_name))
-        self._pending = [next(self._tokens)]
+        self._tokens = (
+            _scan_cached(source, source_name)
+            if len(source) <= 65536
+            else _scan_tokens(source, source_name)
+        )
+        self._last = len(self._tokens) - 1
+        self._pos = 0
         self.previous: Token | None = None
 
     def peek(self, ahead: int = 0) -> Token:
-        while len(self._pending) <= ahead and self._pending[-1].text:
-            self._pending.append(next(self._tokens))
-        return self._pending[min(ahead, len(self._pending) - 1)]
+        idx = self._pos + ahead
+        return self._tokens[idx if idx < self._last else self._last]
 
     def take(self) -> Token:
-        token = self.peek()
-        if token.text:
+        pos = self._pos
+        token = self._tokens[pos]
+        if pos < self._last:
             self.previous = token
-            self._pending.pop(0)
-            if not self._pending:
-                self._pending.append(next(self._tokens))
+            self._pos = pos + 1
         return token
 
     def accept(self, text: str) -> Token | None:
-        if self.peek().text == text:
-            return self.take()
+        pos = self._pos
+        token = self._tokens[pos]
+        if token.text == text:
+            if pos < self._last:
+                self.previous = token
+                self._pos = pos + 1
+            return token
         return None
 
     def expect(self, text: str) -> Token:
-        token = self.accept(text)
-        if token is None:
-            expected = repr(text) if text else "end of input"
-            raise CompileError(f"expected {expected}", self.peek())
-        return token
+        pos = self._pos
+        token = self._tokens[pos]
+        if token.text == text:
+            if pos < self._last:
+                self.previous = token
+                self._pos = pos + 1
+            return token
+        expected = repr(text) if text else "end of input"
+        raise CompileError(f"expected {expected}", token)

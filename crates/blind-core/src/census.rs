@@ -1,3 +1,4 @@
+use crate::hierarchy::lift::{classify_hierarchy_kind, HierarchyClass};
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
 use blind_ir::{
@@ -60,6 +61,17 @@ pub struct CensusClassStats {
     pub samples: Vec<String>,
 }
 
+/// Sub-engine aggregate metrics for `Hierarchical(_)` PIDs in a census.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HierarchyBreakdownStats {
+    pub class: HierarchyClass,
+    pub label: String,
+    pub count: u64,
+    pub percentage: f64,
+    pub total_percentage: f64,
+    pub samples: Vec<String>,
+}
+
 /// Summary report returned by `run_census`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CensusReport {
@@ -70,6 +82,16 @@ pub struct CensusReport {
     pub elapsed_ms: f64,
     pub pids_per_sec: f64,
     pub classes: Vec<CensusClassStats>,
+    pub hierarchy_breakdown: Vec<HierarchyBreakdownStats>,
+}
+
+fn hierarchy_slot(cls: HierarchyClass) -> usize {
+    match cls {
+        HierarchyClass::PureD0Tree => 0,
+        HierarchyClass::AutonomousCalls => 1,
+        HierarchyClass::ConstantTimerLinear => 2,
+        HierarchyClass::GeneralHierarchical => 3,
+    }
 }
 
 /// Classify a `RegionIr` into its execution engine family without cooking matrices.
@@ -166,6 +188,8 @@ fn is_synchronized_pair_covered(ops: &[CompactOp], width: usize) -> bool {
 pub fn run_census(start: &Nat, count: u64, limits: &Limits, sample_cap: usize) -> CensusReport {
     let t0 = Instant::now();
     let mut counts: BTreeMap<EngineClass, (u64, Vec<String>)> = BTreeMap::new();
+    let mut hier_counts = [0u64; 4];
+    let mut hier_samples: [Vec<String>; 4] = std::array::from_fn(|_| Vec::new());
     let mut total_decoded = 0u64;
     let mut decode_errors = 0u64;
     let mut pid = start.clone();
@@ -179,6 +203,14 @@ pub fn run_census(start: &Nat, count: u64, limits: &Limits, sample_cap: usize) -
                 entry.0 += 1;
                 if entry.1.len() < sample_cap {
                     entry.1.push(pid.to_decimal_string());
+                }
+                if matches!(cls, EngineClass::Hierarchical(_)) {
+                    let hcls = classify_hierarchy_kind(&ir);
+                    let slot = hierarchy_slot(hcls);
+                    hier_counts[slot] += 1;
+                    if hier_samples[slot].len() < sample_cap {
+                        hier_samples[slot].push(pid.to_decimal_string());
+                    }
                 }
             }
             Err(_) => {
@@ -212,6 +244,40 @@ pub fn run_census(start: &Nat, count: u64, limits: &Limits, sample_cap: usize) -
         .collect();
     classes.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.class.cmp(&b.class)));
 
+    let hier_total: u64 = hier_counts.iter().sum();
+    let hierarchy_breakdown = if hier_total == 0 {
+        Vec::new()
+    } else {
+        let variants = [
+            (HierarchyClass::PureD0Tree, "PureD0Tree"),
+            (HierarchyClass::AutonomousCalls, "AutonomousCalls"),
+            (HierarchyClass::ConstantTimerLinear, "ConstantTimerLinear"),
+            (HierarchyClass::GeneralHierarchical, "GeneralHierarchical"),
+        ];
+        let mut list: Vec<HierarchyBreakdownStats> = variants
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, _)| hier_counts[*idx] > 0)
+            .map(|(idx, (class, label))| {
+                let cnt = hier_counts[idx];
+                HierarchyBreakdownStats {
+                    class,
+                    label: label.to_string(),
+                    count: cnt,
+                    percentage: (cnt as f64) * 100.0 / (hier_total as f64),
+                    total_percentage: (cnt as f64) * 100.0 / denom,
+                    samples: std::mem::take(&mut hier_samples[idx]),
+                }
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| hierarchy_slot(a.class).cmp(&hierarchy_slot(b.class)))
+        });
+        list
+    };
+
     CensusReport {
         start: start.clone(),
         count,
@@ -220,6 +286,7 @@ pub fn run_census(start: &Nat, count: u64, limits: &Limits, sample_cap: usize) -
         elapsed_ms,
         pids_per_sec,
         classes,
+        hierarchy_breakdown,
     }
 }
 
@@ -275,11 +342,23 @@ mod tests {
         let report = run_census(&Nat::from_u64(1), 200, &Limits::l0(), 3);
         assert_eq!(report.total_decoded, 200);
         assert_eq!(report.decode_errors, 0);
+        assert!(report.hierarchy_breakdown.is_empty());
         let sum: u64 = report.classes.iter().map(|c| c.count).sum();
         assert_eq!(sum, 200);
         for c in &report.classes {
             assert!(c.samples.len() <= 3);
             assert!(!c.samples.is_empty());
         }
+
+        let canon = run_census(&Nat::from_u64(1), 200, &Limits::default(), 3);
+        let hier_class_sum: u64 = canon
+            .classes
+            .iter()
+            .filter(|c| matches!(c.class, EngineClass::Hierarchical(_)))
+            .map(|c| c.count)
+            .sum();
+        assert!(hier_class_sum > 0);
+        let hier_sub_sum: u64 = canon.hierarchy_breakdown.iter().map(|h| h.count).sum();
+        assert_eq!(hier_sub_sum, hier_class_sum);
     }
 }

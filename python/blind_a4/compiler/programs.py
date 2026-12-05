@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from .codec import FORMAT_ID, _tree_lines, encode, read_tree, remap_tree
 from .decimal_io import format_decimal, is_decimal, parse_decimal
@@ -20,7 +21,8 @@ class Program:
     outputs: tuple[int, ...]
 
     def initial_values(self, args=()) -> tuple[int, ...]:
-        args = tuple(args)
+        if type(args) is not tuple:
+            args = tuple(args)
         if len(args) != len(self.parameters):
             raise ValueError(f"{self.name} expects {len(self.parameters)} arguments, got {len(args)}")
         values = [0] * self.width
@@ -51,10 +53,38 @@ class Program:
         }
 
 
+@lru_cache(maxsize=256)
+def _make_program_cached(
+    name: str,
+    tree: tuple,
+    parameters: tuple,
+    constants: tuple,
+    outputs: tuple,
+) -> Program:
+    pid, indices = encode(tree)
+    canonical = remap_tree(tree, indices, canonical=True)
+    return Program(
+        name,
+        pid,
+        canonical,
+        len(indices),
+        tuple(indices[v] for v in parameters),
+        tuple(sorted((indices[v], value) for v, value in constants if value)),
+        tuple(indices[v] for v in outputs),
+    )
+
+
 def make_program(name: str, tree, parameters=(), constants=(), outputs=(), *, encoded=None) -> Program:
     if not is_program_name(name):
         raise ValueError("invalid program name")
-    parameters, constants, outputs = tuple(parameters), tuple(constants), tuple(outputs)
+    parameters = parameters if type(parameters) is tuple else tuple(parameters)
+    constants = constants if type(constants) is tuple else tuple(constants)
+    outputs = outputs if type(outputs) is tuple else tuple(outputs)
+    if encoded is None:
+        try:
+            return _make_program_cached(name, tree, parameters, constants, outputs)
+        except TypeError:
+            pass
     pid, indices = encode(tree) if encoded is None else encoded
     canonical = remap_tree(tree, indices, canonical=True)
     return Program(
@@ -69,44 +99,51 @@ def make_program(name: str, tree, parameters=(), constants=(), outputs=(), *, en
 
 
 def _name_list(tokens: Tokens, end: str) -> list:
-    if tokens.accept(end) is not None:
+    accept = tokens.accept
+    if accept(end) is not None:
         return []
+    take = tokens.take
     result = []
+    append = result.append
     while True:
-        token = tokens.take()
+        token = take()
         if not is_name(token.text):
             raise CompileError("expected a variable name", token)
-        result.append(token)
-        if tokens.accept(",") is None:
+        append(token)
+        if accept(",") is None:
             tokens.expect(end)
             return result
 
 
 def _unique(tokens, known: dict, message: str) -> None:
     for token in tokens:
-        if token.text in known:
-            earlier = known[token.text]
-            raise CompileError(f"{message} {token.text!r} (first at {earlier.location})", token)
-        known[token.text] = token
+        text = token.text
+        earlier = known.get(text)
+        if earlier is not None:
+            raise CompileError(f"{message} {text!r} (first at {earlier.location})", token)
+        known[text] = token
 
 
 def read_program(tokens: Tokens):
-    tokens.expect("program")
-    name = tokens.take()
+    expect = tokens.expect
+    take = tokens.take
+    peek = tokens.peek
+    expect("program")
+    name = take()
     if not is_program_name(name.text):
         raise CompileError("expected a program name starting with '$'", name)
-    tokens.expect("(")
+    expect("(")
     parameters = _name_list(tokens, ")")
     initialized: dict = {}
     _unique(parameters, initialized, "duplicate parameter")
-    tokens.expect("{")
+    expect("{")
 
     outputs, constants = None, []
-    while is_decimal(tokens.peek().text):
-        key = tokens.take()
+    while is_decimal(peek().text):
+        key = take()
         value = parse_decimal(key.text)
-        tokens.expect("=")
-        tokens.expect("[")
+        expect("=")
+        expect("[")
         group = _name_list(tokens, "]")
         if value == 0:
             if outputs is not None or constants:
@@ -119,19 +156,36 @@ def read_program(tokens: Tokens):
             constants.extend((variable, value) for variable in group)
 
     tree, labels = read_tree(tokens, "}")
-    tokens.expect("}")
+    expect("}")
 
-    def coordinate(token):
-        if token.text not in labels:
+    param_coords = []
+    for token in parameters:
+        idx = labels.get(token.text)
+        if idx is None:
             raise CompileError(f"variable {token.text!r} does not appear in the tree", token)
-        return labels[token.text]
+        param_coords.append(idx)
+
+    const_coords = []
+    for token, value in constants:
+        idx = labels.get(token.text)
+        if idx is None:
+            raise CompileError(f"variable {token.text!r} does not appear in the tree", token)
+        const_coords.append((idx, value))
+
+    out_coords = []
+    if outputs:
+        for token in outputs:
+            idx = labels.get(token.text)
+            if idx is None:
+                raise CompileError(f"variable {token.text!r} does not appear in the tree", token)
+            out_coords.append(idx)
 
     return name, make_program(
         name.text,
         tree,
-        map(coordinate, parameters),
-        ((coordinate(token), value) for token, value in constants),
-        map(coordinate, outputs or ()),
+        tuple(param_coords),
+        tuple(const_coords),
+        tuple(out_coords),
     )
 
 
@@ -152,10 +206,17 @@ def compile_programs(source: str, *, source_name: str | None = None, allow_empty
 
 
 def read_definitions(tokens: Tokens) -> dict[str, Program]:
-    programs, names = {}, {}
-    while tokens.peek().text == "program":
+    programs: dict[str, Program] = {}
+    names: dict[str, object] = {}
+    peek = tokens.peek
+    while peek().text == "program":
         name, program = read_program(tokens)
-        _unique((name,), names, "duplicate program")
+        earlier = names.get(name.text)
+        if earlier is not None:
+            raise CompileError(
+                f"duplicate program {name.text!r} (first at {earlier.location})", name
+            )
+        names[name.text] = name
         programs[name.text] = program
     return programs
 
