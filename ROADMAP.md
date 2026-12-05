@@ -27,15 +27,23 @@ Each phase is gated on 100% differential oracle verification and `docs/BENCHMARK
 - `blind-store`: versioned relational SQLite WAL store for IR, matrices, support orbits, and regional summaries.
 - `blind-ffi` (C ABI `cdylib`), `blind-cli` (single REPL + batch/eval), `blind_a4.compiler` (`.xd`), and 5 North Star benchmark suites.
 
+## Phase 5 — Collaborative Phase Engines, Sparse D0 & Incremental Mnemotechnics (Completed in v0.2.0)
+- **Collaborative L0 Phase Handoff (`l0/phase.rs` & `GuardFlowPlan`)**: monotone positivity dead-op pruning, bitwise `u64` same-face run-length batching in `GuardFlowPlan`, dormant-delta D0 dormancy jumping (`evaluate_until_predicate`), and bidirectional handoff with `Nonrenewable`/`FiniteSupply`/`ResourceLoop` (`O(1)` stationary + doubling `(M, B)`) and unified `GeneralL0` dynamic induction.
+- **Exact Finite-DAG Closure (`blind-ir/src/decompose.rs`)**: acyclic delta targets with at least one finite source propagate bounded lifetime inflows, reducing `GeneralL0` in `1..100,000` to `0.58%` (579 PIDs).
+- **Tarjan SCC & Sparse CSR Matrix Powering (`d0/scc.rs`)**: unreachable coordinate pruning, Tarjan SCC nilpotency short-circuit, weakly-connected subblock splitting, and sparse `CsrMatrix` binary powering for `n >= 8`, density `< 25%`.
+- **Unified Dynamic Induction (`l0/dynamic.rs`)**: period-1 (`deg 1..4`), period-2/3 (`deg 1..3`), and exact affine-geometric `GeoExpr` (`r_coeff * r^k + k_coeff * k + const_coeff`) leaps.
+- **Hierarchical Scaling v2 (`hierarchy/`)**: autonomous disjoint `CALL` payment accumulation (`try_eval_autonomous_calls`), unipotent order-2/order-3 symbolic child composition (`apply_unipotent_poly_timer`), guarded flat D0 child acceleration, period-2 induction, and Brent core probing + `write_only` linear scaling.
+- **Orthogonal Census & Incremental Mnemotechnics**: `blind census` CLI + `ba.census` API, `Pool.decomp_cache`, `DiskStore::save_pool_delta`, `prune_lru` + `checkpoint_truncate`, and `Pool.prune_disk`.
+
 ---
 
-## Phase 5+ — Open Frontiers for Future Contributors & AI Models
+## Phase 6+ — Open Frontiers for Future Contributors & AI Models (v0.3+)
 
 Future work should pick **one** high-leverage frontier at a time and clear the ROI gate in `AGENTS.md`:
 
-1. **SIMD / Bit-Packed Support & Matrix Kernels:** AVX2/NEON bitset support orbits and small-matrix matvec kernels for `W <= 64`.
-2. **Modular `.xd` Compilation (No Destructive Inlining):** Emit reusable `Call` subprograms in `compiler/expressions.py` so `RegionIr` cache hit rates stay near 100% across large scripts, and optimize `.xd` for L0-D0 recognizability rather than minimal PID integer.
-3. **Geometric / Exponential Induction (`A + B*k + C*r^k`) & Period-`p` Multi-Level Lifting:** Extend `DynamicInductor` cleanly to pure geometric/periodic sequences via a single unified recurrence verifier.
-4. **Adaptive Disk Eviction & Memory-Mapped Matrix Store:** Heat-based promotion/demotion between hot RAM, compressed SQLite WAL, and zero-copy reads when cache grows to gigabytes.
+1. **Synchronized Pair Contraction & Cyclic Feedback (`GeneralL0` 0.58% Tail):** Prove bounded/periodic invariants for balanced difference-preserving cycles such as L0 PIDs `4693` (`(0||1,2)`, `(1,2||0)`) and `5990` (`(0,1||2,3)`, `(2,3||0)`) using $u - v$ contraction invariants.
+2. **Cross-Depth `ChildSummary` Algebra:** Extend `ChildSummary` beyond `PureD0` to closed-form guarded/affine summaries reusable across `L1 -> L2+` call graphs.
+3. **SIMD / Bit-Packed Support & Matrix Kernels:** AVX2/NEON bitset support orbits and small-matrix matvec kernels for `W <= 64`.
+4. **Modular `.xd` Compilation (No Destructive Inlining):** Emit reusable `Call` subprograms in `compiler/expressions.py` so `RegionIr` cache hit rates stay near 100% across large scripts, and optimize `.xd` for L0-D0 recognizability rather than minimal PID integer.
 5. **Parallel Component & Independent-Group Execution:** Lock-free / concurrent shared `Pool` (read-mostly interned `Arc` tables) so independent groups execute in parallel without discarding learned facts.
 6. **Optional GMP Backend & `wasm32` Target:** Compile `blind-core` to `wasm32` (browser OPFS) or optionally link GMP behind a Cargo feature flag for multi-million-bit arithmetic.

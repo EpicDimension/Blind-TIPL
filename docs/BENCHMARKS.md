@@ -1,22 +1,92 @@
 # North Star Benchmarks (`BENCHMARKS.md`)
 
-Blind-A4 replaces synthetic 64-bit PID censuses with **5 reproducible North Star suites** measured on real wall-clock time, throughput, RAM footprint, and SQLite disk roundtrip.
+Blind-A4 replaces synthetic 64-bit PID censuses as an optimization target with **5 reproducible North Star suites** measured on real wall-clock time, throughput, RAM footprint, and SQLite disk roundtrip. Orthogonal engine coverage is tracked separately via `blind census`.
 
 ## Suites
 
-1. **`d0_core`**: Uniform D0 matrices, wide functional permutations, Cayley-Hamilton cores (Fibonacci, Jordan-3), and branching `GuardFlow` programs at $T \in [10^3, 10^{12}]$.
-2. **`l0_deltas`**: Nonrenewable deltas, finite-supply transitions to D0, Type A (`DeltaClosed`: 1771, 1879, 2402, 2420, multiplier/Fibonacci loops) and Type B (`AutonomousD0`) resource loops, plus polynomial `DynamicInductor` programs.
-3. **`hierarchy_xd`**: Multi-level `.xd` workloads (`examples/arithmetic.xd`, `examples/binomial_inverse.xd`, `examples/stern_brocot.xd`, `examples/counter_machine.xd`) plus deep nested `CALL` hierarchies with `STOP` and write-only accumulators.
-4. **`mnemotechnics`**: Cold cook vs warm RAM reuse across distinct PIDs sharing matrices/supports/children, RAM ceiling enforcement (`max_ram_bytes`), and SQLite WAL disk save + cold-process reload speedup vs recomputation.
-5. **`throughput_corpus`**: High-volume decode/translate/analyze/eval throughput (PIDs/sec) across mixed L0/L1 programs.
+1. **`d0_core`**: Uniform D0 matrices, wide functional permutations, Cayley-Hamilton cores (Fibonacci), branching `GuardFlowPlan` cycles at $T = 10^9$, and a 12-variable 3-block SCC D0 system (`d0_scc_12var_T1e9`).
+2. **`l0_deltas`**: Nonrenewable/finite-supply transitions to D0 (`pid1771_T1e12_stop`), Type A (`DeltaClosed`: `1879`, `2402`, `2420`), quadratic dynamic induction (`quadratic_induction_T1e6`), and dormant-delta D0 wakeup handoff (`dormant_delta_d0_wake_T5183`).
+3. **`hierarchy_xd`**: Multi-level `.xd` workloads (`examples/arithmetic.xd`, `examples/binomial_inverse.xd`, `examples/stern_brocot.xd`, `examples/counter_machine.xd`) including `$divmod`, `$triangular`, `$binomial_inv2`, and full script parse+eval.
+4. **`mnemotechnics`**: Cold cook vs warm RAM reuse, SQLite WAL reload (`50_pids_sqlite_wal_reload_eval`), and incremental dirty-only delta persistence (`50_plus_10_incremental_delta_save`) with `tracked_bytes` and payload disk reporting.
+5. **`throughput_corpus`**: High-volume `analyze` + `apply` throughput (`200_mixed_pids_analyze_eval_T5`) measured in PIDs/s and retained RAM.
 
-## Running Benchmarks
+## Running Benchmarks & Census
 
 ```powershell
+# Build release engine + CLI first
+cargo build --release
+
+# Run North Star suites (smoke | quick | full)
 $env:PYTHONPATH = "python"
 python benchmarks/run.py --mode quick
+
+# Save a baseline and compare against it (prints speedup ratios and dRAM/dDisk KiB)
 python benchmarks/run.py --mode full --save benchmarks/results/baseline.json
+python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
+
+# Run orthogonal structural coverage census (L0 or canonical)
+.\target\release\blind.exe census --l0 --start 1 --count 100000
+.\target\release\blind.exe census --start 1 --count 100000
 ```
+
+## Verified v0.2.0 Snapshot (Worktree Pre-Gate-3 Measurement)
+
+Measured on `feat/docs-adr-v020` (`blind.exe` release build + `python benchmarks/run.py --mode quick`; final post-Wave-3 Gate 3 numbers may be refreshed by the coordinator):
+
+### North Star `benchmarks/run.py --mode quick`
+
+| Suite | Case | p50 (us) | p95 (us) | Extra |
+|---|---|---:|---:|---|
+| d0_core | pid7_hot_stop | 3.70 | 6.10 | |
+| d0_core | fib_2x2_T200_bigint | 17.80 | 23.30 | |
+| d0_core | guard_flow_cycle_T1e9 | 4.70 | 5.50 | |
+| d0_core | perm_12_cycle_T1e9 | 6.00 | 11.10 | |
+| d0_core | d0_scc_12var_T1e9 | 16.40 | 28.40 | |
+| l0_deltas | pid1771_T1e12_stop | 41.20 | 75.20 | |
+| l0_deltas | loops_1879_2402_2420_T500 | 26.00 | 27.10 | |
+| l0_deltas | quadratic_induction_T1e6 | 11.50 | 38.90 | |
+| l0_deltas | dormant_delta_d0_wake_T5183 | 837.50 | 957.60 | |
+| hierarchy_xd | xd_divmod_1e9_7 | 22.80 | 24.70 | |
+| hierarchy_xd | script_arithmetic.xd | 955.40 | 1489.00 | |
+| hierarchy_xd | xd_triangular_100k | 17.90 | 135.20 | |
+| hierarchy_xd | xd_binomial_inv2_5e9 | 24.30 | 182.30 | |
+| hierarchy_xd | script_binomial_inverse.xd | 924.90 | 1149.10 | |
+| hierarchy_xd | script_stern_brocot.xd | 1853.10 | 2164.10 | |
+| hierarchy_xd | script_counter_machine.xd | 703.90 | 793.80 | |
+| mnemotechnics | 50_pids_cold_cook_and_save | 23280.30 | 23280.30 | RAM=57.9 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_pids_warm_ram_eval | 234.80 | 293.30 | RAM=57.9 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_pids_sqlite_wal_reload_eval | 1738.40 | 1874.90 | RAM=57.9 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_plus_10_incremental_delta_save | 11934.40 | 13037.50 | RAM=57.9 KiB, Disk=2.3 KiB |
+| throughput_corpus | 200_mixed_pids_analyze_eval_T5 | 2128.40 | 2535.20 | RAM=307.8 KiB, 93,967 PIDs/s |
+
+### Engine Coverage Census (`1..100,000`)
+
+**L0 (`blind.exe census --l0 --start 1 --count 100000`):** 100,000 decoded, 0 errors, 173.35 ms (`576,874 PIDs/s`):
+
+| Engine Class | Count | Share | Samples |
+|---|---:|---:|---|
+| NonrenewableL0 | 57019 | 57.02% | 2, 4, 6, 8, 10 |
+| FiniteSupplyL0 | 23432 | 23.43% | 691, 697, 727, 733, 763 |
+| GuardFlowD0 | 14085 | 14.09% | 3, 5, 9, 11, 15 |
+| ResourceLoopDeltaClosed | 4308 | 4.31% | 1771, 1879, 2402, 2420, 2421 |
+| GeneralL0 | 579 | 0.58% | 4693, 4801, 5990, 5991, 6098 |
+| PureD0Unguarded | 524 | 0.52% | 1, 7, 13, 19, 25 |
+| ResourceLoopAutonomousD0 | 53 | 0.05% | 40633, 40741, 44521, 44629, 48409 |
+
+**Canonical (`blind.exe census --start 1 --count 100000`):** 100,000 decoded, 0 errors, 183.76 ms (`544,179 PIDs/s`):
+
+| Engine Class | Count | Share | Samples |
+|---|---:|---:|---|
+| NonrenewableL0 | 36780 | 36.78% | 2, 4, 6, 8, 10 |
+| Hierarchical(1) | 28590 | 28.59% | 19, 20, 21, 22, 41 |
+| FiniteSupplyL0 | 14838 | 14.84% | 1019, 1025, 1063, 1069, 1107 |
+| GuardFlowD0 | 9659 | 9.66% | 3, 5, 9, 11, 15 |
+| Hierarchical(2) | 6008 | 6.01% | 415, 416, 417, 418, 437 |
+| ResourceLoopDeltaClosed | 2854 | 2.85% | 2603, 2735, 3550, 3572, 3573 |
+| Hierarchical(3) | 544 | 0.54% | 9127, 9129, 9149, 9151, 9171 |
+| GeneralL0 | 367 | 0.37% | 6965, 7097, 8902, 8903, 9034 |
+| PureD0Unguarded | 350 | 0.35% | 1, 7, 13, 23, 29 |
+| ResourceLoopAutonomousD0 | 10 | 0.01% | 72277, 72409, 78085, 78217, 83893 |
 
 ## Acceptance Gate (Required by `AGENTS.md`)
 
