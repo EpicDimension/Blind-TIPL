@@ -310,3 +310,88 @@ fn wal_prune_lru_tight_caps_and_checkpoint_truncate() {
         store.checkpoint_truncate().unwrap();
     }
 }
+
+#[test]
+fn wal_v2_pid_index_zero_decode_and_orphan_removal() {
+    let db = TempDb::new("v2_pid_index_zero_decode");
+    let corpus: Vec<(u64, Limits)> = vec![
+        (7, Limits::d0()),
+        (1771, Limits::l0()),
+        (4693, Limits::l0()),
+        (5990, Limits::l0()),
+        (1_000_000_870, Limits::l0()),
+        (19, Limits::default()),
+        (415, Limits::default()),
+        (9127, Limits::default()),
+    ];
+    let mut expected = Vec::with_capacity(corpus.len());
+
+    {
+        let mut pool = Pool::default();
+        for &(pid, lim) in &corpus {
+            let ir = pool.analyze(&Nat::from_u64(pid), &lim, None).unwrap();
+            let init: Vec<Nat> = (0..ir.width)
+                .map(|i| Nat::from_u64(((i as u64 + pid) % 4) + 1))
+                .collect();
+            let res = pool
+                .evaluate(&ir, &init, &Nat::from_u64(15), Some(0))
+                .unwrap();
+            expected.push((pid, lim, ir.ir_hash, init, res));
+        }
+
+        let mut store = DiskStore::open(db.path()).unwrap();
+        let written1 = store.save_pool_delta(&mut pool).unwrap();
+        assert!(written1 >= corpus.len());
+        assert!(!pool.has_dirty());
+        assert_eq!(store.save_pool_delta(&mut pool).unwrap(), 0);
+        store.checkpoint_truncate().unwrap();
+    }
+
+    // Cold reload into fresh pool: analyze() on all cached (PID, Limits) hits pid_index with 0 ir_misses.
+    {
+        let mut store = DiskStore::open(db.path()).unwrap();
+        let mut cold_pool = Pool::default();
+        let loaded = store.load_into_pool(&mut cold_pool).unwrap();
+        assert!(loaded >= corpus.len());
+        assert!(!cold_pool.has_dirty());
+
+        for (pid, lim, ir_hash, init, exp) in &expected {
+            let ir = cold_pool.analyze(&Nat::from_u64(*pid), lim, None).unwrap();
+            assert_eq!(ir.ir_hash, *ir_hash);
+            let got = cold_pool
+                .evaluate(&ir, init, &Nat::from_u64(15), Some(0))
+                .unwrap();
+            assert_eq!(got.values, exp.values, "v2 zero-decode parity pid={pid}");
+            assert_eq!(got.steps, exp.steps);
+            assert_eq!(got.terminated, exp.terminated);
+        }
+        let st = cold_pool.stats();
+        assert_eq!(st.ir_hits, corpus.len() as u64);
+        assert_eq!(st.ir_misses, 0);
+        assert_eq!(store.save_pool_delta(&mut cold_pool).unwrap(), 0);
+
+        // Tight LRU disk prune evicts older IRs and removes orphaned pid_index rows cleanly.
+        let before = store.stats().unwrap();
+        let deleted = store.prune_lru(before.total_payload_bytes / 3).unwrap();
+        assert!(deleted > 0);
+        let after = store.stats().unwrap();
+        assert!(after.total_payload_bytes <= before.total_payload_bytes / 3);
+        assert!(after.ir_rows < before.ir_rows);
+
+        // Re-verify surviving & evicted PIDs in a fresh pool after tight prune: no broken pid_index links.
+        let mut post_pool = Pool::default();
+        let _ = store.load_into_pool(&mut post_pool).unwrap();
+        for (pid, lim, ir_hash, init, exp) in &expected {
+            let ir = post_pool.analyze(&Nat::from_u64(*pid), lim, None).unwrap();
+            assert_eq!(ir.ir_hash, *ir_hash);
+            let got = post_pool
+                .evaluate(&ir, init, &Nat::from_u64(15), Some(0))
+                .unwrap();
+            assert_eq!(got.values, exp.values, "post-prune pid={pid}");
+        }
+        // Only evicted PIDs became dirty for delta re-save.
+        assert!(post_pool.stats().ir_misses > 0);
+        assert!(store.save_pool_delta(&mut post_pool).unwrap() > 0);
+        store.checkpoint_truncate().unwrap();
+    }
+}

@@ -29,7 +29,67 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
 .\target\release\blind.exe census --start 1 --count 100000
 ```
 
-## Verified v0.2.0 Snapshot (Post-Wave-3 Gate 3 Measurement)
+## Verified v0.3.0 Census & Quick Snapshot (Pre-Gate-5 Worktree Measurement)
+
+> [!NOTE]
+> The `--mode full` North Star table below will be refreshed after Gate 5 merges `l0-residual-and-cleanup` and `hierarchy-census-xd`. The census and `--mode quick` tables here are direct measurements on this v0.3.0 branch (`feat/fuzz-10k-and-docs-v030`).
+
+### Engine Coverage Census (`1..100,000`)
+
+**L0 (`blind.exe census --l0 --start 1 --count 100000`):** 100,000 decoded, 0 errors, 217.40 ms (`459,986 PIDs/s`), **`0 GeneralL0` (`100.00%` static/pair coverage)**:
+
+| Engine Class | Count | Share | Samples |
+|---|---:|---:|---|
+| NonrenewableL0 | 54796 | 54.80% | 2, 4, 6, 8, 10 |
+| FiniteSupplyL0 | 21468 | 21.47% | 691, 697, 727, 733, 763 |
+| GuardFlowD0 | 15479 | 15.48% | 3, 5, 9, 11, 15 |
+| ResourceLoopDeltaClosed | 4601 | 4.60% | 1771, 1879, 2402, 2420, 2421 |
+| PureD0Unguarded | 3343 | 3.34% | 1, 7, 13, 19, 25 |
+| SynchronizedPairL0 | 274 | 0.27% | 4693, 4801, 5991, 6099, 6398 |
+| ResourceLoopAutonomousD0 | 39 | 0.04% | 40633, 40741, 44521, 44629, 48409 |
+
+**Canonical (`blind.exe census --start 1 --count 100000`):** 100,000 decoded, 0 errors, 254.35 ms (`393,165 PIDs/s`), **`0 GeneralL0`**:
+
+| Engine Class | Count | Share | Samples |
+|---|---:|---:|---|
+| NonrenewableL0 | 35595 | 35.59% | 2, 4, 6, 8, 10 |
+| Hierarchical(1) | 28590 | 28.59% | 19, 20, 21, 22, 41 |
+| FiniteSupplyL0 | 13712 | 13.71% | 1019, 1025, 1063, 1069, 1107 |
+| GuardFlowD0 | 10398 | 10.40% | 3, 5, 9, 11, 15 |
+| Hierarchical(2) | 6008 | 6.01% | 415, 416, 417, 418, 437 |
+| ResourceLoopDeltaClosed | 3051 | 3.05% | 2603, 2735, 3550, 3572, 3573 |
+| PureD0Unguarded | 1922 | 1.92% | 1, 7, 13, 23, 29 |
+| Hierarchical(3) | 544 | 0.54% | 9127, 9129, 9149, 9151, 9171 |
+| SynchronizedPairL0 | 170 | 0.17% | 6965, 7097, 8903, 9035, 9490 |
+| ResourceLoopAutonomousD0 | 10 | 0.01% | 72277, 72409, 78085, 78217, 83893 |
+
+### North Star `benchmarks/run.py --mode quick` (Worktree Measurement)
+
+| Suite | Case | p50 (us) | p95 (us) | Extra |
+|---|---|---:|---:|---|
+| d0_core | pid7_hot_stop | 4.10 | 6.40 | |
+| d0_core | fib_2x2_T200_bigint | 27.20 | 32.40 | |
+| d0_core | guard_flow_cycle_T1e9 | 5.70 | 6.10 | |
+| d0_core | perm_12_cycle_T1e9 | 5.10 | 5.60 | |
+| d0_core | d0_scc_12var_T1e9 | 18.00 | 18.90 | |
+| l0_deltas | pid1771_T1e12_stop | 57.80 | 59.10 | |
+| l0_deltas | loops_1879_2402_2420_T500 | 20.60 | 23.40 | |
+| l0_deltas | quadratic_induction_T1e6 | 10.30 | 10.90 | |
+| l0_deltas | dormant_delta_d0_wake_T5183 | 10940.90 | 11494.10 | |
+| hierarchy_xd | xd_divmod_1e9_7 | 30.60 | 34.00 | |
+| hierarchy_xd | script_arithmetic.xd | 1397.70 | 1902.90 | |
+| hierarchy_xd | xd_triangular_100k | 9.60 | 10.40 | |
+| hierarchy_xd | xd_binomial_inv2_5e9 | 21.70 | 27.00 | |
+| hierarchy_xd | script_binomial_inverse.xd | 1441.40 | 1553.80 | |
+| hierarchy_xd | script_stern_brocot.xd | 2920.70 | 3203.80 | |
+| hierarchy_xd | script_counter_machine.xd | 950.60 | 1112.40 | |
+| mnemotechnics | 50_pids_cold_cook_and_save | 25365.30 | 25365.30 | RAM=38.5 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_pids_warm_ram_eval | 216.30 | 316.00 | RAM=38.5 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_pids_sqlite_wal_reload_eval | 1968.30 | 2208.70 | RAM=38.5 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_plus_10_incremental_delta_save | 14048.50 | 15163.60 | RAM=38.5 KiB, Disk=2.3 KiB |
+| throughput_corpus | 200_mixed_pids_analyze_eval_T5 | 1075.60 | 1189.50 | RAM=157.7 KiB, 185,943 PIDs/s |
+
+## Historical v0.2.0 Snapshot (Post-Wave-3 Gate 3 Measurement)
 
 Measured on `master` (`blind.exe` release build + `python benchmarks/run.py --mode full`):
 

@@ -14,11 +14,11 @@ Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter
   .xd Compiler / Python API / Benchmarks  (python/blind_a4)
                        │  C ABI (cdylib + ctypes, zero pipe/JSON IPC tax)
                        ▼
-  [5] blind-cli & blind-ffi   ── REPL, batch/eval, census, stable C ABI
-  [4] blind-store             ── Versioned SQLite WAL (delta saves + LRU disk pruning)
-  [3] blind-core              ── Collaborative L0 phase engine, D0 matrix/SCC/GuardFlow,
-                                 Dynamic poly/geometric induction, Multi-level summaries
-  [2] blind-ir                ── Canonical RegionIr + IrHash + finite-DAG topology closure
+  [5] blind-cli & blind-ffi   ── REPL, batch/eval, census, stable C ABI (incl. attach/flush disk)
+  [4] blind-store             ── Versioned SQLite WAL v2 (pid_index + delta saves + LRU pruning)
+  [3] blind-core              ── Collaborative L0 phase + pair contraction (0 GeneralL0 in 1..100k),
+                                 D0 matrix/SCC/GuardFlow/CRT dormancy, L1 (M, B) lifting & summaries
+  [2] blind-ir                ── Canonical RegionIr + IrHash + dead-at-cut + reservoir DAG closure
   [1] blind-codec + bigint    ── Immutable pid-tree-v1 bijection + SmallNat (u64 inline -> BigUint)
 ```
 
@@ -57,7 +57,7 @@ python benchmarks/run.py --mode quick --save benchmarks/results/latest.json
 python benchmarks/run.py --mode quick --compare benchmarks/results/latest.json
 ```
 
-In Python, `blind_a4.census(...)` exposes the orthogonal coverage census and `Pool.prune_disk(path, max_bytes)` enforces SQLite payload caps.
+In Python, `blind_a4.census(...)` exposes the orthogonal coverage census (`100.00%` static/pair L0 coverage on `1..100,000`), `Pool.attach_disk(path)` / `Pool.flush_disk()` maintain persistent v2 WAL sessions with zero-decode cold reloads, and `Pool.prune_disk(path, max_bytes)` enforces SQLite payload caps.
 
 ## Contributing & AI Benchmark Rules
 
