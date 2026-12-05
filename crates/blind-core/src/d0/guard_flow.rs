@@ -240,7 +240,7 @@ impl GuardFlowPlan {
         let mut rem = steps.clone();
         let width = self.width;
         let mut visited = VisitedMap::new(width);
-        let mut segments: Vec<SpanSegment> = Vec::new();
+        let mut segments: SmallVec<[SpanSegment; 8]> = SmallVec::new();
         let relevant_mask = self.relevant_mask.clone();
         let rel_u64 = relevant_mask.words[0];
         let mut u64_state = try_to_u64_state(&state, width, budget);
@@ -454,7 +454,9 @@ impl GuardFlowPlan {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum VisitedMap {
+    SmallU64(SmallVec<[(u64, (usize, usize)); 8]>),
     U64(FxHashMap<u64, (usize, usize)>),
     Wide(FxHashMap<MaskKey, (usize, usize)>),
 }
@@ -462,7 +464,7 @@ enum VisitedMap {
 impl VisitedMap {
     fn new(width: usize) -> Self {
         if width <= 64 {
-            Self::U64(FxHashMap::default())
+            Self::SmallU64(SmallVec::new())
         } else {
             Self::Wide(FxHashMap::default())
         }
@@ -471,6 +473,10 @@ impl VisitedMap {
     #[inline]
     fn get(&self, key: &MaskKey) -> Option<(usize, usize)> {
         match self {
+            Self::SmallU64(v) => {
+                let w = key.words[0];
+                v.iter().find(|&&(k, _)| k == w).map(|&(_, pos)| pos)
+            }
             Self::U64(m) => m.get(&key.words[0]).copied(),
             Self::Wide(m) => m.get(key).copied(),
         }
@@ -479,6 +485,10 @@ impl VisitedMap {
     #[inline]
     fn contains_key(&self, key: &MaskKey) -> bool {
         match self {
+            Self::SmallU64(v) => {
+                let w = key.words[0];
+                v.iter().any(|&(k, _)| k == w)
+            }
             Self::U64(m) => m.contains_key(&key.words[0]),
             Self::Wide(m) => m.contains_key(key),
         }
@@ -487,6 +497,23 @@ impl VisitedMap {
     #[inline]
     fn insert(&mut self, key: &MaskKey, val: (usize, usize)) {
         match self {
+            Self::SmallU64(v) => {
+                let w = key.words[0];
+                if let Some(entry) = v.iter_mut().find(|&&mut (k, _)| k == w) {
+                    entry.1 = val;
+                    return;
+                }
+                if v.len() < 8 {
+                    v.push((w, val));
+                    return;
+                }
+                let mut map = FxHashMap::with_capacity_and_hasher(32, Default::default());
+                for &(k, pos) in v.iter() {
+                    map.insert(k, pos);
+                }
+                map.insert(w, val);
+                *self = Self::U64(map);
+            }
             Self::U64(m) => {
                 m.insert(key.words[0], val);
             }
@@ -501,14 +528,14 @@ fn try_to_u64_state(
     state: &[Nat],
     width: usize,
     budget: &BitBudget,
-) -> Option<SmallVec<[u64; 64]>> {
+) -> Option<SmallVec<[u64; 16]>> {
     if width > 64 || budget.max_value_bits.is_some_and(|b| b < 64) {
         return None;
     }
     state.iter().map(Nat::to_u64).collect()
 }
 
-fn sync_u64_to_state(u64_state: &mut Option<SmallVec<[u64; 64]>>, state: &mut [Nat]) {
+fn sync_u64_to_state(u64_state: &mut Option<SmallVec<[u64; 16]>>, state: &mut [Nat]) {
     if let Some(u) = u64_state.take() {
         for (dst, &val) in state.iter_mut().zip(u.iter()) {
             *dst = Nat::from_u64(val);
@@ -584,7 +611,7 @@ fn flush_small_span(
     ops: &[CompactOp],
     run_len: u64,
     budget: &BitBudget,
-    u64_state: &mut Option<SmallVec<[u64; 64]>>,
+    u64_state: &mut Option<SmallVec<[u64; 16]>>,
     state: &mut [Nat],
 ) -> Result<(), EvalError> {
     if let Some(u) = u64_state.as_mut() {

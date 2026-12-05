@@ -272,6 +272,71 @@ pub unsafe extern "C" fn blind_translate_decimal(
     .unwrap_or_else(|_| err_json("panic in blind_translate_decimal"))
 }
 
+#[repr(C)]
+pub struct BlindProgramMetaC {
+    pub program_id: u64,
+    pub ir_hash_lo: u64,
+    pub ir_hash_hi: u64,
+    pub width: u32,
+    pub depth: u32,
+    pub flags: u32,
+}
+
+/// Zero-JSON fast path for analyzing a `u64` PID into a `Pool`.
+/// Returns `0` on success, `-1` on error (caller may fall back to `blind_pool_analyze` for error details).
+///
+/// # Safety
+/// `pool_ptr` must be a valid `BlindPool` pointer and `out_meta` must be a valid writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn blind_pool_analyze_u64(
+    pool_ptr: *mut BlindPool,
+    pid: u64,
+    max_depth: i64,
+    max_deltas: i64,
+    max_variables: i64,
+    max_children: i64,
+    max_instructions: i64,
+    out_meta: *mut BlindProgramMetaC,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if pool_ptr.is_null() || out_meta.is_null() || pid == 0 {
+            return -1;
+        }
+        let limits = Limits {
+            max_depth: (max_depth >= 0).then_some(max_depth as u64),
+            max_deltas: (max_deltas >= 0).then_some(max_deltas as u64),
+            max_variables: (max_variables >= 0).then_some(max_variables as u64),
+            max_children: (max_children >= 0).then_some(max_children as u64),
+        };
+        if limits.validate().is_err() {
+            return -1;
+        }
+        let bp = &mut *pool_ptr;
+        let max_inst = (max_instructions >= 0).then_some(max_instructions as usize);
+        let Ok(ir) = bp.pool.analyze(&Nat::from_u64(pid), &limits, max_inst) else {
+            return -1;
+        };
+        let id = bp.programs.len() as u64;
+        let h = ir.ir_hash.0;
+        let lo = u64::from_le_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]);
+        let hi = u64::from_le_bytes([h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15]]);
+        let flags = u32::from(ir.has_deltas)
+            | (u32::from(ir.has_guards) << 1)
+            | (u32::from(ir.has_calls) << 2);
+        *out_meta = BlindProgramMetaC {
+            program_id: id,
+            ir_hash_lo: lo,
+            ir_hash_hi: hi,
+            width: ir.width as u32,
+            depth: ir.depth as u32,
+            flags,
+        };
+        bp.programs.push(ir);
+        0
+    }))
+    .unwrap_or(-1)
+}
+
 /// Analyze (cook) a PID into a `Pool` and return a `program_id` handle.
 ///
 /// # Safety
@@ -429,7 +494,7 @@ pub unsafe extern "C" fn blind_pool_evaluate_u64(
         } else {
             core::slice::from_raw_parts(inputs, input_len)
         };
-        let initial: Vec<Nat> = slice.iter().copied().map(Nat::from_u64).collect();
+        let initial: SmallVec<[Nat; 16]> = slice.iter().copied().map(Nat::from_u64).collect();
         let sv = (stop_var >= 0).then_some(stop_var as usize);
         let res = match bp.pool.evaluate(&ir, &initial, &Nat::from_u64(steps), sv) {
             Ok(r) => r,

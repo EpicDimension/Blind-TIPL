@@ -14,6 +14,12 @@ use crate::hierarchy::summary::{build_child_summary, ChildSummary};
 use crate::types::{EvalError, EvalResult, PoolConfig, PoolStats, StopResult};
 
 #[derive(Clone, Debug)]
+enum CachedDecomp {
+    Singleton,
+    Multi(Arc<RegionDecomposition>),
+}
+
+#[derive(Clone, Debug)]
 struct CacheEntry<T> {
     value: T,
     bytes: usize,
@@ -28,7 +34,7 @@ pub struct Pool {
     stats: PoolStats,
     pid_index: FxHashMap<(Nat, Limits), IrHash>,
     ir_cache: FxHashMap<IrHash, CacheEntry<Arc<RegionIr>>>,
-    decomp_cache: FxHashMap<IrHash, CacheEntry<Arc<RegionDecomposition>>>,
+    decomp_cache: FxHashMap<IrHash, CacheEntry<CachedDecomp>>,
     matrix_cache: FxHashMap<MatrixHash, CacheEntry<Arc<NatMatrix>>>,
     support_cache: FxHashMap<SupportHash, CacheEntry<SupportGraph>>,
     guard_flows: FxHashMap<IrHash, CacheEntry<GuardFlowPlan>>,
@@ -292,26 +298,45 @@ impl Pool {
         self.matrix_cache.get(hash).map(|e| &e.value)
     }
 
-    pub fn get_or_decompose(&mut self, region: &RegionIr) -> Arc<RegionDecomposition> {
+    /// Return `Some(decomp)` for multi-component/sink regions, or `None` for singletons
+    /// without cloning `RegionIr` into `decomp_cache`.
+    pub fn get_or_decompose(&mut self, region: &RegionIr) -> Option<Arc<RegionDecomposition>> {
         let hash = region.ir_hash;
         let now = self.tick();
         if let Some(entry) = self.decomp_cache.get_mut(&hash) {
             entry.last_used = now;
-            return Arc::clone(&entry.value);
+            return match &entry.value {
+                CachedDecomp::Singleton => None,
+                CachedDecomp::Multi(d) => Some(Arc::clone(d)),
+            };
         }
-        let decomp = Arc::new(decompose_region(region));
+        let decomp = decompose_region(region);
+        if decomp.parts.len() <= 1 && decomp.write_only_sinks.is_empty() {
+            self.tracked_bytes += 1;
+            self.decomp_cache.insert(
+                hash,
+                CacheEntry {
+                    value: CachedDecomp::Singleton,
+                    bytes: 1,
+                    last_used: now,
+                },
+            );
+            self.enforce_budget();
+            return None;
+        }
+        let decomp = Arc::new(decomp);
         let bytes = decomp_approx_bytes(&decomp);
         self.tracked_bytes += bytes;
         self.decomp_cache.insert(
             hash,
             CacheEntry {
-                value: Arc::clone(&decomp),
+                value: CachedDecomp::Multi(Arc::clone(&decomp)),
                 bytes,
                 last_used: now,
             },
         );
         self.enforce_budget();
-        decomp
+        Some(decomp)
     }
 
     pub fn get_support(&self, hash: &SupportHash) -> Option<&SupportGraph> {
@@ -392,6 +417,18 @@ impl Pool {
         self.stats.disk_saves += count;
     }
 
+    /// Ensure a `ChildSummary` is cached for `region` without cloning it on hits.
+    pub fn warm_child_summary(&mut self, region: &RegionIr) {
+        let ir_hash = region.ir_hash;
+        let now = self.tick();
+        if let Some(entry) = self.child_summaries.get_mut(&ir_hash) {
+            entry.last_used = now;
+            self.stats.summary_hits += 1;
+            return;
+        }
+        let _ = self.build_and_insert_child_summary(region, now);
+    }
+
     pub fn get_or_build_child_summary(&mut self, region: &RegionIr) -> ChildSummary {
         let ir_hash = region.ir_hash;
         let now = self.tick();
@@ -400,6 +437,11 @@ impl Pool {
             self.stats.summary_hits += 1;
             return entry.value.clone();
         }
+        self.build_and_insert_child_summary(region, now)
+    }
+
+    fn build_and_insert_child_summary(&mut self, region: &RegionIr, now: u64) -> ChildSummary {
+        let ir_hash = region.ir_hash;
         self.stats.summary_misses += 1;
 
         // Need to split borrow cleanly using a temporary collection or building matrix outside.
@@ -449,26 +491,24 @@ impl Pool {
             (mh, sh)
         };
 
-        // Retrieve or re-intern matrix & support if evicted by LRU.
-        if !self.matrix_cache.contains_key(&mhash) || !self.support_cache.contains_key(&shash) {
-            let mat = NatMatrix::from_d0_ops(ops, width);
-            self.intern_matrix_and_support(mat);
-        } else {
-            let now = self.tick();
-            if let Some(me) = self.matrix_cache.get_mut(&mhash) {
-                me.last_used = now;
-                self.stats.matrix_hits += 1;
-            }
-            if let Some(se) = self.support_cache.get_mut(&shash) {
-                se.last_used = now;
-                self.stats.support_hits += 1;
-            }
-        }
-
-        let mat = Arc::clone(&self.matrix_cache[&mhash].value);
         let budget = self.config.bit_budget;
 
         if let Some(sv) = stop_variable {
+            if !self.matrix_cache.contains_key(&mhash) || !self.support_cache.contains_key(&shash) {
+                let mat = NatMatrix::from_d0_ops(ops, width);
+                self.intern_matrix_and_support(mat);
+            } else {
+                let now = self.tick();
+                if let Some(me) = self.matrix_cache.get_mut(&mhash) {
+                    me.last_used = now;
+                    self.stats.matrix_hits += 1;
+                }
+                if let Some(se) = self.support_cache.get_mut(&shash) {
+                    se.last_used = now;
+                    self.stats.support_hits += 1;
+                }
+            }
+            let mat = Arc::clone(&self.matrix_cache[&mhash].value);
             let start_mask = MaskKey::from_state(initial);
             let sentry = self.support_cache.get_mut(&shash).unwrap();
             let old_bytes = sentry.bytes;
@@ -502,6 +542,16 @@ impl Pool {
                 }
             }
         }
+
+        let now = self.tick();
+        let mat = if let Some(me) = self.matrix_cache.get_mut(&mhash) {
+            me.last_used = now;
+            self.stats.matrix_hits += 1;
+            Arc::clone(&me.value)
+        } else {
+            let mat = NatMatrix::from_d0_ops(ops, width);
+            self.intern_matrix_and_support(mat).2
+        };
 
         let values = mat.apply_power(initial, steps, &budget)?;
         Ok(EvalResult {
@@ -564,7 +614,15 @@ impl Pool {
     }
 
     /// Evict cold LRU entries until `tracked_bytes <= config.max_ram_bytes`.
+    #[inline]
     pub fn enforce_budget(&mut self) {
+        if self.tracked_bytes <= self.config.max_ram_bytes {
+            return;
+        }
+        self.enforce_budget_slow();
+    }
+
+    fn enforce_budget_slow(&mut self) {
         while self.tracked_bytes > self.config.max_ram_bytes {
             // Find globally oldest entry across caches.
             #[derive(Clone, Copy)]
@@ -657,15 +715,28 @@ mod tests {
 
     #[test]
     fn decomp_cache_reuses_and_evicts_under_budget() {
+        use blind_ir::region_from_flat_ops;
         let mut pool = Pool::new(PoolConfig {
             max_ram_bytes: 2048,
             ..PoolConfig::default()
         });
+        // Singleton region returns None without duplicating RegionIr in decomp_cache.
         let ir = pool
             .analyze(&Nat::from_u64(1771), &Limits::l0(), None)
             .unwrap();
-        let d1 = pool.get_or_decompose(&ir);
-        let d2 = pool.get_or_decompose(&ir);
+        assert!(pool.get_or_decompose(&ir).is_none());
+        assert!(pool.get_or_decompose(&ir).is_none());
+
+        // Multi-component region caches and shares Arc<RegionDecomposition>.
+        let multi = region_from_flat_ops(
+            vec![
+                CompactOp::from_slices(&[0], &[], &[1]),
+                CompactOp::from_slices(&[2], &[], &[3]),
+            ],
+            4,
+        );
+        let d1 = pool.get_or_decompose(&multi).unwrap();
+        let d2 = pool.get_or_decompose(&multi).unwrap();
         assert!(Arc::ptr_eq(&d1, &d2));
         for p in 1u64..=60 {
             let ir_p = pool
