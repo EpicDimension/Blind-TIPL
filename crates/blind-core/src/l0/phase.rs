@@ -1,11 +1,14 @@
 use blind_bigint::{BitBudget, Nat};
-use blind_ir::{classify_l0_topology, prune_dead_at_cut, prune_post_pass1, CompactOp, L0Topology};
+use blind_ir::decompose::{
+    post_pass1_mz_inv, resolve_unguarded_linear_pass, strip_readonly_guards,
+};
+use blind_ir::{classify_l0_topology, prune_dead_at_cut, CompactOp, L0Topology};
 use smallvec::SmallVec;
 
-use crate::d0::{GuardFlowPlan, MaskKey};
+use crate::d0::{GuardFlowPlan, MaskKey, NatMatrix};
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
 use crate::l0::pair::try_eval_synchronized_pair;
-use crate::l0::resources::{eval_l0_component, eval_pure_d0};
+use crate::l0::resources::{eval_l0_component, eval_nat_matrix, eval_pure_d0};
 use crate::literal::{check_state_budget, step_ops_nat};
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -104,8 +107,16 @@ pub fn eval_l0_collaborative(
     let mut poly_cooldown: usize = 0;
 
     while !rem.is_zero() {
-        // (a) Dead-op pruning at current `state`.
-        if prune_dead_ops(&mut current_ops, &state, width) {
+        // (a) Dead-op pruning and read-only guard stripping at current `state`.
+        loop {
+            let p1 = prune_dead_ops(&mut current_ops, &state, width);
+            let (stripped, p2) = strip_readonly_guards(&current_ops, width);
+            if p2 {
+                current_ops = stripped;
+            }
+            if !p1 && !p2 {
+                break;
+            }
             current_ops = prune_dead_at_cut(&current_ops, width);
             cached_gf = None;
             poly_cooldown = 0;
@@ -126,8 +137,20 @@ pub fn eval_l0_collaborative(
             return Ok(combine_tail(&done, tail));
         }
 
-        // (b2) Cross-pass guaranteed-zero pruning for passes `k >= 2`.
-        if let Some(tail_ops) = prune_post_pass1(&current_ops, width) {
+        // (b2) Exact linear-pass / cross-pass guaranteed-zero pruning for passes `k >= 2`.
+        if let Some(rows) = resolve_unguarded_linear_pass(&current_ops, width, &vec![false; width])
+        {
+            let mat = nat_matrix_from_rows(rows, width);
+            let tail = eval_nat_matrix(&mat, &state, &rem, stop_variable, budget)?;
+            return Ok(combine_tail(&done, tail));
+        }
+        let (mz_inv, tail_ops) = post_pass1_mz_inv(&current_ops, width);
+        let post_linear = if tail_ops.len() == current_ops.len() {
+            resolve_unguarded_linear_pass(&tail_ops, width, &mz_inv)
+        } else {
+            None
+        };
+        if tail_ops.len() < current_ops.len() || post_linear.is_some() {
             step_ops_nat(&current_ops, &mut state);
             check_state_budget(&state, budget)?;
             done = done.add_u64(1);
@@ -141,6 +164,14 @@ pub fn eval_l0_collaborative(
                         terminated: true,
                     });
                 }
+            }
+            if let Some(rows) = post_linear {
+                if !rem.is_zero() {
+                    let mat = nat_matrix_from_rows(rows, width);
+                    let tail = eval_nat_matrix(&mat, &state, &rem, stop_variable, budget)?;
+                    return Ok(combine_tail(&done, tail));
+                }
+                break;
             }
             current_ops = tail_ops;
             cached_gf = None;
@@ -506,6 +537,15 @@ fn any_delta_can_fire_in_pass(ops: &[CompactOp], width: usize, entry_mask: &Mask
         }
     }
     false
+}
+
+#[inline]
+fn nat_matrix_from_rows(rows: Vec<Vec<u64>>, width: usize) -> NatMatrix {
+    NatMatrix::from_dense(
+        width,
+        width,
+        rows.into_iter().flatten().map(Nat::from_u64).collect(),
+    )
 }
 
 #[inline]
