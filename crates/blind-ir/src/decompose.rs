@@ -426,10 +426,147 @@ fn tarjan_scc(adj: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
     (node_to_scc, st.sccs)
 }
 
+/// Static intra-pass dead-op elimination using exact sequential `must_zero` tracking.
+///
+/// An unguarded D0 instruction `(s || T)` unconditionally empties `s` into `T` on every pass.
+/// Any subsequent instruction in the pass reading `s` as a source or guard (before `s` is written
+/// again) is permanently dead on all inputs across all passes.
+#[must_use]
+pub fn prune_dead_at_cut(ops: &[CompactOp], width: usize) -> Vec<CompactOp> {
+    let mut must_zero = vec![false; width];
+    let mut out = Vec::with_capacity(ops.len());
+    for &op in ops {
+        let dead_guard = op.guard_slice().iter().any(|&g| must_zero[g as usize]);
+        let dead_src = op.src_slice().iter().any(|&s| must_zero[s as usize]);
+        if dead_guard || dead_src {
+            continue;
+        }
+        out.push(op);
+        if !op.is_delta() && op.nguard == 0 && op.nsrc == 1 {
+            must_zero[op.sources[0] as usize] = true;
+        }
+        for &t in op.target_slice() {
+            must_zero[t as usize] = false;
+        }
+    }
+    out
+}
+
+fn is_synchronized_pair(ops: &[CompactOp], u: u32, v: u32) -> bool {
+    ops.iter().all(|op| {
+        let tgt = op.target_slice();
+        if tgt.contains(&u) != tgt.contains(&v) {
+            return false;
+        }
+        if !op.is_delta() {
+            let s = op.sources[0];
+            s != u && s != v
+        } else {
+            let s0 = op.sources[0];
+            let s1 = op.sources[1];
+            (s0 == u && s1 == v)
+                || (s0 == v && s1 == u)
+                || (s0 != u && s0 != v && s1 != u && s1 != v)
+        }
+    })
+}
+
+/// Find a distinct variable pair `(u, v)` (`u < v`) appearing as the two sources of at least one
+/// delta whose difference `state[u] - state[v]` is invariant across every cut of every pass.
+#[must_use]
+pub fn find_synchronized_pair(ops: &[CompactOp], width: usize) -> Option<(u32, u32)> {
+    let mut seen: Vec<(u32, u32)> = Vec::new();
+    for op in ops {
+        if !op.is_delta() {
+            continue;
+        }
+        let s0 = op.sources[0];
+        let s1 = op.sources[1];
+        if s0 == s1 || (s0 as usize) >= width || (s1 as usize) >= width {
+            continue;
+        }
+        let pair = if s0 < s1 { (s0, s1) } else { (s1, s0) };
+        if !seen.contains(&pair) {
+            seen.push(pair);
+        }
+    }
+    seen.into_iter()
+        .find(|&(u, v)| is_synchronized_pair(ops, u, v))
+}
+
+fn try_resource_loop_from_finite(
+    deltas: &[&CompactOp],
+    is_finite: &[bool],
+    d0_adj: &[Vec<usize>],
+    d0_preds: &[Vec<usize>],
+    width: usize,
+) -> Option<L0Topology> {
+    let mut finite_sources_set = FxHashSet::default();
+    let mut other_sources = Vec::new();
+    for d in deltas {
+        let s0 = d.sources[0];
+        let s1 = d.sources[1];
+        let f0 = is_finite[s0 as usize];
+        let f1 = is_finite[s1 as usize];
+        if !f0 && !f1 {
+            return None;
+        }
+        if f0 {
+            finite_sources_set.insert(s0);
+        }
+        if f1 {
+            finite_sources_set.insert(s1);
+        }
+        if !f0 {
+            other_sources.push(s0 as usize);
+        }
+        if !f1 {
+            other_sources.push(s1 as usize);
+        }
+    }
+
+    // Distinguish Type A (DeltaClosed) vs Type B (AutonomousD0) using `d0_adj` (deltas removed).
+    let (_d0_scc_id, d0_sccs) = tarjan_scc(d0_adj);
+    let mut reaches_d0_cycle = vec![false; width];
+    for scc in d0_sccs.iter().rev() {
+        let cyclic = scc.len() > 1 || d0_adj[scc[0]].contains(&scc[0]);
+        for &v in scc {
+            if cyclic || d0_preds[v].iter().any(|&p| reaches_d0_cycle[p]) {
+                reaches_d0_cycle[v] = true;
+            }
+        }
+    }
+
+    let mut any_type_a = false;
+    let mut any_type_b = false;
+    for s in other_sources {
+        if reaches_d0_cycle[s] {
+            any_type_b = true;
+        } else {
+            any_type_a = true;
+        }
+    }
+
+    let kind = match (any_type_a, any_type_b) {
+        (false, true) => ResourceLoopKind::AutonomousD0,
+        (true, true) => ResourceLoopKind::Mixed,
+        _ => ResourceLoopKind::DeltaClosed,
+    };
+    let mut finite_sources: Vec<u32> = finite_sources_set.into_iter().collect();
+    finite_sources.sort_unstable();
+    Some(L0Topology::ResourceLoop {
+        kind,
+        finite_sources,
+    })
+}
+
 /// Classify a flat L0 component according to the author's topology map:
 /// `PureD0` -> `Nonrenewable` -> `FiniteSupply` -> `ResourceLoop (Type A / Type B / Mixed)` -> `GeneralL0`.
 #[must_use]
 pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
+    let pruned_ops = prune_dead_at_cut(ops, width);
+    let ops = &pruned_ops;
+
     let deltas: Vec<&CompactOp> = ops.iter().filter(|op| op.is_delta()).collect();
     if deltas.is_empty() {
         return L0Topology::PureD0;
@@ -451,11 +588,11 @@ pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
 
     // Build full flow graph (edges: source -> target for ALL ops).
     // Exact finite-supply DAG theorem:
-    // A variable `v` has finite total lifetime inflow (`is_finite[v] = true`) iff:
+    // A variable `v` has finite total lifetime inflow (`is_strict_dag_finite[v] = true`) iff:
     //  - `v` is in a singleton acyclic SCC of `full_adj` (not in any cycle or self-loop), AND
     //  - EVERY writer `op` producing into `v` produces at most finite total supply:
-    //    - if `!op.is_delta()`: `is_finite[op.sources[0]]` is `true`;
-    //    - if `op.is_delta()`: AT LEAST ONE source (`is_finite[s0] || is_finite[s1]`) is `true`,
+    //    - if `!op.is_delta()`: `is_strict_dag_finite[op.sources[0]]` is `true`;
+    //    - if `op.is_delta()`: AT LEAST ONE source (`is_strict_dag_finite[s0] || is_strict_dag_finite[s1]`) is `true`,
     //      because `min(s0, s1)` consumes every transferred unit from BOTH `s0` and `s1`.
     let mut full_adj: Vec<Vec<usize>> = vec![Vec::new(); width];
     let mut d0_adj: Vec<Vec<usize>> = vec![Vec::new(); width];
@@ -480,7 +617,7 @@ pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
     // Compute SCCs of full_adj. Remember Tarjan outputs SCCs in reverse topological order
     // (sinks first, sources last). Iterating `sccs.iter().rev()` visits in topological order!
     let (_full_scc_id, full_sccs) = tarjan_scc(&full_adj);
-    let mut is_finite = vec![false; width];
+    let mut is_strict_dag_finite = vec![false; width];
     for scc in full_sccs.iter().rev() {
         if scc.len() > 1 {
             continue;
@@ -492,21 +629,24 @@ pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
         let all_writers_finite = writers_of[v].iter().all(|&op_idx| {
             let op = &ops[op_idx];
             if op.is_delta() {
-                is_finite[op.sources[0] as usize] || is_finite[op.sources[1] as usize]
+                is_strict_dag_finite[op.sources[0] as usize]
+                    || is_strict_dag_finite[op.sources[1] as usize]
             } else {
-                op.nsrc == 1 && is_finite[op.sources[0] as usize]
+                op.nsrc == 1 && is_strict_dag_finite[op.sources[0] as usize]
             }
         });
         if all_writers_finite {
-            is_finite[v] = true;
+            is_strict_dag_finite[v] = true;
         }
     }
 
-    let all_both_finite = deltas
-        .iter()
-        .all(|d| d.src_slice().iter().all(|&s| is_finite[s as usize]));
+    let all_both_finite = deltas.iter().all(|d| {
+        d.src_slice()
+            .iter()
+            .all(|&s| is_strict_dag_finite[s as usize])
+    });
     if all_both_finite {
-        let finite_vars: Vec<u32> = is_finite
+        let finite_vars: Vec<u32> = is_strict_dag_finite
             .iter()
             .enumerate()
             .filter_map(|(i, &f)| f.then_some(i as u32))
@@ -514,62 +654,40 @@ pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
         return L0Topology::FiniteSupply { finite_vars };
     }
 
-    // Check ResourceLoop: every delta has AT LEAST ONE source in `is_finite`.
-    let mut finite_sources_set = FxHashSet::default();
-    let mut other_sources = Vec::new();
-    for d in &deltas {
-        let s0 = d.sources[0];
-        let s1 = d.sources[1];
-        let f0 = is_finite[s0 as usize];
-        let f1 = is_finite[s1 as usize];
-        if !f0 && !f1 {
-            return L0Topology::GeneralL0;
-        }
-        if f0 {
-            finite_sources_set.insert(s0);
-        }
-        if f1 {
-            finite_sources_set.insert(s1);
-        }
-        if !f0 {
-            other_sources.push(s0 as usize);
-        }
-        if !f1 {
-            other_sources.push(s1 as usize);
-        }
+    if let Some(topo) =
+        try_resource_loop_from_finite(&deltas, &is_strict_dag_finite, &d0_adj, &d0_preds, width)
+    {
+        return topo;
     }
 
-    // Distinguish Type A (DeltaClosed) vs Type B (AutonomousD0) using `d0_adj` (deltas removed).
-    let (_d0_scc_id, d0_sccs) = tarjan_scc(&d0_adj);
-    let mut reaches_d0_cycle = vec![false; width];
-    for scc in d0_sccs.iter().rev() {
-        let cyclic = scc.len() > 1 || d0_adj[scc[0]].contains(&scc[0]);
-        for &v in scc {
-            if cyclic || d0_preds[v].iter().any(|&p| reaches_d0_cycle[p]) {
-                reaches_d0_cycle[v] = true;
+    // Extended reservoir finite-cut fixed point seeded from `is_strict_dag_finite`.
+    // Handles cycles whose inflow is strictly bounded by an upstream finite-supply delta.
+    let mut is_reservoir_finite = is_strict_dag_finite;
+    loop {
+        let mut changed = false;
+        for v in 0..width {
+            if is_reservoir_finite[v] {
+                continue;
+            }
+            let all_writers_finite = writers_of[v].iter().all(|&op_idx| {
+                let op = &ops[op_idx];
+                if op.is_delta() {
+                    is_reservoir_finite[op.sources[0] as usize]
+                        || is_reservoir_finite[op.sources[1] as usize]
+                } else {
+                    op.nsrc == 1 && is_reservoir_finite[op.sources[0] as usize]
+                }
+            });
+            if all_writers_finite {
+                is_reservoir_finite[v] = true;
+                changed = true;
             }
         }
-    }
-
-    let mut any_type_a = false;
-    let mut any_type_b = false;
-    for s in other_sources {
-        if reaches_d0_cycle[s] {
-            any_type_b = true;
-        } else {
-            any_type_a = true;
+        if !changed {
+            break;
         }
     }
 
-    let kind = match (any_type_a, any_type_b) {
-        (true, false) => ResourceLoopKind::DeltaClosed,
-        (false, true) => ResourceLoopKind::AutonomousD0,
-        _ => ResourceLoopKind::Mixed,
-    };
-    let mut finite_sources: Vec<u32> = finite_sources_set.into_iter().collect();
-    finite_sources.sort_unstable();
-    L0Topology::ResourceLoop {
-        kind,
-        finite_sources,
-    }
+    try_resource_loop_from_finite(&deltas, &is_reservoir_finite, &d0_adj, &d0_preds, width)
+        .unwrap_or(L0Topology::GeneralL0)
 }
