@@ -1,7 +1,12 @@
 use blind_bigint::{BitBudget, Nat, SignedInt};
 use blind_ir::{CompactOp, RegionIr, RegionItem};
+use rustc_hash::FxHashMap;
 
-use crate::d0::{MaskKey, NatMatrix, SupportGraph, SupportMatrix};
+use crate::d0::{MaskKey, NatMatrix};
+use crate::hierarchy::summary::{
+    apply_nat_matrix_to_polys, eval_pure_d0_child_poly_timer, eval_pure_d0_child_power,
+    shrink_horizon,
+};
 use crate::l0::dynamic::{fit_newton_if_exact, NewtonPoly};
 use crate::literal::check_state_budget;
 use crate::pool::Pool;
@@ -492,17 +497,6 @@ fn cores_equal(a: &[Nat], b: &[Nat], is_write_only: &[bool]) -> bool {
     true
 }
 
-#[inline]
-fn shrink_horizon(k_safe: &mut Option<Nat>, poly: &NewtonPoly, cap: &Nat) {
-    let eff_cap = k_safe.as_ref().unwrap_or(cap);
-    if let Some(h) = poly.same_sign_horizon(eff_cap) {
-        *k_safe = Some(match k_safe.take() {
-            Some(cur) => cur.min_ref(&h).clone(),
-            None => h,
-        });
-    }
-}
-
 /// Returns `None` if verification fails, `Some(None)` if valid for ALL `k >= 0`,
 /// or `Some(Some(k_safe))` if valid for `k in 0..=k_safe`.
 fn verify_symbolic_region_pass(
@@ -614,171 +608,116 @@ fn step_symbolic_region_body(
 
                 let guard_local =
                     guard.and_then(|gv| local_to_parent.iter().position(|&pv| pv == gv));
+                let apply_child_result =
+                    |cur: &mut [NewtonPoly], sub_out: &[NewtonPoly], done_poly: &NewtonPoly| {
+                        for (li, &pv) in local_to_parent.iter().enumerate() {
+                            cur[pv as usize] = sub_out[li].clone();
+                        }
+                        cur[*timer as usize] = cur[*timer as usize].sub_ref(done_poly);
+                        if let Some(cv) = *counter {
+                            cur[cv as usize] = cur[cv as usize].add_ref(done_poly);
+                        }
+                    };
+                let const_poly = |v: &Nat| NewtonPoly {
+                    c: {
+                        let mut c = vec![SignedInt::ZERO; deg + 1];
+                        c[0] = SignedInt::from_nat(v);
+                        c
+                    },
+                };
 
                 // Case 1: Constant timer B (c_1.. == 0)
                 if tpoly.c.iter().skip(1).all(SignedInt::is_zero) {
                     let b_nat = tpoly.c[0].to_nat().unwrap();
-                    if let Some(b_u64) = b_nat.to_u64() {
-                        if b_u64 <= 8 {
-                            let mut sub_polys: Vec<NewtonPoly> = local_to_parent
-                                .iter()
-                                .map(|&pv| cur[pv as usize].clone())
-                                .collect();
-                            let mut completed = b_u64;
-                            for pass_idx in 0..b_u64 {
-                                if let Some(gl) = guard_local {
-                                    let gp = sub_polys[gl].clone();
-                                    if gp.c[0].is_negative() {
-                                        return false;
-                                    }
-                                    shrink_horizon(k_safe, &gp, cap);
-                                    if gp.c[0].is_zero() {
-                                        completed = pass_idx;
-                                        break;
-                                    }
-                                }
-                                if !step_symbolic_region_body(
-                                    pool,
-                                    child,
-                                    &mut sub_polys,
-                                    k_safe,
-                                    cap,
-                                    depth + 1,
-                                ) {
+                    let sub_in: Vec<NewtonPoly> = local_to_parent
+                        .iter()
+                        .map(|&pv| cur[pv as usize].clone())
+                        .collect();
+
+                    if !child.has_calls && !child.has_deltas {
+                        let res = if !child.has_guards {
+                            eval_pure_d0_child_power(
+                                pool,
+                                child,
+                                &sub_in,
+                                &b_nat,
+                                guard_local,
+                                k_safe,
+                                cap,
+                                deg,
+                            )
+                        } else {
+                            eval_guarded_d0_const_timer(
+                                pool,
+                                child,
+                                &sub_in,
+                                &b_nat,
+                                guard_local,
+                                k_safe,
+                                cap,
+                                deg,
+                            )
+                        };
+                        if let Some((sub_out, executed)) = res {
+                            apply_child_result(cur, &sub_out, &const_poly(&executed));
+                            continue;
+                        }
+                    }
+
+                    let max_lit = if !child.has_calls && !child.has_deltas && child.has_guards {
+                        16
+                    } else {
+                        8
+                    };
+                    if let Some(b_u64) = b_nat.to_u64().filter(|&v| v <= max_lit) {
+                        let mut sub_polys = sub_in;
+                        let mut completed = b_u64;
+                        for pass_idx in 0..b_u64 {
+                            if let Some(gl) = guard_local {
+                                let gp = sub_polys[gl].clone();
+                                if gp.c[0].is_negative() {
                                     return false;
                                 }
-                            }
-                            let done_poly = NewtonPoly {
-                                c: {
-                                    let mut c = vec![SignedInt::ZERO; deg + 1];
-                                    c[0] = SignedInt::from_nat(&Nat::from_u64(completed));
-                                    c
-                                },
-                            };
-                            for (li, &pv) in local_to_parent.iter().enumerate() {
-                                cur[pv as usize] = sub_polys[li].clone();
-                            }
-                            cur[*timer as usize] = cur[*timer as usize].sub_ref(&done_poly);
-                            if let Some(cv) = *counter {
-                                cur[cv as usize] = cur[cv as usize].add_ref(&done_poly);
-                            }
-                            continue;
-                        }
-                    }
-
-                    // Unguarded or SupportGraph-verified guarded PureD0 child with constant timer B:
-                    if !child.has_calls && !child.has_deltas && !child.has_guards {
-                        let mat = NatMatrix::from_d0_ops(child.flat_ops().unwrap(), child.width);
-                        let sub_in: Vec<NewtonPoly> = local_to_parent
-                            .iter()
-                            .map(|&pv| cur[pv as usize].clone())
-                            .collect();
-                        let executed = if let Some(gl) = guard_local {
-                            if sub_in.iter().any(|p| p.c[0].is_negative()) {
-                                return false;
-                            }
-                            let mut start_mask = MaskKey::zeros(child.width);
-                            for (li, p) in sub_in.iter().enumerate() {
-                                if p.c[0].is_positive() {
-                                    start_mask.set(li);
-                                }
-                            }
-                            let mut sgraph =
-                                SupportGraph::new(SupportMatrix::from_nat_matrix(&mat));
-                            let exec = match sgraph.first_zero(&start_mask, gl) {
-                                StopResult::Found(z) if z < b_nat => z,
-                                _ => b_nat.clone(),
-                            };
-                            let full_b = exec == b_nat;
-                            for p in &sub_in {
-                                if !full_b || p.c[0].is_positive() {
-                                    shrink_horizon(k_safe, p, cap);
-                                }
-                            }
-                            exec
-                        } else {
-                            b_nat.clone()
-                        };
-
-                        if let Ok(mpow) = mat.pow(&executed, &pool.config().bit_budget) {
-                            let sub_out = apply_nat_matrix_to_polys(&mpow, &sub_in, deg);
-                            for (li, &pv) in local_to_parent.iter().enumerate() {
-                                cur[pv as usize] = sub_out[li].clone();
-                            }
-                            let exec_poly = NewtonPoly {
-                                c: {
-                                    let mut c = vec![SignedInt::ZERO; deg + 1];
-                                    c[0] = SignedInt::from_nat(&executed);
-                                    c
-                                },
-                            };
-                            cur[*timer as usize] = cur[*timer as usize].sub_ref(&exec_poly);
-                            if let Some(cv) = *counter {
-                                cur[cv as usize] = cur[cv as usize].add_ref(&exec_poly);
-                            }
-                            continue;
-                        }
-                    }
-                }
-
-                // Case 2: Polynomial timer B(k) with PureD0 child satisfying (M - I)^2 == 0!
-                if !child.has_calls && !child.has_deltas && !child.has_guards {
-                    let mat = NatMatrix::from_d0_ops(child.flat_ops().unwrap(), child.width);
-                    if crate::hierarchy::summary::is_unipotent_order_two(&mat) {
-                        let sub_in: Vec<NewtonPoly> = local_to_parent
-                            .iter()
-                            .map(|&pv| cur[pv as usize].clone())
-                            .collect();
-                        let guard_ok = if let Some(gl) = guard_local {
-                            if sub_in.iter().any(|p| p.c[0].is_negative()) {
-                                false
-                            } else {
-                                let mut start_mask = MaskKey::zeros(child.width);
-                                for (li, p) in sub_in.iter().enumerate() {
-                                    if p.c[0].is_positive() {
-                                        start_mask.set(li);
-                                    }
-                                }
-                                let mut sgraph =
-                                    SupportGraph::new(SupportMatrix::from_nat_matrix(&mat));
-                                if matches!(sgraph.first_zero(&start_mask, gl), StopResult::Never) {
-                                    for p in &sub_in {
-                                        if p.c[0].is_positive() {
-                                            shrink_horizon(k_safe, p, cap);
-                                        }
-                                    }
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                        } else {
-                            true
-                        };
-                        if guard_ok {
-                            let sub_once = apply_nat_matrix_to_polys(&mat, &sub_in, deg);
-                            let mut ok = true;
-                            let mut sub_out = Vec::with_capacity(sub_in.len());
-                            for (xi, yi) in sub_in.iter().zip(sub_once.iter()) {
-                                let delta = yi.sub_ref(xi);
-                                if let Some(scaled) = mul_newton_bounded(&tpoly, &delta, deg) {
-                                    sub_out.push(xi.add_ref(&scaled));
-                                } else {
-                                    ok = false;
+                                shrink_horizon(k_safe, &gp, cap);
+                                if gp.c[0].is_zero() {
+                                    completed = pass_idx;
                                     break;
                                 }
                             }
-                            if ok {
-                                for (li, &pv) in local_to_parent.iter().enumerate() {
-                                    cur[pv as usize] = sub_out[li].clone();
-                                }
-                                cur[*timer as usize] = cur[*timer as usize].sub_ref(&tpoly);
-                                if let Some(cv) = *counter {
-                                    cur[cv as usize] = cur[cv as usize].add_ref(&tpoly);
-                                }
-                                continue;
+                            if !step_symbolic_region_body(
+                                pool,
+                                child,
+                                &mut sub_polys,
+                                k_safe,
+                                cap,
+                                depth + 1,
+                            ) {
+                                return false;
                             }
                         }
+                        apply_child_result(cur, &sub_polys, &const_poly(&Nat::from_u64(completed)));
+                        continue;
+                    }
+                }
+
+                // Case 2: Polynomial timer B(k) with unipotent (order <= 3) PureD0 child.
+                if !child.has_calls && !child.has_deltas && !child.has_guards {
+                    let sub_in: Vec<NewtonPoly> = local_to_parent
+                        .iter()
+                        .map(|&pv| cur[pv as usize].clone())
+                        .collect();
+                    if let Some(sub_out) = eval_pure_d0_child_poly_timer(
+                        pool,
+                        child,
+                        &sub_in,
+                        &tpoly,
+                        guard_local,
+                        k_safe,
+                        cap,
+                        deg,
+                    ) {
+                        apply_child_result(cur, &sub_out, &tpoly);
+                        continue;
                     }
                 }
 
@@ -838,47 +777,148 @@ fn step_symbolic_ops(
     true
 }
 
-fn apply_nat_matrix_to_polys(m: &NatMatrix, x: &[NewtonPoly], deg: usize) -> Vec<NewtonPoly> {
-    let mut out = vec![NewtonPoly::zero(deg); m.rows];
-    for (r, slot) in out.iter_mut().enumerate() {
-        for (c, xc) in x.iter().enumerate() {
-            let coeff = m.get(r, c);
-            if coeff.is_zero() {
-                continue;
-            }
-            let s = SignedInt::from_nat(coeff);
-            for i in 0..=deg {
-                if !xc.c[i].is_zero() {
-                    slot.c[i] = slot.c[i].add_ref(&xc.c[i].mul_ref(&s));
+fn guard_relevant_mask(ops: &[CompactOp], width: usize, guard_local: Option<usize>) -> MaskKey {
+    let mut relevant = vec![false; width];
+    if let Some(gl) = guard_local {
+        relevant[gl] = true;
+    }
+    for op in ops {
+        for &g in op.guard_slice() {
+            relevant[g as usize] = true;
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for op in ops.iter().rev() {
+            if op.target_slice().iter().any(|&t| relevant[t as usize]) {
+                for &s in op.src_slice().iter().chain(op.guard_slice()) {
+                    if !relevant[s as usize] {
+                        relevant[s as usize] = true;
+                        changed = true;
+                    }
                 }
             }
         }
     }
-    out
+    let mut mask = MaskKey::zeros(width);
+    for (i, &r) in relevant.iter().enumerate() {
+        if r {
+            mask.set(i);
+        }
+    }
+    mask
 }
 
-/// Multiply two Newton polynomials if their resulting degree fits inside `max_deg`.
-fn mul_newton_bounded(a: &NewtonPoly, b: &NewtonPoly, max_deg: usize) -> Option<NewtonPoly> {
-    let da = a.c.iter().rposition(|x| !x.is_zero()).unwrap_or(0);
-    let db = b.c.iter().rposition(|x| !x.is_zero()).unwrap_or(0);
-    if da + db > max_deg {
+fn compile_guard_face_and_next(
+    ops: &[CompactOp],
+    width: usize,
+    mask: &MaskKey,
+    relevant_mask: &MaskKey,
+) -> (MaskKey, NatMatrix) {
+    let mut pos: Vec<bool> = (0..width).map(|i| mask.test(i)).collect();
+    let mut active_ops = Vec::with_capacity(ops.len());
+    for op in ops {
+        if op.guard_slice().iter().all(|&g| pos[g as usize]) {
+            let s = op.sources[0] as usize;
+            let s_pos = pos[s];
+            pos[s] = false;
+            if s_pos {
+                for &d in op.target_slice() {
+                    pos[d as usize] = true;
+                }
+            }
+            active_ops.push(*op);
+        }
+    }
+    let mat = NatMatrix::from_d0_ops(&active_ops, width);
+    let mut next = MaskKey::zeros(width);
+    for r in 0..width {
+        if !relevant_mask.test(r) {
+            continue;
+        }
+        for c in 0..width {
+            if mask.test(c) && !mat.get(r, c).is_zero() {
+                next.set(r);
+                break;
+            }
+        }
+    }
+    (next, mat)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_guarded_d0_const_timer(
+    pool: &Pool,
+    child: &RegionIr,
+    sub_in: &[NewtonPoly],
+    b_nat: &Nat,
+    guard_local: Option<usize>,
+    k_safe: &mut Option<Nat>,
+    cap: &Nat,
+    deg: usize,
+) -> Option<(Vec<NewtonPoly>, Nat)> {
+    let ops = child.flat_ops()?;
+    let width = child.width;
+    if sub_in.iter().any(|p| p.c[0].is_negative()) {
         return None;
     }
-    let mut samples = Vec::with_capacity(max_deg + 1);
-    for k in 0..=max_deg as u64 {
-        let kn = Nat::from_u64(k);
-        samples.push(a.eval(&kn).mul_ref(&b.eval(&kn)));
-    }
-    let mut c = vec![SignedInt::ZERO; max_deg + 1];
-    let mut row = samples;
-    c[0] = row[0].clone();
-    for slot in c.iter_mut().skip(1) {
-        let mut next = Vec::with_capacity(row.len() - 1);
-        for i in 0..row.len() - 1 {
-            next.push(row[i + 1].sub_ref(&row[i]));
+    let relevant_mask = guard_relevant_mask(ops, width, guard_local);
+    let mut cur_mask = MaskKey::zeros(width);
+    for (li, p) in sub_in.iter().enumerate() {
+        if relevant_mask.test(li) {
+            shrink_horizon(k_safe, p, cap);
+            if p.c[0].is_positive() {
+                cur_mask.set(li);
+            }
         }
-        *slot = next[0].clone();
-        row = next;
     }
-    Some(NewtonPoly { c })
+
+    let budget = &pool.config().bit_budget;
+    let mut visited: FxHashMap<MaskKey, usize> = FxHashMap::default();
+    let mut history: Vec<NatMatrix> = Vec::new();
+    let mut rem = b_nat.clone();
+    let mut executed = Nat::ZERO;
+
+    while !rem.is_zero() {
+        if guard_local.is_some_and(|gl| !cur_mask.test(gl)) {
+            break;
+        }
+        if let Some(&cyc_start) = visited.get(&cur_mask) {
+            let cyc_len = history.len() - cyc_start;
+            let mut acc = NatMatrix::identity(width);
+            for m in &history[..cyc_start] {
+                acc = m.mul_mat(&acc, budget).ok()?;
+            }
+            let mut cyc_mat = history[cyc_start].clone();
+            for m in &history[cyc_start + 1..] {
+                cyc_mat = m.mul_mat(&cyc_mat, budget).ok()?;
+            }
+            let (laps, tail) = rem.div_rem_u64(cyc_len as u64);
+            if !laps.is_zero() {
+                let cyc_pow = cyc_mat.pow(&laps, budget).ok()?;
+                acc = cyc_pow.mul_mat(&acc, budget).ok()?;
+            }
+            for m in &history[cyc_start..cyc_start + tail as usize] {
+                acc = m.mul_mat(&acc, budget).ok()?;
+            }
+            return Some((apply_nat_matrix_to_polys(&acc, sub_in, deg), b_nat.clone()));
+        }
+        if visited.len() >= 64 {
+            return None;
+        }
+        visited.insert(cur_mask.clone(), history.len());
+        let (next_mask, face_mat) =
+            compile_guard_face_and_next(ops, width, &cur_mask, &relevant_mask);
+        history.push(face_mat);
+        cur_mask = next_mask;
+        executed = executed.add_u64(1);
+        rem = rem.sub_u64_checked(1).unwrap();
+    }
+
+    let mut acc = NatMatrix::identity(width);
+    for m in &history {
+        acc = m.mul_mat(&acc, budget).ok()?;
+    }
+    Some((apply_nat_matrix_to_polys(&acc, sub_in, deg), executed))
 }

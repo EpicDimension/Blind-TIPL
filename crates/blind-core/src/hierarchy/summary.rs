@@ -1,8 +1,10 @@
-use blind_bigint::{BitBudget, Nat};
+use blind_bigint::{BitBudget, Nat, SignedInt};
 use blind_ir::{classify_l0_topology, L0Topology, RegionIr};
 use std::sync::Arc;
 
-use crate::d0::{MaskKey, MatrixHash, NatMatrix, SupportGraph, SupportHash};
+use crate::d0::{MaskKey, MatrixHash, NatMatrix, SupportGraph, SupportHash, SupportMatrix};
+use crate::l0::dynamic::NewtonPoly;
+use crate::pool::Pool;
 use crate::types::{EvalError, StopResult};
 
 /// Cached structural & algebraic summary of a child `RegionIr` keyed by `IrHash`.
@@ -50,43 +52,407 @@ where
     ChildSummary::General { topology: None }
 }
 
+fn sub_identity_i128(m: &NatMatrix, indices: &[usize]) -> Option<Vec<i128>> {
+    let p = indices.len();
+    let mut nmat = vec![0i128; p * p];
+    for (ri, &r) in indices.iter().enumerate() {
+        for (ci, &c) in indices.iter().enumerate() {
+            let v = m.get(r, c).to_u64()? as i128;
+            nmat[ri * p + ci] = if ri == ci { v - 1 } else { v };
+        }
+    }
+    Some(nmat)
+}
+
+fn mul_i128_mat(a: &[i128], b: &[i128], n: usize) -> Option<Vec<i128>> {
+    let mut out = vec![0i128; n * n];
+    for r in 0..n {
+        for k in 0..n {
+            let aik = a[r * n + k];
+            if aik == 0 {
+                continue;
+            }
+            for c in 0..n {
+                let bkj = b[k * n + c];
+                if bkj == 0 {
+                    continue;
+                }
+                let prod = aik.checked_mul(bkj)?;
+                out[r * n + c] = out[r * n + c].checked_add(prod)?;
+            }
+        }
+    }
+    Some(out)
+}
+
 /// Check if `(M - I)^2 == 0` (meaning `M^k = I + k*(M - I)` cleanly, e.g. pure adders/transfers).
 #[must_use]
 pub fn is_unipotent_order_two(m: &NatMatrix) -> bool {
-    let n = m.rows;
-    if n != m.cols {
+    if m.rows != m.cols {
         return false;
     }
-    // Compute N = M - I in SignedInt? Even simpler: check N^2 == 0 directly with i128!
-    // Wait: if coefficients are large, fallback to false safely (only needed as fast check).
-    let mut nmat = vec![0i128; n * n];
-    for r in 0..n {
-        for c in 0..n {
-            let Some(v) = m.get(r, c).to_u64() else {
-                return false;
-            };
-            let iv = v as i128;
-            nmat[r * n + c] = if r == c { iv - 1 } else { iv };
+    let all: Vec<usize> = (0..m.rows).collect();
+    let Some(n1) = sub_identity_i128(m, &all) else {
+        return false;
+    };
+    let Some(n2) = mul_i128_mat(&n1, &n1, m.rows) else {
+        return false;
+    };
+    n2.iter().all(|&v| v == 0)
+}
+
+/// Check if `(M - I)^3 == 0` (meaning `M^k = I + k*(M - I) + C(k, 2)*(M - I)^2` for all `k`).
+#[must_use]
+pub fn is_unipotent_order_three(m: &NatMatrix) -> bool {
+    if m.rows != m.cols {
+        return false;
+    }
+    let all: Vec<usize> = (0..m.rows).collect();
+    let Some(n1) = sub_identity_i128(m, &all) else {
+        return false;
+    };
+    let Some(n2) = mul_i128_mat(&n1, &n1, m.rows) else {
+        return false;
+    };
+    if n2.iter().all(|&v| v == 0) {
+        return true;
+    }
+    let Some(n3) = mul_i128_mat(&n2, &n1, m.rows) else {
+        return false;
+    };
+    n3.iter().all(|&v| v == 0)
+}
+
+struct UnipotentData {
+    active: Vec<usize>,
+    n1: Vec<i128>,
+    n2: Option<Vec<i128>>,
+}
+
+fn check_unipotent_on_indices(m: &NatMatrix, indices: &[usize]) -> Option<UnipotentData> {
+    let p = indices.len();
+    if p == 0 {
+        return Some(UnipotentData {
+            active: Vec::new(),
+            n1: Vec::new(),
+            n2: None,
+        });
+    }
+    let n1 = sub_identity_i128(m, indices)?;
+    let n2 = mul_i128_mat(&n1, &n1, p)?;
+    if n2.iter().all(|&v| v == 0) {
+        return Some(UnipotentData {
+            active: indices.to_vec(),
+            n1,
+            n2: None,
+        });
+    }
+    let n3 = mul_i128_mat(&n2, &n1, p)?;
+    if n3.iter().all(|&v| v == 0) {
+        return Some(UnipotentData {
+            active: indices.to_vec(),
+            n1,
+            n2: Some(n2),
+        });
+    }
+    None
+}
+
+fn extract_unipotent_up_to_three(m: &NatMatrix, sub_in: &[NewtonPoly]) -> Option<UnipotentData> {
+    let n = m.rows;
+    if n != m.cols || sub_in.len() != n {
+        return None;
+    }
+    let all: Vec<usize> = (0..n).collect();
+    if let Some(data) = check_unipotent_on_indices(m, &all) {
+        return Some(data);
+    }
+    // Peel transient zero-row variables (e.g. `.xd` pass temporaries) when `sub_in[r] == 0`.
+    let mut is_zero_var = vec![false; n];
+    loop {
+        let mut changed = false;
+        for r in 0..n {
+            if is_zero_var[r] {
+                continue;
+            }
+            if (0..n).all(|c| is_zero_var[c] || m.get(r, c).is_zero()) {
+                if !sub_in[r].is_identically_zero() {
+                    return None;
+                }
+                is_zero_var[r] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
         }
     }
-    for r in 0..n {
-        for c in 0..n {
-            let mut sum = 0i128;
-            for k in 0..n {
-                let Some(prod) = nmat[r * n + k].checked_mul(nmat[k * n + c]) else {
-                    return false;
-                };
-                sum = match sum.checked_add(prod) {
-                    Some(s) => s,
-                    None => return false,
-                };
+    let active: Vec<usize> = (0..n).filter(|&i| !is_zero_var[i]).collect();
+    if active.len() == n {
+        return None;
+    }
+    check_unipotent_on_indices(m, &active)
+}
+
+#[inline]
+pub fn shrink_horizon(k_safe: &mut Option<Nat>, poly: &NewtonPoly, cap: &Nat) {
+    let eff_cap = k_safe.as_ref().unwrap_or(cap);
+    if let Some(h) = poly.same_sign_horizon(eff_cap) {
+        *k_safe = Some(match k_safe.take() {
+            Some(cur) => cur.min_ref(&h).clone(),
+            None => h,
+        });
+    }
+}
+
+#[must_use]
+pub fn apply_nat_matrix_to_polys(m: &NatMatrix, x: &[NewtonPoly], deg: usize) -> Vec<NewtonPoly> {
+    let mut out = vec![NewtonPoly::zero(deg); m.rows];
+    for (r, slot) in out.iter_mut().enumerate() {
+        for (c, xc) in x.iter().enumerate() {
+            let coeff = m.get(r, c);
+            if coeff.is_zero() {
+                continue;
             }
-            if sum != 0 {
-                return false;
+            let s = SignedInt::from_nat(coeff);
+            for i in 0..=deg {
+                if !xc.c[i].is_zero() {
+                    slot.c[i] = slot.c[i].add_ref(&xc.c[i].mul_ref(&s));
+                }
             }
         }
     }
-    true
+    out
+}
+
+#[inline]
+fn poly_true_degree(p: &NewtonPoly) -> usize {
+    p.c.iter().rposition(|x| !x.is_zero()).unwrap_or(0)
+}
+
+fn apply_i128_submatrix_to_polys(
+    mat: &[i128],
+    active: &[usize],
+    sub_in: &[NewtonPoly],
+    deg: usize,
+) -> Vec<NewtonPoly> {
+    let p = active.len();
+    let mut out = vec![NewtonPoly::zero(deg); p];
+    for (ai, slot) in out.iter_mut().enumerate() {
+        for (aj, &c) in active.iter().enumerate() {
+            let coeff = mat[ai * p + aj];
+            if coeff == 0 {
+                continue;
+            }
+            let s = SignedInt::from_i128(coeff);
+            let xc = &sub_in[c];
+            for i in 0..=deg {
+                if !xc.c[i].is_zero() {
+                    slot.c[i] = slot.c[i].add_ref(&xc.c[i].mul_ref(&s));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn samples_to_newton(mut row: Vec<SignedInt>, deg: usize) -> NewtonPoly {
+    let mut c = vec![SignedInt::ZERO; deg + 1];
+    c[0] = row[0].clone();
+    for slot in c.iter_mut().skip(1) {
+        let mut next = Vec::with_capacity(row.len() - 1);
+        for i in 0..row.len() - 1 {
+            next.push(row[i + 1].sub_ref(&row[i]));
+        }
+        *slot = next[0].clone();
+        row = next;
+    }
+    NewtonPoly { c }
+}
+
+/// Evaluate `M^B(k) * sub_in(k)` symbolically for unipotent order-2 (`(M - I)^2 == 0`) or
+/// order-3 (`(M - I)^3 == 0`) matrices, returning `None` if not unipotent <= 3 or degree > `deg`.
+pub fn apply_unipotent_poly_timer(
+    mat: &NatMatrix,
+    sub_in: &[NewtonPoly],
+    tpoly: &NewtonPoly,
+    deg: usize,
+) -> Option<Vec<NewtonPoly>> {
+    let uni = extract_unipotent_up_to_three(mat, sub_in)?;
+    let p = uni.active.len();
+    let deg_b = poly_true_degree(tpoly);
+    let nx = apply_i128_submatrix_to_polys(&uni.n1, &uni.active, sub_in, deg);
+    let n2x = uni
+        .n2
+        .as_ref()
+        .map(|n2| apply_i128_submatrix_to_polys(n2, &uni.active, sub_in, deg));
+
+    for ai in 0..p {
+        if !nx[ai].is_identically_zero() && deg_b + poly_true_degree(&nx[ai]) > deg {
+            return None;
+        }
+        if let Some(ref n2v) = n2x {
+            if !n2v[ai].is_identically_zero() && 2 * deg_b + poly_true_degree(&n2v[ai]) > deg {
+                return None;
+            }
+        }
+    }
+
+    let mut b_vals = Vec::with_capacity(deg + 1);
+    let mut cb2_vals = Vec::new();
+    for k in 0..=deg as u64 {
+        let bv = tpoly.eval(&Nat::from_u64(k));
+        if n2x.is_some() {
+            let cb2 = bv
+                .mul_ref(&bv.sub_ref(&SignedInt::ONE))
+                .div_exact(2)
+                .expect("B*(B-1) is always even");
+            cb2_vals.push(cb2);
+        }
+        b_vals.push(bv);
+    }
+
+    let mut out = vec![NewtonPoly::zero(deg); mat.rows];
+    for (ai, &r) in uni.active.iter().enumerate() {
+        let nx_zero = nx[ai].is_identically_zero();
+        let n2x_zero = n2x.as_ref().is_none_or(|v| v[ai].is_identically_zero());
+        if nx_zero && n2x_zero {
+            out[r] = sub_in[r].clone();
+            continue;
+        }
+        let mut samples = Vec::with_capacity(deg + 1);
+        for k in 0..=deg as u64 {
+            let kn = Nat::from_u64(k);
+            let mut val = sub_in[r].eval(&kn);
+            if !nx_zero {
+                val = val.add_ref(&b_vals[k as usize].mul_ref(&nx[ai].eval(&kn)));
+            }
+            if !n2x_zero {
+                let n2_poly = &n2x.as_ref().unwrap()[ai];
+                val = val.add_ref(&cb2_vals[k as usize].mul_ref(&n2_poly.eval(&kn)));
+            }
+            samples.push(val);
+        }
+        out[r] = samples_to_newton(samples, deg);
+    }
+    Some(out)
+}
+
+fn resolve_pure_d0_child(
+    pool: &mut Pool,
+    child: &RegionIr,
+) -> Option<(Arc<NatMatrix>, SupportGraph)> {
+    let summary = pool.get_or_build_child_summary(child);
+    let ChildSummary::PureD0 {
+        mat_hash,
+        support_hash,
+        ..
+    } = summary
+    else {
+        return None;
+    };
+    let mat = if let Some(m) = pool.get_matrix(&mat_hash) {
+        Arc::clone(m)
+    } else {
+        let ops = child.flat_ops()?;
+        let built = NatMatrix::from_d0_ops(ops, child.width);
+        pool.intern_matrix_and_support(built).2
+    };
+    let sgraph = if let Some(sg) = pool.get_support(&support_hash) {
+        sg.clone()
+    } else {
+        SupportGraph::new(SupportMatrix::from_nat_matrix(&mat))
+    };
+    Some((mat, sgraph))
+}
+
+/// Apply constant power `b_nat` of a `PureD0` child using `Pool`'s cached `ChildSummary` & matrix.
+#[allow(clippy::too_many_arguments)]
+pub fn eval_pure_d0_child_power(
+    pool: &mut Pool,
+    child: &RegionIr,
+    sub_in: &[NewtonPoly],
+    b_nat: &Nat,
+    guard_local: Option<usize>,
+    k_safe: &mut Option<Nat>,
+    cap: &Nat,
+    deg: usize,
+) -> Option<(Vec<NewtonPoly>, Nat)> {
+    let (mat, mut sgraph) = resolve_pure_d0_child(pool, child)?;
+    let executed = if let Some(gl) = guard_local {
+        if sub_in.iter().any(|p| p.c[0].is_negative()) {
+            return None;
+        }
+        let mut start_mask = MaskKey::zeros(child.width);
+        for (li, p) in sub_in.iter().enumerate() {
+            if p.c[0].is_positive() {
+                start_mask.set(li);
+            }
+        }
+        let exec = match sgraph.first_zero(&start_mask, gl) {
+            StopResult::Found(z) if &z < b_nat => z,
+            _ => b_nat.clone(),
+        };
+        let full_b = &exec == b_nat;
+        for p in sub_in {
+            if !full_b || p.c[0].is_positive() {
+                shrink_horizon(k_safe, p, cap);
+            }
+        }
+        exec
+    } else {
+        b_nat.clone()
+    };
+
+    let mpow = mat.pow(&executed, &pool.config().bit_budget).ok()?;
+    Some((apply_nat_matrix_to_polys(&mpow, sub_in, deg), executed))
+}
+
+/// Apply polynomial timer `tpoly(k)` of a unipotent (order <= 3) `PureD0` child using `Pool` caches.
+#[allow(clippy::too_many_arguments)]
+pub fn eval_pure_d0_child_poly_timer(
+    pool: &mut Pool,
+    child: &RegionIr,
+    sub_in: &[NewtonPoly],
+    tpoly: &NewtonPoly,
+    guard_local: Option<usize>,
+    k_safe: &mut Option<Nat>,
+    cap: &Nat,
+    deg: usize,
+) -> Option<Vec<NewtonPoly>> {
+    let (mat, mut sgraph) = resolve_pure_d0_child(pool, child)?;
+    if let Some(gl) = guard_local {
+        if sub_in.iter().any(|p| p.c[0].is_negative()) {
+            return None;
+        }
+        let mut start_mask = MaskKey::zeros(child.width);
+        for (li, p) in sub_in.iter().enumerate() {
+            if p.c[0].is_positive() {
+                start_mask.set(li);
+            }
+        }
+        if !matches!(sgraph.first_zero(&start_mask, gl), StopResult::Never) {
+            return None;
+        }
+        for p in sub_in {
+            if p.c[0].is_positive() {
+                shrink_horizon(k_safe, p, cap);
+            }
+        }
+    }
+
+    if let Some(res) = apply_unipotent_poly_timer(&mat, sub_in, tpoly, deg) {
+        return Some(res);
+    }
+    // If `tpoly >= 1` on `0..=k_safe` and transient vars were nonzero on pass 0, peel one pass first.
+    if tpoly.c[0].is_positive() {
+        let after_one = apply_nat_matrix_to_polys(&mat, sub_in, deg);
+        let mut one = NewtonPoly::zero(deg);
+        one.c[0] = SignedInt::ONE;
+        let rem_t = tpoly.sub_ref(&one);
+        return apply_unipotent_poly_timer(&mat, &after_one, &rem_t, deg);
+    }
+    None
 }
 
 /// Fast execution of `PureD0` child inside a `CALL(timer, guard_opt, counter_opt, child)`.
@@ -490,5 +856,137 @@ mod tests {
             .unwrap();
         assert_eq!(r_p3_big.first_zero, StopResult::Never);
         assert_eq!(r_p3_big.values[pos(&ord_p3, 7)], Nat::from_u64(6_000_002));
+    }
+
+    #[test]
+    fn unipotent_order_three_and_poly_timer_composition() {
+        use super::{apply_unipotent_poly_timer, is_unipotent_order_three};
+        use crate::d0::NatMatrix;
+        use crate::l0::dynamic::NewtonPoly;
+        use blind_bigint::SignedInt;
+
+        assert!(is_unipotent_order_three(&NatMatrix::identity(3)));
+        let ord3 = NatMatrix::from_dense(
+            3,
+            3,
+            [1, 1, 0, 0, 1, 1, 0, 0, 1]
+                .into_iter()
+                .map(Nat::from_u64)
+                .collect(),
+        );
+        assert!(is_unipotent_order_three(&ord3));
+        let ord4 = NatMatrix::from_dense(
+            4,
+            4,
+            [1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1]
+                .into_iter()
+                .map(Nat::from_u64)
+                .collect(),
+        );
+        assert!(!is_unipotent_order_three(&ord4));
+
+        // B(k) = k + 1 on [0, 1, 1] => out[0](k) = (k+1)*(k+2)/2
+        let sub_in = vec![
+            NewtonPoly {
+                c: vec![SignedInt::ZERO; 4],
+            },
+            NewtonPoly {
+                c: vec![
+                    SignedInt::ONE,
+                    SignedInt::ZERO,
+                    SignedInt::ZERO,
+                    SignedInt::ZERO,
+                ],
+            },
+            NewtonPoly {
+                c: vec![
+                    SignedInt::ONE,
+                    SignedInt::ZERO,
+                    SignedInt::ZERO,
+                    SignedInt::ZERO,
+                ],
+            },
+        ];
+        let tpoly = NewtonPoly {
+            c: vec![
+                SignedInt::ONE,
+                SignedInt::ONE,
+                SignedInt::ZERO,
+                SignedInt::ZERO,
+            ],
+        };
+        let out = apply_unipotent_poly_timer(&ord3, &sub_in, &tpoly, 3).unwrap();
+        for k in 0u64..=5 {
+            assert_eq!(
+                out[0].eval(&Nat::from_u64(k)),
+                SignedInt::from_i64(((k + 1) * (k + 2) / 2) as i64)
+            );
+        }
+
+        // End-to-end hierarchical $triangular child with temp vars (3,4,5) & linear outer timer:
+        let mut pool = Pool::default();
+        let tree = vec![
+            Node::Call {
+                header: Row::new(smallvec![6], smallvec![], smallvec![]),
+                body: vec![
+                    Node::Ordinary(Row::new(smallvec![1], smallvec![], smallvec![3, 4])),
+                    Node::Ordinary(Row::new(smallvec![3], smallvec![], smallvec![0])),
+                    Node::Ordinary(Row::new(smallvec![4], smallvec![], smallvec![1])),
+                    Node::Ordinary(Row::new(smallvec![2], smallvec![], smallvec![1, 5])),
+                    Node::Ordinary(Row::new(smallvec![5], smallvec![], smallvec![2])),
+                ],
+            },
+            Node::Ordinary(Row::new(smallvec![7], smallvec![], smallvec![6, 8])),
+            Node::Ordinary(Row::new(smallvec![8], smallvec![], smallvec![7])),
+            Node::Ordinary(Row::new(smallvec![9], smallvec![], smallvec![7, 10])),
+            Node::Ordinary(Row::new(smallvec![10], smallvec![], smallvec![9])),
+            Node::Ordinary(Row::new(smallvec![11, 2], smallvec![], smallvec![12])),
+            Node::Ordinary(Row::new(smallvec![12], smallvec![], smallvec![2])),
+        ];
+        let (ir, ord) = build_ir(&tree);
+        let orig = [0, 1, 1, 0, 0, 0, 1, 2, 0, 1, 0, 20, 0];
+        let init = remap_init(&orig, &ord);
+        for t in [1, 5, 12, 25] {
+            let _ = assert_matches_literal(&mut pool, &ir, &init, t, Some(pos(&ord, 2)));
+        }
+        let big = pool
+            .evaluate(&ir, &init, &Nat::from_u64(10_000), Some(pos(&ord, 2)))
+            .unwrap();
+        assert_eq!(big.first_zero, StopResult::Never);
+        assert!(!big.values[pos(&ord, 0)].is_zero());
+    }
+
+    #[test]
+    fn guarded_flat_child_constant_timer_induction() {
+        let mut pool = Pool::default();
+        // Period-2 GuardFlow child (x2 <-> x12; x0 += x1 when x2 > 0) with constant timer=20 > 16:
+        let tree = vec![
+            Node::Call {
+                header: Row::new(smallvec![3], smallvec![], smallvec![9]),
+                body: vec![
+                    Node::Ordinary(Row::new(smallvec![1], smallvec![2], smallvec![10])),
+                    Node::Ordinary(Row::new(smallvec![10], smallvec![], smallvec![1, 0])),
+                    Node::Ordinary(Row::new(smallvec![2], smallvec![], smallvec![11])),
+                    Node::Ordinary(Row::new(smallvec![12], smallvec![], smallvec![2])),
+                    Node::Ordinary(Row::new(smallvec![11], smallvec![], smallvec![12])),
+                ],
+            },
+            Node::Ordinary(Row::new(smallvec![5], smallvec![], smallvec![3, 6])),
+            Node::Ordinary(Row::new(smallvec![6], smallvec![], smallvec![5])),
+            Node::Ordinary(Row::new(smallvec![7, 1], smallvec![], smallvec![8])),
+            Node::Ordinary(Row::new(smallvec![8], smallvec![], smallvec![1])),
+        ];
+        let (ir, ord) = build_ir(&tree);
+        let orig = [0, 1, 1, 20, 0, 20, 0, 50, 0, 0, 0, 0, 0];
+        let init = remap_init(&orig, &ord);
+        for t in [1, 5, 25, 60] {
+            let _ = assert_matches_literal(&mut pool, &ir, &init, t, Some(pos(&ord, 1)));
+        }
+        let r_big = pool
+            .evaluate(&ir, &init, &Nat::from_u64(100_000), Some(pos(&ord, 1)))
+            .unwrap();
+        assert_eq!(r_big.first_zero, StopResult::Never);
+        assert_eq!(r_big.values[pos(&ord, 0)], Nat::from_u64(1_000_000));
+        assert_eq!(r_big.values[pos(&ord, 9)], Nat::from_u64(2_000_000));
     }
 }
