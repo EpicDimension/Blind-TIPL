@@ -1,8 +1,10 @@
 pub mod codec_bin;
 pub mod schema;
 
+use blind_bigint::Nat;
 use blind_core::d0::{MatrixHash, NatMatrix, SupportGraph, SupportHash};
 use blind_core::hierarchy::summary::ChildSummary;
+use blind_core::pool::Limits;
 use blind_core::Pool;
 use blind_ir::{IrHash, RegionIr};
 use core::fmt;
@@ -62,6 +64,56 @@ fn read_hash16(bytes: &[u8], label: &str) -> Result<[u8; 16], StoreError> {
     let mut out = [0u8; 16];
     out.copy_from_slice(bytes);
     Ok(out)
+}
+
+fn write_opt_u64(dst: &mut [u8], val: Option<u64>) {
+    match val {
+        Some(v) => {
+            dst[0] = 1;
+            dst[1..9].copy_from_slice(&v.to_le_bytes());
+        }
+        None => {
+            dst[0] = 0;
+            dst[1..9].fill(0);
+        }
+    }
+}
+
+fn read_opt_u64(src: &[u8]) -> Result<Option<u64>, StoreError> {
+    match src[0] {
+        0 => Ok(None),
+        1 => {
+            let mut buf = [0u8; 8];
+            buf.copy_from_slice(&src[1..9]);
+            Ok(Some(u64::from_le_bytes(buf)))
+        }
+        _ => Err(StoreError::Decode("invalid limits_key tag".into())),
+    }
+}
+
+fn encode_limits(limits: &Limits) -> [u8; 36] {
+    let mut out = [0u8; 36];
+    write_opt_u64(&mut out[0..9], limits.max_depth);
+    write_opt_u64(&mut out[9..18], limits.max_deltas);
+    write_opt_u64(&mut out[18..27], limits.max_variables);
+    write_opt_u64(&mut out[27..36], limits.max_children);
+    out
+}
+
+fn decode_limits(bytes: &[u8]) -> Result<Limits, StoreError> {
+    if bytes.len() != 36 {
+        return Err(StoreError::Decode("invalid limits_key length".into()));
+    }
+    let limits = Limits {
+        max_depth: read_opt_u64(&bytes[0..9])?,
+        max_deltas: read_opt_u64(&bytes[9..18])?,
+        max_variables: read_opt_u64(&bytes[18..27])?,
+        max_children: read_opt_u64(&bytes[27..36])?,
+    };
+    limits
+        .validate()
+        .map_err(|e| StoreError::Decode(e.to_string()))?;
+    Ok(limits)
 }
 
 fn write_ir_rows<'a>(
@@ -176,6 +228,31 @@ fn write_d0_link_rows<'a>(
     Ok(written)
 }
 
+fn write_pid_index_rows<'a>(
+    tx: &Transaction<'_>,
+    now: i64,
+    items: impl Iterator<Item = (&'a (Nat, Limits), &'a IrHash)>,
+) -> Result<usize, StoreError> {
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO pid_index (pid_dec, limits_key, ir_hash, updated_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(pid_dec, limits_key) DO UPDATE SET ir_hash = excluded.ir_hash, updated_at = excluded.updated_at",
+    )?;
+    let mut written = 0usize;
+    for ((pid, limits), ih) in items {
+        let pid_dec = pid.to_decimal_string();
+        let limits_key = encode_limits(limits);
+        stmt.execute(params![
+            pid_dec,
+            limits_key.as_slice(),
+            ih.0.as_slice(),
+            now
+        ])?;
+        written += 1;
+    }
+    Ok(written)
+}
+
 /// Versioned SQLite WAL disk store for canonical mathematical mnemotechnics.
 pub struct DiskStore {
     conn: Connection,
@@ -204,6 +281,7 @@ impl DiskStore {
         written += write_support_rows(&tx, now, pool.support_entries())?;
         written += write_summary_rows(&tx, now, pool.summary_entries())?;
         written += write_d0_link_rows(&tx, now, pool.d0_links())?;
+        written += write_pid_index_rows(&tx, now, pool.pid_index_entries())?;
 
         tx.commit()?;
         pool.clear_dirty();
@@ -251,6 +329,7 @@ impl DiskStore {
             pool.dirty_d0_link_hashes()
                 .filter_map(|h| pool.get_d0_link(h).map(|pair| (h, pair))),
         )?;
+        written += write_pid_index_rows(&tx, now, pool.dirty_pid_index_entries())?;
 
         tx.commit()?;
         pool.clear_dirty();
@@ -337,6 +416,23 @@ impl DiskStore {
                 let mh = read_hash16(&row.get::<_, Vec<u8>>(1)?, "matrix hash")?;
                 let sh = read_hash16(&row.get::<_, Vec<u8>>(2)?, "support hash")?;
                 pool.insert_loaded_d0_link(IrHash(ih), MatrixHash(mh), SupportHash(sh));
+                loaded += 1;
+            }
+        }
+
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT pid_dec, limits_key, ir_hash FROM pid_index ORDER BY updated_at DESC",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let pid_dec: String = row.get(0)?;
+                let pid = Nat::from_decimal_str(&pid_dec).map_err(StoreError::Decode)?;
+                let lk: Vec<u8> = row.get(1)?;
+                let limits = decode_limits(&lk)?;
+                let hb: Vec<u8> = row.get(2)?;
+                let ih = read_hash16(&hb, "ir hash")?;
+                pool.insert_loaded_pid_index(pid, limits, IrHash(ih));
                 loaded += 1;
             }
         }
@@ -468,13 +564,17 @@ impl DiskStore {
                     break;
                 }
             }
-            let orphan_deleted = tx.execute(
+            let orphan_d0_deleted = tx.execute(
                 "DELETE FROM d0_links WHERE ir_hash NOT IN (SELECT ir_hash FROM ir_programs)",
+                [],
+            )?;
+            let orphan_pid_deleted = tx.execute(
+                "DELETE FROM pid_index WHERE ir_hash NOT IN (SELECT ir_hash FROM ir_programs)",
                 [],
             )?;
             tx.commit()?;
 
-            total_deleted += round_deleted + orphan_deleted;
+            total_deleted += round_deleted + orphan_d0_deleted + orphan_pid_deleted;
             if round_deleted == 0 {
                 break;
             }
@@ -494,8 +594,6 @@ impl DiskStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blind_bigint::Nat;
-    use blind_codec::Limits;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -595,11 +693,10 @@ mod tests {
             assert!(loaded >= 4);
             assert!(!pool2.has_dirty());
 
-            // Reloaded pool resolves PID 7 d0_link without dirtying or recomputing matrix.
+            // Reloaded pool resolves PID 7 from pid_index + d0_link without dirtying or recomputing.
             let ir7 = pool2
                 .analyze(&Nat::from_u64(7), &Limits::default(), None)
                 .unwrap();
-            // Note: analyze added (7, Limits) to pid_index, and ir7 was already loaded from disk -> still not dirty!
             assert!(!pool2.has_dirty());
             let misses_before = pool2.stats().matrix_misses;
             let res = pool2
@@ -669,7 +766,7 @@ mod tests {
         let after = store.stats().unwrap();
         assert!(after.total_payload_bytes <= target);
 
-        // Verify no orphaned d0_links remain.
+        // Verify no orphaned d0_links or pid_index rows remain.
         let orphan_count: i64 = store
             .conn
             .query_row(
@@ -679,6 +776,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(orphan_count, 0);
+        let orphan_pid_count: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM pid_index WHERE ir_hash NOT IN (SELECT ir_hash FROM ir_programs)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphan_pid_count, 0);
 
         // Pruning down to 0 clears all tables cleanly and stops without infinite looping.
         let deleted_rest = store.prune_lru(0).unwrap();
@@ -689,6 +795,70 @@ mod tests {
         store.checkpoint_truncate().unwrap();
 
         drop(store);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn sqlite_wal_pid_index_zero_decode_reload() {
+        let mut path = std::env::temp_dir();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        path.push(format!("blind_a4_pid_index_test_{stamp}.sqlite"));
+
+        let expected_values;
+        {
+            let mut pool = Pool::default();
+            let ir = pool
+                .analyze(&Nat::from_u64(1771), &Limits::l0(), None)
+                .unwrap();
+            let res = pool
+                .evaluate(
+                    &ir,
+                    &[Nat::from_u64(1), Nat::from_u64(3), Nat::from_u64(10)],
+                    &Nat::from_u64(10),
+                    Some(0),
+                )
+                .unwrap();
+            expected_values = res.values;
+
+            let mut store = DiskStore::open(&path).unwrap();
+            let written = store.save_pool_delta(&mut pool).unwrap();
+            assert!(written >= 2);
+            assert!(!pool.has_dirty());
+        }
+
+        {
+            let store = DiskStore::open(&path).unwrap();
+            let mut pool2 = Pool::default();
+            let tracked_before = pool2.stats().tracked_bytes;
+            let loaded = store.load_into_pool(&mut pool2).unwrap();
+            assert!(loaded >= 2);
+            assert!(!pool2.has_dirty());
+            assert!(pool2.stats().tracked_bytes > tracked_before);
+
+            let ir = pool2
+                .analyze(&Nat::from_u64(1771), &Limits::l0(), None)
+                .unwrap();
+            let st = pool2.stats();
+            assert_eq!(st.ir_hits, 1);
+            assert_eq!(st.ir_misses, 0);
+            assert!(!pool2.has_dirty());
+
+            let res = pool2
+                .evaluate(
+                    &ir,
+                    &[Nat::from_u64(1), Nat::from_u64(3), Nat::from_u64(10)],
+                    &Nat::from_u64(10),
+                    Some(0),
+                )
+                .unwrap();
+            assert_eq!(res.values, expected_values);
+        }
+
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));

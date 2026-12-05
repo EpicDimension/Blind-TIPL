@@ -533,6 +533,33 @@ class Pool:
         d.pop("ok", None)
         return d
 
+    def attach_disk(self, path: str | Path) -> int:
+        if not self._ptr:
+            raise RuntimeError("Pool is closed")
+        out_loaded = ctypes.c_uint64(0)
+        rc = self._nat.lib.blind_pool_attach_disk(
+            self._ptr,
+            str(path).encode("utf-8"),
+            ctypes.byref(out_loaded),
+        )
+        if rc != 0:
+            raise RuntimeError(f"failed to attach disk store '{path}' (code {rc})")
+        return int(out_loaded.value)
+
+    def flush_disk(self) -> int:
+        if not self._ptr:
+            raise RuntimeError("Pool is closed")
+        out_written = ctypes.c_uint64(0)
+        rc = self._nat.lib.blind_pool_flush_disk(
+            self._ptr,
+            ctypes.byref(out_written),
+        )
+        if rc == -2:
+            raise RuntimeError("no disk store attached to Pool")
+        if rc != 0:
+            raise RuntimeError(f"failed to flush attached disk store (code {rc})")
+        return int(out_written.value)
+
     def prune_disk(self, path: str | Path, max_bytes: int) -> int:
         if not self._ptr:
             raise RuntimeError("Pool is closed")
