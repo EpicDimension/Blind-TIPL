@@ -139,10 +139,23 @@ pub fn eval_l0_collaborative(
                 GuardFlowPlan::new(d0_sub, width)
             });
 
-            let pred_res =
+            let pred_res = if width <= 64 && delta_cone.iter().all(CompactOp::is_delta) {
+                let triggers: SmallVec<[u64; 8]> = delta_cone
+                    .iter()
+                    .map(|d| {
+                        let mut m = (1u64 << d.sources[0]) | (1u64 << d.sources[1]);
+                        for &g in d.guard_slice() {
+                            m |= 1u64 << g;
+                        }
+                        m
+                    })
+                    .collect();
+                gf.evaluate_until_conjunctions(&state, &rem, stop_variable, budget, &triggers)?
+            } else {
                 gf.evaluate_until_predicate(&state, &rem, stop_variable, budget, |mask| {
                     any_delta_can_fire_in_pass(&delta_cone, width, mask)
-                })?;
+                })?
+            };
 
             if pred_res.eval.terminated || !pred_res.triggered || pred_res.eval.steps == rem {
                 return Ok(combine_tail(&done, pred_res.eval));
