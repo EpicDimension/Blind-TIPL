@@ -131,42 +131,30 @@ impl NatMatrix {
 
     pub fn mul_vec(&self, x: &[Nat], budget: &BitBudget) -> Result<Vec<Nat>, EvalError> {
         debug_assert_eq!(self.cols, x.len());
-        if self.data.iter().all(|v| v.to_u64().is_some()) && x.iter().all(|v| v.to_u64().is_some())
-        {
-            return self.mul_vec_u64_fast(x, budget);
-        }
-        let mut out = vec![Nat::ZERO; self.rows];
-        for (r, slot) in out.iter_mut().enumerate().take(self.rows) {
-            *slot = self.mul_vec_row_exact(r, x, budget)?;
-        }
-        Ok(out)
-    }
-
-    fn mul_vec_u64_fast(&self, x: &[Nat], budget: &BitBudget) -> Result<Vec<Nat>, EvalError> {
         let mut out = Vec::with_capacity(self.rows);
         for r in 0..self.rows {
             let row_start = r * self.cols;
             let mut acc: u128 = 0;
-            let mut overflowed = false;
+            let mut fallback = false;
             for c in 0..self.cols {
-                let a = self.data[row_start + c].to_u64().unwrap();
-                if a == 0 {
+                let a_nat = &self.data[row_start + c];
+                if a_nat.is_zero() {
                     continue;
                 }
-                let xv = x[c].to_u64().unwrap();
-                if xv == 0 {
+                let x_nat = &x[c];
+                if x_nat.is_zero() {
                     continue;
                 }
-                // u64 * u64 never overflows u128.
-                let prod = (a as u128) * (xv as u128);
-                if let Some(next) = acc.checked_add(prod) {
-                    acc = next;
-                } else {
-                    overflowed = true;
-                    break;
+                if let (Some(av), Some(xv)) = (a_nat.to_u64(), x_nat.to_u64()) {
+                    if let Some(next) = acc.checked_add((av as u128) * (xv as u128)) {
+                        acc = next;
+                        continue;
+                    }
                 }
+                fallback = true;
+                break;
             }
-            if overflowed {
+            if fallback {
                 out.push(self.mul_vec_row_exact(r, x, budget)?);
             } else {
                 budget.check_value_bits(u128_bit_len(acc))?;
@@ -200,12 +188,8 @@ impl NatMatrix {
     pub fn mul_mat(&self, rhs: &Self, budget: &BitBudget) -> Result<Self, EvalError> {
         debug_assert_eq!(self.cols, rhs.rows);
         budget.check_matrix_dims(self.rows, rhs.cols)?;
-        if self.data.iter().all(|v| v.to_u64().is_some())
-            && rhs.data.iter().all(|v| v.to_u64().is_some())
-        {
-            if let Some(res) = self.mul_mat_u64_fast(rhs, budget)? {
-                return Ok(res);
-            }
+        if let Some(res) = self.mul_mat_u64_fast(rhs, budget)? {
+            return Ok(res);
         }
         self.mul_mat_exact(rhs, budget)
     }
@@ -216,17 +200,23 @@ impl NatMatrix {
             let a_row = r * self.cols;
             let out_row = r * rhs.cols;
             for k in 0..self.cols {
-                let aik = self.data[a_row + k].to_u64().unwrap();
-                if aik == 0 {
+                let a_nat = &self.data[a_row + k];
+                if a_nat.is_zero() {
                     continue;
                 }
+                let Some(aik) = a_nat.to_u64() else {
+                    return Ok(None);
+                };
                 let aik128 = aik as u128;
                 let b_row = k * rhs.cols;
                 for c in 0..rhs.cols {
-                    let bkj = rhs.data[b_row + c].to_u64().unwrap();
-                    if bkj == 0 {
+                    let b_nat = &rhs.data[b_row + c];
+                    if b_nat.is_zero() {
                         continue;
                     }
+                    let Some(bkj) = b_nat.to_u64() else {
+                        return Ok(None);
+                    };
                     let prod = aik128 * (bkj as u128);
                     let Some(next) = acc[out_row + c].checked_add(prod) else {
                         return Ok(None);
@@ -359,11 +349,18 @@ impl NatMatrix {
             return Ok(peeled);
         }
 
+        // Engine 3.75: SCC decomposition + sparse CSR binary powering for n > 4, steps >= 8.
+        if self.rows > 4 && *steps >= Nat::from_u64(8) {
+            if let Some(scc_res) = crate::d0::scc::try_apply_scc_power(self, x, steps, budget)? {
+                return Ok(scc_res);
+            }
+        }
+
         // Engine 4: Binary exponentiation M^T * x via M^{2^k} applied to vector.
         self.apply_binary_power_vec(x, steps, budget)
     }
 
-    fn submatrix(&self, indices: &[usize]) -> Self {
+    pub(crate) fn submatrix(&self, indices: &[usize]) -> Self {
         let m = indices.len();
         let mut data = Vec::with_capacity(m * m);
         for &r in indices {
@@ -384,26 +381,10 @@ impl NatMatrix {
         budget: &BitBudget,
     ) -> Result<Option<Vec<Nat>>, EvalError> {
         let n = self.rows;
-        let mut perm_zero = vec![false; n];
-        let mut row_depth = 0usize;
-        loop {
-            let mut layer = Vec::new();
-            for (r, &pz) in perm_zero.iter().enumerate() {
-                if !pz && (0..n).all(|c| perm_zero[c] || self.get(r, c).is_zero()) {
-                    layer.push(r);
-                }
-            }
-            if layer.is_empty() {
-                break;
-            }
-            for r in layer {
-                perm_zero[r] = true;
-            }
-            row_depth += 1;
-        }
+        let (perm_zero, row_depth) = peel_zero_axes(n, |r, c| self.get(r, c).is_zero());
 
         if row_depth == 0 {
-            let (dead_col, col_depth) = peel_dead_cols(self);
+            let (dead_col, col_depth) = peel_zero_axes(n, |c, r| self.get(r, c).is_zero());
             if col_depth == 0 {
                 return Ok(None);
             }
@@ -435,7 +416,7 @@ impl NatMatrix {
         let rem = steps.sub_u64_checked(row_depth as u64).unwrap();
         let sub_m = self.submatrix(&alive);
         let sub_x: Vec<Nat> = alive.iter().map(|&i| cur[i].clone()).collect();
-        let (dead_col, col_depth) = peel_dead_cols(&sub_m);
+        let (dead_col, col_depth) = peel_zero_axes(sub_m.rows, |c, r| sub_m.get(r, c).is_zero());
         let sub_res = if col_depth == 0 {
             sub_m.apply_power(&sub_x, &rem, budget)?
         } else if let Some(res) =
@@ -485,7 +466,7 @@ impl NatMatrix {
         Ok(acc)
     }
 
-    fn apply_binary_power_vec(
+    pub(crate) fn apply_binary_power_vec(
         &self,
         x: &[Nat],
         steps: &Nat,
@@ -774,30 +755,29 @@ fn poly_pow_mod_t(
 }
 
 #[inline]
-const fn u128_bit_len(v: u128) -> u64 {
+pub(crate) const fn u128_bit_len(v: u128) -> u64 {
     (128 - v.leading_zeros()) as u64
 }
 
-fn peel_dead_cols(mat: &NatMatrix) -> (Vec<bool>, usize) {
-    let m = mat.rows;
-    let mut dead_col = vec![false; m];
-    let mut col_depth = 0usize;
+fn peel_zero_axes(m: usize, is_zero: impl Fn(usize, usize) -> bool) -> (Vec<bool>, usize) {
+    let mut dead = vec![false; m];
+    let mut depth = 0usize;
     loop {
         let mut layer = Vec::new();
-        for (c, &dc) in dead_col.iter().enumerate() {
-            if !dc && (0..m).all(|r| dead_col[r] || mat.get(r, c).is_zero()) {
-                layer.push(c);
+        for (a, &da) in dead.iter().enumerate() {
+            if !da && (0..m).all(|b| dead[b] || is_zero(a, b)) {
+                layer.push(a);
             }
         }
         if layer.is_empty() {
             break;
         }
-        for c in layer {
-            dead_col[c] = true;
+        for a in layer {
+            dead[a] = true;
         }
-        col_depth += 1;
+        depth += 1;
     }
-    (dead_col, col_depth)
+    (dead, depth)
 }
 
 fn apply_with_col_peel(
