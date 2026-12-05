@@ -1,0 +1,386 @@
+use blind_bigint::{BitBudget, Nat};
+use blind_ir::{CompactOp, RegionIr, RegionItem};
+
+use crate::types::{EvalError, EvalResult, StopResult};
+
+/// Execute one ordinary instruction on a `Nat` state slice.
+#[inline]
+pub fn exec_op_nat(op: &CompactOp, state: &mut [Nat]) {
+    for &g in op.guard_slice() {
+        if state[g as usize].is_zero() {
+            return;
+        }
+    }
+    if op.nsrc == 1 {
+        let s = op.sources[0] as usize;
+        if state[s].is_zero() {
+            return;
+        }
+        let amount = core::mem::replace(&mut state[s], Nat::ZERO);
+        for &d in op.target_slice() {
+            state[d as usize].add_assign_owned(&amount);
+        }
+    } else {
+        let s0 = op.sources[0] as usize;
+        let s1 = op.sources[1] as usize;
+        if state[s0].is_zero() || state[s1].is_zero() {
+            return;
+        }
+        let amount = state[s0].min_ref(&state[s1]).clone();
+        state[s0].sub_assign_ref(&amount);
+        state[s1].sub_assign_ref(&amount);
+        for &d in op.target_slice() {
+            state[d as usize].add_assign_owned(&amount);
+        }
+    }
+}
+
+/// Fast `u64` single-pass over flat ops; returns `false` on `u64` addition overflow.
+#[inline]
+pub fn try_step_ops_u64(ops: &[CompactOp], state: &mut [u64]) -> bool {
+    for op in ops {
+        let mut active = true;
+        for &g in op.guard_slice() {
+            if state[g as usize] == 0 {
+                active = false;
+                break;
+            }
+        }
+        if !active {
+            continue;
+        }
+        if op.nsrc == 1 {
+            let s = op.sources[0] as usize;
+            let amt = state[s];
+            if amt == 0 {
+                continue;
+            }
+            state[s] = 0;
+            for &d in op.target_slice() {
+                let Some(sum) = state[d as usize].checked_add(amt) else {
+                    return false;
+                };
+                state[d as usize] = sum;
+            }
+        } else {
+            let s0 = op.sources[0] as usize;
+            let s1 = op.sources[1] as usize;
+            let amt = state[s0].min(state[s1]);
+            if amt == 0 {
+                continue;
+            }
+            state[s0] -= amt;
+            state[s1] -= amt;
+            for &d in op.target_slice() {
+                let Some(sum) = state[d as usize].checked_add(amt) else {
+                    return false;
+                };
+                state[d as usize] = sum;
+            }
+        }
+    }
+    true
+}
+
+#[inline]
+pub fn step_ops_nat(ops: &[CompactOp], state: &mut [Nat]) {
+    for op in ops {
+        exec_op_nat(op, state);
+    }
+}
+
+pub fn check_state_budget(state: &[Nat], budget: &BitBudget) -> Result<(), EvalError> {
+    for v in state {
+        budget.check_value_bits(v.bit_len())?;
+    }
+    Ok(())
+}
+
+/// Explicit-stack exact pass of a `RegionIr` (never recurses on the Rust call stack).
+pub fn step_region_literal(
+    root: &RegionIr,
+    state: &mut [Nat],
+    budget: &BitBudget,
+) -> Result<(), EvalError> {
+    if let Some(ops) = root.flat_ops() {
+        step_ops_nat(ops, state);
+        return check_state_budget(state, budget);
+    }
+
+    struct Frame<'a> {
+        region: &'a RegionIr,
+        item_idx: usize,
+        /// Maps this frame's local coordinate -> root coordinate.
+        local_to_root: Vec<u32>,
+        /// For active CALL frame: remaining budget, completed passes, header coords in root.
+        call_info: Option<CallFrameInfo>,
+    }
+
+    struct CallFrameInfo {
+        timer_root: u32,
+        guard_root: Option<u32>,
+        counter_root: Option<u32>,
+        initial_budget: Nat,
+        completed: Nat,
+    }
+
+    let id_map: Vec<u32> = (0..root.width as u32).collect();
+    let mut stack = vec![Frame {
+        region: root,
+        item_idx: 0,
+        local_to_root: id_map,
+        call_info: None,
+    }];
+
+    while let Some(frame) = stack.last_mut() {
+        if frame.item_idx == frame.region.items.len() {
+            if let Some(info) = &mut frame.call_info {
+                info.completed = info.completed.add_u64(1);
+                let guard_ok = info.guard_root.is_none_or(|g| !state[g as usize].is_zero());
+                if info.completed < info.initial_budget && guard_ok {
+                    frame.item_idx = 0;
+                    continue;
+                }
+                let completed = info.completed.clone();
+                let timer_root = info.timer_root;
+                let counter_root = info.counter_root;
+                state[timer_root as usize].sub_assign_ref(&completed);
+                if let Some(c) = counter_root {
+                    state[c as usize].add_assign_owned(&completed);
+                }
+                check_state_budget(state, budget)?;
+            }
+            stack.pop();
+            continue;
+        }
+
+        let item_idx = frame.item_idx;
+        frame.item_idx += 1;
+        match &frame.region.items[item_idx] {
+            RegionItem::FlatBlock(ops) => {
+                let map = &frame.local_to_root;
+                for op in ops {
+                    let mapped = op.remap(map);
+                    exec_op_nat(&mapped, state);
+                }
+                check_state_budget(state, budget)?;
+            }
+            RegionItem::CallNode {
+                timer,
+                guard,
+                counter,
+                child,
+                local_to_parent,
+            } => {
+                let timer_root = frame.local_to_root[*timer as usize];
+                let guard_root = guard.map(|g| frame.local_to_root[g as usize]);
+                let counter_root = counter.map(|c| frame.local_to_root[c as usize]);
+                let initial_budget = state[timer_root as usize].clone();
+                let guard_ok = guard_root.is_none_or(|g| !state[g as usize].is_zero());
+                if initial_budget.is_zero() || !guard_ok {
+                    continue;
+                }
+                let child_to_root: Vec<u32> = local_to_parent
+                    .iter()
+                    .map(|&pv| frame.local_to_root[pv as usize])
+                    .collect();
+                stack.push(Frame {
+                    region: child,
+                    item_idx: 0,
+                    local_to_root: child_to_root,
+                    call_info: Some(CallFrameInfo {
+                        timer_root,
+                        guard_root,
+                        counter_root,
+                        initial_budget,
+                        completed: Nat::ZERO,
+                    }),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Exact literal evaluator with Brent cycle detection for large horizons.
+pub fn eval_region_literal(
+    root: &RegionIr,
+    initial: &[Nat],
+    steps: &Nat,
+    stop_variable: Option<usize>,
+    budget: &BitBudget,
+) -> Result<EvalResult, EvalError> {
+    if initial.len() != root.width {
+        return Err(EvalError::InvalidInput(format!(
+            "expected {} inputs, got {}",
+            root.width,
+            initial.len()
+        )));
+    }
+    if let Some(sv) = stop_variable {
+        if sv >= root.width {
+            return Err(EvalError::InvalidInput(format!(
+                "stop_variable {sv} out of range {}",
+                root.width
+            )));
+        }
+    }
+    check_state_budget(initial, budget)?;
+
+    let mut state = initial.to_vec();
+    if let Some(sv) = stop_variable {
+        if state[sv].is_zero() {
+            return Ok(EvalResult {
+                values: state,
+                steps: Nat::ZERO,
+                first_zero: StopResult::Found(Nat::ZERO),
+                terminated: true,
+            });
+        }
+    }
+
+    if steps.is_zero() {
+        return Ok(EvalResult {
+            values: state,
+            steps: Nat::ZERO,
+            first_zero: if stop_variable.is_some() {
+                StopResult::UpTo(Nat::ZERO)
+            } else {
+                StopResult::Never
+            },
+            terminated: false,
+        });
+    }
+
+    // Fast u64 flat loop when everything fits in u64 and steps is moderate.
+    if let (Some(ops), Some(t_u64)) = (root.flat_ops(), steps.to_u64()) {
+        if t_u64 <= 1024 && state.iter().all(|v| v.to_u64().is_some()) {
+            let mut ustate: Vec<u64> = state.iter().map(|v| v.to_u64().unwrap()).collect();
+            let mut backup = ustate.clone();
+            let mut done = 0u64;
+            let mut overflowed = false;
+            while done < t_u64 {
+                if !try_step_ops_u64(ops, &mut ustate) {
+                    overflowed = true;
+                    break;
+                }
+                done += 1;
+                backup.copy_from_slice(&ustate);
+                if let Some(sv) = stop_variable {
+                    if ustate[sv] == 0 {
+                        let out: Vec<Nat> = ustate.into_iter().map(Nat::from_u64).collect();
+                        check_state_budget(&out, budget)?;
+                        let d = Nat::from_u64(done);
+                        return Ok(EvalResult {
+                            values: out,
+                            steps: d.clone(),
+                            first_zero: StopResult::Found(d),
+                            terminated: true,
+                        });
+                    }
+                }
+            }
+            if !overflowed {
+                let out: Vec<Nat> = ustate.into_iter().map(Nat::from_u64).collect();
+                check_state_budget(&out, budget)?;
+                return Ok(EvalResult {
+                    values: out,
+                    steps: steps.clone(),
+                    first_zero: StopResult::UpTo(steps.clone()),
+                    terminated: false,
+                });
+            }
+            // Restore last non-overflowed state and finish with Nat + Brent.
+            state = backup.into_iter().map(Nat::from_u64).collect();
+            let rem = t_u64 - done;
+            return eval_nat_with_brent(
+                root,
+                state,
+                &Nat::from_u64(done),
+                &Nat::from_u64(rem),
+                stop_variable,
+                budget,
+            );
+        }
+    }
+
+    eval_nat_with_brent(root, state, &Nat::ZERO, steps, stop_variable, budget)
+}
+
+fn eval_nat_with_brent(
+    root: &RegionIr,
+    mut state: Vec<Nat>,
+    done_offset: &Nat,
+    remaining: &Nat,
+    stop_variable: Option<usize>,
+    budget: &BitBudget,
+) -> Result<EvalResult, EvalError> {
+    let mut done = done_offset.clone();
+    let mut rem = remaining.clone();
+
+    // Brent's cycle detection over exact state vectors.
+    let mut power = 1u64;
+    let mut lam = 0u64;
+    let mut tortoise = state.clone();
+
+    while !rem.is_zero() {
+        step_region_literal(root, &mut state, budget)?;
+        done = done.add_u64(1);
+        rem = rem.sub_u64_checked(1).unwrap();
+        lam += 1;
+
+        if let Some(sv) = stop_variable {
+            if state[sv].is_zero() {
+                return Ok(EvalResult {
+                    values: state,
+                    steps: done.clone(),
+                    first_zero: StopResult::Found(done),
+                    terminated: true,
+                });
+            }
+        }
+
+        if state == tortoise && !rem.is_zero() {
+            // Exact state cycle of length `lam` where stop_variable remained positive!
+            let (_, phase) = rem.div_rem_u64(lam);
+            if stop_variable.is_some() {
+                // Advance only `phase` steps to land on the exact final state at total horizon.
+                for _ in 0..phase {
+                    step_region_literal(root, &mut state, budget)?;
+                }
+                let total_steps = done.add_ref(&rem);
+                return Ok(EvalResult {
+                    values: state,
+                    steps: total_steps,
+                    first_zero: StopResult::Never,
+                    terminated: false,
+                });
+            }
+            rem = Nat::from_u64(phase);
+            done = done_offset.add_ref(remaining).sub_checked(&rem).unwrap();
+            while !rem.is_zero() {
+                step_region_literal(root, &mut state, budget)?;
+                done = done.add_u64(1);
+                rem = rem.sub_u64_checked(1).unwrap();
+            }
+            break;
+        }
+
+        if lam == power {
+            tortoise = state.clone();
+            power = power.saturating_mul(2);
+            lam = 0;
+        }
+    }
+
+    Ok(EvalResult {
+        values: state,
+        steps: done.clone(),
+        first_zero: if stop_variable.is_some() {
+            StopResult::UpTo(done)
+        } else {
+            StopResult::Never
+        },
+        terminated: false,
+    })
+}

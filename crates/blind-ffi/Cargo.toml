@@ -1,0 +1,18 @@
+[package]
+name = "blind-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+blind-bigint = { path = "../blind-bigint" }
+blind-codec = { path = "../blind-codec" }
+blind-ir = { path = "../blind-ir" }
+blind-core = { path = "../blind-core" }
+blind-store = { path = "../blind-store" }
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true

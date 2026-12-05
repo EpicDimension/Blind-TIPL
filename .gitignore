@@ -1,0 +1,29 @@
+# Rust build artifacts
+/target/
+**/target/
+Cargo.lock
+
+# Python caches and environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+dist/
+build/
+
+# Local databases & benchmark outputs
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+benchmarks/results/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak

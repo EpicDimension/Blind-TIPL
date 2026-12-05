@@ -1,0 +1,16 @@
+[package]
+name = "blind-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blind-bigint = { path = "../blind-bigint" }
+blind-ir = { path = "../blind-ir" }
+blind-core = { path = "../blind-core" }
+rusqlite.workspace = true
+rustc-hash.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+blind-codec = { path = "../blind-codec" }

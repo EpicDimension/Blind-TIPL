@@ -1,0 +1,485 @@
+use blind_bigint::Nat;
+use blind_codec::{decode, Limits};
+use blind_ir::{lower_tree, CompactOp, IrHash, RegionIr};
+use rustc_hash::FxHashMap;
+use std::sync::Arc;
+
+use crate::d0::{
+    GuardFlowPlan, MaskKey, MatrixHash, NatMatrix, SupportGraph, SupportHash, SupportMatrix,
+};
+use crate::hierarchy::eval_region_with_pool;
+use crate::hierarchy::summary::{build_child_summary, ChildSummary};
+use crate::types::{EvalError, EvalResult, PoolConfig, PoolStats, StopResult};
+
+#[derive(Clone, Debug)]
+struct CacheEntry<T> {
+    value: T,
+    bytes: usize,
+    last_used: u64,
+}
+
+/// Content-addressed interning & LRU memory-governed execution Pool.
+pub struct Pool {
+    config: PoolConfig,
+    clock: u64,
+    tracked_bytes: usize,
+    stats: PoolStats,
+    pid_index: FxHashMap<(Nat, Limits), IrHash>,
+    ir_cache: FxHashMap<IrHash, CacheEntry<Arc<RegionIr>>>,
+    matrix_cache: FxHashMap<MatrixHash, CacheEntry<Arc<NatMatrix>>>,
+    support_cache: FxHashMap<SupportHash, CacheEntry<SupportGraph>>,
+    guard_flows: FxHashMap<IrHash, CacheEntry<GuardFlowPlan>>,
+    child_summaries: FxHashMap<IrHash, CacheEntry<ChildSummary>>,
+    d0_ir_to_pair: FxHashMap<IrHash, (MatrixHash, SupportHash)>,
+}
+
+impl Default for Pool {
+    fn default() -> Self {
+        Self::new(PoolConfig::default())
+    }
+}
+
+impl Pool {
+    #[must_use]
+    pub fn new(config: PoolConfig) -> Self {
+        let stats = PoolStats {
+            max_ram_bytes: config.max_ram_bytes,
+            ..PoolStats::default()
+        };
+        Self {
+            config,
+            clock: 0,
+            tracked_bytes: 0,
+            stats,
+            pid_index: FxHashMap::default(),
+            ir_cache: FxHashMap::default(),
+            matrix_cache: FxHashMap::default(),
+            support_cache: FxHashMap::default(),
+            guard_flows: FxHashMap::default(),
+            child_summaries: FxHashMap::default(),
+            d0_ir_to_pair: FxHashMap::default(),
+        }
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> PoolConfig {
+        self.config
+    }
+
+    #[must_use]
+    pub fn stats(&self) -> PoolStats {
+        let mut s = self.stats;
+        s.tracked_bytes = self.tracked_bytes;
+        s.max_ram_bytes = self.config.max_ram_bytes;
+        s.ir_entries = self.ir_cache.len();
+        s.matrix_entries = self.matrix_cache.len();
+        s.support_entries = self.support_cache.len();
+        s.guard_face_entries = self.guard_flows.values().map(|e| e.value.faces.len()).sum();
+        s.summary_entries = self.child_summaries.len();
+        s
+    }
+
+    #[inline]
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    /// Analyze (cook) a PID under `Limits`, sharing `RegionIr` across sublanguages via `IrHash`.
+    pub fn analyze(
+        &mut self,
+        pid: &Nat,
+        limits: &Limits,
+        max_instructions: Option<usize>,
+    ) -> Result<Arc<RegionIr>, EvalError> {
+        let key = (pid.clone(), *limits);
+        if let Some(hash) = self.pid_index.get(&key).copied() {
+            let now = self.tick();
+            if let Some(entry) = self.ir_cache.get_mut(&hash) {
+                entry.last_used = now;
+                self.stats.ir_hits += 1;
+                return Ok(Arc::clone(&entry.value));
+            }
+        }
+        self.stats.ir_misses += 1;
+        let nodes = decode(pid, limits, max_instructions)?;
+        let ir = lower_tree(&nodes)?;
+        self.intern_ir(ir.clone());
+        self.pid_index.insert(key, ir.ir_hash);
+        self.enforce_budget();
+        Ok(ir)
+    }
+
+    pub fn intern_ir(&mut self, ir: Arc<RegionIr>) -> IrHash {
+        let hash = ir.ir_hash;
+        let now = self.tick();
+        if let Some(entry) = self.ir_cache.get_mut(&hash) {
+            entry.last_used = now;
+            return hash;
+        }
+        let bytes = ir.approx_bytes();
+        self.tracked_bytes += bytes;
+        self.ir_cache.insert(
+            hash,
+            CacheEntry {
+                value: ir,
+                bytes,
+                last_used: now,
+            },
+        );
+        hash
+    }
+
+    pub fn intern_matrix_and_support(
+        &mut self,
+        mat: NatMatrix,
+    ) -> (MatrixHash, SupportHash, Arc<NatMatrix>) {
+        let mhash = mat.hash;
+        let now = self.tick();
+        let mat_arc = if let Some(entry) = self.matrix_cache.get_mut(&mhash) {
+            entry.last_used = now;
+            self.stats.matrix_hits += 1;
+            Arc::clone(&entry.value)
+        } else {
+            self.stats.matrix_misses += 1;
+            let bytes = mat.approx_bytes();
+            let arc = Arc::new(mat);
+            self.tracked_bytes += bytes;
+            self.matrix_cache.insert(
+                mhash,
+                CacheEntry {
+                    value: Arc::clone(&arc),
+                    bytes,
+                    last_used: now,
+                },
+            );
+            arc
+        };
+
+        let smat = SupportMatrix::from_nat_matrix(&mat_arc);
+        let shash = smat.hash;
+        if let Some(entry) = self.support_cache.get_mut(&shash) {
+            entry.last_used = now;
+            self.stats.support_hits += 1;
+        } else {
+            self.stats.support_misses += 1;
+            let sgraph = SupportGraph::new(smat);
+            let bytes = sgraph.approx_bytes();
+            self.tracked_bytes += bytes;
+            self.support_cache.insert(
+                shash,
+                CacheEntry {
+                    value: sgraph,
+                    bytes,
+                    last_used: now,
+                },
+            );
+        }
+
+        (mhash, shash, mat_arc)
+    }
+
+    pub fn insert_loaded_matrix(&mut self, mat: NatMatrix) {
+        let mhash = mat.hash;
+        if self.matrix_cache.contains_key(&mhash) {
+            return;
+        }
+        let bytes = mat.approx_bytes();
+        let now = self.tick();
+        self.tracked_bytes += bytes;
+        self.matrix_cache.insert(
+            mhash,
+            CacheEntry {
+                value: Arc::new(mat),
+                bytes,
+                last_used: now,
+            },
+        );
+        self.stats.disk_loads += 1;
+    }
+
+    pub fn insert_loaded_support(&mut self, graph: SupportGraph) {
+        let shash = graph.matrix.hash;
+        if self.support_cache.contains_key(&shash) {
+            return;
+        }
+        let bytes = graph.approx_bytes();
+        let now = self.tick();
+        self.tracked_bytes += bytes;
+        self.support_cache.insert(
+            shash,
+            CacheEntry {
+                value: graph,
+                bytes,
+                last_used: now,
+            },
+        );
+        self.stats.disk_loads += 1;
+    }
+
+    pub fn insert_loaded_summary(&mut self, ir_hash: IrHash, summary: ChildSummary) {
+        if self.child_summaries.contains_key(&ir_hash) {
+            return;
+        }
+        let bytes = summary.approx_bytes();
+        let now = self.tick();
+        self.tracked_bytes += bytes;
+        self.child_summaries.insert(
+            ir_hash,
+            CacheEntry {
+                value: summary,
+                bytes,
+                last_used: now,
+            },
+        );
+        self.stats.disk_loads += 1;
+    }
+
+    pub fn get_ir(&self, hash: &IrHash) -> Option<&Arc<RegionIr>> {
+        self.ir_cache.get(hash).map(|e| &e.value)
+    }
+
+    pub fn ir_entries(&self) -> impl Iterator<Item = (&IrHash, &Arc<RegionIr>)> {
+        self.ir_cache.iter().map(|(h, e)| (h, &e.value))
+    }
+
+    pub fn matrix_entries(&self) -> impl Iterator<Item = (&MatrixHash, &Arc<NatMatrix>)> {
+        self.matrix_cache.iter().map(|(h, e)| (h, &e.value))
+    }
+
+    pub fn support_entries(&self) -> impl Iterator<Item = (&SupportHash, &SupportGraph)> {
+        self.support_cache.iter().map(|(h, e)| (h, &e.value))
+    }
+
+    pub fn summary_entries(&self) -> impl Iterator<Item = (&IrHash, &ChildSummary)> {
+        self.child_summaries.iter().map(|(h, e)| (h, &e.value))
+    }
+
+    pub fn note_disk_save(&mut self, count: u64) {
+        self.stats.disk_saves += count;
+    }
+
+    pub fn get_or_build_child_summary(&mut self, region: &RegionIr) -> ChildSummary {
+        let ir_hash = region.ir_hash;
+        let now = self.tick();
+        if let Some(entry) = self.child_summaries.get_mut(&ir_hash) {
+            entry.last_used = now;
+            self.stats.summary_hits += 1;
+            return entry.value.clone();
+        }
+        self.stats.summary_misses += 1;
+
+        // Need to split borrow cleanly using a temporary collection or building matrix outside.
+        let mut built_mat: Option<NatMatrix> = None;
+        let summary = build_child_summary(region, |m| {
+            let mhash = m.hash;
+            let smat = SupportMatrix::from_nat_matrix(&m);
+            let shash = smat.hash;
+            let arc = Arc::new(m.clone());
+            built_mat = Some(m);
+            (mhash, shash, arc)
+        });
+        if let Some(mat) = built_mat {
+            self.intern_matrix_and_support(mat);
+        }
+        let bytes = summary.approx_bytes();
+        self.tracked_bytes += bytes;
+        self.child_summaries.insert(
+            ir_hash,
+            CacheEntry {
+                value: summary.clone(),
+                bytes,
+                last_used: now,
+            },
+        );
+        self.enforce_budget();
+        summary
+    }
+
+    pub fn eval_pure_d0_cached(
+        &mut self,
+        ir_hash: IrHash,
+        ops: &[CompactOp],
+        width: usize,
+        initial: &[Nat],
+        steps: &Nat,
+        stop_variable: Option<usize>,
+    ) -> Result<EvalResult, EvalError> {
+        let (mhash, shash) = if let Some(&pair) = self.d0_ir_to_pair.get(&ir_hash) {
+            pair
+        } else {
+            let mat = NatMatrix::from_d0_ops(ops, width);
+            let (mh, sh, _) = self.intern_matrix_and_support(mat);
+            self.d0_ir_to_pair.insert(ir_hash, (mh, sh));
+            (mh, sh)
+        };
+
+        // Retrieve or re-intern matrix & support if evicted by LRU.
+        if !self.matrix_cache.contains_key(&mhash) || !self.support_cache.contains_key(&shash) {
+            let mat = NatMatrix::from_d0_ops(ops, width);
+            self.intern_matrix_and_support(mat);
+        } else {
+            let now = self.tick();
+            if let Some(me) = self.matrix_cache.get_mut(&mhash) {
+                me.last_used = now;
+                self.stats.matrix_hits += 1;
+            }
+            if let Some(se) = self.support_cache.get_mut(&shash) {
+                se.last_used = now;
+                self.stats.support_hits += 1;
+            }
+        }
+
+        let mat = Arc::clone(&self.matrix_cache[&mhash].value);
+        let budget = self.config.bit_budget;
+
+        if let Some(sv) = stop_variable {
+            let start_mask = MaskKey::from_state(initial);
+            let sentry = self.support_cache.get_mut(&shash).unwrap();
+            let old_bytes = sentry.bytes;
+            let stop_res = sentry.value.first_zero(&start_mask, sv);
+            let new_bytes = sentry.value.approx_bytes();
+            sentry.bytes = new_bytes;
+            self.tracked_bytes = self.tracked_bytes.saturating_sub(old_bytes) + new_bytes;
+            self.enforce_budget();
+
+            match stop_res {
+                StopResult::Found(t) if &t <= steps => {
+                    let values = mat.apply_power(initial, &t, &budget)?;
+                    return Ok(EvalResult {
+                        values,
+                        steps: t.clone(),
+                        first_zero: StopResult::Found(t),
+                        terminated: true,
+                    });
+                }
+                known => {
+                    let values = mat.apply_power(initial, steps, &budget)?;
+                    return Ok(EvalResult {
+                        values,
+                        steps: steps.clone(),
+                        first_zero: known,
+                        terminated: false,
+                    });
+                }
+            }
+        }
+
+        let values = mat.apply_power(initial, steps, &budget)?;
+        Ok(EvalResult {
+            values,
+            steps: steps.clone(),
+            first_zero: StopResult::Never,
+            terminated: false,
+        })
+    }
+
+    pub fn eval_guard_flow(
+        &mut self,
+        ir_hash: IrHash,
+        ops: &[CompactOp],
+        width: usize,
+        initial: &[Nat],
+        steps: &Nat,
+        stop_variable: Option<usize>,
+    ) -> Result<EvalResult, EvalError> {
+        let now = self.tick();
+        if !self.guard_flows.contains_key(&ir_hash) {
+            self.stats.guard_face_misses += 1;
+            let gf = GuardFlowPlan::new(ops.to_vec(), width);
+            let bytes = gf.approx_bytes();
+            self.tracked_bytes += bytes;
+            self.guard_flows.insert(
+                ir_hash,
+                CacheEntry {
+                    value: gf,
+                    bytes,
+                    last_used: now,
+                },
+            );
+        } else {
+            self.stats.guard_face_hits += 1;
+        }
+        let budget = self.config.bit_budget;
+        let entry = self.guard_flows.get_mut(&ir_hash).unwrap();
+        entry.last_used = now;
+        let old_bytes = entry.bytes;
+        let res = entry
+            .value
+            .evaluate(initial, steps, stop_variable, &budget)?;
+        let new_bytes = entry.value.approx_bytes();
+        entry.bytes = new_bytes;
+        self.tracked_bytes = self.tracked_bytes.saturating_sub(old_bytes) + new_bytes;
+        self.enforce_budget();
+        Ok(res)
+    }
+
+    /// Evaluate a `RegionIr` directly.
+    pub fn evaluate(
+        &mut self,
+        region: &RegionIr,
+        initial: &[Nat],
+        steps: &Nat,
+        stop_variable: Option<usize>,
+    ) -> Result<EvalResult, EvalError> {
+        eval_region_with_pool(self, region, initial, steps, stop_variable)
+    }
+
+    /// Evict cold LRU entries until `tracked_bytes <= config.max_ram_bytes`.
+    pub fn enforce_budget(&mut self) {
+        while self.tracked_bytes > self.config.max_ram_bytes {
+            // Find globally oldest entry across caches.
+            #[derive(Clone, Copy)]
+            enum Victim {
+                Matrix(MatrixHash),
+                Support(SupportHash),
+                GuardFlow(IrHash),
+                Summary(IrHash),
+                Ir(IrHash),
+            }
+
+            let mut best: Option<(u64, Victim)> = None;
+            for (&h, e) in &self.guard_flows {
+                if best.is_none_or(|(t, _)| e.last_used < t) {
+                    best = Some((e.last_used, Victim::GuardFlow(h)));
+                }
+            }
+            for (&h, e) in &self.support_cache {
+                if best.is_none_or(|(t, _)| e.last_used < t) {
+                    best = Some((e.last_used, Victim::Support(h)));
+                }
+            }
+            for (&h, e) in &self.matrix_cache {
+                if best.is_none_or(|(t, _)| e.last_used < t) {
+                    best = Some((e.last_used, Victim::Matrix(h)));
+                }
+            }
+            for (&h, e) in &self.child_summaries {
+                if best.is_none_or(|(t, _)| e.last_used < t) {
+                    best = Some((e.last_used, Victim::Summary(h)));
+                }
+            }
+            for (&h, e) in &self.ir_cache {
+                if best.is_none_or(|(t, _)| e.last_used < t) {
+                    best = Some((e.last_used, Victim::Ir(h)));
+                }
+            }
+
+            let Some((_, victim)) = best else {
+                break;
+            };
+            let removed_bytes = match victim {
+                Victim::Matrix(h) => self.matrix_cache.remove(&h).map_or(0, |e| e.bytes),
+                Victim::Support(h) => self.support_cache.remove(&h).map_or(0, |e| e.bytes),
+                Victim::GuardFlow(h) => self.guard_flows.remove(&h).map_or(0, |e| e.bytes),
+                Victim::Summary(h) => self.child_summaries.remove(&h).map_or(0, |e| e.bytes),
+                Victim::Ir(h) => {
+                    self.pid_index.retain(|_, v| *v != h);
+                    self.ir_cache.remove(&h).map_or(0, |e| e.bytes)
+                }
+            };
+            self.tracked_bytes = self.tracked_bytes.saturating_sub(removed_bytes);
+            self.stats.evictions += 1;
+        }
+    }
+}

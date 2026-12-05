@@ -1,0 +1,571 @@
+use rustc_hash::FxHashSet;
+use std::sync::Arc;
+
+use crate::ir::{CompactOp, RegionIr, RegionItem};
+use crate::lower::region_from_flat_ops;
+
+/// Classification of an L0 component following the author's clean structural partition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResourceLoopKind {
+    /// Type A: removing deltas leaves an acyclic D0 background; the delta itself closes the loop.
+    DeltaClosed,
+    /// Type B: the non-finite delta source already sits in or downstream of an ordinary D0 cycle.
+    AutonomousD0,
+    /// Both Type A and Type B feedback patterns appear in the same component.
+    Mixed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum L0Topology {
+    PureD0,
+    Nonrenewable,
+    FiniteSupply {
+        finite_vars: Vec<u32>,
+    },
+    ResourceLoop {
+        kind: ResourceLoopKind,
+        finite_sources: Vec<u32>,
+    },
+    GeneralL0,
+}
+
+/// Union-Find component extracted from a `RegionIr`.
+#[derive(Debug, Clone)]
+pub struct ComponentPart {
+    pub region: Arc<RegionIr>,
+    /// Local variable `0..region.width` -> parent/root variable coordinate.
+    pub local_to_parent: Vec<u32>,
+    /// Subset of local coordinates that are shared additive write-only sinks in parent.
+    pub additive_local_sinks: Vec<u32>,
+}
+
+/// Full structural decomposition of a `RegionIr`.
+#[derive(Debug, Clone)]
+pub struct RegionDecomposition {
+    pub parts: Vec<ComponentPart>,
+    /// Variables in root that are never written anywhere.
+    pub untouched_vars: Vec<u32>,
+    /// Variables in root that are written (targets/counters) and never read/consumed.
+    pub write_only_sinks: Vec<u32>,
+}
+
+struct UnionFind {
+    parent: Vec<usize>,
+}
+
+impl UnionFind {
+    fn new(n: usize) -> Self {
+        Self {
+            parent: (0..n).collect(),
+        }
+    }
+
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra != rb {
+            self.parent[rb] = ra;
+        }
+    }
+}
+
+/// Partition a `RegionIr` into independent components, separating read-only guards
+/// and shared additive write-only sinks (`writes & !reads`).
+#[must_use]
+pub fn decompose_region(region: &RegionIr) -> RegionDecomposition {
+    let w = region.width;
+    let mut is_write_only = vec![false; w];
+    for &v in &region.ports.write_only {
+        is_write_only[v as usize] = true;
+    }
+    let mut is_written = vec![false; w];
+    for &v in &region.ports.writes {
+        is_written[v as usize] = true;
+    }
+
+    let mut untouched_vars = Vec::new();
+    for (v, &wr) in is_written.iter().enumerate() {
+        if !wr {
+            untouched_vars.push(v as u32);
+        }
+    }
+
+    // Flatten items into execution units: each ordinary op is one unit, each CallNode is one unit.
+    enum Unit<'a> {
+        Op(CompactOp),
+        Call(&'a RegionItem),
+    }
+
+    let mut units: Vec<Unit<'_>> = Vec::new();
+    for item in &region.items {
+        match item {
+            RegionItem::FlatBlock(ops) => {
+                for &op in ops {
+                    units.push(Unit::Op(op));
+                }
+            }
+            RegionItem::CallNode { .. } => units.push(Unit::Call(item)),
+        }
+    }
+
+    let mut uf = UnionFind::new(units.len());
+    // Track all units that touch each mutable non-write-only variable.
+    let mut var_owner: Vec<Option<usize>> = vec![None; w];
+    let mut unit_vars: Vec<Vec<u32>> = Vec::with_capacity(units.len());
+
+    for (uid, unit) in units.iter().enumerate() {
+        let mut touched = Vec::new();
+        match unit {
+            Unit::Op(op) => {
+                for &v in op.src_slice() {
+                    touched.push(v);
+                }
+                for &v in op.guard_slice() {
+                    if is_written[v as usize] {
+                        touched.push(v);
+                    }
+                }
+                for &v in op.target_slice() {
+                    if !is_write_only[v as usize] {
+                        touched.push(v);
+                    }
+                }
+            }
+            Unit::Call(RegionItem::CallNode {
+                timer,
+                guard,
+                counter,
+                child,
+                local_to_parent,
+            }) => {
+                touched.push(*timer);
+                if let Some(g) = *guard {
+                    if is_written[g as usize] {
+                        touched.push(g);
+                    }
+                }
+                if let Some(c) = *counter {
+                    if !is_write_only[c as usize] {
+                        touched.push(c);
+                    }
+                }
+                for &lv in &child.ports.writes {
+                    let pv = local_to_parent[lv as usize];
+                    if !is_write_only[pv as usize] {
+                        touched.push(pv);
+                    }
+                }
+                for &lv in &child.ports.reads {
+                    let pv = local_to_parent[lv as usize];
+                    if is_written[pv as usize] {
+                        touched.push(pv);
+                    }
+                }
+            }
+            Unit::Call(_) => unreachable!(),
+        }
+
+        for &v in &touched {
+            if let Some(prev) = var_owner[v as usize] {
+                uf.union(prev, uid);
+            } else {
+                var_owner[v as usize] = Some(uid);
+            }
+        }
+        unit_vars.push(touched);
+    }
+
+    // Group units by root component preserving original execution order.
+    let mut group_order: Vec<usize> = Vec::new();
+    let mut root_to_group: Vec<Option<usize>> = vec![None; units.len()];
+    let mut grouped_units: Vec<Vec<usize>> = Vec::new();
+
+    for uid in 0..units.len() {
+        let root = uf.find(uid);
+        let gid = match root_to_group[root] {
+            Some(g) => g,
+            None => {
+                let g = group_order.len();
+                group_order.push(root);
+                root_to_group[root] = Some(g);
+                grouped_units.push(Vec::new());
+                g
+            }
+        };
+        grouped_units[gid].push(uid);
+    }
+
+    let mut parts = Vec::with_capacity(grouped_units.len());
+    for group in grouped_units {
+        let mut p2l: Vec<Option<u32>> = vec![None; w];
+        let mut l2p: Vec<u32> = Vec::new();
+        fn intern_var(p2l: &mut [Option<u32>], l2p: &mut Vec<u32>, pv: u32) -> u32 {
+            if let Some(lv) = p2l[pv as usize] {
+                lv
+            } else {
+                let lv = l2p.len() as u32;
+                p2l[pv as usize] = Some(lv);
+                l2p.push(pv);
+                lv
+            }
+        }
+
+        let mut nodes_out: Vec<blind_codec::Node> = Vec::new();
+        let mut flat_ops_out: Vec<CompactOp> = Vec::new();
+        let mut only_flat = true;
+
+        for &uid in &group {
+            match &units[uid] {
+                Unit::Op(op) => {
+                    let mut s = smallvec::SmallVec::<[u32; 2]>::new();
+                    let mut g = smallvec::SmallVec::<[u32; 2]>::new();
+                    let mut t = smallvec::SmallVec::<[u32; 2]>::new();
+                    for &v in op.src_slice() {
+                        s.push(intern_var(&mut p2l, &mut l2p, v));
+                    }
+                    for &v in op.guard_slice() {
+                        g.push(intern_var(&mut p2l, &mut l2p, v));
+                    }
+                    for &v in op.target_slice() {
+                        t.push(intern_var(&mut p2l, &mut l2p, v));
+                    }
+                    if only_flat {
+                        flat_ops_out.push(CompactOp::from_slices(&s, &g, &t));
+                    }
+                    nodes_out.push(blind_codec::Node::Ordinary(blind_codec::Row::new(s, g, t)));
+                }
+                Unit::Call(RegionItem::CallNode {
+                    timer,
+                    guard,
+                    counter,
+                    child,
+                    local_to_parent,
+                }) => {
+                    only_flat = false;
+                    let mut hdr_s = smallvec::SmallVec::<[u32; 2]>::new();
+                    let mut hdr_g = smallvec::SmallVec::<[u32; 2]>::new();
+                    let mut hdr_t = smallvec::SmallVec::<[u32; 2]>::new();
+                    hdr_s.push(intern_var(&mut p2l, &mut l2p, *timer));
+                    if let Some(gv) = *guard {
+                        hdr_g.push(intern_var(&mut p2l, &mut l2p, gv));
+                    }
+                    if let Some(cv) = *counter {
+                        hdr_t.push(intern_var(&mut p2l, &mut l2p, cv));
+                    }
+                    for &pv in local_to_parent {
+                        intern_var(&mut p2l, &mut l2p, pv);
+                    }
+                    let body_nodes = region_to_nodes(child, &|lv| {
+                        p2l[local_to_parent[lv as usize] as usize].unwrap()
+                    });
+                    nodes_out.push(blind_codec::Node::Call {
+                        header: blind_codec::Row::new(hdr_s, hdr_g, hdr_t),
+                        body: body_nodes,
+                    });
+                }
+                Unit::Call(_) => unreachable!(),
+            }
+        }
+
+        let part_region = if only_flat {
+            region_from_flat_ops(flat_ops_out, l2p.len())
+        } else {
+            crate::lower::lower_tree(&nodes_out).expect("valid lowered component")
+        };
+
+        // Wait: if `lower_tree` reordered variables inside `nodes_out`?
+        // Actually `intern` assigned variables strictly in order of appearance of `group`!
+        // Let's verify: `lower_tree` preserves order of first appearance, so local_to_parent `l2p`
+        // matches `0..part_region.width` ONLY IF `intern` order equals `lower_tree` traversal order!
+        // For CallNode, `intern` visited `local_to_parent` before `body_nodes`—if `local_to_parent`
+        // was collected in body order, wait: `header` was visited before `local_to_parent`, and
+        // `local_to_parent` was collected in body order, so they DO match! Still, let's build an
+        // explicit mapping via `collect_parent_vars_in_order` if `!only_flat`? No, `region_to_nodes`
+        // visits in the exact same order, and `l2p` only grows on first appearance!
+        let additive_local_sinks: Vec<u32> = l2p
+            .iter()
+            .enumerate()
+            .filter_map(|(lv, &pv)| {
+                if is_write_only[pv as usize] {
+                    Some(lv as u32)
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        parts.push(ComponentPart {
+            region: part_region,
+            local_to_parent: l2p,
+            additive_local_sinks,
+        });
+    }
+
+    RegionDecomposition {
+        parts,
+        untouched_vars,
+        write_only_sinks: region.ports.write_only.clone(),
+    }
+}
+
+fn region_to_nodes(region: &RegionIr, map_var: &dyn Fn(u32) -> u32) -> Vec<blind_codec::Node> {
+    let mut out = Vec::new();
+    for item in &region.items {
+        match item {
+            RegionItem::FlatBlock(ops) => {
+                for op in ops {
+                    let s: smallvec::SmallVec<[u32; 2]> =
+                        op.src_slice().iter().map(|&v| map_var(v)).collect();
+                    let g: smallvec::SmallVec<[u32; 2]> =
+                        op.guard_slice().iter().map(|&v| map_var(v)).collect();
+                    let t: smallvec::SmallVec<[u32; 2]> =
+                        op.target_slice().iter().map(|&v| map_var(v)).collect();
+                    out.push(blind_codec::Node::Ordinary(blind_codec::Row::new(s, g, t)));
+                }
+            }
+            RegionItem::CallNode {
+                timer,
+                guard,
+                counter,
+                child,
+                local_to_parent,
+            } => {
+                let mut s = smallvec::SmallVec::<[u32; 2]>::new();
+                s.push(map_var(*timer));
+                let mut g = smallvec::SmallVec::<[u32; 2]>::new();
+                if let Some(gv) = *guard {
+                    g.push(map_var(gv));
+                }
+                let mut t = smallvec::SmallVec::<[u32; 2]>::new();
+                if let Some(cv) = *counter {
+                    t.push(map_var(cv));
+                }
+                let body = region_to_nodes(child, &|lv| map_var(local_to_parent[lv as usize]));
+                out.push(blind_codec::Node::Call {
+                    header: blind_codec::Row::new(s, g, t),
+                    body,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Compute Tarjan SCCs on a directed adjacency list `0..n`.
+/// Returns `(scc_id_of_node, sccs_in_topological_reverse_order, has_self_loop)`.
+fn tarjan_scc(adj: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
+    struct State<'a> {
+        adj: &'a [Vec<usize>],
+        index: usize,
+        indices: Vec<Option<usize>>,
+        lowlink: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        sccs: Vec<Vec<usize>>,
+    }
+
+    fn strongconnect(v: usize, st: &mut State<'_>) {
+        st.indices[v] = Some(st.index);
+        st.lowlink[v] = st.index;
+        st.index += 1;
+        st.stack.push(v);
+        st.on_stack[v] = true;
+
+        for &w in &st.adj[v] {
+            if st.indices[w].is_none() {
+                strongconnect(w, st);
+                st.lowlink[v] = st.lowlink[v].min(st.lowlink[w]);
+            } else if st.on_stack[w] {
+                st.lowlink[v] = st.lowlink[v].min(st.indices[w].unwrap());
+            }
+        }
+
+        if st.lowlink[v] == st.indices[v].unwrap() {
+            let mut scc = Vec::new();
+            loop {
+                let w = st.stack.pop().unwrap();
+                st.on_stack[w] = false;
+                scc.push(w);
+                if w == v {
+                    break;
+                }
+            }
+            st.sccs.push(scc);
+        }
+    }
+
+    let n = adj.len();
+    let mut st = State {
+        adj,
+        index: 0,
+        indices: vec![None; n],
+        lowlink: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        sccs: Vec::new(),
+    };
+    for v in 0..n {
+        if st.indices[v].is_none() {
+            strongconnect(v, &mut st);
+        }
+    }
+    let mut node_to_scc = vec![0usize; n];
+    for (sid, scc) in st.sccs.iter().enumerate() {
+        for &v in scc {
+            node_to_scc[v] = sid;
+        }
+    }
+    (node_to_scc, st.sccs)
+}
+
+/// Classify a flat L0 component according to the author's topology map:
+/// `PureD0` -> `Nonrenewable` -> `FiniteSupply` -> `ResourceLoop (Type A / Type B / Mixed)` -> `GeneralL0`.
+#[must_use]
+pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
+    let deltas: Vec<&CompactOp> = ops.iter().filter(|op| op.is_delta()).collect();
+    if deltas.is_empty() {
+        return L0Topology::PureD0;
+    }
+
+    // Check Nonrenewable: no delta source ever appears as a target anywhere.
+    let mut is_target = vec![false; width];
+    for op in ops {
+        for &t in op.target_slice() {
+            is_target[t as usize] = true;
+        }
+    }
+    if deltas
+        .iter()
+        .all(|d| d.src_slice().iter().all(|&s| !is_target[s as usize]))
+    {
+        return L0Topology::Nonrenewable;
+    }
+
+    // Build full flow graph (edges: source -> target for ALL ops).
+    // A variable is in the structurally finite closure `F` iff:
+    //  - it is NOT a target of any delta, AND
+    //  - it is NOT in a cyclic SCC of the full flow graph, AND
+    //  - all predecessors in the flow graph are also in `F`.
+    // Wait: wait a second! Can a D0 instruction transfer `a -> b` WITHOUT emptying `a`?
+    // No! Every D0 instruction `(s -> t)` EMPTIES `s` completely (when guard passes)!
+    // Can `a -> b` with guard stay positive? Only if `a` is refilled later in the same pass or next pass!
+    // What if `a` has NO incoming edge from a cycle (it's in a DAG)? Then `a` only receives a finite number
+    // of rounds of supply before all upstream finite sources drain!
+    let mut full_adj: Vec<Vec<usize>> = vec![Vec::new(); width];
+    let mut d0_adj: Vec<Vec<usize>> = vec![Vec::new(); width];
+    let mut d0_preds: Vec<Vec<usize>> = vec![Vec::new(); width];
+    let mut full_preds: Vec<Vec<usize>> = vec![Vec::new(); width];
+    let mut delta_targets = vec![false; width];
+
+    for op in ops {
+        for &s in op.src_slice() {
+            for &t in op.target_slice() {
+                full_adj[s as usize].push(t as usize);
+                full_preds[t as usize].push(s as usize);
+                if op.is_delta() {
+                    delta_targets[t as usize] = true;
+                } else {
+                    d0_adj[s as usize].push(t as usize);
+                    d0_preds[t as usize].push(s as usize);
+                }
+            }
+        }
+    }
+
+    // Compute SCCs of full_adj. Remember Tarjan outputs SCCs in reverse topological order
+    // (sinks first, sources last). Iterating `sccs.iter().rev()` visits in topological order!
+    let (_full_scc_id, full_sccs) = tarjan_scc(&full_adj);
+    let mut is_finite = vec![false; width];
+    for scc in full_sccs.iter().rev() {
+        if scc.len() > 1 {
+            continue;
+        }
+        let v = scc[0];
+        let self_loop = full_adj[v].contains(&v);
+        if self_loop || delta_targets[v] {
+            continue;
+        }
+        if full_preds[v].iter().all(|&p| is_finite[p]) {
+            is_finite[v] = true;
+        }
+    }
+
+    let all_both_finite = deltas
+        .iter()
+        .all(|d| d.src_slice().iter().all(|&s| is_finite[s as usize]));
+    if all_both_finite {
+        let finite_vars: Vec<u32> = is_finite
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &f)| f.then_some(i as u32))
+            .collect();
+        return L0Topology::FiniteSupply { finite_vars };
+    }
+
+    // Check ResourceLoop: every delta has AT LEAST ONE source in `is_finite`.
+    let mut finite_sources_set = FxHashSet::default();
+    let mut other_sources = Vec::new();
+    for d in &deltas {
+        let s0 = d.sources[0];
+        let s1 = d.sources[1];
+        let f0 = is_finite[s0 as usize];
+        let f1 = is_finite[s1 as usize];
+        if !f0 && !f1 {
+            return L0Topology::GeneralL0;
+        }
+        if f0 {
+            finite_sources_set.insert(s0);
+        }
+        if f1 {
+            finite_sources_set.insert(s1);
+        }
+        if !f0 {
+            other_sources.push(s0 as usize);
+        }
+        if !f1 {
+            other_sources.push(s1 as usize);
+        }
+    }
+
+    // Distinguish Type A (DeltaClosed) vs Type B (AutonomousD0) using `d0_adj` (deltas removed).
+    let (_d0_scc_id, d0_sccs) = tarjan_scc(&d0_adj);
+    let mut reaches_d0_cycle = vec![false; width];
+    for scc in d0_sccs.iter().rev() {
+        let cyclic = scc.len() > 1 || d0_adj[scc[0]].contains(&scc[0]);
+        for &v in scc {
+            if cyclic || d0_preds[v].iter().any(|&p| reaches_d0_cycle[p]) {
+                reaches_d0_cycle[v] = true;
+            }
+        }
+    }
+
+    let mut any_type_a = false;
+    let mut any_type_b = false;
+    for s in other_sources {
+        if reaches_d0_cycle[s] {
+            any_type_b = true;
+        } else {
+            any_type_a = true;
+        }
+    }
+
+    let kind = match (any_type_a, any_type_b) {
+        (true, false) => ResourceLoopKind::DeltaClosed,
+        (false, true) => ResourceLoopKind::AutonomousD0,
+        _ => ResourceLoopKind::Mixed,
+    };
+    let mut finite_sources: Vec<u32> = finite_sources_set.into_iter().collect();
+    finite_sources.sort_unstable();
+    L0Topology::ResourceLoop {
+        kind,
+        finite_sources,
+    }
+}

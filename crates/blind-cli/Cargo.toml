@@ -1,0 +1,17 @@
+[package]
+name = "blind-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "blind"
+path = "src/main.rs"
+
+[dependencies]
+blind-bigint = { path = "../blind-bigint" }
+blind-codec = { path = "../blind-codec" }
+blind-ir = { path = "../blind-ir" }
+blind-core = { path = "../blind-core" }
+blind-store = { path = "../blind-store" }
+clap.workspace = true

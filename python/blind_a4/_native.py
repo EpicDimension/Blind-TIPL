@@ -1,0 +1,126 @@
+"""Low-level ctypes loader for the Rust `blind_ffi` shared library."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def _library_names() -> tuple[str, ...]:
+    if sys.platform == "win32":
+        return ("blind_ffi.dll",)
+    if sys.platform == "darwin":
+        return ("libblind_ffi.dylib",)
+    return ("libblind_ffi.so",)
+
+
+def find_library() -> Path:
+    env_path = os.environ.get("BLIND_A4_LIB")
+    if env_path:
+        p = Path(env_path)
+        if p.is_file():
+            return p
+
+    names = _library_names()
+    here = Path(__file__).resolve()
+    repo_root = here.parents[2]
+    candidates = [
+        here.parent / names[0],
+        repo_root / "target" / "release" / names[0],
+        repo_root / "target" / "debug" / names[0],
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c
+    raise FileNotFoundError(
+        f"Cannot find {names[0]}. Build with `cargo build --release` or set BLIND_A4_LIB."
+    )
+
+
+class NativeLib:
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = find_library() if path is None else Path(path)
+        lib = ctypes.CDLL(str(self.path))
+        self.lib = lib
+
+        c_char_p = ctypes.c_char_p
+        c_void_p = ctypes.c_void_p
+        c_u64 = ctypes.c_uint64
+        c_i64 = ctypes.c_int64
+        c_i32 = ctypes.c_int32
+        c_usize = ctypes.c_size_t
+        c_u64_p = ctypes.POINTER(c_u64)
+        c_i32_p = ctypes.POINTER(c_i32)
+
+        # Memory freeing returns raw pointer via c_void_p so ctypes does not auto-convert to bytes.
+        lib.blind_free_cstr.argtypes = [c_void_p]
+        lib.blind_free_cstr.restype = None
+
+        lib.blind_pool_new.argtypes = [c_u64, c_u64]
+        lib.blind_pool_new.restype = c_void_p
+
+        lib.blind_pool_free.argtypes = [c_void_p]
+        lib.blind_pool_free.restype = None
+
+        lib.blind_decode_json.argtypes = [c_char_p, c_char_p, c_i64]
+        lib.blind_decode_json.restype = c_void_p
+
+        lib.blind_encode_json.argtypes = [c_char_p, c_char_p]
+        lib.blind_encode_json.restype = c_void_p
+
+        lib.blind_translate_decimal.argtypes = [c_char_p, c_char_p, c_char_p]
+        lib.blind_translate_decimal.restype = c_void_p
+
+        lib.blind_pool_analyze.argtypes = [c_void_p, c_char_p, c_char_p, c_i64]
+        lib.blind_pool_analyze.restype = c_void_p
+
+        lib.blind_pool_evaluate_json.argtypes = [c_void_p, c_u64, c_char_p, c_char_p, c_i64]
+        lib.blind_pool_evaluate_json.restype = c_void_p
+
+        lib.blind_pool_evaluate_u64.argtypes = [
+            c_void_p,
+            c_u64,
+            c_u64_p,
+            c_usize,
+            c_u64,
+            c_i64,
+            c_u64_p,
+            c_u64_p,
+            c_i32_p,
+            c_u64_p,
+        ]
+        lib.blind_pool_evaluate_u64.restype = c_i32
+
+        lib.blind_pool_stats_json.argtypes = [c_void_p]
+        lib.blind_pool_stats_json.restype = c_void_p
+
+        lib.blind_pool_save_disk.argtypes = [c_void_p, c_char_p]
+        lib.blind_pool_save_disk.restype = c_void_p
+
+        lib.blind_pool_load_disk.argtypes = [c_void_p, c_char_p]
+        lib.blind_pool_load_disk.restype = c_void_p
+
+    def take_json(self, ptr: int) -> dict:
+        if not ptr:
+            raise RuntimeError("native FFI returned null pointer")
+        try:
+            raw = ctypes.cast(ptr, ctypes.c_char_p).value
+            data = json.loads(raw.decode("utf-8"))
+        finally:
+            self.lib.blind_free_cstr(ptr)
+        if not data.get("ok"):
+            raise ValueError(data.get("error", "unknown native error"))
+        return data
+
+
+_DEFAULT_LIB: NativeLib | None = None
+
+
+def get_native() -> NativeLib:
+    global _DEFAULT_LIB
+    if _DEFAULT_LIB is None:
+        _DEFAULT_LIB = NativeLib()
+    return _DEFAULT_LIB

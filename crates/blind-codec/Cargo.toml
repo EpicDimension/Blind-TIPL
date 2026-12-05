@@ -1,0 +1,9 @@
+[package]
+name = "blind-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blind-bigint = { path = "../blind-bigint" }
+smallvec.workspace = true
