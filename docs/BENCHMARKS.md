@@ -29,26 +29,28 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
 .\target\release\blind.exe census --start 1 --count 100000
 ```
 
-## Verified v0.3.0 Census & Quick Snapshot (Pre-Gate-5 Worktree Measurement)
+## Verified v0.3.0 Census & Full Snapshot (Post-Wave-5 Gate 5 Measurement)
 
-> [!NOTE]
-> The `--mode full` North Star table below will be refreshed after Gate 5 merges `l0-residual-and-cleanup` and `hierarchy-census-xd`. The census and `--mode quick` tables here are direct measurements on this v0.3.0 branch (`feat/fuzz-10k-and-docs-v030`).
+Measured on `master` (`blind.exe` release build + `python benchmarks/run.py --mode full`):
 
-### Engine Coverage Census (`1..100,000`)
+### Engine Coverage Census (`1..100,000`, `1,000,000+`, `1,000,000,000+`)
 
-**L0 (`blind.exe census --l0 --start 1 --count 100000`):** 100,000 decoded, 0 errors, 217.40 ms (`459,986 PIDs/s`), **`0 GeneralL0` (`100.00%` static/pair coverage)**:
+**L0 (`blind.exe census --l0 --start 1 --count 100000`):** 100,000 decoded, 0 errors, 150.52 ms (`664,356 PIDs/s`), **`0 GeneralL0` (`100.00%` static/pair coverage)**:
 
 | Engine Class | Count | Share | Samples |
 |---|---:|---:|---|
-| NonrenewableL0 | 54796 | 54.80% | 2, 4, 6, 8, 10 |
-| FiniteSupplyL0 | 21468 | 21.47% | 691, 697, 727, 733, 763 |
-| GuardFlowD0 | 15479 | 15.48% | 3, 5, 9, 11, 15 |
-| ResourceLoopDeltaClosed | 4601 | 4.60% | 1771, 1879, 2402, 2420, 2421 |
-| PureD0Unguarded | 3343 | 3.34% | 1, 7, 13, 19, 25 |
-| SynchronizedPairL0 | 274 | 0.27% | 4693, 4801, 5991, 6099, 6398 |
-| ResourceLoopAutonomousD0 | 39 | 0.04% | 40633, 40741, 44521, 44629, 48409 |
+| NonrenewableL0 | 54796 | 54.80% | 2, 4, 6, 8, 10, 12 |
+| FiniteSupplyL0 | 21468 | 21.47% | 691, 697, 727, 733, 763, 769 |
+| GuardFlowD0 | 15479 | 15.48% | 3, 5, 9, 11, 15, 17 |
+| ResourceLoopDeltaClosed | 4601 | 4.60% | 1771, 1879, 2402, 2420, 2421, 2425 |
+| PureD0Unguarded | 3343 | 3.34% | 1, 7, 13, 19, 25, 31 |
+| SynchronizedPairL0 | 274 | 0.27% | 4693, 4801, 5991, 6099, 6398, 7289 |
+| ResourceLoopAutonomousD0 | 39 | 0.04% | 40633, 40741, 44521, 44629, 48409, 48517 |
 
-**Canonical (`blind.exe census --start 1 --count 100000`):** 100,000 decoded, 0 errors, 254.35 ms (`393,165 PIDs/s`), **`0 GeneralL0`**:
+- **L0 1M slice (`1,000,000..1,049,999`):** 50,000 decoded, 0 errors, 83.71 ms (`597,304 PIDs/s`) — `99.70%` covered (`150 GeneralL0`, `0.30%`).
+- **L0 1B slice (`1,000,000,000..1,000,019,999`):** 20,000 decoded, 0 errors, 48.19 ms (`415,066 PIDs/s`) — `99.16%` covered (`169 GeneralL0`, `0.84%`).
+
+**Canonical (`blind.exe census --start 1 --count 100000`):** 100,000 decoded, 0 errors, 181.94 ms (`549,623 PIDs/s`), **`0 GeneralL0`**:
 
 | Engine Class | Count | Share | Samples |
 |---|---:|---:|---|
@@ -63,31 +65,43 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
 | SynchronizedPairL0 | 170 | 0.17% | 6965, 7097, 8903, 9035, 9490 |
 | ResourceLoopAutonomousD0 | 10 | 0.01% | 72277, 72409, 78085, 78217, 83893 |
 
-### North Star `benchmarks/run.py --mode quick` (Worktree Measurement)
+**Hierarchical Sub-Class Breakdown (`35,142` Hierarchical PIDs in `1..100,000`):**
+
+| Hierarchical Sub-Class | Count | Share (Hier) | Share (Total) | Samples |
+|---|---:|---:|---:|---|
+| AutonomousCalls | 15776 | 44.89% | 15.78% | 41, 42, 43, 44, 85 |
+| PureD0Tree | 10498 | 29.87% | 10.50% | 19, 20, 21, 22, 63 |
+| GeneralHierarchical | 8805 | 25.06% | 8.80% | 526, 528, 570, 572, 614 |
+| ConstantTimerLinear | 63 | 0.18% | 0.06% | 32364, 41076, 43014, 43018, 44470 |
+
+### North Star `benchmarks/run.py --mode full` (v0.3.0 — `1.271x` Geomean vs v0.2.0)
 
 | Suite | Case | p50 (us) | p95 (us) | Extra |
 |---|---|---:|---:|---|
-| d0_core | pid7_hot_stop | 4.10 | 6.40 | |
-| d0_core | fib_2x2_T200_bigint | 27.20 | 32.40 | |
-| d0_core | guard_flow_cycle_T1e9 | 5.70 | 6.10 | |
-| d0_core | perm_12_cycle_T1e9 | 5.10 | 5.60 | |
-| d0_core | d0_scc_12var_T1e9 | 18.00 | 18.90 | |
-| l0_deltas | pid1771_T1e12_stop | 57.80 | 59.10 | |
-| l0_deltas | loops_1879_2402_2420_T500 | 20.60 | 23.40 | |
-| l0_deltas | quadratic_induction_T1e6 | 10.30 | 10.90 | |
-| l0_deltas | dormant_delta_d0_wake_T5183 | 10940.90 | 11494.10 | |
-| hierarchy_xd | xd_divmod_1e9_7 | 30.60 | 34.00 | |
-| hierarchy_xd | script_arithmetic.xd | 1397.70 | 1902.90 | |
-| hierarchy_xd | xd_triangular_100k | 9.60 | 10.40 | |
-| hierarchy_xd | xd_binomial_inv2_5e9 | 21.70 | 27.00 | |
-| hierarchy_xd | script_binomial_inverse.xd | 1441.40 | 1553.80 | |
-| hierarchy_xd | script_stern_brocot.xd | 2920.70 | 3203.80 | |
-| hierarchy_xd | script_counter_machine.xd | 950.60 | 1112.40 | |
-| mnemotechnics | 50_pids_cold_cook_and_save | 25365.30 | 25365.30 | RAM=38.5 KiB, Disk=2.3 KiB |
-| mnemotechnics | 50_pids_warm_ram_eval | 216.30 | 316.00 | RAM=38.5 KiB, Disk=2.3 KiB |
-| mnemotechnics | 50_pids_sqlite_wal_reload_eval | 1968.30 | 2208.70 | RAM=38.5 KiB, Disk=2.3 KiB |
-| mnemotechnics | 50_plus_10_incremental_delta_save | 14048.50 | 15163.60 | RAM=38.5 KiB, Disk=2.3 KiB |
-| throughput_corpus | 200_mixed_pids_analyze_eval_T5 | 1075.60 | 1189.50 | RAM=157.7 KiB, 185,943 PIDs/s |
+| d0_core | pid7_hot_stop | 2.20 | 3.10 | |
+| d0_core | fib_2x2_T200_bigint | 16.30 | 21.50 | |
+| d0_core | guard_flow_cycle_T1e9 | 2.60 | 2.90 | |
+| d0_core | perm_12_cycle_T1e9 | 2.80 | 9.80 | |
+| d0_core | d0_scc_12var_T1e9 | 11.50 | 13.30 | |
+| l0_deltas | pid1771_T1e12_stop | 6.40 | 6.60 | |
+| l0_deltas | loops_1879_2402_2420_T500 | 20.70 | 21.20 | |
+| l0_deltas | quadratic_induction_T1e6 | 10.30 | 10.70 | |
+| l0_deltas | dormant_delta_d0_wake_T5183 | 210.70 | 257.20 | |
+| l0_deltas | dormant_delta_crt_1M_steps | 181833.60 | 193953.50 | |
+| hierarchy_xd | xd_divmod_1e9_7 | 18.40 | 20.10 | |
+| hierarchy_xd | script_arithmetic.xd | 498.90 | 650.00 | |
+| hierarchy_xd | xd_triangular_100k | 9.30 | 10.30 | |
+| hierarchy_xd | xd_binomial_inv2_5e9 | 20.65 | 26.40 | |
+| hierarchy_xd | script_binomial_inverse.xd | 586.60 | 764.40 | |
+| hierarchy_xd | xd_stern_brocot_1e9_7 | 22.45 | 23.40 | |
+| hierarchy_xd | script_stern_brocot.xd | 1584.25 | 1767.10 | |
+| hierarchy_xd | script_counter_machine.xd | 396.00 | 494.70 | |
+| mnemotechnics | 50_pids_cold_cook_and_save | 22343.50 | 22343.50 | RAM=39.1 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_pids_warm_ram_eval | 169.60 | 174.00 | RAM=39.1 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_pids_sqlite_wal_reload_eval | 1377.20 | 1487.30 | RAM=39.1 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_plus_10_incremental_delta_save | 11004.40 | 13021.90 | RAM=39.1 KiB, Disk=2.3 KiB |
+| mnemotechnics | attached_wal_incremental_flush_10 | 10026.00 | 11104.80 | RAM=39.1 KiB, Disk=2.3 KiB |
+| throughput_corpus | 200_mixed_pids_analyze_eval_T5 | 637.00 | 698.20 | RAM=158.6 KiB, 313,972 PIDs/s |
 
 ## Historical v0.2.0 Snapshot (Post-Wave-3 Gate 3 Measurement)
 
