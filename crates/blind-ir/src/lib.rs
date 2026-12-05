@@ -4,8 +4,8 @@ pub mod ir;
 pub mod lower;
 
 pub use decompose::{
-    classify_l0_topology, decompose_region, ComponentPart, L0Topology, RegionDecomposition,
-    ResourceLoopKind,
+    classify_l0_topology, decompose_region, find_synchronized_pair, prune_dead_at_cut,
+    ComponentPart, L0Topology, RegionDecomposition, ResourceLoopKind,
 };
 pub use hash::{Hasher128, IrHash};
 pub use ir::{CompactOp, PortSignature, RegionIr, RegionItem};

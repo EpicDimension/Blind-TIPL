@@ -1,7 +1,11 @@
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
-use blind_ir::{classify_l0_topology, lower_tree, L0Topology, RegionIr, ResourceLoopKind};
+use blind_ir::{
+    classify_l0_topology, find_synchronized_pair, lower_tree, prune_dead_at_cut, CompactOp,
+    L0Topology, RegionIr, ResourceLoopKind,
+};
 use core::fmt;
+use smallvec::SmallVec;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -16,6 +20,7 @@ pub enum EngineClass {
     ResourceLoopDeltaClosed,
     ResourceLoopAutonomousD0,
     ResourceLoopMixed,
+    SynchronizedPairL0,
     GeneralL0,
     Hierarchical(usize),
 }
@@ -32,6 +37,7 @@ impl EngineClass {
             Self::ResourceLoopDeltaClosed => "ResourceLoopDeltaClosed".to_string(),
             Self::ResourceLoopAutonomousD0 => "ResourceLoopAutonomousD0".to_string(),
             Self::ResourceLoopMixed => "ResourceLoopMixed".to_string(),
+            Self::SynchronizedPairL0 => "SynchronizedPairL0".to_string(),
             Self::GeneralL0 => "GeneralL0".to_string(),
             Self::Hierarchical(d) => format!("Hierarchical({d})"),
         }
@@ -87,7 +93,8 @@ pub fn classify_region_engine(ir: &RegionIr) -> EngineClass {
     }
     match classify_l0_topology(ops, ir.width) {
         L0Topology::PureD0 => {
-            if ir.has_guards {
+            let pruned = prune_dead_at_cut(ops, ir.width);
+            if pruned.iter().any(|op| op.nguard > 0) {
                 EngineClass::GuardFlowD0
             } else {
                 EngineClass::PureD0Unguarded
@@ -100,7 +107,57 @@ pub fn classify_region_engine(ir: &RegionIr) -> EngineClass {
             ResourceLoopKind::AutonomousD0 => EngineClass::ResourceLoopAutonomousD0,
             ResourceLoopKind::Mixed => EngineClass::ResourceLoopMixed,
         },
-        L0Topology::GeneralL0 => EngineClass::GeneralL0,
+        L0Topology::GeneralL0 => {
+            if is_synchronized_pair_covered(ops, ir.width) {
+                EngineClass::SynchronizedPairL0
+            } else {
+                EngineClass::GeneralL0
+            }
+        }
+    }
+}
+
+fn is_synchronized_pair_covered(ops: &[CompactOp], width: usize) -> bool {
+    let mut cur = prune_dead_at_cut(ops, width);
+    loop {
+        match classify_l0_topology(&cur, width) {
+            L0Topology::PureD0
+            | L0Topology::Nonrenewable
+            | L0Topology::FiniteSupply { .. }
+            | L0Topology::ResourceLoop { .. } => return true,
+            L0Topology::GeneralL0 => {}
+        }
+        let Some((u, v)) = find_synchronized_pair(&cur, width) else {
+            return false;
+        };
+        let mut next = Vec::with_capacity(cur.len());
+        for &op in &cur {
+            let mut g: SmallVec<[u32; 2]> = SmallVec::new();
+            for &x in op.guard_slice() {
+                let y = if x == v { u } else { x };
+                if !g.contains(&y) {
+                    g.push(y);
+                }
+            }
+            g.sort_unstable();
+            let mut t: SmallVec<[u32; 2]> = SmallVec::new();
+            for &x in op.target_slice() {
+                let y = if x == v { u } else { x };
+                if !t.contains(&y) {
+                    t.push(y);
+                }
+            }
+            t.sort_unstable();
+            if op.is_delta()
+                && ((op.sources[0] == u && op.sources[1] == v)
+                    || (op.sources[0] == v && op.sources[1] == u))
+            {
+                next.push(CompactOp::from_slices(&[u], &g, &t));
+            } else {
+                next.push(CompactOp::from_slices(op.src_slice(), &g, &t));
+            }
+        }
+        cur = prune_dead_at_cut(&next, width);
     }
 }
 

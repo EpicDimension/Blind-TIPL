@@ -1,9 +1,10 @@
 use blind_bigint::{BitBudget, Nat};
-use blind_ir::{classify_l0_topology, CompactOp, L0Topology};
+use blind_ir::{classify_l0_topology, prune_dead_at_cut, CompactOp, L0Topology};
 use smallvec::SmallVec;
 
 use crate::d0::{GuardFlowPlan, MaskKey};
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
+use crate::l0::pair::try_eval_synchronized_pair;
 use crate::l0::resources::{eval_l0_component, eval_pure_d0};
 use crate::literal::{check_state_budget, step_ops_nat};
 use crate::types::{EvalError, EvalResult, StopResult};
@@ -98,13 +99,14 @@ pub fn eval_l0_collaborative(
 
     let mut done = Nat::ZERO;
     let mut rem = steps.clone();
-    let mut current_ops: Vec<CompactOp> = ops.to_vec();
+    let mut current_ops: Vec<CompactOp> = prune_dead_at_cut(ops, width);
     let mut cached_gf: Option<GuardFlowPlan> = None;
     let mut poly_cooldown: usize = 0;
 
     while !rem.is_zero() {
         // (a) Dead-op pruning at current `state`.
         if prune_dead_ops(&mut current_ops, &state, width) {
+            current_ops = prune_dead_at_cut(&current_ops, width);
             cached_gf = None;
             poly_cooldown = 0;
         }
@@ -173,6 +175,17 @@ pub fn eval_l0_collaborative(
                 return Ok(combine_tail(&done, tail));
             }
             L0Topology::GeneralL0 => {
+                if let Some(tail) = try_eval_synchronized_pair(
+                    &current_ops,
+                    width,
+                    &state,
+                    &rem,
+                    stop_variable,
+                    budget,
+                    enable_dynamic,
+                )? {
+                    return Ok(combine_tail(&done, tail));
+                }
                 // Step a bounded active burst, returning immediately to (a)-(c) if deltas go dormant.
                 let burst_limit =
                     ACTIVE_PROBE_BURST.min(rem.to_u64().unwrap_or(ACTIVE_PROBE_BURST));
