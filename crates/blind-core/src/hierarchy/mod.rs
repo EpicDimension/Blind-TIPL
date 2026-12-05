@@ -2,7 +2,12 @@ pub mod inductive;
 pub mod summary;
 
 use blind_bigint::Nat;
-use blind_ir::{decompose_region, RegionIr, RegionItem};
+use blind_codec::{Node, Row};
+use blind_ir::{
+    decompose_region, lower_tree, region_from_flat_ops, CompactOp, RegionIr, RegionItem,
+};
+use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 
 use crate::l0::eval_l0_component;
 use crate::literal::{check_state_budget, step_ops_nat};
@@ -203,6 +208,11 @@ fn eval_single_component(
     if let Some(ops) = region.flat_ops() {
         return eval_flat_cached(pool, region, ops, initial, steps, stop_variable);
     }
+    if region.has_calls && steps.to_u64().is_none_or(|t| t >= 4) {
+        if let Some(res) = try_eval_autonomous_calls(pool, region, initial, steps, stop_variable)? {
+            return Ok(res);
+        }
+    }
     if pool.config().enable_hierarchy_induction && steps.to_u64().is_none_or(|t| t >= 12) {
         return inductive::eval_region_inductive(
             pool,
@@ -247,6 +257,31 @@ fn eval_single_component(
     })
 }
 
+#[inline]
+fn eval_call_fast(
+    pool: &mut Pool,
+    child: &RegionIr,
+    sub_in: &[Nat],
+    passes: &Nat,
+    guard_local: Option<usize>,
+) -> Result<EvalResult, EvalError> {
+    if let Some(ops) = child.flat_ops().filter(|_| !child.has_deltas) {
+        if !child.has_guards {
+            let _summary = pool.get_or_build_child_summary(child);
+            return pool.eval_pure_d0_cached(
+                child.ir_hash,
+                ops,
+                child.width,
+                sub_in,
+                passes,
+                guard_local,
+            );
+        }
+        return pool.eval_guard_flow(child.ir_hash, ops, child.width, sub_in, passes, guard_local);
+    }
+    eval_region_with_pool(pool, child, sub_in, passes, guard_local)
+}
+
 /// Execute ONE pass of `region` using `Pool` caches & child summaries for nested `CALL`s.
 pub fn step_region_with_pool(
     pool: &mut Pool,
@@ -283,12 +318,12 @@ pub fn step_region_with_pool(
                 }
                 let guard_local =
                     guard.and_then(|gv| local_to_parent.iter().position(|&pv| pv == gv));
-                let mut sub_in: Vec<Nat> = local_to_parent
+                let sub_in: Vec<Nat> = local_to_parent
                     .iter()
                     .map(|&pv| state[pv as usize].clone())
                     .collect();
 
-                let child_res = eval_region_with_pool(pool, child, &sub_in, &b, guard_local)?;
+                let child_res = eval_call_fast(pool, child, &sub_in, &b, guard_local)?;
                 let completed = child_res.steps;
                 for (li, &pv) in local_to_parent.iter().enumerate() {
                     state[pv as usize] = child_res.values[li].clone();
@@ -298,9 +333,390 @@ pub fn step_region_with_pool(
                     state[cv as usize].add_assign_owned(&completed);
                 }
                 check_state_budget(state, &budget)?;
-                let _ = &mut sub_in;
             }
         }
     }
     Ok(())
+}
+
+struct StrippedCall<'a> {
+    child: &'a RegionIr,
+    local_to_parent: &'a [u32],
+    acc_local: usize,
+    uses_shadow: bool,
+}
+
+fn collect_item_vars(item: &RegionItem, width: usize) -> Vec<bool> {
+    let mut touched = vec![false; width];
+    match item {
+        RegionItem::FlatBlock(ops) => {
+            for op in ops {
+                for &v in op
+                    .src_slice()
+                    .iter()
+                    .chain(op.guard_slice())
+                    .chain(op.target_slice())
+                {
+                    touched[v as usize] = true;
+                }
+            }
+        }
+        RegionItem::CallNode {
+            timer,
+            guard,
+            counter,
+            local_to_parent,
+            ..
+        } => {
+            touched[*timer as usize] = true;
+            if let Some(gv) = *guard {
+                touched[gv as usize] = true;
+            }
+            if let Some(cv) = *counter {
+                touched[cv as usize] = true;
+            }
+            for &pv in local_to_parent {
+                touched[pv as usize] = true;
+            }
+        }
+    }
+    touched
+}
+
+fn has_no_duplicates(slice: &[u32]) -> bool {
+    let mut seen = FxHashSet::default();
+    seen.reserve(slice.len());
+    slice.iter().all(|&v| seen.insert(v))
+}
+
+struct DriverBuilder {
+    p2l: Vec<Option<u32>>,
+    slot_to_parent: Vec<Option<u32>>,
+    reused_counter_slots: Vec<bool>,
+    init: Vec<Nat>,
+}
+
+impl DriverBuilder {
+    fn new(width: usize) -> Self {
+        Self {
+            p2l: vec![None; width],
+            slot_to_parent: Vec::new(),
+            reused_counter_slots: Vec::new(),
+            init: Vec::new(),
+        }
+    }
+
+    fn intern_parent(&mut self, pv: u32, initial: &[Nat], zero_init: bool) -> u32 {
+        if let Some(lv) = self.p2l[pv as usize] {
+            return lv;
+        }
+        let lv = self.slot_to_parent.len() as u32;
+        self.p2l[pv as usize] = Some(lv);
+        self.slot_to_parent.push(Some(pv));
+        self.reused_counter_slots.push(zero_init);
+        self.init.push(if zero_init {
+            Nat::ZERO
+        } else {
+            initial[pv as usize].clone()
+        });
+        lv
+    }
+
+    fn alloc_shadow(&mut self) -> u32 {
+        let lv = self.slot_to_parent.len() as u32;
+        self.slot_to_parent.push(None);
+        self.reused_counter_slots.push(false);
+        self.init.push(Nat::ZERO);
+        lv
+    }
+}
+
+fn region_to_nodes_intern(region: &RegionIr, map_var: &mut dyn FnMut(u32) -> u32) -> Vec<Node> {
+    let mut out = Vec::new();
+    for item in &region.items {
+        match item {
+            RegionItem::FlatBlock(ops) => {
+                for op in ops {
+                    let s: SmallVec<[u32; 2]> =
+                        op.src_slice().iter().map(|&v| map_var(v)).collect();
+                    let g: SmallVec<[u32; 2]> =
+                        op.guard_slice().iter().map(|&v| map_var(v)).collect();
+                    let t: SmallVec<[u32; 2]> =
+                        op.target_slice().iter().map(|&v| map_var(v)).collect();
+                    out.push(Node::Ordinary(Row::new(s, g, t)));
+                }
+            }
+            RegionItem::CallNode {
+                timer,
+                guard,
+                counter,
+                child,
+                local_to_parent,
+            } => {
+                let mut s = SmallVec::<[u32; 2]>::new();
+                s.push(map_var(*timer));
+                let mut g = SmallVec::<[u32; 2]>::new();
+                if let Some(gv) = *guard {
+                    g.push(map_var(gv));
+                }
+                let mut t = SmallVec::<[u32; 2]>::new();
+                if let Some(cv) = *counter {
+                    t.push(map_var(cv));
+                }
+                let body =
+                    region_to_nodes_intern(child, &mut |lv| map_var(local_to_parent[lv as usize]));
+                out.push(Node::Call {
+                    header: Row::new(s, g, t),
+                    body,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Collapse autonomous unguarded `CallNode`s whose body variables are disjoint from the rest
+/// of `region` into payment accumulators in a simpler `parent_driver`, then evaluate each
+/// stripped child ONCE for its exact `total_payments`.
+fn try_eval_autonomous_calls(
+    pool: &mut Pool,
+    region: &RegionIr,
+    initial: &[Nat],
+    steps: &Nat,
+    stop_variable: Option<usize>,
+) -> Result<Option<EvalResult>, EvalError> {
+    let item_vars: Vec<Vec<bool>> = region
+        .items
+        .iter()
+        .map(|it| collect_item_vars(it, region.width))
+        .collect();
+
+    let mut is_autonomous = vec![false; region.items.len()];
+    let mut any_autonomous = false;
+    let mut remaining_has_calls = false;
+
+    for (idx, item) in region.items.iter().enumerate() {
+        let RegionItem::CallNode {
+            timer,
+            guard,
+            counter,
+            local_to_parent,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        let ok = guard.is_none()
+            && !local_to_parent.contains(timer)
+            && counter.is_none_or(|c| !local_to_parent.contains(&c) && c != *timer)
+            && stop_variable.is_none_or(|sv| !local_to_parent.contains(&(sv as u32)))
+            && has_no_duplicates(local_to_parent)
+            && local_to_parent.iter().all(|&pv| {
+                item_vars
+                    .iter()
+                    .enumerate()
+                    .all(|(j, vars)| j == idx || !vars[pv as usize])
+            });
+        if ok {
+            is_autonomous[idx] = true;
+            any_autonomous = true;
+        } else {
+            remaining_has_calls = true;
+        }
+    }
+
+    if !any_autonomous {
+        return Ok(None);
+    }
+
+    let mut builder = DriverBuilder::new(region.width);
+    let mut stripped_calls: Vec<StrippedCall<'_>> = Vec::new();
+    let mut any_counter_none_shadow = false;
+    let mut flat_ops: Vec<CompactOp> = Vec::new();
+    let mut tree_nodes: Vec<Node> = Vec::new();
+
+    for (idx, item) in region.items.iter().enumerate() {
+        match item {
+            RegionItem::FlatBlock(ops) => {
+                for op in ops {
+                    let s: Vec<u32> = op
+                        .src_slice()
+                        .iter()
+                        .map(|&v| builder.intern_parent(v, initial, false))
+                        .collect();
+                    let g: Vec<u32> = op
+                        .guard_slice()
+                        .iter()
+                        .map(|&v| builder.intern_parent(v, initial, false))
+                        .collect();
+                    let t: Vec<u32> = op
+                        .target_slice()
+                        .iter()
+                        .map(|&v| builder.intern_parent(v, initial, false))
+                        .collect();
+                    if remaining_has_calls {
+                        tree_nodes.push(Node::Ordinary(Row::new(
+                            SmallVec::from_slice(&s),
+                            SmallVec::from_slice(&g),
+                            SmallVec::from_slice(&t),
+                        )));
+                    } else {
+                        let mut mapped = CompactOp::from_slices(&s, &g, &t);
+                        if mapped.nsrc == 2 && mapped.sources[0] > mapped.sources[1] {
+                            mapped.sources.swap(0, 1);
+                        }
+                        if mapped.nguard == 2 && mapped.guards[0] > mapped.guards[1] {
+                            mapped.guards.swap(0, 1);
+                        }
+                        if mapped.ntarget == 2 && mapped.targets[0] > mapped.targets[1] {
+                            mapped.targets.swap(0, 1);
+                        }
+                        flat_ops.push(mapped);
+                    }
+                }
+            }
+            RegionItem::CallNode {
+                timer,
+                guard,
+                counter,
+                child,
+                local_to_parent,
+            } => {
+                if is_autonomous[idx] {
+                    let t_slot = builder.intern_parent(*timer, initial, false);
+                    let mut targets: SmallVec<[u32; 2]> = SmallVec::new();
+                    let (acc_local, uses_shadow) = if let Some(cv) = *counter {
+                        let cv_untouched_elsewhere = item_vars
+                            .iter()
+                            .enumerate()
+                            .all(|(j, vars)| j == idx || !vars[cv as usize]);
+                        if cv_untouched_elsewhere && stop_variable != Some(cv as usize) {
+                            let c_slot = builder.intern_parent(cv, initial, true);
+                            targets.push(c_slot);
+                            (c_slot as usize, false)
+                        } else {
+                            let c_slot = builder.intern_parent(cv, initial, false);
+                            let sh_slot = builder.alloc_shadow();
+                            targets.push(c_slot);
+                            targets.push(sh_slot);
+                            (sh_slot as usize, true)
+                        }
+                    } else {
+                        any_counter_none_shadow = true;
+                        let sh_slot = builder.alloc_shadow();
+                        targets.push(sh_slot);
+                        (sh_slot as usize, true)
+                    };
+                    if remaining_has_calls {
+                        tree_nodes.push(Node::Ordinary(Row::new(
+                            smallvec::smallvec![t_slot],
+                            SmallVec::new(),
+                            targets,
+                        )));
+                    } else {
+                        let mut sorted_t = targets;
+                        if sorted_t.len() == 2 && sorted_t[0] > sorted_t[1] {
+                            sorted_t.swap(0, 1);
+                        }
+                        flat_ops.push(CompactOp::from_slices(&[t_slot], &[], &sorted_t));
+                    }
+                    stripped_calls.push(StrippedCall {
+                        child,
+                        local_to_parent,
+                        acc_local,
+                        uses_shadow,
+                    });
+                } else {
+                    let t_slot = builder.intern_parent(*timer, initial, false);
+                    let g_slot = guard.map(|gv| builder.intern_parent(gv, initial, false));
+                    let c_slot = counter.map(|cv| builder.intern_parent(cv, initial, false));
+                    let mut hdr_s = SmallVec::<[u32; 2]>::new();
+                    hdr_s.push(t_slot);
+                    let mut hdr_g = SmallVec::<[u32; 2]>::new();
+                    if let Some(g) = g_slot {
+                        hdr_g.push(g);
+                    }
+                    let mut hdr_t = SmallVec::<[u32; 2]>::new();
+                    if let Some(c) = c_slot {
+                        hdr_t.push(c);
+                    }
+                    let body = region_to_nodes_intern(child, &mut |lv| {
+                        builder.intern_parent(local_to_parent[lv as usize], initial, false)
+                    });
+                    tree_nodes.push(Node::Call {
+                        header: Row::new(hdr_s, hdr_g, hdr_t),
+                        body,
+                    });
+                }
+            }
+        }
+    }
+
+    let (driver_region, local_sv) = if remaining_has_calls {
+        let lsv = stop_variable.and_then(|sv| builder.p2l[sv].map(|v| v as usize));
+        let Ok(ir) = lower_tree(&tree_nodes) else {
+            return Ok(None);
+        };
+        if ir.width != builder.slot_to_parent.len() {
+            return Ok(None);
+        }
+        (ir, lsv)
+    } else {
+        let lsv = stop_variable.map(|sv| builder.intern_parent(sv as u32, initial, false) as usize);
+        (
+            region_from_flat_ops(flat_ops, builder.slot_to_parent.len()),
+            lsv,
+        )
+    };
+
+    let driver_res =
+        match eval_region_with_pool(pool, &driver_region, &builder.init, steps, local_sv) {
+            Ok(res) => res,
+            Err(EvalError::Budget(_)) if any_counter_none_shadow => return Ok(None),
+            Err(e) => return Err(e),
+        };
+
+    let budget = pool.config().bit_budget;
+    let mut out = initial.to_vec();
+    for (slot, opt_pv) in builder.slot_to_parent.iter().enumerate() {
+        if let Some(pv) = *opt_pv {
+            if builder.reused_counter_slots[slot] {
+                out[pv as usize].add_assign_owned(&driver_res.values[slot]);
+                budget.check_value_bits(out[pv as usize].bit_len())?;
+            } else {
+                out[pv as usize] = driver_res.values[slot].clone();
+            }
+        }
+    }
+
+    for sc in stripped_calls {
+        let total_payments = &driver_res.values[sc.acc_local];
+        let _ = sc.uses_shadow;
+        if total_payments.is_zero() {
+            continue;
+        }
+        let sub_in: Vec<Nat> = sc
+            .local_to_parent
+            .iter()
+            .map(|&pv| initial[pv as usize].clone())
+            .collect();
+        let child_res = eval_call_fast(pool, sc.child, &sub_in, total_payments, None)?;
+        for (li, &pv) in sc.local_to_parent.iter().enumerate() {
+            out[pv as usize] = child_res.values[li].clone();
+        }
+        check_state_budget(&out, &budget)?;
+    }
+
+    let (first_zero, terminated) = if stop_variable.is_some() && local_sv.is_none() {
+        (StopResult::Never, false)
+    } else {
+        (driver_res.first_zero, driver_res.terminated)
+    };
+
+    Ok(Some(EvalResult {
+        values: out,
+        steps: driver_res.steps,
+        first_zero,
+        terminated,
+    }))
 }
