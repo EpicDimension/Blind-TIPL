@@ -7,6 +7,15 @@ use crate::d0::matrix::NatMatrix;
 use crate::d0::support::MaskKey;
 use crate::types::{EvalError, EvalResult, StopResult};
 
+/// Outcome of [`GuardFlowPlan::evaluate_until_predicate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PredicateEvalResult {
+    pub eval: EvalResult,
+    /// `true` iff evaluation stopped because `pred(&mask)` returned `true`
+    /// (at entry, after a step, or on the resulting mask when `steps` completed).
+    pub triggered: bool,
+}
+
 /// Lazy face compiler and mask-cycle accelerator for conditional D0 (`GuardFlow`).
 ///
 /// Key theorem: in D0 without deltas, positivity at every intermediate instruction cut inside
@@ -154,28 +163,72 @@ impl GuardFlowPlan {
         stop_variable: Option<usize>,
         budget: &BitBudget,
     ) -> Result<EvalResult, EvalError> {
+        Ok(self
+            .evaluate_until_predicate(initial, steps, stop_variable, budget, |_| false)?
+            .eval)
+    }
+
+    /// Step exact D0 masked dynamics, stopping immediately before executing a pass where
+    /// `pred(&mask)` is `true` (or when `stop_variable` becomes zero, `steps` completes,
+    /// or a mask cycle closes with `pred == false` everywhere).
+    ///
+    /// Priority at any boundary (`t = 0` or after pass `done`): `stop_variable` zero check
+    /// takes priority (`terminated = true`, `triggered = false`, `first_zero = Found(done)`).
+    /// Only if not stopped by `stop_variable` is `pred(&mask)` checked.
+    pub fn evaluate_until_predicate<F>(
+        &mut self,
+        initial: &[Nat],
+        steps: &Nat,
+        stop_variable: Option<usize>,
+        budget: &BitBudget,
+        mut pred: F,
+    ) -> Result<PredicateEvalResult, EvalError>
+    where
+        F: FnMut(&MaskKey) -> bool,
+    {
         let mut state = initial.to_vec();
         let mut mask = MaskKey::from_state(&state);
         if let Some(sv) = stop_variable {
             if !mask.test(sv) {
-                return Ok(EvalResult {
-                    values: state,
-                    steps: Nat::ZERO,
-                    first_zero: StopResult::Found(Nat::ZERO),
-                    terminated: true,
+                return Ok(PredicateEvalResult {
+                    eval: EvalResult {
+                        values: state,
+                        steps: Nat::ZERO,
+                        first_zero: StopResult::Found(Nat::ZERO),
+                        terminated: true,
+                    },
+                    triggered: false,
                 });
             }
         }
         if steps.is_zero() {
-            return Ok(EvalResult {
-                values: state,
-                steps: Nat::ZERO,
-                first_zero: if stop_variable.is_some() {
-                    StopResult::UpTo(Nat::ZERO)
-                } else {
-                    StopResult::Never
+            return Ok(PredicateEvalResult {
+                eval: EvalResult {
+                    values: state,
+                    steps: Nat::ZERO,
+                    first_zero: if stop_variable.is_some() {
+                        StopResult::UpTo(Nat::ZERO)
+                    } else {
+                        StopResult::Never
+                    },
+                    terminated: false,
                 },
-                terminated: false,
+                triggered: pred(&mask),
+            });
+        }
+        if pred(&mask) {
+            return Ok(PredicateEvalResult {
+                eval: EvalResult {
+                    values: state,
+                    steps: Nat::ZERO,
+                    first_zero: if stop_variable.is_some() {
+                        StopResult::UpTo(Nat::ZERO)
+                    } else {
+                        StopResult::Never
+                    },
+                    terminated: false,
+                },
+                triggered: true,
             });
         }
 
@@ -186,23 +239,23 @@ impl GuardFlowPlan {
 
         while !rem.is_zero() {
             if let Some(&cyc_start) = visited.get(&mask) {
-                // We closed a deterministic mask cycle of length L!
+                // Closed a deterministic mask cycle where every mask had sv != 0 and pred == false.
                 let cyc_len = history.len() - cyc_start;
                 if let Some(sv) = stop_variable {
-                    // Check if stop_var hits zero inside the cycle.
                     for (offset, (cm, _)) in history[cyc_start..].iter().enumerate() {
                         if !cm.test(sv) {
-                            // Advance offset steps (actually cm was already checked at entry,
-                            // except offset 0 == mask was checked right before loop).
                             for j in 0..offset {
                                 state = history[cyc_start + j].1.mul_vec(&state, budget)?;
                                 done = done.add_u64(1);
                             }
-                            return Ok(EvalResult {
-                                values: state,
-                                steps: done.clone(),
-                                first_zero: StopResult::Found(done),
-                                terminated: true,
+                            return Ok(PredicateEvalResult {
+                                eval: EvalResult {
+                                    values: state,
+                                    steps: done.clone(),
+                                    first_zero: StopResult::Found(done),
+                                    terminated: true,
+                                },
+                                triggered: false,
                             });
                         }
                     }
@@ -233,11 +286,14 @@ impl GuardFlowPlan {
                     state = history[cyc_start + j].1.mul_vec(&state, budget)?;
                     done = done.add_u64(1);
                 }
-                return Ok(EvalResult {
-                    values: state,
-                    steps: done,
-                    first_zero: StopResult::Never,
-                    terminated: false,
+                return Ok(PredicateEvalResult {
+                    eval: EvalResult {
+                        values: state,
+                        steps: done,
+                        first_zero: StopResult::Never,
+                        terminated: false,
+                    },
+                    triggered: false,
                 });
             }
 
@@ -252,18 +308,38 @@ impl GuardFlowPlan {
 
             if let Some(sv) = stop_variable {
                 if !mask.test(sv) {
-                    return Ok(EvalResult {
-                        values: state,
-                        steps: done.clone(),
-                        first_zero: StopResult::Found(done),
-                        terminated: true,
+                    return Ok(PredicateEvalResult {
+                        eval: EvalResult {
+                            values: state,
+                            steps: done.clone(),
+                            first_zero: StopResult::Found(done),
+                            terminated: true,
+                        },
+                        triggered: false,
                     });
                 }
             }
+
+            if pred(&mask) {
+                return Ok(PredicateEvalResult {
+                    eval: EvalResult {
+                        values: state,
+                        steps: done.clone(),
+                        first_zero: if stop_variable.is_some() {
+                            StopResult::UpTo(done)
+                        } else {
+                            StopResult::Never
+                        },
+                        terminated: false,
+                    },
+                    triggered: true,
+                });
+            }
         }
 
-        // Horizon reached without closing cycle. If stop_variable is queried, probe up to 128 more
-        // mask transitions cheaply (without matrix-vector multiplication!) to see if Never/Found is known.
+        // Horizon reached without closing cycle or triggering predicate.
+        // If stop_variable is queried, probe up to 128 future D0 mask transitions cheaply
+        // (halting probe if pred triggers, since pure D0 does not apply past that point).
         let mut first_zero = if stop_variable.is_some() {
             StopResult::UpTo(done.clone())
         } else {
@@ -286,14 +362,142 @@ impl GuardFlowPlan {
                     first_zero = StopResult::Found(probe_step);
                     break;
                 }
+                if pred(&probe_mask) {
+                    break;
+                }
             }
         }
 
-        Ok(EvalResult {
-            values: state,
-            steps: done,
-            first_zero,
-            terminated: false,
+        Ok(PredicateEvalResult {
+            eval: EvalResult {
+                values: state,
+                steps: done,
+                first_zero,
+                terminated: false,
+            },
+            triggered: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn predicate_stops_at_entry_and_respects_stop_priority() {
+        // Simple D0 cycle: 0 -> 1, 1 -> 0
+        let ops = vec![
+            CompactOp::from_slices(&[0], &[], &[1]),
+            CompactOp::from_slices(&[1], &[], &[0]),
+        ];
+        let mut gf = GuardFlowPlan::new(ops, 2);
+        let budget = BitBudget::default();
+
+        // Triggered at t=0 when x1 > 0
+        let res = gf
+            .evaluate_until_predicate(
+                &[Nat::from_u64(3), Nat::from_u64(5)],
+                &Nat::from_u64(10),
+                Some(0),
+                &budget,
+                |m| m.test(1),
+            )
+            .unwrap();
+        assert!(res.triggered);
+        assert!(!res.eval.terminated);
+        assert_eq!(res.eval.steps, Nat::ZERO);
+        assert_eq!(res.eval.first_zero, StopResult::UpTo(Nat::ZERO));
+        assert_eq!(res.eval.values, vec![Nat::from_u64(3), Nat::from_u64(5)]);
+
+        // Stop variable zero at t=0 takes priority over pred(&mask) == true
+        let stop_res = gf
+            .evaluate_until_predicate(
+                &[Nat::ZERO, Nat::from_u64(5)],
+                &Nat::from_u64(10),
+                Some(0),
+                &budget,
+                |m| m.test(1),
+            )
+            .unwrap();
+        assert!(!stop_res.triggered);
+        assert!(stop_res.eval.terminated);
+        assert_eq!(stop_res.eval.steps, Nat::ZERO);
+        assert_eq!(stop_res.eval.first_zero, StopResult::Found(Nat::ZERO));
+    }
+
+    #[test]
+    fn predicate_stops_on_trigger_and_handles_cycle_never_triggered() {
+        // Flip-flop: (0 -> 2), (1 -> 0), (2 -> 1), then x3 accumulates.
+        //Wait: 0->2, 1->0, 2->1 rotates (0,1)->(1,2)->(2,0) if only one is nonzero?
+        // Actually: (0->2), (2->1) in one pass: x0 goes to x2, then x2 goes to x1!
+        // Let's make a 2-step period: (0 -> 2), (1 -> 0), (2 -> 1) -> x0->x2->x1 in pass 1?
+        // Order: (1 -> 0), (2 -> 1), (0 -> 2):
+        // Pass 1 from [1, 0, 0]: 1->0 (0), 2->1 (0), 0->2 ([0, 0, 1]).
+        // Pass 2 from [0, 0, 1]: 1->0 (0), 2->1 ([0, 1, 0]), 0->2 ([0, 1, 0]).
+        // Pass 3 from [0, 1, 0]: 1->0 ([1, 0, 0]), 2->1 ([1, 0, 0]), 0->2 ([0, 0, 1])!
+        let ops = vec![
+            CompactOp::from_slices(&[1], &[], &[0]),
+            CompactOp::from_slices(&[2], &[], &[1]),
+            CompactOp::from_slices(&[0], &[], &[2]),
+        ];
+        let mut gf = GuardFlowPlan::new(ops, 3);
+        let budget = BitBudget::default();
+
+        // Starting [1, 0, 0], pred(x1 > 0) triggers after pass 2 (mask [0, 1, 0])!
+        let res = gf
+            .evaluate_until_predicate(
+                &[Nat::from_u64(7), Nat::ZERO, Nat::ZERO],
+                &Nat::from_u64(100),
+                None,
+                &budget,
+                |m| m.test(1),
+            )
+            .unwrap();
+        assert!(res.triggered);
+        assert!(!res.eval.terminated);
+        assert_eq!(res.eval.steps, Nat::from_u64(2));
+        assert_eq!(
+            res.eval.values,
+            vec![Nat::ZERO, Nat::from_u64(7), Nat::ZERO]
+        );
+
+        // Cycle where pred(x0 && x1 && x2) is never true -> jumps all 10^6 steps via cycle!
+        let cyc_res = gf
+            .evaluate_until_predicate(
+                &[Nat::from_u64(7), Nat::ZERO, Nat::ZERO],
+                &Nat::from_u64(1_000_000),
+                None,
+                &budget,
+                |m| m.test(0) && m.test(1),
+            )
+            .unwrap();
+        assert!(!cyc_res.triggered);
+        assert!(!cyc_res.eval.terminated);
+        assert_eq!(cyc_res.eval.steps, Nat::from_u64(1_000_000));
+        assert_eq!(cyc_res.eval.first_zero, StopResult::Never);
+    }
+
+    #[test]
+    fn predicate_boundary_stop_priority_and_probe_halt() {
+        // x0 -> x1 (with guard x0), so after 1 pass x0 = 0 and x1 > 0.
+        let ops = vec![CompactOp::from_slices(&[0], &[0], &[1])];
+        let mut gf = GuardFlowPlan::new(ops, 2);
+        let budget = BitBudget::default();
+
+        // After pass 1, x0==0 AND x1>0: stop_variable=Some(0) must take priority over pred(x1)!
+        let res = gf
+            .evaluate_until_predicate(
+                &[Nat::from_u64(4), Nat::ZERO],
+                &Nat::from_u64(5),
+                Some(0),
+                &budget,
+                |m| m.test(1),
+            )
+            .unwrap();
+        assert!(!res.triggered);
+        assert!(res.eval.terminated);
+        assert_eq!(res.eval.steps, Nat::from_u64(1));
+        assert_eq!(res.eval.first_zero, StopResult::Found(Nat::from_u64(1)));
     }
 }
