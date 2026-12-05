@@ -72,16 +72,18 @@ pub fn eval_region_inductive(
         }
 
         if rem.to_u64().is_some_and(|t| t < 8) {
-            if let Some(res) = step_literal_until(
-                pool,
-                region,
-                &mut state,
-                &mut done,
-                &mut rem,
-                stop_variable,
-                budget,
-            )? {
-                return Ok(res);
+            while !rem.is_zero() {
+                if let Some(res) = step_one_checked(
+                    pool,
+                    region,
+                    &mut state,
+                    &mut done,
+                    &mut rem,
+                    stop_variable,
+                    budget,
+                )? {
+                    return Ok(res);
+                }
             }
             break;
         }
@@ -184,7 +186,7 @@ enum JumpOutcome {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn step_literal_until(
+fn step_one_checked(
     pool: &mut Pool,
     region: &RegionIr,
     state: &mut [Nat],
@@ -193,21 +195,17 @@ fn step_literal_until(
     stop_variable: Option<usize>,
     budget: &BitBudget,
 ) -> Result<Option<EvalResult>, EvalError> {
-    while !rem.is_zero() {
-        crate::hierarchy::step_region_with_pool(pool, region, state)?;
-        check_state_budget(state, budget)?;
-        *done = done.add_u64(1);
-        *rem = rem.sub_u64_checked(1).unwrap();
-        if let Some(sv) = stop_variable {
-            if state[sv].is_zero() {
-                return Ok(Some(EvalResult {
-                    values: state.to_vec(),
-                    steps: done.clone(),
-                    first_zero: StopResult::Found(done.clone()),
-                    terminated: true,
-                }));
-            }
-        }
+    crate::hierarchy::step_region_with_pool(pool, region, state)?;
+    check_state_budget(state, budget)?;
+    *done = done.add_u64(1);
+    *rem = rem.sub_u64_checked(1).unwrap();
+    if stop_variable.is_some_and(|sv| state[sv].is_zero()) {
+        return Ok(Some(EvalResult {
+            values: state.to_vec(),
+            steps: done.clone(),
+            first_zero: StopResult::Found(done.clone()),
+            terminated: true,
+        }));
     }
     Ok(None)
 }
@@ -225,21 +223,12 @@ fn extend_samples(
 ) -> Result<Option<EvalResult>, EvalError> {
     while samples.len() < target_len && !rem.is_zero() {
         let mut next = samples.last().unwrap().clone();
-        crate::hierarchy::step_region_with_pool(pool, region, &mut next)?;
-        check_state_budget(&next, budget)?;
-        *done = done.add_u64(1);
-        *rem = rem.sub_u64_checked(1).unwrap();
-        samples.push(next);
-        if let Some(sv) = stop_variable {
-            if samples.last().unwrap()[sv].is_zero() {
-                return Ok(Some(EvalResult {
-                    values: samples.pop().unwrap(),
-                    steps: done.clone(),
-                    first_zero: StopResult::Found(done.clone()),
-                    terminated: true,
-                }));
-            }
+        if let Some(res) =
+            step_one_checked(pool, region, &mut next, done, rem, stop_variable, budget)?
+        {
+            return Ok(Some(res));
         }
+        samples.push(next);
     }
     Ok(None)
 }
@@ -281,10 +270,10 @@ fn try_apply_poly_jump(
         }
     };
 
+    let horizon_cap = valid_up_to
+        .clone()
+        .unwrap_or_else(|| max_laps_rem.add_u64(m));
     let actual_jump = if let Some(sv) = stop_variable {
-        let horizon_cap = valid_up_to
-            .clone()
-            .unwrap_or_else(|| max_laps_rem.add_u64(m));
         match polys[sv].same_sign_horizon(&horizon_cap) {
             None => {
                 if valid_up_to.is_none() && all_phases_unbounded_stop {
@@ -292,18 +281,10 @@ fn try_apply_poly_jump(
                 }
                 max_jump
             }
-            Some(hp) => {
-                let safe_stop_k = hp.add_u64(1);
-                if safe_stop_k > Nat::from_u64(m) {
-                    safe_stop_k
-                        .sub_u64_checked(m)
-                        .unwrap()
-                        .min_ref(&max_jump)
-                        .clone()
-                } else {
-                    Nat::ZERO
-                }
-            }
+            Some(hp) => hp
+                .add_u64(1)
+                .sub_u64_checked(m)
+                .map_or(Nat::ZERO, |d| d.min_ref(&max_jump).clone()),
         }
     } else {
         max_jump
@@ -319,7 +300,7 @@ fn try_apply_poly_jump(
         let nat = p
             .eval(&target_k)
             .to_nat()
-            .expect("verified multi-level polynomial state nonnegative");
+            .expect("verified polynomial state nonnegative");
         budget.check_value_bits(nat.bit_len())?;
         next_state.push(nat);
     }
@@ -332,15 +313,13 @@ fn try_apply_poly_jump(
     *done = done.add_ref(&step_delta);
     *rem = rem.sub_checked(&step_delta).unwrap();
 
-    if let Some(sv) = stop_variable {
-        if state[sv].is_zero() {
-            return Ok(JumpOutcome::Terminated(EvalResult {
-                values: state.clone(),
-                steps: done.clone(),
-                first_zero: StopResult::Found(done.clone()),
-                terminated: true,
-            }));
-        }
+    if stop_variable.is_some_and(|sv| state[sv].is_zero()) {
+        return Ok(JumpOutcome::Terminated(EvalResult {
+            values: state.clone(),
+            steps: done.clone(),
+            first_zero: StopResult::Found(done.clone()),
+            terminated: true,
+        }));
     }
     Ok(JumpOutcome::Jumped)
 }
@@ -360,8 +339,7 @@ fn try_period2_induction(
 ) -> Result<Option<EvalResult>, EvalError> {
     let width = region.width;
     // Try deg=1 on [1, 3, 5], then deg=2 on [0, 2, 4, 6] and [1, 3, 5, 7].
-    let configs: [(usize, usize, usize); 3] = [(1, 1, 6), (2, 0, 7), (2, 1, 8)];
-    for (deg, start_idx, needed_len) in configs {
+    for (deg, start_idx, needed_len) in [(1usize, 1usize, 6usize), (2, 0, 7), (2, 1, 8)] {
         if let Some(res) = extend_samples(
             pool,
             region,
@@ -431,23 +409,12 @@ fn run_brent_core_probe(
     let mut taken = 0u64;
 
     while taken < probe_limit && !rem.is_zero() {
-        crate::hierarchy::step_region_with_pool(pool, region, state)?;
-        check_state_budget(state, budget)?;
-        *done = done.add_u64(1);
-        *rem = rem.sub_u64_checked(1).unwrap();
+        if let Some(res) = step_one_checked(pool, region, state, done, rem, stop_variable, budget)?
+        {
+            return Ok(Some(res));
+        }
         taken += 1;
         lam += 1;
-
-        if let Some(sv) = stop_variable {
-            if state[sv].is_zero() {
-                return Ok(Some(EvalResult {
-                    values: state.to_vec(),
-                    steps: done.clone(),
-                    first_zero: StopResult::Found(done.clone()),
-                    terminated: true,
-                }));
-            }
-        }
 
         if cores_equal(state, &tortoise, is_write_only) {
             if !rem.is_zero() {
@@ -630,17 +597,17 @@ fn step_symbolic_region_body(
                     },
                 };
 
+                let sub_in: Vec<NewtonPoly> = local_to_parent
+                    .iter()
+                    .map(|&pv| cur[pv as usize].clone())
+                    .collect();
+
                 // Case 1: Constant timer B (c_1.. == 0)
                 if tpoly.c.iter().skip(1).all(SignedInt::is_zero) {
                     let b_nat = tpoly.c[0].to_nat().unwrap();
-                    let sub_in: Vec<NewtonPoly> = local_to_parent
-                        .iter()
-                        .map(|&pv| cur[pv as usize].clone())
-                        .collect();
-
-                    if !child.has_calls && !child.has_deltas {
-                        let res = if !child.has_guards {
-                            eval_pure_d0_child_power(
+                    if !child.has_deltas {
+                        let res = match (child.has_calls, child.has_guards) {
+                            (false, false) => eval_pure_d0_child_power(
                                 pool,
                                 child,
                                 &sub_in,
@@ -649,9 +616,8 @@ fn step_symbolic_region_body(
                                 k_safe,
                                 cap,
                                 deg,
-                            )
-                        } else {
-                            eval_guarded_d0_const_timer(
+                            ),
+                            (false, true) => eval_guarded_d0_const_timer(
                                 pool,
                                 child,
                                 &sub_in,
@@ -660,7 +626,18 @@ fn step_symbolic_region_body(
                                 k_safe,
                                 cap,
                                 deg,
-                            )
+                            ),
+                            (true, false) => crate::hierarchy::eval_pure_d0_tree_const_timer(
+                                pool,
+                                child,
+                                &sub_in,
+                                &b_nat,
+                                guard_local,
+                                k_safe,
+                                cap,
+                                deg,
+                            ),
+                            (true, true) => None,
                         };
                         if let Some((sub_out, executed)) = res {
                             apply_child_result(cur, &sub_out, &const_poly(&executed));
@@ -706,10 +683,6 @@ fn step_symbolic_region_body(
 
                 // Case 2: Polynomial timer B(k) with unipotent (order <= 3) PureD0 child.
                 if !child.has_calls && !child.has_deltas && !child.has_guards {
-                    let sub_in: Vec<NewtonPoly> = local_to_parent
-                        .iter()
-                        .map(|&pv| cur[pv as usize].clone())
-                        .collect();
                     if let Some(sub_out) = eval_pure_d0_child_poly_timer(
                         pool,
                         child,
@@ -725,11 +698,76 @@ fn step_symbolic_region_body(
                     }
                 }
 
+                // Case 3: Flat delta child (e.g. guarded Nonrenewable PID 526/528/570).
+                if let Some(ops) = child.flat_ops().filter(|_| child.has_deltas) {
+                    if let Some((sub_out, done_poly)) = step_flat_delta_call_symbolic(
+                        ops,
+                        &sub_in,
+                        guard_local,
+                        &tpoly,
+                        k_safe,
+                        cap,
+                    ) {
+                        apply_child_result(cur, &sub_out, &done_poly);
+                        continue;
+                    }
+                }
+
                 return false;
             }
         }
     }
     true
+}
+
+fn check_polys_nonneg(polys: &[NewtonPoly], k_safe: &mut Option<Nat>, cap: &Nat) -> bool {
+    for p in polys {
+        if p.c[0].is_negative() {
+            return false;
+        }
+        if !p.c[1..].iter().all(SignedInt::is_zero) {
+            shrink_horizon(k_safe, p, cap);
+        }
+    }
+    true
+}
+
+fn step_flat_delta_call_symbolic(
+    ops: &[CompactOp],
+    sub_in: &[NewtonPoly],
+    guard_local: Option<usize>,
+    tpoly: &NewtonPoly,
+    k_safe: &mut Option<Nat>,
+    cap: &Nat,
+) -> Option<(Vec<NewtonPoly>, NewtonPoly)> {
+    let deg = sub_in[0].c.len() - 1;
+    let mut sub_1 = sub_in.to_vec();
+    if !check_polys_nonneg(&sub_1, k_safe, cap) || !step_symbolic_ops(ops, &mut sub_1, k_safe, cap)
+    {
+        return None;
+    }
+    if let Some(gl) = guard_local {
+        if sub_1[gl].c[0].is_negative() {
+            return None;
+        }
+        shrink_horizon(k_safe, &sub_1[gl], cap);
+        if sub_1[gl].c[0].is_zero() {
+            let mut one = NewtonPoly::zero(deg);
+            one.c[0] = SignedInt::ONE;
+            return Some((sub_1, one));
+        }
+    }
+    if tpoly.c[0] == SignedInt::ONE && tpoly.c[1..].iter().all(SignedInt::is_zero) {
+        return Some((sub_1, tpoly.clone()));
+    }
+    let mut sub_2 = sub_1.clone();
+    if check_polys_nonneg(&sub_1, k_safe, cap)
+        && step_symbolic_ops(ops, &mut sub_2, k_safe, cap)
+        && sub_2 == sub_1
+    {
+        return Some((sub_1, tpoly.clone()));
+    }
+    None
 }
 
 fn step_symbolic_ops(
@@ -782,31 +820,27 @@ fn step_symbolic_ops(
 }
 
 fn guard_relevant_mask(ops: &[CompactOp], width: usize, guard_local: Option<usize>) -> MaskKey {
-    let mut relevant = vec![false; width];
+    let mut rel = vec![false; width];
     if let Some(gl) = guard_local {
-        relevant[gl] = true;
+        rel[gl] = true;
     }
     for op in ops {
         for &g in op.guard_slice() {
-            relevant[g as usize] = true;
+            rel[g as usize] = true;
         }
     }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for op in ops.iter().rev() {
-            if op.target_slice().iter().any(|&t| relevant[t as usize]) {
-                for &s in op.src_slice().iter().chain(op.guard_slice()) {
-                    if !relevant[s as usize] {
-                        relevant[s as usize] = true;
-                        changed = true;
-                    }
+    while ops.iter().rev().fold(false, |mut ch, op| {
+        if op.target_slice().iter().any(|&t| rel[t as usize]) {
+            for &s in op.src_slice().iter().chain(op.guard_slice()) {
+                if !core::mem::replace(&mut rel[s as usize], true) {
+                    ch = true;
                 }
             }
         }
-    }
+        ch
+    }) {}
     let mut mask = MaskKey::zeros(width);
-    for (i, &r) in relevant.iter().enumerate() {
+    for (i, &r) in rel.iter().enumerate() {
         if r {
             mask.set(i);
         }
@@ -825,9 +859,7 @@ fn compile_guard_face_and_next(
     for op in ops {
         if op.guard_slice().iter().all(|&g| pos[g as usize]) {
             let s = op.sources[0] as usize;
-            let s_pos = pos[s];
-            pos[s] = false;
-            if s_pos {
+            if core::mem::replace(&mut pos[s], false) {
                 for &d in op.target_slice() {
                     pos[d as usize] = true;
                 }
@@ -838,14 +870,8 @@ fn compile_guard_face_and_next(
     let mat = NatMatrix::from_d0_ops(&active_ops, width);
     let mut next = MaskKey::zeros(width);
     for r in 0..width {
-        if !relevant_mask.test(r) {
-            continue;
-        }
-        for c in 0..width {
-            if mask.test(c) && !mat.get(r, c).is_zero() {
-                next.set(r);
-                break;
-            }
+        if relevant_mask.test(r) && (0..width).any(|c| mask.test(c) && !mat.get(r, c).is_zero()) {
+            next.set(r);
         }
     }
     (next, mat)
@@ -900,8 +926,11 @@ fn eval_guarded_d0_const_timer(
             }
             let (laps, tail) = rem.div_rem_u64(cyc_len as u64);
             if !laps.is_zero() {
-                let cyc_pow = cyc_mat.pow(&laps, budget).ok()?;
-                acc = cyc_pow.mul_mat(&acc, budget).ok()?;
+                acc = cyc_mat
+                    .pow(&laps, budget)
+                    .ok()?
+                    .mul_mat(&acc, budget)
+                    .ok()?;
             }
             for m in &history[cyc_start..cyc_start + tail as usize] {
                 acc = m.mul_mat(&acc, budget).ok()?;
