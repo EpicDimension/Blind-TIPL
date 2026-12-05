@@ -1,10 +1,11 @@
+use crate::d0::leaf_matrix::compile_leaf_matrix;
 use crate::d0::matrix::NatMatrix;
 use crate::hierarchy::lift::{classify_hierarchy_kind, HierarchyClass};
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
 use blind_ir::{
-    classify_l0_topology, find_synchronized_pair, lower_tree, prune_dead_at_cut, CompactOp,
-    Hasher128, L0Topology, RegionIr, ResourceLoopKind,
+    classify_l0_topology, find_synchronized_pair, has_finite_prefix_to_covered, lower_tree,
+    prune_dead_at_cut, prune_post_pass1, CompactOp, L0Topology, RegionIr, ResourceLoopKind,
 };
 use core::fmt;
 use rustc_hash::FxHashMap;
@@ -24,6 +25,7 @@ pub enum EngineClass {
     ResourceLoopAutonomousD0,
     ResourceLoopMixed,
     SynchronizedPairL0,
+    PostPass1PrefixL0,
     GeneralL0,
     Hierarchical(usize),
 }
@@ -41,6 +43,7 @@ impl EngineClass {
             Self::ResourceLoopAutonomousD0 => "ResourceLoopAutonomousD0".to_string(),
             Self::ResourceLoopMixed => "ResourceLoopMixed".to_string(),
             Self::SynchronizedPairL0 => "SynchronizedPairL0".to_string(),
+            Self::PostPass1PrefixL0 => "PostPass1PrefixL0".to_string(),
             Self::GeneralL0 => "GeneralL0".to_string(),
             Self::Hierarchical(d) => format!("Hierarchical({d})"),
         }
@@ -154,11 +157,25 @@ pub fn classify_region_engine(ir: &RegionIr) -> EngineClass {
         L0Topology::GeneralL0 => {
             if is_synchronized_pair_covered(ops, ir.width) {
                 EngineClass::SynchronizedPairL0
+            } else if is_post_pass1_or_finite_prefix_covered(ops, ir.width) {
+                EngineClass::PostPass1PrefixL0
             } else {
                 EngineClass::GeneralL0
             }
         }
     }
+}
+
+fn is_post_pass1_or_finite_prefix_covered(ops: &[CompactOp], width: usize) -> bool {
+    let pruned = prune_dead_at_cut(ops, width);
+    if let Some(tail) = prune_post_pass1(&pruned, width) {
+        if !matches!(classify_l0_topology(&tail, width), L0Topology::GeneralL0)
+            || is_synchronized_pair_covered(&tail, width)
+        {
+            return true;
+        }
+    }
+    has_finite_prefix_to_covered(&pruned, width)
 }
 
 fn is_synchronized_pair_covered(ops: &[CompactOp], width: usize) -> bool {
@@ -227,9 +244,8 @@ fn pure_d0_quotient_hash(ir: &RegionIr) -> [u8; 16] {
     NatMatrix::from_d0_ops(&pruned, ir.width).hash.0
 }
 
-/// Compute canonical `relevant_mask` + sorted projected-face `NatMatrix::hash` fingerprint
-/// for `GuardFlowD0` when guard-relevant variables `<= 8`, falling back to `IrHash` otherwise.
-/// (Wave 7 hook: replace per-face `NatMatrix::hash` with `LeafMatrixHash` when available.)
+/// Compute canonical ROBDD `LeafMatrixHash` fingerprint for `GuardFlowD0` when
+/// guard-relevant variables `<= 8`, falling back to `IrHash` otherwise.
 fn guard_flow_quotient_hash(ir: &RegionIr) -> [u8; 16] {
     let raw_ops = ir.flat_ops().unwrap_or(&[]);
     let pruned_buf;
@@ -239,110 +255,8 @@ fn guard_flow_quotient_hash(ir: &RegionIr) -> [u8; 16] {
     } else {
         raw_ops
     };
-    let width = ir.width;
-    let mut rel = vec![false; width];
-    for op in ops.iter().rev() {
-        if op.target_slice().iter().any(|&t| rel[t as usize]) {
-            for &s in op.src_slice() {
-                rel[s as usize] = true;
-            }
-        }
-        for &g in op.guard_slice() {
-            rel[g as usize] = true;
-        }
-    }
-    let rel_vars: SmallVec<[usize; 8]> = (0..width).filter(|&i| rel[i]).collect();
-    if rel_vars.len() > GUARD_FLOW_QUOTIENT_MAX_REL_VARS {
-        return ir.ir_hash.0;
-    }
-
-    let mut h = Hasher128::new();
-    h.write_bytes(b"GF_FACE_MAP_V1");
-    h.write_u64(width as u64);
-    h.write_u64(rel_vars.len() as u64);
-    for &v in &rel_vars {
-        h.write_u64(v as u64);
-    }
-
-    let num_faces = 1usize << rel_vars.len();
-    let mut pos: SmallVec<[bool; 64]> = smallvec::smallvec![false; width];
-    let mut active: Vec<CompactOp> = Vec::with_capacity(ops.len());
-    if ops.len() <= 64 {
-        let mut sig_cache: SmallVec<[(u64, [u8; 16]); 16]> = SmallVec::new();
-        for sub in 0..num_faces {
-            pos.fill(false);
-            for (bit_idx, &var_idx) in rel_vars.iter().enumerate() {
-                if ((sub >> bit_idx) & 1) != 0 {
-                    pos[var_idx] = true;
-                }
-            }
-            active.clear();
-            let mut sig = 0u64;
-            for (idx, op) in ops.iter().enumerate() {
-                if op.guard_slice().iter().all(|&g| pos[g as usize]) {
-                    sig |= 1u64 << idx;
-                    if core::mem::replace(&mut pos[op.sources[0] as usize], false) {
-                        for &d in op.target_slice() {
-                            pos[d as usize] = true;
-                        }
-                    }
-                    active.push(CompactOp::from_slices(
-                        op.src_slice(),
-                        &[],
-                        op.target_slice(),
-                    ));
-                }
-            }
-            let mat_hash = if let Some((_, cached)) = sig_cache.iter().find(|(s, _)| *s == sig) {
-                *cached
-            } else {
-                let mh = NatMatrix::from_d0_ops(&active, width).hash.0;
-                sig_cache.push((sig, mh));
-                mh
-            };
-            h.write_u64(sub as u64);
-            h.write_bytes(&mat_hash);
-        }
-    } else {
-        let mut sig_cache: FxHashMap<SmallVec<[u64; 2]>, [u8; 16]> = FxHashMap::default();
-        let sig_words = ops.len().div_ceil(64).max(1);
-        for sub in 0..num_faces {
-            pos.fill(false);
-            for (bit_idx, &var_idx) in rel_vars.iter().enumerate() {
-                if ((sub >> bit_idx) & 1) != 0 {
-                    pos[var_idx] = true;
-                }
-            }
-            active.clear();
-            let mut sig: SmallVec<[u64; 2]> = smallvec::smallvec![0u64; sig_words];
-            for (idx, op) in ops.iter().enumerate() {
-                if op.guard_slice().iter().all(|&g| pos[g as usize]) {
-                    sig[idx / 64] |= 1u64 << (idx % 64);
-                    if core::mem::replace(&mut pos[op.sources[0] as usize], false) {
-                        for &d in op.target_slice() {
-                            pos[d as usize] = true;
-                        }
-                    }
-                    active.push(CompactOp::from_slices(
-                        op.src_slice(),
-                        &[],
-                        op.target_slice(),
-                    ));
-                }
-            }
-            let mat_hash = if let Some(&cached) = sig_cache.get(&sig) {
-                cached
-            } else {
-                let mh = NatMatrix::from_d0_ops(&active, width).hash.0;
-                sig_cache.insert(sig, mh);
-                mh
-            };
-            h.write_u64(sub as u64);
-            h.write_bytes(&mat_hash);
-        }
-    }
-
-    h.finish().0
+    compile_leaf_matrix(ops, ir.width, GUARD_FLOW_QUOTIENT_MAX_REL_VARS)
+        .map_or(ir.ir_hash.0, |lm| lm.hash.0)
 }
 
 struct WorkerPartial {
