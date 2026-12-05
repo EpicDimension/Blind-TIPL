@@ -37,8 +37,10 @@ impl NewtonPoly {
         let len = self.c.len().max(rhs.c.len());
         let c = (0..len)
             .map(|i| {
-                let a = self.c.get(i).unwrap_or(&SignedInt::ZERO);
-                let b = rhs.c.get(i).unwrap_or(&SignedInt::ZERO);
+                let (a, b) = (
+                    self.c.get(i).unwrap_or(&SignedInt::ZERO),
+                    rhs.c.get(i).unwrap_or(&SignedInt::ZERO),
+                );
                 if add {
                     a.add_ref(b)
                 } else {
@@ -165,9 +167,17 @@ where
     low
 }
 
+fn eval_res(values: Vec<Nat>, steps: Nat, first_zero: StopResult, terminated: bool) -> EvalResult {
+    EvalResult {
+        values,
+        steps,
+        first_zero,
+        terminated,
+    }
+}
+
 struct DynCtx<'a> {
     ops: &'a [CompactOp],
-    width: usize,
     stop_variable: Option<usize>,
     budget: &'a BitBudget,
 }
@@ -190,52 +200,123 @@ impl DynCursor {
     fn check_stop(&self, ctx: &DynCtx<'_>) -> Option<EvalResult> {
         ctx.stop_variable
             .filter(|&sv| self.state[sv].is_zero())
-            .map(|_| EvalResult {
-                values: self.state.clone(),
-                steps: self.done.clone(),
-                first_zero: StopResult::Found(self.done.clone()),
-                terminated: true,
+            .map(|_| {
+                eval_res(
+                    self.state.clone(),
+                    self.done.clone(),
+                    StopResult::Found(self.done.clone()),
+                    true,
+                )
             })
     }
 
-    fn step_literal(
-        &mut self,
-        ctx: &DynCtx<'_>,
-        count: u64,
-    ) -> Result<Option<EvalResult>, EvalError> {
-        for _ in 0..count {
-            if self.rem.is_zero() {
-                break;
-            }
-            if let Some(res) = self.step_one(ctx)? {
-                return Ok(Some(res));
-            }
-        }
-        Ok(None)
-    }
-
-    fn extend_samples(
+    fn extend_samples<F>(
         &mut self,
         ctx: &DynCtx<'_>,
         samples: &mut Vec<Vec<Nat>>,
         target_len: usize,
-    ) -> Result<Option<EvalResult>, EvalError> {
-        self.state = samples.last().unwrap().clone();
+        pred_dormant: &mut F,
+    ) -> Result<Option<DynamicLeapOutcome>, EvalError>
+    where
+        F: FnMut(&[Nat]) -> bool,
+    {
         while samples.len() < target_len && !self.rem.is_zero() {
-            let stop = self.step_one(ctx)?;
-            samples.push(self.state.clone());
-            if let Some(res) = stop {
-                return Ok(Some(res));
+            if let Some(res) = self.step_one(ctx)? {
+                return Ok(Some(DynamicLeapOutcome::Terminated(res)));
             }
+            if pred_dormant(&self.state) {
+                return Ok(Some(DynamicLeapOutcome::Dormant));
+            }
+            samples.push(self.state.clone());
         }
         Ok(None)
     }
 }
 
+pub(crate) enum DynamicLeapOutcome {
+    Terminated(EvalResult),
+    Jumped,
+    Dormant,
+    NoFit,
+}
+
+pub(crate) fn try_dynamic_leap_phase<F>(
+    ops: &[CompactOp],
+    state: &mut Vec<Nat>,
+    done: &mut Nat,
+    rem: &mut Nat,
+    stop_variable: Option<usize>,
+    budget: &BitBudget,
+    mut pred_dormant: F,
+) -> Result<DynamicLeapOutcome, EvalError>
+where
+    F: FnMut(&[Nat]) -> bool,
+{
+    let ctx = DynCtx {
+        ops,
+        stop_variable,
+        budget,
+    };
+    let mut cur = DynCursor {
+        state: core::mem::take(state),
+        done: core::mem::take(done),
+        rem: core::mem::take(rem),
+    };
+    let mut samples = vec![cur.state.clone()];
+    let mut outcome = DynamicLeapOutcome::NoFit;
+    let mut proven_never = false;
+
+    'search: for &(period, max_deg) in &[(1usize, 4usize), (2, 3), (3, 3)] {
+        for deg in 1..=max_deg {
+            let needed = period * (deg + 1) + 1;
+            if let Some(exit) = cur.extend_samples(&ctx, &mut samples, needed, &mut pred_dormant)? {
+                if matches!(exit, DynamicLeapOutcome::Terminated(_)) {
+                    return Ok(exit);
+                }
+                outcome = exit;
+                break 'search;
+            }
+            if samples.len() < needed {
+                break 'search;
+            }
+            let offset = samples.len() - needed;
+            if let Some(pn) =
+                try_jump_newton_period(&ctx, &samples[offset..], period, deg, &mut cur)?
+            {
+                (outcome, proven_never) = (DynamicLeapOutcome::Jumped, pn);
+                break 'search;
+            }
+            if period == 1
+                && deg == 1
+                && try_jump_geo_affine(&ctx, &samples, &mut cur, &mut proven_never)?
+            {
+                outcome = DynamicLeapOutcome::Jumped;
+                break 'search;
+            }
+        }
+    }
+
+    if matches!(outcome, DynamicLeapOutcome::Jumped) {
+        if let Some(res) = cur.check_stop(&ctx) {
+            return Ok(DynamicLeapOutcome::Terminated(res));
+        }
+        if stop_variable.is_some() && proven_never && cur.rem.is_zero() {
+            return Ok(DynamicLeapOutcome::Terminated(eval_res(
+                cur.state,
+                cur.done,
+                StopResult::Never,
+                false,
+            )));
+        }
+    }
+    (*state, *done, *rem) = (cur.state, cur.done, cur.rem);
+    Ok(outcome)
+}
+
 /// Dynamic finite-difference inductive accelerator for any flat L0 component.
 pub fn eval_l0_dynamic(
     ops: &[CompactOp],
-    width: usize,
+    _width: usize,
     initial: &[Nat],
     steps: &Nat,
     stop_variable: Option<usize>,
@@ -243,7 +324,6 @@ pub fn eval_l0_dynamic(
 ) -> Result<EvalResult, EvalError> {
     let ctx = DynCtx {
         ops,
-        width,
         stop_variable,
         budget,
     };
@@ -255,102 +335,44 @@ pub fn eval_l0_dynamic(
     let mut stalled_iters = 0usize;
 
     while !cur.rem.is_zero() {
-        if stalled_iters > 0 {
-            let burst = 16u64.min(cur.rem.to_u64().unwrap_or(16));
-            if let Some(res) = cur.step_literal(&ctx, burst)? {
-                return Ok(res);
-            }
+        let lit_steps = if stalled_iters > 0 {
             stalled_iters = 0;
-            continue;
-        }
-        if let Some(t) = cur.rem.to_u64().filter(|&t| t < 8) {
-            if let Some(res) = cur.step_literal(&ctx, t)? {
-                return Ok(res);
-            }
-            break;
-        }
-
-        let mut samples = vec![cur.state.clone()];
-        let mut jumped = false;
-        let mut proven_never = false;
-
-        // Phase 1: Period-1 polynomial induction (deg 1..=4) + affine-geometric (at 3 and 4 samples).
-        for deg in 1usize..=4 {
-            if let Some(found) = cur.extend_samples(&ctx, &mut samples, deg + 2)? {
-                return Ok(found);
-            }
-            if samples.len() < deg + 2 {
-                cur.state = samples.pop().unwrap();
-                break;
-            }
-            if let Some(out) = try_jump_newton_period(&ctx, &samples, 1, deg, &mut cur)? {
-                jumped = true;
-                proven_never = out == JumpOutcome::ProvenNever;
-                break;
-            }
-            if deg == 1 && try_jump_geo_affine(&ctx, &samples, &mut cur, &mut proven_never)? {
-                jumped = true;
-                break;
-            }
-        }
-
-        // Phase 2: Period-p (p = 2, 3) polynomial induction (deg 1..=3).
-        if !jumped && !cur.rem.is_zero() {
-            'period_loop: for period in [2usize, 3usize] {
-                for deg in 1usize..=3 {
-                    let needed = period * (deg + 1) + 1;
-                    if let Some(found) = cur.extend_samples(&ctx, &mut samples, needed)? {
-                        return Ok(found);
-                    }
-                    if samples.len() < needed {
-                        cur.state = samples.pop().unwrap();
-                        break 'period_loop;
-                    }
-                    let offset = samples.len() - needed;
-                    if let Some(out) =
-                        try_jump_newton_period(&ctx, &samples[offset..], period, deg, &mut cur)?
-                    {
-                        jumped = true;
-                        proven_never = out == JumpOutcome::ProvenNever;
-                        break 'period_loop;
-                    }
+            Some(16u64.min(cur.rem.to_u64().unwrap_or(16)))
+        } else {
+            cur.rem.to_u64().filter(|&t| t < 8)
+        };
+        if let Some(count) = lit_steps {
+            for _ in 0..count {
+                if cur.rem.is_zero() {
+                    break;
+                }
+                if let Some(res) = cur.step_one(&ctx)? {
+                    return Ok(res);
                 }
             }
+            continue;
         }
-
-        if let Some(res) = cur.check_stop(&ctx).filter(|_| jumped) {
-            return Ok(res);
-        }
-        if stop_variable.is_some() && proven_never && cur.rem.is_zero() {
-            return Ok(EvalResult {
-                values: cur.state,
-                steps: cur.done,
-                first_zero: StopResult::Never,
-                terminated: false,
-            });
-        }
-        if !jumped && !cur.rem.is_zero() {
-            cur.state = samples.pop().unwrap();
-            stalled_iters += 1;
+        match try_dynamic_leap_phase(
+            ops,
+            &mut cur.state,
+            &mut cur.done,
+            &mut cur.rem,
+            stop_variable,
+            budget,
+            |_| false,
+        )? {
+            DynamicLeapOutcome::Terminated(res) => return Ok(res),
+            DynamicLeapOutcome::Jumped | DynamicLeapOutcome::Dormant => {}
+            DynamicLeapOutcome::NoFit => stalled_iters += 1,
         }
     }
 
-    Ok(EvalResult {
-        values: cur.state,
-        steps: cur.done.clone(),
-        first_zero: if stop_variable.is_some() {
-            StopResult::UpTo(cur.done)
-        } else {
-            StopResult::Never
-        },
-        terminated: false,
-    })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum JumpOutcome {
-    Jumped,
-    ProvenNever,
+    let fz = if stop_variable.is_some() {
+        StopResult::UpTo(cur.done.clone())
+    } else {
+        StopResult::Never
+    };
+    Ok(eval_res(cur.state, cur.done, fz, false))
 }
 
 fn try_jump_newton_period(
@@ -359,8 +381,9 @@ fn try_jump_newton_period(
     period: usize,
     deg: usize,
     cur: &mut DynCursor,
-) -> Result<Option<JumpOutcome>, EvalError> {
-    let Some(polys) = fit_newton_strided(samples, ctx.width, deg, period) else {
+) -> Result<Option<bool>, EvalError> {
+    let width = cur.state.len();
+    let Some(polys) = fit_newton_strided(samples, width, deg, period) else {
         return Ok(None);
     };
     let m_cycles = (deg + 1) as u64;
@@ -395,7 +418,7 @@ fn try_jump_newton_period(
     };
 
     let target_k = actual_jump_cycles.add_u64(m_cycles);
-    let mut next_state = Vec::with_capacity(ctx.width);
+    let mut next_state = Vec::with_capacity(width);
     for p in &polys {
         let nat = p
             .eval(&target_k)
@@ -413,9 +436,9 @@ fn try_jump_newton_period(
         while !cur.rem.is_zero() {
             cur.step_one(ctx)?;
         }
-        return Ok(Some(JumpOutcome::ProvenNever));
+        return Ok(Some(true));
     }
-    Ok(Some(JumpOutcome::Jumped))
+    Ok(Some(false))
 }
 
 /// Fit Newton polynomials of exact degree `deg` from `deg + 2` consecutive samples; returns `Some` iff
@@ -437,18 +460,16 @@ fn fit_newton_strided(
     debug_assert_eq!(samples.len(), stride * (deg + 1) + 1);
     let n_pts = deg + 2;
     let mut polys = vec![NewtonPoly::zero(deg); width];
-    for v in 0..width {
+    for (v, poly) in polys.iter_mut().enumerate() {
         let mut row: Vec<SignedInt> = (0..n_pts)
             .map(|i| SignedInt::from_nat(&samples[i * stride][v]))
             .collect();
-        polys[v].c[0] = row[0].clone();
-        for c_slot in polys[v].c.iter_mut().take(deg + 1).skip(1) {
-            let mut next_row = Vec::with_capacity(row.len() - 1);
-            for i in 0..row.len() - 1 {
-                next_row.push(row[i + 1].sub_ref(&row[i]));
-            }
-            *c_slot = next_row[0].clone();
-            row = next_row;
+        poly.c[0] = row[0].clone();
+        for c_slot in poly.c.iter_mut().take(deg + 1).skip(1) {
+            row = (0..row.len() - 1)
+                .map(|i| row[i + 1].sub_ref(&row[i]))
+                .collect();
+            *c_slot = row[0].clone();
         }
         if !row[1].sub_ref(&row[0]).is_zero() {
             return None;
@@ -510,16 +531,13 @@ fn step_symbolic_pass<T: SymVal>(
         if any_guard_always_zero {
             continue;
         }
-        if !op.is_delta() {
+        let amt = if !op.is_delta() {
             let s = op.sources[0] as usize;
             let amt = cur[s].clone();
             cur[s] = amt.zero_like();
-            for &d in op.target_slice() {
-                cur[d as usize] = cur[d as usize].add_val(&amt);
-            }
+            amt
         } else {
-            let s0 = op.sources[0] as usize;
-            let s1 = op.sources[1] as usize;
+            let (s0, s1) = (op.sources[0] as usize, op.sources[1] as usize);
             let diff = cur[s0].sub_val(&cur[s1]);
             if let Some(h) = diff.sign_horizon(ctx, k_safe) {
                 *valid_forever = false;
@@ -533,9 +551,10 @@ fn step_symbolic_pass<T: SymVal>(
             };
             cur[s0] = cur[s0].sub_val(&min_v);
             cur[s1] = cur[s1].sub_val(&min_v);
-            for &d in op.target_slice() {
-                cur[d as usize] = cur[d as usize].add_val(&min_v);
-            }
+            min_v
+        };
+        for &d in op.target_slice() {
+            cur[d as usize] = cur[d as usize].add_val(&amt);
         }
     }
     true
@@ -618,10 +637,10 @@ impl GeoExpr {
         if k.to_u64().is_none_or(|ku| ku >= 2 * max_bits + 16) {
             return sign_of(&self.r_coeff);
         }
-        let Ok(rk) = r.pow_nat_budget(k, &BitBudget::unbounded()) else {
-            return sign_of(&self.r_coeff);
-        };
-        sign_of(&self.eval_scaled(&rk, k))
+        match r.pow_nat_budget(k, &BitBudget::unbounded()) {
+            Ok(rk) => sign_of(&self.eval_scaled(&rk, k)),
+            Err(_) => sign_of(&self.r_coeff),
+        }
     }
 
     fn same_sign_horizon(&self, r: &Nat, cap: &Nat) -> Option<Nat> {
@@ -729,40 +748,30 @@ fn resolve_jump_cycles<T: SymVal>(
     stop_variable: Option<usize>,
 ) -> Option<(Nat, bool)> {
     let valid_up_to = k_safe.add_u64(1);
-    if valid_up_to <= Nat::from_u64(m_cycles) {
+    let mut sv_never = valid_forever && stop_variable.is_some();
+    let mut safe_k = valid_up_to.clone();
+    if let Some(sv) = stop_variable {
+        for (j, phase) in phases.iter().enumerate() {
+            let limit = if j == 0 { &valid_up_to } else { k_safe };
+            match phase[sv].sign_horizon(ctx, limit) {
+                Some(hp) => {
+                    sv_never = false;
+                    safe_k = safe_k.min_ref(&hp.add_u64(1)).clone();
+                }
+                None if !phase[sv].val_at_zero().is_positive() => {
+                    return None;
+                }
+                None => {}
+            }
+        }
+    }
+    if safe_k <= Nat::from_u64(m_cycles) {
         return None;
     }
-    let max_jump = valid_up_to
+    let actual = safe_k
         .sub_u64_checked(m_cycles)
         .unwrap()
         .min_ref(rem_cycles)
-        .clone();
-    let Some(sv) = stop_variable else {
-        return (!max_jump.is_zero()).then_some((max_jump, false));
-    };
-    let mut sv_never = valid_forever;
-    let mut safe_stop_k = valid_up_to.clone();
-    for (j, phase) in phases.iter().enumerate() {
-        let limit = if j == 0 { &valid_up_to } else { k_safe };
-        match phase[sv].sign_horizon(ctx, limit) {
-            Some(hp) => {
-                sv_never = false;
-                safe_stop_k = safe_stop_k.min_ref(&hp.add_u64(1)).clone();
-            }
-            None if !phase[sv].val_at_zero().is_positive() => {
-                sv_never = false;
-                safe_stop_k = Nat::ZERO;
-            }
-            None => {}
-        }
-    }
-    if safe_stop_k <= Nat::from_u64(m_cycles) {
-        return None;
-    }
-    let actual = safe_stop_k
-        .sub_u64_checked(m_cycles)
-        .unwrap()
-        .min_ref(&max_jump)
         .clone();
     (!actual.is_zero()).then_some((actual, sv_never))
 }
@@ -773,7 +782,7 @@ fn try_jump_geo_affine(
     cur_state: &mut DynCursor,
     proven_never: &mut bool,
 ) -> Result<bool, EvalError> {
-    let Some((r, denom, exprs)) = fit_geo_affine(samples, ctx.width) else {
+    let Some((r, denom, exprs)) = fit_geo_affine(samples, cur_state.state.len()) else {
         return Ok(false);
     };
     let m = 2u64;
@@ -845,10 +854,7 @@ fn try_jump_geo_affine(
             while lo.add_u64(1) < hi {
                 let (mid, _) = lo.add_ref(&hi).div_rem_u64(2);
                 match eval_at(&mid) {
-                    Ok(st) => {
-                        lo = mid;
-                        best = Some(st);
-                    }
+                    Ok(st) => (lo, best) = (mid, Some(st)),
                     Err(EvalError::Budget(_)) => hi = mid,
                     Err(e) => return Err(e),
                 }
@@ -884,22 +890,22 @@ mod tests {
         xs.iter().copied().map(Nat::from_u64).collect()
     }
 
-    fn run(
-        ops: &[CompactOp],
-        w: usize,
-        init: &[Nat],
-        t: u64,
-        sv: Option<usize>,
-        b: &BitBudget,
-    ) -> Result<EvalResult, EvalError> {
-        eval_l0_dynamic(ops, w, init, &Nat::from_u64(t), sv, b)
+    fn run(ops: &[CompactOp], w: usize, init: &[Nat], t: u64, sv: Option<usize>) -> EvalResult {
+        eval_l0_dynamic(ops, w, init, &Nat::from_u64(t), sv, &BitBudget::default()).unwrap()
     }
 
     fn assert_lit(ops: &[CompactOp], w: usize, init: &[u64], t: u64, sv: Option<usize>) {
         let region = region_from_flat_ops(ops.to_vec(), w);
-        let (init_nat, b) = (nats(init), BitBudget::default());
-        let fast = run(ops, w, &init_nat, t, sv, &b).unwrap();
-        let lit = eval_region_literal(&region, &init_nat, &Nat::from_u64(t), sv, &b).unwrap();
+        let init_nat = nats(init);
+        let fast = run(ops, w, &init_nat, t, sv);
+        let lit = eval_region_literal(
+            &region,
+            &init_nat,
+            &Nat::from_u64(t),
+            sv,
+            &BitBudget::default(),
+        )
+        .unwrap();
         assert_eq!(
             (fast.values, fast.steps, fast.terminated),
             (lit.values, lit.steps, lit.terminated)
@@ -913,15 +919,7 @@ mod tests {
             op(&[2], &[], &[0, 1]),
             op(&[3], &[], &[4]),
         ];
-        let res = run(
-            &ops,
-            5,
-            &nats(&[10, 3, 0, 0, 0]),
-            1_000_000,
-            Some(0),
-            &BitBudget::default(),
-        )
-        .unwrap();
+        let res = run(&ops, 5, &nats(&[10, 3, 0, 0, 0]), 1_000_000, Some(0));
         assert_eq!(res.first_zero, StopResult::Never);
         assert!(!res.terminated);
         assert_eq!(res.values[4], Nat::from_u64(3_000_000));
@@ -948,9 +946,7 @@ mod tests {
             &nats(&[1, 2, 0, 500_000, 0, 0, 1, 0]),
             1_000_000,
             Some(3),
-            &BitBudget::default(),
-        )
-        .unwrap();
+        );
         assert!(res.terminated && res.values[3].is_zero());
     }
 
@@ -963,26 +959,30 @@ mod tests {
         ];
         assert_lit(&ops, 4, &[1000, 1, 0, 0], 15, Some(0));
         assert_lit(&ops, 4, &[1000, 1, 0, 0], 15, None);
-        let big_v0 = Nat::from_u64(10)
-            .pow_u64_budget(30, &BitBudget::default())
-            .unwrap();
+        let b = BitBudget::default();
+        let big_v0 = Nat::from_u64(10).pow_u64_budget(30, &b).unwrap();
         let res = run(
             &ops,
             4,
             &[big_v0, Nat::ONE, Nat::ZERO, Nat::ZERO],
             50,
             Some(0),
-            &BitBudget::default(),
-        )
-        .unwrap();
+        );
         assert_eq!(res.first_zero, StopResult::UpTo(Nat::from_u64(50)));
         assert_eq!(res.values[1], Nat::from_u64(1u64 << 50));
         let tiny = BitBudget {
             max_value_bits: Some(64),
-            ..BitBudget::default()
+            ..b
         };
         assert!(matches!(
-            run(&ops, 4, &nats(&[1u64 << 60, 1, 0, 0]), 500, None, &tiny),
+            eval_l0_dynamic(
+                &ops,
+                4,
+                &nats(&[1u64 << 60, 1, 0, 0]),
+                &Nat::from_u64(500),
+                None,
+                &tiny
+            ),
             Err(EvalError::Budget(_))
         ));
     }

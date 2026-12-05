@@ -3,7 +3,7 @@ use blind_ir::{classify_l0_topology, CompactOp, L0Topology};
 use smallvec::SmallVec;
 
 use crate::d0::{GuardFlowPlan, MaskKey};
-use crate::l0::dynamic::{fit_newton_if_exact, NewtonPoly};
+use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
 use crate::l0::resources::{eval_l0_component, eval_pure_d0};
 use crate::literal::{check_state_budget, step_ops_nat};
 use crate::types::{EvalError, EvalResult, StopResult};
@@ -68,6 +68,33 @@ pub fn eval_l0_collaborative(
             terminated: false,
         });
     }
+    if let Some(t) = steps.to_u64().filter(|&t| t <= 8) {
+        for step_idx in 1..=t {
+            step_ops_nat(ops, &mut state);
+            check_state_budget(&state, budget)?;
+            if let Some(sv) = stop_variable {
+                if state[sv].is_zero() {
+                    let s = Nat::from_u64(step_idx);
+                    return Ok(EvalResult {
+                        values: state,
+                        steps: s.clone(),
+                        first_zero: StopResult::Found(s),
+                        terminated: true,
+                    });
+                }
+            }
+        }
+        return Ok(EvalResult {
+            values: state,
+            steps: steps.clone(),
+            first_zero: if stop_variable.is_some() {
+                StopResult::UpTo(steps.clone())
+            } else {
+                StopResult::Never
+            },
+            terminated: false,
+        });
+    }
 
     let mut done = Nat::ZERO;
     let mut rem = steps.clone();
@@ -100,6 +127,7 @@ pub fn eval_l0_collaborative(
         // (c) Dormant-delta D0 handoff: check if ANY delta can fire during the next pass.
         let entry_mask = MaskKey::from_state(&state);
         if !any_delta_can_fire_in_pass(&current_ops, width, &entry_mask) {
+            let delta_cone = delta_trigger_cone(&current_ops, width);
             let gf = cached_gf.get_or_insert_with(|| {
                 let d0_sub: Vec<CompactOp> = current_ops
                     .iter()
@@ -111,7 +139,7 @@ pub fn eval_l0_collaborative(
 
             let pred_res =
                 gf.evaluate_until_predicate(&state, &rem, stop_variable, budget, |mask| {
-                    any_delta_can_fire_in_pass(&current_ops, width, mask)
+                    any_delta_can_fire_in_pass(&delta_cone, width, mask)
                 })?;
 
             if pred_res.eval.terminated || !pred_res.triggered || pred_res.eval.steps == rem {
@@ -181,20 +209,26 @@ pub fn eval_l0_collaborative(
 
                 if enable_dynamic {
                     if poly_cooldown == 0 {
-                        match try_polynomial_leap(
+                        match try_dynamic_leap_phase(
                             &current_ops,
-                            width,
                             &mut state,
                             &mut done,
                             &mut rem,
                             stop_variable,
                             budget,
+                            |s| {
+                                !any_delta_can_fire_in_pass(
+                                    &current_ops,
+                                    width,
+                                    &MaskKey::from_state(s),
+                                )
+                            },
                         )? {
-                            LeapOutcome::Terminated(res) => return Ok(res),
-                            LeapOutcome::Jumped => {
+                            DynamicLeapOutcome::Terminated(res) => return Ok(res),
+                            DynamicLeapOutcome::Jumped | DynamicLeapOutcome::Dormant => {
                                 poly_cooldown = 0;
                             }
-                            LeapOutcome::NoFit => {
+                            DynamicLeapOutcome::NoFit => {
                                 poly_cooldown = POLY_COOLDOWN_ITERS;
                             }
                         }
@@ -251,12 +285,60 @@ fn op_is_reachable(op: &CompactOp, reachable: &[bool]) -> bool {
         && op.src_slice().iter().all(|&s| reachable[s as usize])
 }
 
+/// Intra-pass backward slice from delta sources/guards: returns the minimal op subsequence
+/// preserving `any_delta_can_fire_in_pass(ops, width, mask)` for every entry mask.
+fn delta_trigger_cone(ops: &[CompactOp], width: usize) -> Vec<CompactOp> {
+    let mut needed: SmallVec<[bool; 64]> = smallvec::smallvec![false; width];
+    let mut cone = Vec::new();
+    for &op in ops.iter().rev() {
+        let keep = op.is_delta()
+            || op.target_slice().iter().any(|&t| needed[t as usize])
+            || op.src_slice().iter().any(|&s| needed[s as usize]);
+        if keep {
+            if op.is_delta() || op.target_slice().iter().any(|&t| needed[t as usize]) {
+                for &s in op.src_slice() {
+                    needed[s as usize] = true;
+                }
+            }
+            for &g in op.guard_slice() {
+                needed[g as usize] = true;
+            }
+            cone.push(op);
+        }
+    }
+    cone.reverse();
+    cone
+}
+
 /// Exact intra-pass predicate: returns `true` iff executing `ops` sequentially from any state
 /// with positivity `entry_mask` will fire at least one delta instruction during that pass.
 ///
 /// Up to the first delta that fires, every executed op is pure D0, so intermediate positivity
 /// at every cut is uniquely determined by `entry_mask`.
 fn any_delta_can_fire_in_pass(ops: &[CompactOp], width: usize, entry_mask: &MaskKey) -> bool {
+    if width <= 64 {
+        let mut pos = entry_mask.words[0];
+        for op in ops {
+            if !op.guard_slice().iter().all(|&g| ((pos >> g) & 1) != 0) {
+                continue;
+            }
+            if op.is_delta() {
+                if ((pos >> op.sources[0]) & 1) != 0 && ((pos >> op.sources[1]) & 1) != 0 {
+                    return true;
+                }
+            } else {
+                let s = op.sources[0];
+                let s_pos = (pos >> s) & 1;
+                pos &= !(1u64 << s);
+                if s_pos != 0 {
+                    for &t in op.target_slice() {
+                        pos |= 1u64 << t;
+                    }
+                }
+            }
+        }
+        return false;
+    }
     let mut pos: SmallVec<[bool; 64]> = (0..width).map(|i| entry_mask.test(i)).collect();
     for op in ops {
         let guard_ok = op.guard_slice().iter().all(|&g| pos[g as usize]);
@@ -287,186 +369,6 @@ fn combine_tail(done: &Nat, mut tail: EvalResult) -> EvalResult {
         StopResult::Never => StopResult::Never,
     };
     tail
-}
-
-enum LeapOutcome {
-    Terminated(EvalResult),
-    Jumped,
-    NoFit,
-}
-
-/// Attempt a single exact Newton polynomial leap (degrees 1..=4) for sustained `GeneralL0`.
-/// Advances `state`, `done`, and `rem` by any literal samples taken even if no leap fits.
-fn try_polynomial_leap(
-    ops: &[CompactOp],
-    width: usize,
-    state: &mut Vec<Nat>,
-    done: &mut Nat,
-    rem: &mut Nat,
-    stop_variable: Option<usize>,
-    budget: &BitBudget,
-) -> Result<LeapOutcome, EvalError> {
-    let mut samples = vec![state.clone()];
-
-    for deg in 1usize..=4 {
-        while samples.len() < deg + 2 && !rem.is_zero() {
-            let mut next = samples.last().unwrap().clone();
-            step_ops_nat(ops, &mut next);
-            check_state_budget(&next, budget)?;
-            *done = done.add_u64(1);
-            *rem = rem.sub_u64_checked(1).unwrap();
-            let is_dormant = !any_delta_can_fire_in_pass(ops, width, &MaskKey::from_state(&next));
-            samples.push(next);
-
-            if let Some(sv) = stop_variable {
-                if samples.last().unwrap()[sv].is_zero() {
-                    return Ok(LeapOutcome::Terminated(EvalResult {
-                        values: samples.pop().unwrap(),
-                        steps: done.clone(),
-                        first_zero: StopResult::Found(done.clone()),
-                        terminated: true,
-                    }));
-                }
-            }
-            if is_dormant {
-                *state = samples.pop().unwrap();
-                return Ok(LeapOutcome::NoFit);
-            }
-        }
-        if samples.len() < deg + 2 {
-            *state = samples.pop().unwrap();
-            return Ok(LeapOutcome::NoFit);
-        }
-
-        if let Some(polys) = fit_newton_if_exact(&samples, width, deg) {
-            let m = (samples.len() - 1) as u64;
-            let total_cap = rem.add_u64(m);
-            if let Some(k_safe) = verify_symbolic_l0_pass(ops, &polys, &total_cap) {
-                let valid_up_to = k_safe.add_u64(1);
-                if valid_up_to > Nat::from_u64(m) {
-                    let max_jump = valid_up_to.sub_u64_checked(m).unwrap().min_ref(rem).clone();
-                    let actual_jump = if let Some(sv) = stop_variable {
-                        if let Some(hp) = polys[sv].same_sign_horizon(&valid_up_to) {
-                            let safe_stop_k = hp.add_u64(1);
-                            if safe_stop_k > Nat::from_u64(m) {
-                                safe_stop_k
-                                    .sub_u64_checked(m)
-                                    .unwrap()
-                                    .min_ref(&max_jump)
-                                    .clone()
-                            } else {
-                                Nat::ZERO
-                            }
-                        } else {
-                            max_jump
-                        }
-                    } else {
-                        max_jump
-                    };
-
-                    if !actual_jump.is_zero() {
-                        let target_k = actual_jump.add_u64(m);
-                        let mut next_state = Vec::with_capacity(width);
-                        let mut all_valid = true;
-                        for p in &polys {
-                            let Some(nat) = p.eval(&target_k).to_nat() else {
-                                all_valid = false;
-                                break;
-                            };
-                            budget.check_value_bits(nat.bit_len())?;
-                            next_state.push(nat);
-                        }
-                        if all_valid {
-                            *state = next_state;
-                            *done = done.add_ref(&actual_jump);
-                            *rem = rem.sub_checked(&actual_jump).unwrap();
-                            if let Some(sv) = stop_variable {
-                                if state[sv].is_zero() {
-                                    return Ok(LeapOutcome::Terminated(EvalResult {
-                                        values: state.clone(),
-                                        steps: done.clone(),
-                                        first_zero: StopResult::Found(done.clone()),
-                                        terminated: true,
-                                    }));
-                                }
-                            }
-                            return Ok(LeapOutcome::Jumped);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    *state = samples.pop().unwrap();
-    Ok(LeapOutcome::NoFit)
-}
-
-fn verify_symbolic_l0_pass(ops: &[CompactOp], polys: &[NewtonPoly], cap: &Nat) -> Option<Nat> {
-    let mut cur: Vec<NewtonPoly> = polys.to_vec();
-    let mut k_safe = cap.clone();
-
-    for op in ops {
-        let mut any_guard_always_zero = false;
-        for &g in op.guard_slice() {
-            let v0 = &cur[g as usize].c[0];
-            if v0.is_negative() {
-                return None;
-            }
-            if let Some(h) = cur[g as usize].same_sign_horizon(&k_safe) {
-                k_safe = k_safe.min_ref(&h).clone();
-            }
-            if v0.is_zero() {
-                any_guard_always_zero = true;
-            }
-        }
-        if any_guard_always_zero {
-            continue;
-        }
-
-        if !op.is_delta() {
-            let s = op.sources[0] as usize;
-            let amt = cur[s].clone();
-            cur[s] = NewtonPoly::zero(amt.c.len() - 1);
-            for &d in op.target_slice() {
-                cur[d as usize] = cur[d as usize].add_ref(&amt);
-            }
-        } else {
-            let s0 = op.sources[0] as usize;
-            let s1 = op.sources[1] as usize;
-            let diff = cur[s0].sub_ref(&cur[s1]);
-            if let Some(h) = diff.same_sign_horizon(&k_safe) {
-                k_safe = k_safe.min_ref(&h).clone();
-            }
-            let min_poly = if diff.c[0].is_negative() || diff.c[0].is_zero() {
-                cur[s0].clone()
-            } else {
-                cur[s1].clone()
-            };
-            if min_poly.c[0].is_negative() {
-                return None;
-            }
-            if min_poly.c[0].is_positive() {
-                if let Some(h) = min_poly.same_sign_horizon(&k_safe) {
-                    k_safe = k_safe.min_ref(&h).clone();
-                }
-            } else if !min_poly.c.iter().skip(1).all(|ci| !ci.is_negative()) {
-                return None;
-            }
-            cur[s0] = cur[s0].sub_ref(&min_poly);
-            cur[s1] = cur[s1].sub_ref(&min_poly);
-            for &d in op.target_slice() {
-                cur[d as usize] = cur[d as usize].add_ref(&min_poly);
-            }
-        }
-    }
-
-    for (before, after) in polys.iter().zip(cur.iter()) {
-        if &before.shift_one() != after {
-            return None;
-        }
-    }
-    Some(k_safe)
 }
 
 #[cfg(test)]
@@ -751,5 +653,44 @@ mod tests {
                 check_parity(ops, ir.width, &init, 35, Some(0));
             }
         }
+    }
+
+    #[test]
+    fn tiny_horizon_and_period2_general_l0_collaborative() {
+        // Tiny horizon T <= 8 parity (with and without stop_variable termination)
+        let ops = vec![
+            CompactOp::from_slices(&[0, 1], &[], &[2]),
+            CompactOp::from_slices(&[2], &[], &[0]),
+        ];
+        check_parity(&ops, 3, &[5, 3, 0], 5, None);
+        check_parity(&ops, 3, &[5, 3, 0], 5, Some(1));
+        check_parity(&ops, 3, &[5, 3, 0], 8, Some(1));
+
+        // GeneralL0 Period-2 flip-flop + affine-geometric via eval_l0_collaborative
+        let p2_ops = vec![
+            CompactOp::from_slices(&[0], &[], &[2]),
+            CompactOp::from_slices(&[1], &[], &[0]),
+            CompactOp::from_slices(&[2], &[], &[1]),
+            CompactOp::from_slices(&[3, 0], &[], &[4]),
+            CompactOp::from_slices(&[4], &[], &[0]),
+            CompactOp::from_slices(&[6], &[], &[1, 7]),
+            CompactOp::from_slices(&[7], &[], &[6]),
+        ];
+        check_parity(&p2_ops, 8, &[1, 10, 0, 200, 0, 0, 1, 0], 40, Some(3));
+        let budget = BitBudget::default();
+        let res = eval_l0_collaborative(
+            &p2_ops,
+            8,
+            &[1, 2, 0, 500_000, 0, 0, 1, 0]
+                .iter()
+                .map(|&v| Nat::from_u64(v))
+                .collect::<Vec<_>>(),
+            &Nat::from_u64(1_000_000),
+            Some(3),
+            &budget,
+            true,
+        )
+        .unwrap();
+        assert!(res.terminated && res.values[3].is_zero());
     }
 }
