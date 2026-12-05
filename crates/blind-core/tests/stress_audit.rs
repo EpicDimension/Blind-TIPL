@@ -1,8 +1,8 @@
 use blind_bigint::{BitBudget, Nat};
 use blind_codec::{encode, Limits, Node, Row};
 use blind_core::d0::{
-    ComponentOrbitPlan, CrtQueryResult128, GuardFlowPlan, MaskKey, NatMatrix, SupportHash,
-    SupportMatrix,
+    parse_leaf_matrix, synthesize_leaf_matrix, synthesize_matrix, ComponentOrbitPlan,
+    CrtQueryResult128, GuardFlowPlan, MaskKey, NatMatrix, SupportHash, SupportMatrix,
 };
 use blind_core::hierarchy::lift::{
     classify_hierarchy_kind, try_eval_l1_resource_loop, HierarchyClass,
@@ -90,14 +90,7 @@ fn strict_bit_budget_across_all_engines() {
         3,
     );
     let fib_init = nats(&[1, 1, 0]);
-    assert_matches_literal(
-        &mut pool,
-        &fib_ir,
-        &fib_init,
-        &Nat::from_u64(20),
-        Some(0),
-        "PureD0 CH under budget",
-    );
+    aml(&mut pool, &fib_ir, &fib_init, 20, Some(0));
     let err = pool
         .evaluate(&fib_ir, &fib_init, &Nat::from_u64(60), Some(0))
         .unwrap_err();
@@ -119,14 +112,7 @@ fn strict_bit_budget_across_all_engines() {
         6,
     );
     let wide_init = nats(&[1, 1, 0, 1, 2, 0]);
-    assert_matches_literal(
-        &mut pool,
-        &wide_fib_ir,
-        &wide_init,
-        &Nat::from_u64(15),
-        None,
-        "PureD0 wide under budget",
-    );
+    aml(&mut pool, &wide_fib_ir, &wide_init, 15, None);
     let err = pool
         .evaluate(&wide_fib_ir, &wide_init, &Nat::from_u64(50), None)
         .unwrap_err();
@@ -201,13 +187,12 @@ fn strict_bit_budget_across_all_engines() {
         L0Topology::FiniteSupply { .. }
     ));
     let fs_ir = region_from_flat_ops(fs_ops, 9);
-    assert_matches_literal(
+    aml(
         &mut pool,
         &fs_ir,
         &nats(&[5, 0, 7, 0, 0, 0, 0, 0, 0]),
-        &Nat::from_u64(10),
+        10,
         Some(0),
-        "FiniteSupply under budget",
     );
     let err = pool
         .evaluate(
@@ -233,13 +218,12 @@ fn strict_bit_budget_across_all_engines() {
         L0Topology::ResourceLoop { .. }
     ));
     let rl_dbl_ir = region_from_flat_ops(rl_dbl_ops, 4);
-    assert_matches_literal(
+    aml(
         &mut pool,
         &rl_dbl_ir,
         &nats(&[100_000, 1, 0, 0]),
-        &Nat::from_u64(10),
+        10,
         Some(0),
-        "ResourceLoop doubling under budget",
     );
     let err = pool
         .evaluate(
@@ -258,14 +242,7 @@ fn strict_bit_budget_across_all_engines() {
     let ir_1771 = pool
         .analyze(&Nat::from_u64(1771), &Limits::l0(), None)
         .unwrap();
-    assert_matches_literal(
-        &mut pool,
-        &ir_1771,
-        &nats(&[1, 3, 100]),
-        &Nat::from_u64(25),
-        Some(2),
-        "ResourceLoop stationary 1771 under budget",
-    );
+    aml(&mut pool, &ir_1771, &nats(&[1, 3, 100]), 25, Some(2));
     // Input exceeding 24-bit budget must fail cleanly on budget check.
     let err = pool
         .evaluate(
@@ -289,13 +266,12 @@ fn strict_bit_budget_across_all_engines() {
         CompactOp::from_slices(&[6, 7], &[], &[6, 7]),
     ];
     let dyn_quad_ir = region_from_flat_ops(dyn_quad_ops, 8);
-    assert_matches_literal(
+    aml(
         &mut pool,
         &dyn_quad_ir,
         &nats(&[1000, 1, 1, 0, 0, 0, 1, 1]),
-        &Nat::from_u64(20),
+        20,
         Some(0),
-        "DynamicInductor quadratic under budget",
     );
     let err = pool
         .evaluate(
@@ -317,14 +293,7 @@ fn strict_bit_budget_across_all_engines() {
         CompactOp::from_slices(&[3], &[], &[1, 1]),
     ];
     let dyn_geo_ir = region_from_flat_ops(dyn_geo_ops, 4);
-    assert_matches_literal(
-        &mut pool,
-        &dyn_geo_ir,
-        &nats(&[5000, 1, 0, 0]),
-        &Nat::from_u64(10),
-        Some(0),
-        "DynamicInductor affine-geo under budget",
-    );
+    aml(&mut pool, &dyn_geo_ir, &nats(&[5000, 1, 0, 0]), 10, Some(0));
     let err = pool
         .evaluate(
             &dyn_geo_ir,
@@ -717,25 +686,16 @@ fn boundary_t_all_zero_huge_t_and_stop_edge_cases() {
     let pos5 = h_order.iter().position(|&o| o == 5).unwrap();
 
     for t in [0u64, 1, 5] {
-        assert_matches_literal(
+        aml(
             &mut pool,
             &h_ir,
             &vec![Nat::ZERO; h_ir.width],
-            &Nat::from_u64(t),
+            t,
             Some(pos0),
-            &format!("hierarchy all-zero t={t}"),
         );
         let mut h_init = vec![Nat::ZERO; h_ir.width];
-        h_init[pos0] = Nat::from_u64(1);
-        h_init[pos5] = Nat::from_u64(7);
-        assert_matches_literal(
-            &mut pool,
-            &h_ir,
-            &h_init,
-            &Nat::from_u64(t),
-            Some(pos5),
-            &format!("hierarchy step1 stop t={t}"),
-        );
+        (h_init[pos0], h_init[pos5]) = (Nat::from_u64(1), Nat::from_u64(7));
+        aml(&mut pool, &h_ir, &h_init, t, Some(pos5));
     }
 
     // Unstopped Never invariant at T = 10^18 on write-only counter pos3 (starts > 0).
@@ -973,6 +933,65 @@ fn hierarchy_lift_guarded_stripping_budget_and_tiny_ram() {
         Some(p1(4)),
     );
     assert!(matches!(err, Err(EvalError::Budget(_))));
+    pool.enforce_budget();
+    assert!(pool.stats().tracked_bytes <= 2048);
+}
+
+#[test]
+fn synth_leaf_relay_pure_d0_tight_budget_and_tiny_ram() {
+    let cfg = PoolConfig {
+        bit_budget: tight_budget(),
+        max_ram_bytes: 2048,
+        ..Default::default()
+    };
+    let (mut pool, d0, can) = (Pool::new(cfg), Limits::d0(), Limits::default());
+    let syn =
+        synthesize_matrix(&NatMatrix::from_dense(2, 2, nats(&[1, 1024, 0, 1])), None).unwrap();
+    let ir_s = pool.analyze(&syn.pid, &d0, None).unwrap();
+    let mut sx = vec![Nat::ZERO; ir_s.width];
+    (sx[syn.indexmap[0] as usize], sx[syn.indexmap[1] as usize]) =
+        (Nat::from_u64(3), Nat::from_u64(5));
+    aml(&mut pool, &ir_s, &sx, 1, None);
+    let lm = parse_leaf_matrix("lm(width=2) { if v0 ? [[0,1],[1,1]] : [[1,0],[0,1]] }").unwrap();
+    let lsyn = synthesize_leaf_matrix(&lm, None).unwrap();
+    let ir_l = pool.analyze(&lsyn.pid, &d0, None).unwrap();
+    let mut lx = vec![Nat::ZERO; ir_l.width];
+    (lx[lsyn.indexmap[0] as usize], lx[lsyn.indexmap[1] as usize]) =
+        (Nat::from_u64(2), Nat::from_u64(3));
+    aml(&mut pool, &ir_l, &lx, 5, Some(lsyn.indexmap[0] as usize));
+    let mut rops = vec![
+        CompactOp::from_slices(&[13], &[2, 11], &[14]),
+        CompactOp::from_slices(&[13], &[], &[12]),
+        CompactOp::from_slices(&[12], &[1, 5], &[13]),
+    ];
+    for (o, l) in [(0, 3), (3, 4), (7, 5)] {
+        add_cyc(&mut rops, o, l);
+    }
+    let mut ri = vec![Nat::ZERO; 15];
+    (ri[0], ri[3], ri[7], ri[12]) = (Nat::ONE, Nat::ONE, Nat::ONE, Nat::ONE);
+    aml(
+        &mut pool,
+        &region_from_flat_ops(rops, 15),
+        &ri,
+        20,
+        Some(14),
+    );
+    let e: &[u32] = &[];
+    let r = |s: &[u32], t: &[u32]| Node::Ordinary(Row::new(s, e, t));
+    let p_tree = vec![Node::Call {
+        header: Row::new(&[2][..], e, e),
+        body: vec![r(&[0], &[1]), r(&[1], &[0])],
+    }];
+    let ir_p = pool
+        .analyze(&encode(&p_tree, &can).unwrap().0, &can, None)
+        .unwrap();
+    assert_eq!(classify_hierarchy_kind(&ir_p), HierarchyClass::PureD0Tree);
+    aml(&mut pool, &ir_p, &nats(&[3, 5, 2]), 10, Some(0));
+    sx[syn.indexmap[1] as usize] = Nat::from_u64(1 << 20);
+    assert!(matches!(
+        pool.evaluate(&ir_s, &sx, &Nat::from_u64(2), None),
+        Err(EvalError::Budget(_))
+    ));
     pool.enforce_budget();
     assert!(pool.stats().tracked_bytes <= 2048);
 }

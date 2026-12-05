@@ -1,4 +1,4 @@
-"""Wave 5 stress & differential audit: 10,000+ eval fuzz campaign, .xd large-scale oracles, BitBudget FFI, and v2 WAL attach/flush."""
+"""Wave 5 & Wave 8 stress & differential audit: 15,000+ eval fuzz campaign, .xd large-scale oracles, BitBudget FFI, and v2/v3 WAL attach/flush."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import blind_a4 as ba
 from blind_a4._native import find_library
-from blind_a4.compiler import CompileError, compile_programs, run_script
+from blind_a4.compiler import CompileError, compile_expression, compile_programs, evaluate_expression, run_script
 from blind_a4.compiler.programs import read_definitions
 from blind_a4.compiler.syntax import Tokens
 from blind_a4.oracle import oracle_decode, oracle_evaluate, tree_width
@@ -19,7 +19,11 @@ from blind_a4.oracle import oracle_decode, oracle_evaluate, tree_width
 HORIZONS = (1, 5, 19, 73)
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SYNC_PAIR_PIDS = (4693, 4801, 5990, 5991, 6398, 6416, 1_000_016, 1_000_129)
+CROSS_PASS_DEADCUT_PIDS = (154142, 155324, 161918, 196501, 169694)
 RESERVOIR_DEADCUT_PIDS = (1_000_000_632, 1_000_000_704, 1_000_000_870)
+GUARDED_DELTA_CALL_PIDS = (526, 528, 570)
+TAIL_32_START = 4_293_967_296
+TAIL_64_START = 18_446_744_073_708_551_616
 
 
 def _find_delta_pair(tree: tuple) -> tuple[int, int] | None:
@@ -87,22 +91,23 @@ class StressAndBudgetsTests(unittest.TestCase):
             elif res.first_zero.kind == "up_to":
                 self.assertEqual(res.first_zero.step, steps, f"UP_TO MISMATCH {ctx}")
 
-    def test_10000_pid_differential_fuzz_campaign(self) -> None:
+    def test_15000_pid_differential_fuzz_campaign(self) -> None:
         # Verify release FFI library is present and loaded when running in release mode.
         lib_path = find_library()
         self.assertTrue(lib_path.is_file(), f"Missing native library at {lib_path}")
 
-        rng = random.Random(2026120505)
+        rng = random.Random(2026120508)
         l0 = ba.Limits(max_depth=0)
         l1 = ba.Limits(max_depth=1)
         l2 = ba.Limits(max_depth=2)
+        can = ba.Limits()
 
         t0 = time.perf_counter()
         total_evals = 0
 
         with ba.Pool() as pool:
-            # 1a. L0 sequential small PIDs 1..=2000 (2,000 evaluations)
-            for idx, pid in enumerate(range(1, 2001)):
+            # 1a. L0 sequential small PIDs 1..=3000 (3,000 evaluations)
+            for idx, pid in enumerate(range(1, 3001)):
                 tree = oracle_decode(pid, l0)
                 w = tree_width(tree)
                 sv = None if idx % (w + 1) == 0 else (idx % w)
@@ -116,8 +121,17 @@ class StressAndBudgetsTests(unittest.TestCase):
                 self._assert_matches_oracle(pool, pid, l0, x0, steps, sv, tree=tree)
                 total_evals += 1
 
-            # 1b. SynchronizedPair PIDs across d == 0, d > 0, d < 0 and every stop_variable
-            for pid in SYNC_PAIR_PIDS:
+            # 1b. SynchronizedPair PIDs (d=0, d>0, d<0) + guarded synchronized pair
+            guarded_sync_pid, _ = ba.encode(
+                (
+                    ((0, 1), (2,), (3,)),
+                    ((3,), (), (0, 1)),
+                    ((2,), (), (4,)),
+                    ((4,), (), (2,)),
+                ),
+                limits=l0,
+            )
+            for pid in (*SYNC_PAIR_PIDS, guarded_sync_pid):
                 tree = oracle_decode(pid, l0)
                 prog = pool.analyze(pid, limits=l0)
                 w = tree_width(tree)
@@ -126,13 +140,13 @@ class StressAndBudgetsTests(unittest.TestCase):
                 regimes: list[tuple[int, ...]] = []
                 if pair is not None:
                     u, v = pair
-                    eq = list(base)
-                    eq[u] = eq[v] = 5
-                    u_gt = list(base)
-                    u_gt[u], u_gt[v] = 13, 4
-                    v_gt = list(base)
-                    v_gt[u], v_gt[v] = 4, 13
-                    regimes.extend((tuple(eq), tuple(u_gt), tuple(v_gt)))
+                    for guard_val in (0, 2) if pid == guarded_sync_pid else (None,):
+                        for a, b in ((5, 5), (13, 4), (4, 13)):
+                            vec = list(base)
+                            vec[u], vec[v] = a, b
+                            if guard_val is not None:
+                                vec[2] = guard_val
+                            regimes.append(tuple(vec))
                 else:
                     regimes.append(tuple(base))
                 for x0 in regimes:
@@ -143,8 +157,8 @@ class StressAndBudgetsTests(unittest.TestCase):
                             )
                             total_evals += 1
 
-            # 1c. Dead-at-cut & cascading reservoir PIDs across mixed regimes and stop_variables
-            for pid in RESERVOIR_DEADCUT_PIDS:
+            # 1c. Cross-Pass/Dead-at-Cut & cascading reservoir PIDs across mixed regimes
+            for pid in (*CROSS_PASS_DEADCUT_PIDS, *RESERVOIR_DEADCUT_PIDS):
                 tree = oracle_decode(pid, l0)
                 prog = pool.analyze(pid, limits=l0)
                 w = tree_width(tree)
@@ -162,7 +176,52 @@ class StressAndBudgetsTests(unittest.TestCase):
                             )
                             total_evals += 1
 
-            # 1d. Random medium/large L0 in 10^4..10^10 (3,000 evaluations = 1,500 PIDs x 2)
+            # 1d. 32-bit tail (4,293,967,296..+1000) & 64-bit tail (18,446,744,073,708,551,616..+1000)
+            for base_pid in (TAIL_32_START, TAIL_64_START):
+                for offset in range(1000):
+                    pid = base_pid + offset
+                    tree = oracle_decode(pid, l0)
+                    prog = pool.analyze(pid, limits=l0)
+                    w = tree_width(tree)
+                    for rep in range(2):
+                        sv = None if (offset + rep) % 5 == 0 else ((offset + rep) % w)
+                        x0 = (
+                            (0,) * w
+                            if (offset + rep) % 19 == 0
+                            else tuple(rng.randint(0, 5) for _ in range(w))
+                        )
+                        steps = HORIZONS[(offset + rep) % len(HORIZONS)]
+                        self._assert_matches_oracle(
+                            pool, pid, l0, x0, steps, sv, tree=tree, prog=prog
+                        )
+                        total_evals += 1
+
+            # 1e. Multi-stage CRT relays (RelayStack): cycles 3, 4, 5 driving cyclic relay 12 -> 13 -> 14 -> 12
+            relay_rows = [
+                ((14,), (), (12,)),
+                ((13,), (2, 11), (14,)),
+                ((13,), (), (12,)),
+                ((12,), (1, 5), (13,)),
+            ]
+            off = 0
+            for clen in (3, 4, 5):
+                for i in range(clen - 1, -1, -1):
+                    relay_rows.append(((off + i,), (), (off + (i + 1) % clen,)))
+                off += clen  # 0..2, 3..6, 7..11
+            relay_pid, relay_order = ba.encode(tuple(relay_rows), limits=l0)
+            relay_tree = oracle_decode(relay_pid, l0)
+            relay_prog = pool.analyze(relay_pid, limits=l0)
+            relay_x0 = [0] * relay_prog.width
+            for v in (0, 3, 7, 12):
+                relay_x0[relay_order[v]] = 1
+            for steps in (5, 13, 19, 73, 180):
+                for sv in (None, relay_order[12], relay_order[14]):
+                    self._assert_matches_oracle(
+                        pool, relay_pid, l0, tuple(relay_x0), steps, sv, tree=relay_tree, prog=relay_prog
+                    )
+                    total_evals += 1
+
+            # 1f. Random medium/large L0 in 10^4..10^10 (3,000 evaluations = 1,500 PIDs x 2)
             for idx in range(1500):
                 pid = rng.randint(10**4, 10**10)
                 tree = oracle_decode(pid, l0)
@@ -182,8 +241,37 @@ class StressAndBudgetsTests(unittest.TestCase):
                     )
                     total_evals += 1
 
-            # 2. L1 hierarchical programs (2,600 evaluations = 1,300 PIDs x 2)
-            for idx in range(1300):
+            # 2a. Guarded-delta calls (526, 528, 570) and depth-2 PureD0Tree folding
+            depth2_pure_pid, _ = ba.encode(
+                (
+                    ba.Call(
+                        ((2,), (), ()),
+                        (
+                            ba.Call(((1,), (), ()), (((0,), (), (3,)), ((3,), (), (0,)))),
+                            ((4,), (), (5,)),
+                        ),
+                    ),
+                )
+            )
+            for pid in (*GUARDED_DELTA_CALL_PIDS, depth2_pure_pid):
+                tree = oracle_decode(pid, can)
+                prog = pool.analyze(pid, limits=can)
+                w = tree_width(tree)
+                inits = [
+                    tuple(1 if i % 2 == 0 else 2 for i in range(w)),
+                    tuple(0 if i == 1 else (i + 1) for i in range(w)),
+                    tuple((i % 3) + 1 for i in range(w)),
+                ]
+                for x0 in inits:
+                    for sv in (None, 0, w - 1):
+                        for steps in (1, 5, 19):
+                            self._assert_matches_oracle(
+                                pool, pid, can, x0, steps, sv, tree=tree, prog=prog
+                            )
+                            total_evals += 1
+
+            # 2b. L1 hierarchical programs (2,800 evaluations = 1,400 PIDs x 2)
+            for idx in range(1400):
                 pid = rng.randint(1, 10_000) if idx < 500 else rng.randint(10_001, 10**8)
                 tree = oracle_decode(pid, l1)
                 prog = pool.analyze(pid, limits=l1)
@@ -207,8 +295,42 @@ class StressAndBudgetsTests(unittest.TestCase):
                     )
                     total_evals += 1
 
-            # 3. L2 deep hierarchical programs (remaining to reach >= 10,000 total evaluations)
-            l2_target_pids = max(1000, (10_000 - total_evals + 1) // 2)
+            # 3. Direct PID-backed .xd interpreter vs compile_expression parity
+            xd_progs = compile_programs(
+                """
+                program $id(x) { 0=[r] (x||r) }
+                program $add(a, b) { 0=[r] (a||r) (b||r) }
+                program $mul(a, b) { 0=[r] [a (b||r, t) (t||b)] }
+                program $pair(a, b) { 0=[x, y] (a||x) (b||y) }
+                program $divmod(n, d) {
+                    0=[q, rem] 1=[one, go] (n||rem, t)
+                    [t|go (rem, d||u) (one||ok, b) (b||one) (ok|d|z) (u|d|rem, da) (u||d) (da||d) (go||z) (ok||go, q)]
+                }
+                """
+            )
+            xd_globs = {"$g": (7, 3), "$h": (11, 2)}
+            for _ in range(30):
+                a, b, d = rng.randint(0, 25), rng.randint(0, 25), rng.randint(1, 9)
+                exprs = (
+                    f"$add({a}, {b})",
+                    f"$mul({a}, {b})",
+                    f"$divmod($add($mul({a}, 3), {b}), {d})",
+                    f"$pair($id({a}), $divmod({a}, {d}).1)",
+                    f"$add($g.0, $mul($h.1, {a}))",
+                )
+                for expr in exprs:
+                    for ao in (False, True):
+                        compiled = compile_expression(
+                            expr, xd_progs, globals=xd_globs, all_outputs=ao
+                        ).evaluate(pool)
+                        direct = evaluate_expression(
+                            expr, xd_progs, pool, globals=xd_globs, all_outputs=ao
+                        )
+                        self.assertEqual(direct, compiled, f".xd parity mismatch {expr!r}")
+                        total_evals += 1
+
+            # 4. L2 deep hierarchical programs (remaining to reach >= 15,200 total evaluations)
+            l2_target_pids = max(1000, (15_200 - total_evals + 1) // 2)
             for idx in range(l2_target_pids):
                 pid = rng.randint(1, 20_000) if idx < 450 else rng.randint(20_001, 10**8)
                 tree = oracle_decode(pid, l2)
@@ -233,8 +355,8 @@ class StressAndBudgetsTests(unittest.TestCase):
                     total_evals += 1
 
         elapsed = time.perf_counter() - t0
-        self.assertGreaterEqual(total_evals, 10_000)
-        self.assertLess(elapsed, 10.0, f"10k+ differential fuzz too slow: {elapsed:.2f}s")
+        self.assertGreaterEqual(total_evals, 15_000)
+        self.assertLess(elapsed, 3.0, f"15k+ differential fuzz too slow: {elapsed:.2f}s")
 
     def test_xd_large_scale_and_oracles(self) -> None:
         arith_progs = read_definitions(
