@@ -64,11 +64,24 @@ pub fn eval_region_with_pool(
         });
     }
 
-    // Fast path for flat single-component L0 without decomposition overhead when width <= 4.
+    // Fast path for flat single-component L0 without decomposition overhead when width <= 4
+    // or on short horizons (steps <= 4).
     if let Some(ops) = region.flat_ops() {
-        if region.width <= 4 {
+        if region.width <= 4 || steps.to_u64().is_some_and(|t| t <= 4) {
             return eval_flat_cached(pool, region, ops, initial, steps, stop_variable);
         }
+    }
+    // Fast path for T = 1 root evaluation without stop_variable (common .xd program call):
+    // skip Union-Find decomposition and run one pooled pass directly.
+    if region.has_calls && stop_variable.is_none() && steps.is_one() {
+        let mut state = initial.to_vec();
+        step_region_with_pool(pool, region, &mut state)?;
+        return Ok(EvalResult {
+            values: state,
+            steps: Nat::ONE,
+            first_zero: StopResult::Never,
+            terminated: false,
+        });
     }
 
     let decomp = decompose_region(region);
@@ -111,6 +124,14 @@ pub fn eval_region_with_pool(
                     actual_steps = res.steps.clone();
                     stop_result = res.first_zero.clone();
                     terminated = res.terminated;
+                    if actual_steps.is_zero() {
+                        return Ok(EvalResult {
+                            values: initial.to_vec(),
+                            steps: Nat::ZERO,
+                            first_zero: StopResult::Found(Nat::ZERO),
+                            terminated: true,
+                        });
+                    }
                     part_results[pi] = Some(res);
                     break;
                 }
@@ -119,15 +140,17 @@ pub fn eval_region_with_pool(
     }
 
     // Evaluate all remaining independent components up to `actual_steps`.
+    let mut sub_in: SmallVec<[Nat; 16]> = SmallVec::new();
     for (pi, part) in decomp.parts.iter().enumerate() {
         if stop_owner == Some(pi) {
             continue;
         }
-        let mut sub_in: Vec<Nat> = part
-            .local_to_parent
-            .iter()
-            .map(|&pv| initial[pv as usize].clone())
-            .collect();
+        sub_in.clear();
+        sub_in.extend(
+            part.local_to_parent
+                .iter()
+                .map(|&pv| initial[pv as usize].clone()),
+        );
         for &lsink in &part.additive_local_sinks {
             sub_in[lsink as usize] = Nat::ZERO;
         }
@@ -138,13 +161,18 @@ pub fn eval_region_with_pool(
     // Merge outputs: start with initial (for untouched vars & write-only sink base balances).
     let mut out = initial.to_vec();
     for (pi, part) in decomp.parts.iter().enumerate() {
-        let res = part_results[pi].as_ref().unwrap();
-        for (lv, &pv) in part.local_to_parent.iter().enumerate() {
+        let res = part_results[pi].take().unwrap();
+        for (lv, (val, &pv)) in res
+            .values
+            .into_iter()
+            .zip(part.local_to_parent.iter())
+            .enumerate()
+        {
             if part.additive_local_sinks.contains(&(lv as u32)) {
-                out[pv as usize].add_assign_owned(&res.values[lv]);
+                out[pv as usize].add_assign_owned(&val);
                 budget.check_value_bits(out[pv as usize].bit_len())?;
             } else if !decomp.untouched_vars.contains(&pv) {
-                out[pv as usize] = res.values[lv].clone();
+                out[pv as usize] = val;
             }
         }
     }
@@ -185,6 +213,21 @@ fn eval_flat_cached(
             steps,
             stop_variable,
         );
+    }
+    if stop_variable.is_none() {
+        if let Some(t) = steps.to_u64().filter(|&t| t <= 4) {
+            let mut state = initial.to_vec();
+            for _ in 0..t {
+                step_ops_nat(ops, &mut state);
+                check_state_budget(&state, &budget)?;
+            }
+            return Ok(EvalResult {
+                values: state,
+                steps: steps.clone(),
+                first_zero: StopResult::Never,
+                terminated: false,
+            });
+        }
     }
     eval_l0_collaborative(
         ops,
@@ -294,6 +337,7 @@ pub fn step_region_with_pool(
         return check_state_budget(state, &budget);
     }
 
+    let mut sub_in: SmallVec<[Nat; 16]> = SmallVec::new();
     for item in &region.items {
         match item {
             RegionItem::FlatBlock(ops) => {
@@ -318,15 +362,13 @@ pub fn step_region_with_pool(
                 }
                 let guard_local =
                     guard.and_then(|gv| local_to_parent.iter().position(|&pv| pv == gv));
-                let sub_in: Vec<Nat> = local_to_parent
-                    .iter()
-                    .map(|&pv| state[pv as usize].clone())
-                    .collect();
+                sub_in.clear();
+                sub_in.extend(local_to_parent.iter().map(|&pv| state[pv as usize].clone()));
 
                 let child_res = eval_call_fast(pool, child, &sub_in, &b, guard_local)?;
                 let completed = child_res.steps;
-                for (li, &pv) in local_to_parent.iter().enumerate() {
-                    state[pv as usize] = child_res.values[li].clone();
+                for (val, &pv) in child_res.values.into_iter().zip(local_to_parent.iter()) {
+                    state[pv as usize] = val;
                 }
                 state[*timer as usize].sub_assign_ref(&completed);
                 if let Some(cv) = *counter {
@@ -719,4 +761,55 @@ fn try_eval_autonomous_calls(
         first_zero,
         terminated,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::literal::eval_region_literal;
+
+    #[test]
+    fn short_horizon_wide_flat_bypass_and_zero_step_pruning() {
+        let mut pool = Pool::default();
+        let wide = region_from_flat_ops(
+            vec![
+                CompactOp::from_slices(&[0, 1], &[2], &[3]),
+                CompactOp::from_slices(&[3], &[], &[1, 4]),
+                CompactOp::from_slices(&[5], &[], &[6]),
+                CompactOp::from_slices(&[6], &[], &[7]),
+            ],
+            8,
+        );
+        let init: Vec<Nat> = [2, 3, 1, 0, 0, 5, 0, 0]
+            .into_iter()
+            .map(Nat::from_u64)
+            .collect();
+        for t in 0u64..=4 {
+            for sv in [None, Some(0)] {
+                let tn = Nat::from_u64(t);
+                let fast = pool.evaluate(&wide, &init, &tn, sv).unwrap();
+                let lit =
+                    eval_region_literal(&wide, &init, &tn, sv, &pool.config().bit_budget).unwrap();
+                assert_eq!(
+                    (fast.values, fast.steps, fast.terminated),
+                    (lit.values, lit.steps, lit.terminated)
+                );
+            }
+        }
+
+        let two = region_from_flat_ops(
+            vec![
+                CompactOp::from_slices(&[0], &[], &[1]),
+                CompactOp::from_slices(&[2], &[], &[3]),
+            ],
+            4,
+        );
+        let init2: Vec<Nat> = [0, 5, 10, 0].into_iter().map(Nat::from_u64).collect();
+        let r0 = pool
+            .evaluate(&two, &init2, &Nat::from_u64(10), Some(0))
+            .unwrap();
+        assert_eq!(r0.steps, Nat::ZERO);
+        assert!(r0.terminated);
+        assert_eq!(r0.values[2], Nat::from_u64(10));
+    }
 }
