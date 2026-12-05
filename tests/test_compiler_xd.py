@@ -13,10 +13,14 @@ from blind_a4.compiler import (
     compile_programs,
     compile_tree,
     decompile,
+    evaluate_expression,
+    evaluate_parsed_expression,
     format_program,
     format_tree,
     run_script,
 )
+from blind_a4.compiler.expressions import compile_parsed_expression
+from blind_a4.compiler.script import _validate
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,8 +73,152 @@ class CompilerXdTests(unittest.TestCase):
         with ba.Pool() as pool:
             for name, exp in expected.items():
                 p = REPO_ROOT / "examples" / name
-                out = list(run_script(p.read_text(encoding="utf-8"), pool, path=p))
+                src = p.read_text(encoding="utf-8")
+                out = list(run_script(src, pool, path=p))
                 self.assertEqual(out, exp, f"mismatch in example {name}")
+
+                # Verify bit-for-bit parity against monolithic compile_parsed_expression.
+                compiled_out = []
+                globals_by_scope: dict[int, dict[str, tuple[int, ...]]] = {}
+                for expr in _validate(src, p.resolve()):
+                    values = globals_by_scope.setdefault(expr.scope, {})
+                    prog = compile_parsed_expression(
+                        expr.actions,
+                        all_outputs=True,
+                        globals=values,
+                    )
+                    res = prog.evaluate(pool)
+                    direct = evaluate_parsed_expression(
+                        expr.actions,
+                        pool,
+                        all_outputs=True,
+                        globals=values,
+                    )
+                    self.assertEqual(direct, res, f"parity mismatch in {name}")
+                    if expr.target is None:
+                        compiled_out.append(res)
+                    else:
+                        values[expr.target] = res
+                self.assertEqual(out, compiled_out, f"script vs compiled mismatch in {name}")
+
+    def test_evaluate_expression_parity_and_globals(self) -> None:
+        progs = compile_programs(
+            """
+            program $const42() {
+                0=[r]
+                42=[c]
+                (c||r)
+            }
+            program $pair() {
+                0=[a, b]
+                3=[x]
+                5=[y]
+                (x||a)
+                (y||b)
+            }
+            program $add(x, y) {
+                0=[r]
+                (x||r)
+                (y||r)
+            }
+            program $mul(x, y) {
+                0=[r]
+                [x (y||r, t) (t||y)]
+            }
+            program $divmod(n, d) {
+                0=[q, rem]
+                1=[one, go]
+                (n||rem, t)
+                [t|go
+                    (rem, d||u)
+                    (one||ok, one_bak)
+                    (one_bak||one)
+                    (ok|d|trash)
+                    (u|d|rem, d_add)
+                    (u||d)
+                    (d_add||d)
+                    (go||trash)
+                    (ok||go, q)
+                ]
+            }
+            """
+        )
+        cases = [
+            ("0", None),
+            ("1", None),
+            ("42", None),
+            ("$const42()", None),
+            ("$pair()", None),
+            ("$pair().0", None),
+            ("$pair().1", None),
+            ("$add($const42(), $pair().1)", None),
+            ("$add($mul(6, 7), $divmod(100, 9).1)", None),
+            ("$divmod($add($mul(6, 7), 5), 10)", None),
+            ("$divmod($add($mul(6, 7), 5), 10).1", None),
+            ("$q", {"$q": (6, 1)}),
+            ("$q.0", {"$q": (6, 1)}),
+            ("$q.1", {"$q": (6, 1)}),
+            ("$add($q, $q.1)", {"$q": (6, 1)}),
+            ("$divmod($mul($q, 10), $add($q.1, 3))", {"$q": (6, 1)}),
+        ]
+        with ba.Pool() as pool:
+            for source, globs in cases:
+                for all_outputs in (False, True):
+                    expected = compile_expression(
+                        source,
+                        progs,
+                        globals=globs,
+                        all_outputs=all_outputs,
+                    ).evaluate(pool)
+                    actual = evaluate_expression(
+                        source,
+                        progs,
+                        pool,
+                        globals=globs,
+                        all_outputs=all_outputs,
+                    )
+                    self.assertEqual(
+                        actual,
+                        expected,
+                        f"parity mismatch for {source!r} all_outputs={all_outputs}",
+                    )
+
+            script = """
+            program $divmod(n, d) {
+                0=[q, rem]
+                1=[one, go]
+                (n||rem, t)
+                [t|go
+                    (rem, d||u)
+                    (one||ok, one_bak)
+                    (one_bak||one)
+                    (ok|d|trash)
+                    (u|d|rem, d_add)
+                    (u||d)
+                    (d_add||d)
+                    (go||trash)
+                    (ok||go, q)
+                ]
+            }
+            program $add(x, y) {
+                0=[r]
+                (x||r)
+                (y||r)
+            }
+            $q = $divmod(25, 4)
+            $q
+            $q.0
+            $q.1
+            $add($q, $q.1)
+            """
+            self.assertEqual(list(run_script(script, pool)), [(6,), (6,), (1,), (7,)])
+
+            # Repeated calls reuse cached analysis cleanly across calls, and closed pools fail cleanly.
+            self.assertEqual(progs["$add"].evaluate(pool, (20, 22)), (42,))
+            self.assertEqual(progs["$add"].evaluate(pool, (1, 2)), (3,))
+
+        with self.assertRaises(RuntimeError):
+            progs["$add"].evaluate(pool, (1, 2))
 
 
 if __name__ == "__main__":

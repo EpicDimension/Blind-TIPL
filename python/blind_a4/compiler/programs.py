@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import lru_cache
+from operator import index as op_index
+from weakref import WeakKeyDictionary
 
 from .codec import FORMAT_ID, _tree_lines, encode, read_tree, remap_tree
 from .decimal_io import format_decimal, is_decimal, parse_decimal
 from .syntax import CompileError, Tokens, is_name, is_program_name
+
+_ANALYZED_CACHE: WeakKeyDictionary[object, dict[tuple[int, int | None], object]] = WeakKeyDictionary()
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,7 +25,7 @@ class Program:
     outputs: tuple[int, ...]
 
     def initial_values(self, args=()) -> tuple[int, ...]:
-        if type(args) is not tuple:
+        if not isinstance(args, (tuple, list)):
             args = tuple(args)
         if len(args) != len(self.parameters):
             raise ValueError(f"{self.name} expects {len(self.parameters)} arguments, got {len(args)}")
@@ -34,11 +38,41 @@ class Program:
             values[index] = value
         return tuple(values)
 
+    def _analyzed(self, pool, max_instructions: int | None):
+        if getattr(pool, "_ptr", True) is None:
+            return pool.analyze(self.pid, max_instructions=max_instructions)
+        mi = (
+            None
+            if max_instructions is None
+            else (max_instructions if type(max_instructions) is int else op_index(max_instructions))
+        )
+        key = (self.pid, mi)
+        try:
+            by_pid = _ANALYZED_CACHE.get(pool)
+            if by_pid is None:
+                by_pid = {}
+                _ANALYZED_CACHE[pool] = by_pid
+        except TypeError:
+            return pool.analyze(self.pid, max_instructions=max_instructions)
+        analyzed = by_pid.get(key)
+        if analyzed is None:
+            analyzed = pool.analyze(self.pid, max_instructions=max_instructions)
+            by_pid[key] = analyzed
+        return analyzed
+
     def evaluate(self, pool, args=(), *, max_instructions: int | None = None) -> tuple[int, ...]:
         initial = self.initial_values(args)
-        analyzed = pool.analyze(self.pid, max_instructions=max_instructions)
+        analyzed = self._analyzed(pool, max_instructions)
         values = analyzed.apply(initial, steps=1)
-        return tuple(values[index] for index in self.outputs)
+        outputs = self.outputs
+        n_out = len(outputs)
+        if n_out == 1:
+            return (values[outputs[0]],)
+        if n_out == 2:
+            return (values[outputs[0]], values[outputs[1]])
+        if not n_out:
+            return ()
+        return tuple(values[index] for index in outputs)
 
     def to_dict(self) -> dict:
         return {

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .expressions import compile_parsed_expression, expression_width, read_expression
+from .expressions import evaluate_parsed_expression, expression_width, read_expression
 from .imports import read_import, resolve_import
 from .programs import read_program
 from .syntax import CompileError, Token, Tokens, is_program_name
@@ -129,13 +129,13 @@ def run_script(
         for expr in expressions:
             values = globals_by_scope.setdefault(expr.scope, {})
             try:
-                program = compile_parsed_expression(
+                result = evaluate_parsed_expression(
                     expr.actions,
-                    optimize=optimize,
+                    pool,
                     all_outputs=True,
                     globals=values,
+                    max_instructions=max_instructions,
                 )
-                result = program.evaluate(pool, max_instructions=max_instructions)
             except CompileError:
                 raise
             except (ValueError, RuntimeError) as error:
