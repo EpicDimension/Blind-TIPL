@@ -264,8 +264,8 @@ fn eval_finite_supply(
 }
 
 /// Evaluate a `ResourceLoop` component using the `(M, B)` debit-operator semigroup
-/// when a single reservoir variable pays an unguarded linear loop, falling back cleanly
-/// to `eval_l0_dynamic` for general/multi-phase cases.
+/// when pure reservoirs pay an unguarded or guard-invariant linear loop, falling back
+/// cleanly to `eval_l0_dynamic` for general/multi-phase cases.
 #[allow(clippy::too_many_arguments)]
 fn eval_resource_loop(
     ops: &[CompactOp],
@@ -277,24 +277,54 @@ fn eval_resource_loop(
     budget: &BitBudget,
     enable_dynamic: bool,
 ) -> Result<EvalResult, EvalError> {
-    // Fast path for the canonical single-reservoir `(M, B)` regime:
-    // One finite source `f` that never receives targets in `ops` (pure reservoir),
-    // unguarded ops (or all guards currently satisfied and invariant), and every delta uses `f`.
-    if finite_sources.len() == 1 && !ops.iter().any(|op| op.nguard > 0) {
-        let f = finite_sources[0] as usize;
-        let f_never_target = ops.iter().all(|op| {
-            !op.target_slice().contains(&(f as u32))
-                && !(op.nsrc == 1 && op.sources[0] as usize == f)
+    if !finite_sources.is_empty() && width <= 16 {
+        let mut is_res = vec![false; width];
+        for &f in finite_sources {
+            is_res[f as usize] = true;
+        }
+        let all_pure_reservoirs = ops.iter().all(|op| {
+            !op.target_slice().iter().any(|&t| is_res[t as usize])
+                && !(op.nsrc == 1 && is_res[op.sources[0] as usize])
         });
-        let all_deltas_use_f = ops
-            .iter()
-            .filter(|op| op.is_delta())
-            .all(|op| op.sources[0] as usize == f || op.sources[1] as usize == f);
+        if all_pure_reservoirs {
+            // Prune any ops referencing a pure reservoir that already starts at 0.
+            let has_zero_res = finite_sources
+                .iter()
+                .any(|&f| initial[f as usize].is_zero());
+            if has_zero_res {
+                let pruned = prune_dead_reservoir_ops(ops, &is_res, initial);
+                if pruned.is_empty() {
+                    return Ok(EvalResult {
+                        values: initial.to_vec(),
+                        steps: steps.clone(),
+                        first_zero: StopResult::Never,
+                        terminated: false,
+                    });
+                }
+                if pruned.len() < ops.len() {
+                    return eval_l0_component(
+                        &pruned,
+                        width,
+                        initial,
+                        steps,
+                        stop_variable,
+                        budget,
+                        enable_dynamic,
+                    );
+                }
+            }
 
-        if f_never_target && all_deltas_use_f && width <= 16 {
-            if let Some(res) =
-                try_eval_reservoir_semigroup(ops, width, f, initial, steps, stop_variable, budget)?
-            {
+            let res_vars: Vec<usize> = finite_sources.iter().map(|&f| f as usize).collect();
+            if let Some(res) = try_eval_reservoir_semigroup(
+                ops,
+                width,
+                &res_vars,
+                initial,
+                steps,
+                stop_variable,
+                budget,
+                enable_dynamic,
+            )? {
                 return Ok(res);
             }
         }
@@ -308,54 +338,138 @@ fn eval_resource_loop(
     }
 }
 
-/// Pure-reservoir `(M, B)` semigroup solver:
-/// While `x[f] > debit_in_pass(x)` for each delta cut, `x_U' = M * x_U` and `debit = b . x_U`.
-/// Uses `O(log k)` doubling `(M^k, sum_{i=0}^{k-1} M^i)` + exact binary search for max safe `k`.
+fn prune_dead_reservoir_ops(ops: &[CompactOp], is_res: &[bool], state: &[Nat]) -> Vec<CompactOp> {
+    ops.iter()
+        .copied()
+        .filter(|op| {
+            let dead_src = op
+                .src_slice()
+                .iter()
+                .any(|&s| is_res[s as usize] && state[s as usize].is_zero());
+            let dead_guard = op
+                .guard_slice()
+                .iter()
+                .any(|&g| is_res[g as usize] && state[g as usize].is_zero());
+            !dead_src && !dead_guard
+        })
+        .collect()
+}
+
+/// Build the linear `(M, debit_rows)` model for one pass and verify guard invariance.
+#[allow(clippy::too_many_arguments)]
 fn try_eval_reservoir_semigroup(
     ops: &[CompactOp],
     width: usize,
-    f: usize,
+    res_vars: &[usize],
     initial: &[Nat],
     steps: &Nat,
     stop_variable: Option<usize>,
     budget: &BitBudget,
+    enable_dynamic: bool,
 ) -> Result<Option<EvalResult>, EvalError> {
-    // Build symbolic linear pass `(M, b)` assuming at every delta `(f, u)` we have `f >= u`.
-    // Keep `f`'s row as identity `[0..0, 1, 0..0]` in `M`, and accumulate how much is subtracted from `f`
-    // in `b` (linear functional on `x`, with `b[f] = 0`).
+    let num_res = res_vars.len();
+    let mut is_res = vec![false; width];
+    let mut res_idx = vec![None; width];
+    for (r, &f) in res_vars.iter().enumerate() {
+        is_res[f] = true;
+        res_idx[f] = Some(r);
+    }
+
+    let mut u_state = initial.to_vec();
+    for &f in res_vars {
+        u_state[f] = Nat::ZERO;
+    }
+
     let mut rows = vec![Nat::ZERO; width * width];
     for i in 0..width {
         rows[i * width + i] = Nat::ONE;
     }
-    let mut debit_row = vec![Nat::ZERO; width];
+    let mut debit_rows = vec![vec![Nat::ZERO; width]; num_res];
+    let mut f_used_as_guard = vec![false; num_res];
+    let mut u_guard_checks: Vec<(MaskKey, bool)> = Vec::new();
 
     for op in ops {
+        if op.nguard > 0 {
+            let mut active_pass0 = true;
+            let mut op_u_masks: Vec<MaskKey> = Vec::new();
+            let mut op_res_guards: Vec<usize> = Vec::new();
+            let mut perm_zero_mask: Option<MaskKey> = None;
+
+            for &g in op.guard_slice() {
+                let g = g as usize;
+                if is_res[g] {
+                    // Dead zero reservoirs were pruned upfront, so state[g] > 0.
+                    op_res_guards.push(res_idx[g].unwrap());
+                } else {
+                    let g_row = &rows[g * width..(g + 1) * width];
+                    if g_row
+                        .iter()
+                        .enumerate()
+                        .any(|(c, v)| is_res[c] && !v.is_zero())
+                    {
+                        return Ok(None);
+                    }
+                    let mut mask = MaskKey::zeros(width);
+                    let mut pos0 = false;
+                    for (c, v) in g_row.iter().enumerate() {
+                        if !v.is_zero() {
+                            mask.set(c);
+                            if !u_state[c].is_zero() {
+                                pos0 = true;
+                            }
+                        }
+                    }
+                    if !pos0 {
+                        active_pass0 = false;
+                        perm_zero_mask = Some(mask);
+                        break;
+                    }
+                    op_u_masks.push(mask);
+                }
+            }
+
+            if !active_pass0 {
+                if let Some(m) = perm_zero_mask {
+                    u_guard_checks.push((m, false));
+                }
+                continue;
+            }
+            for r in op_res_guards {
+                f_used_as_guard[r] = true;
+            }
+            for m in op_u_masks {
+                u_guard_checks.push((m, true));
+            }
+        }
+
         if !op.is_delta() {
             let s = op.sources[0] as usize;
             let s_copy: Vec<Nat> = rows[s * width..(s + 1) * width].to_vec();
+            for c in 0..width {
+                rows[s * width + c] = Nat::ZERO;
+            }
             for &d in op.target_slice() {
                 let d = d as usize;
                 for c in 0..width {
                     rows[d * width + c].add_assign_owned(&s_copy[c]);
                 }
             }
-            for c in 0..width {
-                rows[s * width + c] = Nat::ZERO;
-            }
         } else {
-            let u = if op.sources[0] as usize == f {
-                op.sources[1] as usize
-            } else {
-                op.sources[0] as usize
+            let s0 = op.sources[0] as usize;
+            let s1 = op.sources[1] as usize;
+            let (f, u) = match (is_res[s0], is_res[s1]) {
+                (true, false) => (s0, s1),
+                (false, true) => (s1, s0),
+                _ => return Ok(None),
             };
-            // Under `f >= u`, delta transfers `row[u]` to targets, zeroes `row[u]`, and debits `row[u]` from `f`.
+            let r = res_idx[f].unwrap();
             let u_copy: Vec<Nat> = rows[u * width..(u + 1) * width].to_vec();
-            if !u_copy[f].is_zero() {
-                // `u` already depends on `f` within the same pass — fall back to dynamic/literal.
+            if res_vars.iter().any(|&rf| !u_copy[rf].is_zero()) {
                 return Ok(None);
             }
             for c in 0..width {
-                debit_row[c].add_assign_owned(&u_copy[c]);
+                debit_rows[r][c].add_assign_owned(&u_copy[c]);
+                rows[u * width + c] = Nat::ZERO;
             }
             for &d in op.target_slice() {
                 let d = d as usize;
@@ -363,36 +477,138 @@ fn try_eval_reservoir_semigroup(
                     rows[d * width + c].add_assign_owned(&u_copy[c]);
                 }
             }
-            for c in 0..width {
-                rows[u * width + c] = Nat::ZERO;
-            }
         }
     }
 
-    if debit_row.iter().all(Nat::is_zero) {
+    if debit_rows.iter().all(|row| row.iter().all(Nat::is_zero)) {
         return Ok(None);
     }
 
     let m_mat = NatMatrix::from_dense(width, width, rows);
+    let u1 = m_mat.mul_vec(&u_state, budget)?;
+    let start_mask = MaskKey::from_state(&u_state);
+
+    let mut sgraph_opt = None;
+    if u1 != u_state && !u_guard_checks.is_empty() {
+        let mut sg = SupportGraph::new(SupportMatrix::from_nat_matrix(&m_mat));
+        if !verify_guards_invariant(&mut sg, &start_mask, &u_guard_checks) {
+            return Ok(None);
+        }
+        sgraph_opt = Some(sg);
+    }
+
     let mut state = initial.to_vec();
     let mut done = Nat::ZERO;
     let mut rem = steps.clone();
 
-    // Check if support of U-vars guarantees stop_variable never vanishes on M.
-    let mut u_state = state.clone();
-    u_state[f] = Nat::ZERO;
-    let mut sgraph = SupportGraph::new(SupportMatrix::from_nat_matrix(&m_mat));
+    let mut one_pass_deb = Vec::with_capacity(num_res);
+    for row in &debit_rows {
+        one_pass_deb.push(m_mat_dot(row, &u_state, budget)?);
+    }
 
-    if let Some(sv) = stop_variable {
-        if sv != f {
-            if let StopResult::Found(t) = sgraph.first_zero(&MaskKey::from_state(&u_state), sv) {
-                if t <= rem {
-                    // Check if reservoir covers `t` passes; if so, stop occurs right at `t`.
-                    if let Ok((p_t, s_t)) = pow_and_prefix_sum(&m_mat, &t, budget) {
-                        let deb_t = dot_sum(&debit_row, &s_t, &u_state, budget)?;
-                        if deb_t <= state[f] {
-                            let mut next_u = p_t.mul_vec(&u_state, budget)?;
-                            next_u[f] = state[f].sub_checked(&deb_t).unwrap();
+    let mut avail = Vec::with_capacity(num_res);
+    let mut max_deb_stop = Vec::with_capacity(num_res);
+    for (r, &f) in res_vars.iter().enumerate() {
+        let need_strict = (stop_variable == Some(f)) || f_used_as_guard[r];
+        let a = if need_strict {
+            state[f].sub_u64_checked(1).unwrap()
+        } else {
+            state[f].clone()
+        };
+        let m = if f_used_as_guard[r] {
+            a.clone()
+        } else {
+            state[f].clone()
+        };
+        avail.push(a);
+        max_deb_stop.push(m);
+    }
+
+    if u1 == u_state {
+        // O(1) stationary U-state / constant-debit fast path!
+        if one_pass_deb.iter().all(Nat::is_zero) {
+            return Ok(Some(EvalResult {
+                values: state,
+                steps: steps.clone(),
+                first_zero: StopResult::Never,
+                terminated: false,
+            }));
+        }
+        let mut min_q = rem.clone();
+        for (r, deb) in one_pass_deb.iter().enumerate() {
+            if !deb.is_zero() {
+                let (q, _) = avail[r].div_rem(deb);
+                if q < min_q {
+                    min_q = q;
+                }
+            }
+        }
+        if !min_q.is_zero() {
+            for (r, &f) in res_vars.iter().enumerate() {
+                if !one_pass_deb[r].is_zero() {
+                    let total_deb = min_q.mul_ref(&one_pass_deb[r]);
+                    state[f].sub_assign_ref(&total_deb);
+                }
+            }
+            done = done.add_ref(&min_q);
+            rem = rem.sub_checked(&min_q).unwrap();
+        }
+    } else {
+        // Build doubling table (M^{2^i}, debit_row * S_{2^i}) once up to 2^i <= rem.
+        let mut tables: Vec<(NatMatrix, Vec<Vec<Nat>>, Nat)> = Vec::new();
+        let can_start = one_pass_deb
+            .iter()
+            .zip(max_deb_stop.iter())
+            .all(|(d, cap)| d <= cap);
+        if can_start {
+            tables.push((m_mat.clone(), debit_rows, Nat::ONE));
+            loop {
+                let (p_prev, d_prev, pow_prev) = tables.last().unwrap();
+                let pow_next = pow_prev.mul_ref(&Nat::from_u64(2));
+                if pow_next > rem {
+                    break;
+                }
+                let mut d_next = Vec::with_capacity(num_res);
+                let mut ok = true;
+                for (r, row) in d_prev.iter().enumerate() {
+                    let Ok(next_row) = row_add_mul_mat(row, p_prev, budget) else {
+                        ok = false;
+                        break;
+                    };
+                    let Ok(deb_val) = m_mat_dot(&next_row, &u_state, budget) else {
+                        ok = false;
+                        break;
+                    };
+                    if deb_val > max_deb_stop[r] {
+                        ok = false;
+                        break;
+                    }
+                    d_next.push(next_row);
+                }
+                if !ok {
+                    break;
+                }
+                let Ok(p_next) = p_prev.mul_mat(p_prev, budget) else {
+                    break;
+                };
+                tables.push((p_next, d_next, pow_next));
+            }
+        }
+
+        // Check if support of U-vars guarantees an early stop before any reservoir exhausts.
+        if let Some(sv) = stop_variable {
+            if !is_res[sv] {
+                let sgraph = sgraph_opt.get_or_insert_with(|| {
+                    SupportGraph::new(SupportMatrix::from_nat_matrix(&m_mat))
+                });
+                if let StopResult::Found(t) = sgraph.first_zero(&start_mask, sv) {
+                    if t <= rem && (t.bit_len() as usize) <= tables.len() {
+                        if let Some((mut next_u, deb_t)) =
+                            eval_from_doubling_table(&tables, &u_state, &t, &max_deb_stop, budget)
+                        {
+                            for (r, &f) in res_vars.iter().enumerate() {
+                                next_u[f] = state[f].sub_checked(&deb_t[r]).unwrap();
+                            }
                             let d = done.add_ref(&t);
                             return Ok(Some(EvalResult {
                                 values: next_u,
@@ -405,80 +621,56 @@ fn try_eval_reservoir_semigroup(
                 }
             }
         }
-    }
 
-    // Binary search largest `k <= rem` such that total debit over `k` passes <= state[f]
-    // (and strictly `< state[f]` if `stop_variable == Some(f)` so `f` doesn't hit 0 early).
-    let mut low = Nat::ZERO;
-    let mut high = rem.clone();
-    let one_pass_deb = m_mat_dot(&debit_row, &u_state, budget)?;
-    if state[f] >= one_pass_deb {
-        // Exponential bracketing first from 1, 2, 4, ... up to rem
-        let mut probe = Nat::ONE;
-        while probe <= rem {
-            match pow_and_prefix_sum(&m_mat, &probe, budget) {
-                Ok((_, s_p)) => {
-                    let deb = dot_sum(&debit_row, &s_p, &u_state, budget)?;
-                    let ok = if stop_variable == Some(f) {
-                        deb < state[f]
-                    } else {
-                        deb <= state[f]
+        // Top-down O(log k) vector-only assembly of largest safe k <= rem.
+        if !tables.is_empty() && one_pass_deb.iter().zip(avail.iter()).all(|(d, a)| d <= a) {
+            let mut cur_k = Nat::ZERO;
+            let mut cur_u = u_state.clone();
+            let mut cur_deb = vec![Nat::ZERO; num_res];
+
+            for (p_i, d_i, pow2_i) in tables.iter().rev() {
+                let cand_k = cur_k.add_ref(pow2_i);
+                if cand_k > rem {
+                    continue;
+                }
+                let mut cand_deb = Vec::with_capacity(num_res);
+                let mut ok = true;
+                for (r, row) in d_i.iter().enumerate() {
+                    let Ok(extra) = m_mat_dot(row, &cur_u, budget) else {
+                        ok = false;
+                        break;
                     };
-                    if ok {
-                        low = probe.clone();
-                        if probe == rem {
-                            high = rem.clone();
-                            break;
-                        }
-                        probe = probe.mul_ref(&Nat::from_u64(2)).min_ref(&rem).clone();
-                    } else {
-                        high = probe;
+                    let sum_d = cur_deb[r].add_ref(&extra);
+                    if sum_d > avail[r] {
+                        ok = false;
                         break;
                     }
+                    cand_deb.push(sum_d);
                 }
-                Err(_) => {
-                    high = probe;
-                    break;
+                if !ok {
+                    continue;
                 }
+                let Ok(cand_u) = p_i.mul_vec(&cur_u, budget) else {
+                    continue;
+                };
+                cur_k = cand_k;
+                cur_u = cand_u;
+                cur_deb = cand_deb;
             }
-        }
-        // Binary search between low and high
-        while low.add_u64(1) < high {
-            let sum = low.add_ref(&high);
-            let (mid, _) = sum.div_rem_u64(2);
-            match pow_and_prefix_sum(&m_mat, &mid, budget) {
-                Ok((_, s_m)) => {
-                    let deb = dot_sum(&debit_row, &s_m, &u_state, budget)?;
-                    let ok = if stop_variable == Some(f) {
-                        deb < state[f]
-                    } else {
-                        deb <= state[f]
-                    };
-                    if ok {
-                        low = mid;
-                    } else {
-                        high = mid;
-                    }
+
+            if !cur_k.is_zero() {
+                let mut next_state = cur_u;
+                for (r, &f) in res_vars.iter().enumerate() {
+                    next_state[f] = state[f].sub_checked(&cur_deb[r]).unwrap();
                 }
-                Err(_) => {
-                    high = mid;
-                }
+                state = next_state;
+                done = done.add_ref(&cur_k);
+                rem = rem.sub_checked(&cur_k).unwrap();
             }
         }
     }
 
-    if !low.is_zero() {
-        let (p_k, s_k) = pow_and_prefix_sum(&m_mat, &low, budget)?;
-        let deb_k = dot_sum(&debit_row, &s_k, &u_state, budget)?;
-        let mut next_state = p_k.mul_vec(&u_state, budget)?;
-        next_state[f] = state[f].sub_checked(&deb_k).unwrap();
-        state = next_state;
-        done = done.add_ref(&low);
-        rem = rem.sub_checked(&low).unwrap();
-    }
-
-    // Execute remaining boundary crossing pass(es) where fuel exhausts (`<= 4` passes to settle),
-    // then hand off tail to PureD0 if `state[f] == 0`!
+    // Execute remaining boundary crossing pass(es), pruning any dead reservoir ops on handoff!
     while !rem.is_zero() {
         step_ops_nat(ops, &mut state);
         check_state_budget(&state, budget)?;
@@ -494,9 +686,9 @@ fn try_eval_reservoir_semigroup(
                 }));
             }
         }
-        if state[f].is_zero() && !rem.is_zero() {
-            let d0_only: Vec<CompactOp> = ops.iter().copied().filter(|op| !op.is_delta()).collect();
-            if d0_only.is_empty() {
+        if !rem.is_zero() && res_vars.iter().any(|&f| state[f].is_zero()) {
+            let live_ops = prune_dead_reservoir_ops(ops, &is_res, &state);
+            if live_ops.is_empty() {
                 return Ok(Some(EvalResult {
                     values: state,
                     steps: steps.clone(),
@@ -504,7 +696,15 @@ fn try_eval_reservoir_semigroup(
                     terminated: false,
                 }));
             }
-            let mut tail = eval_pure_d0(&d0_only, width, &state, &rem, stop_variable, budget)?;
+            let mut tail = eval_l0_component(
+                &live_ops,
+                width,
+                &state,
+                &rem,
+                stop_variable,
+                budget,
+                enable_dynamic,
+            )?;
             tail.steps = done.add_ref(&tail.steps);
             tail.first_zero = match tail.first_zero {
                 StopResult::Found(t) => StopResult::Found(done.add_ref(&t)),
@@ -527,6 +727,85 @@ fn try_eval_reservoir_semigroup(
     }))
 }
 
+fn verify_guards_invariant(
+    sgraph: &mut SupportGraph,
+    start_mask: &MaskKey,
+    checks: &[(MaskKey, bool)],
+) -> bool {
+    sgraph.ensure_orbit(start_mask);
+    let node = sgraph.nodes.get(start_mask).unwrap().clone();
+    let cycle = &sgraph.cycles[node.cycle_id];
+    if node.dist_to_cycle + cycle.len() > 256 {
+        return false;
+    }
+    let mask_matches = |mask: &MaskKey| -> bool {
+        checks.iter().all(|(g_mask, expected)| {
+            let is_pos = !g_mask.bit_and(mask).words.iter().all(|&w| w == 0);
+            is_pos == *expected
+        })
+    };
+    let mut cur = start_mask.clone();
+    for _ in 0..node.dist_to_cycle {
+        if !mask_matches(&cur) {
+            return false;
+        }
+        cur = sgraph.nodes[&cur].next.clone();
+    }
+    cycle.iter().all(mask_matches)
+}
+
+fn eval_from_doubling_table(
+    tables: &[(NatMatrix, Vec<Vec<Nat>>, Nat)],
+    u_state: &[Nat],
+    t: &Nat,
+    max_deb: &[Nat],
+    budget: &BitBudget,
+) -> Option<(Vec<Nat>, Vec<Nat>)> {
+    let num_res = max_deb.len();
+    let mut cur_u = u_state.to_vec();
+    let mut cur_deb = vec![Nat::ZERO; num_res];
+    let bytes = t.to_le_bytes();
+    let total_bits = t.bit_len() as usize;
+    for bit_idx in 0..total_bits {
+        if ((bytes[bit_idx / 8] >> (bit_idx % 8)) & 1) == 1 {
+            let (p_i, d_i, _) = &tables[bit_idx];
+            for (r, row) in d_i.iter().enumerate() {
+                let extra = m_mat_dot(row, &cur_u, budget).ok()?;
+                let sum_d = cur_deb[r].add_ref(&extra);
+                if sum_d > max_deb[r] {
+                    return None;
+                }
+                cur_deb[r] = sum_d;
+            }
+            cur_u = p_i.mul_vec(&cur_u, budget).ok()?;
+        }
+    }
+    Some((cur_u, cur_deb))
+}
+
+fn row_add_mul_mat(
+    row: &[Nat],
+    mat: &NatMatrix,
+    budget: &BitBudget,
+) -> Result<Vec<Nat>, EvalError> {
+    let w = row.len();
+    let mut out = row.to_vec();
+    for (k, rk) in row.iter().enumerate().take(w) {
+        if rk.is_zero() {
+            continue;
+        }
+        for (c, out_c) in out.iter_mut().enumerate().take(w) {
+            let mkc = mat.get(k, c);
+            if !mkc.is_zero() {
+                let prod = rk.checked_mul_budget(mkc, budget)?;
+                out_c.add_assign_owned(&prod);
+                budget.check_value_bits(out_c.bit_len())?;
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn m_mat_dot(row: &[Nat], x: &[Nat], budget: &BitBudget) -> Result<Nat, EvalError> {
     let mut acc = Nat::ZERO;
     for (a, b) in row.iter().zip(x.iter()) {
@@ -539,69 +818,120 @@ fn m_mat_dot(row: &[Nat], x: &[Nat], budget: &BitBudget) -> Result<Nat, EvalErro
     Ok(acc)
 }
 
-fn dot_sum(
-    row: &[Nat],
-    sum_mat: &NatMatrix,
-    x: &[Nat],
-    budget: &BitBudget,
-) -> Result<Nat, EvalError> {
-    let sx = sum_mat.mul_vec(x, budget)?;
-    m_mat_dot(row, &sx, budget)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blind_codec::{decode, Limits};
+    use blind_ir::{lower_tree, region_from_flat_ops};
 
-/// Binary doubling to compute `(M^k, sum_{i=0}^{k-1} M^i)` in `O(n^3 log k)`.
-fn pow_and_prefix_sum(
-    m: &NatMatrix,
-    k: &Nat,
-    budget: &BitBudget,
-) -> Result<(NatMatrix, NatMatrix), EvalError> {
-    let n = m.rows;
-    if k.is_zero() {
-        return Ok((NatMatrix::identity(n), NatMatrix::zeros(n, n)));
-    }
-    if k.is_one() {
-        return Ok((m.clone(), NatMatrix::identity(n)));
-    }
-    let mut p = NatMatrix::identity(n); // M^{cur}
-    let mut s = NatMatrix::zeros(n, n); // sum_{0..cur-1} M^i
-    let total_bits = k.bit_len();
-    let bytes = k.to_le_bytes();
-
-    // MSB-to-LSB binary method:
-    // bit == 0: s' = (I + p) * s; p' = p * p
-    // bit == 1: first double, then s'' = s' + p'; p'' = p' * M
-    for bit_idx in (0..total_bits).rev() {
-        // Double
-        if !s.is_zero() {
-            let i_plus_p = add_identity(&p, budget)?;
-            s = i_plus_p.mul_mat(&s, budget)?;
-            p = p.mul_mat(&p, budget)?;
-        }
-        let byte = bytes[(bit_idx / 8) as usize];
-        if ((byte >> (bit_idx % 8)) & 1) == 1 {
-            s = add_mats(&s, &p, budget)?;
-            p = p.mul_mat(m, budget)?;
+    fn check_against_literal(ops: &[CompactOp], width: usize, init: &[u64], max_t: u64) {
+        let region = region_from_flat_ops(ops.to_vec(), width);
+        let init_nat: Vec<Nat> = init.iter().copied().map(Nat::from_u64).collect();
+        let budget = BitBudget::default();
+        for t in [1u64, 2, 5, 13, max_t] {
+            for sv in [None, Some(0), Some(width - 1)] {
+                let fast =
+                    eval_l0_component(ops, width, &init_nat, &Nat::from_u64(t), sv, &budget, true)
+                        .unwrap();
+                let lit = eval_region_literal(&region, &init_nat, &Nat::from_u64(t), sv, &budget)
+                    .unwrap();
+                assert_eq!(fast.values, lit.values, "t={t} sv={sv:?} values");
+                assert_eq!(fast.steps, lit.steps, "t={t} sv={sv:?} steps");
+                assert_eq!(fast.terminated, lit.terminated, "t={t} sv={sv:?} term");
+            }
         }
     }
-    Ok((p, s))
-}
 
-fn add_identity(m: &NatMatrix, budget: &BitBudget) -> Result<NatMatrix, EvalError> {
-    let mut data = m.data.clone();
-    for i in 0..m.rows {
-        let idx = i * m.cols + i;
-        data[idx] = data[idx].add_u64(1);
-        budget.check_value_bits(data[idx].bit_len())?;
-    }
-    Ok(NatMatrix::from_dense(m.rows, m.cols, data))
-}
+    #[test]
+    fn pid1771_t1e12_stop_exact_and_fast() {
+        let tree = decode(&Nat::from_u64(1771), &Limits::l0(), None).unwrap();
+        let ir = lower_tree(&tree).unwrap();
+        let ops = ir.flat_ops().unwrap();
+        let init = vec![
+            Nat::from_u64(1),
+            Nat::from_u64(3),
+            Nat::from_u64(10u64.pow(12)),
+        ];
+        let steps = Nat::from_u64(10u64.pow(12));
+        let budget = BitBudget::default();
+        let res = eval_l0_component(ops, ir.width, &init, &steps, Some(2), &budget, true).unwrap();
+        assert_eq!(res.steps, Nat::from_u64(250_000_000_000));
+        assert_eq!(
+            res.first_zero,
+            StopResult::Found(Nat::from_u64(250_000_000_000))
+        );
+        assert!(res.terminated);
+        assert_eq!(res.values[2], Nat::ZERO);
 
-fn add_mats(a: &NatMatrix, b: &NatMatrix, budget: &BitBudget) -> Result<NatMatrix, EvalError> {
-    let mut data = Vec::with_capacity(a.data.len());
-    for (x, y) in a.data.iter().zip(b.data.iter()) {
-        let s = x.add_ref(y);
-        budget.check_value_bits(s.bit_len())?;
-        data.push(s);
+        let t0 = std::time::Instant::now();
+        for _ in 0..100 {
+            let r =
+                eval_l0_component(ops, ir.width, &init, &steps, Some(2), &budget, true).unwrap();
+            std::hint::black_box(r);
+        }
+        let per_call = t0.elapsed() / 100;
+        assert!(per_call.as_micros() < 500, "pid1771 too slow: {per_call:?}");
     }
-    Ok(NatMatrix::from_dense(a.rows, a.cols, data))
+
+    #[test]
+    fn nonstationary_doubling_multi_reservoir_and_guards() {
+        // Non-stationary cycling U-vars (0 <-> 1) with two pure reservoirs (2, 3):
+        // (0 -> 4), (1 -> 0), (4 -> 1), (2, 0 -> 0, 5), (3, 1 -> 1, 6)
+        let ops_multi = vec![
+            CompactOp::from_slices(&[0], &[], &[4]),
+            CompactOp::from_slices(&[1], &[], &[0]),
+            CompactOp::from_slices(&[4], &[], &[1]),
+            CompactOp::from_slices(&[2, 0], &[], &[0, 5]),
+            CompactOp::from_slices(&[3, 1], &[], &[1, 6]),
+        ];
+        check_against_literal(&ops_multi, 7, &[2, 5, 11, 20, 0, 0, 0], 40);
+
+        // Large-horizon multi-reservoir: verify T=10^9 handles sequential reservoir exhaustion.
+        let big = eval_l0_component(
+            &ops_multi,
+            7,
+            &[
+                Nat::from_u64(2),
+                Nat::from_u64(5),
+                Nat::from_u64(10u64.pow(9)),
+                Nat::from_u64(3 * 10u64.pow(9)),
+                Nat::ZERO,
+                Nat::ZERO,
+                Nat::ZERO,
+            ],
+            &Nat::from_u64(10u64.pow(9)),
+            Some(2),
+            &BitBudget::default(),
+            true,
+        )
+        .unwrap();
+        assert!(big.terminated);
+        assert_eq!(big.values[2], Nat::ZERO);
+
+        // Guard-invariant active + mid-pass zeroed guard + flipping guard fallback.
+        // 1) Untouched active guard v3=1 on reservoir v0, non-stationary v1<->v2.
+        let guarded_const = vec![
+            CompactOp::from_slices(&[1], &[], &[4]),
+            CompactOp::from_slices(&[2], &[], &[1]),
+            CompactOp::from_slices(&[4], &[], &[2]),
+            CompactOp::from_slices(&[0, 1], &[3], &[1, 5]),
+        ];
+        check_against_literal(&guarded_const, 6, &[25, 3, 7, 1, 0, 0], 30);
+
+        // 2) Guard v3 temporarily emptied before guarded delta, then restored: delta never fires!
+        let guarded_mid_empty = vec![
+            CompactOp::from_slices(&[3], &[], &[4]),
+            CompactOp::from_slices(&[0, 1], &[3], &[1]),
+            CompactOp::from_slices(&[4], &[], &[3]),
+            CompactOp::from_slices(&[0, 1], &[], &[1, 5]),
+        ];
+        check_against_literal(&guarded_mid_empty, 6, &[20, 3, 0, 1, 0, 0], 30);
+
+        // 3) Guard v3 consumed after pass 0 (flips 1 -> 0): must safely fall back!
+        let guarded_flip = vec![
+            CompactOp::from_slices(&[0, 1], &[3], &[1, 5]),
+            CompactOp::from_slices(&[3], &[], &[4]),
+        ];
+        check_against_literal(&guarded_flip, 6, &[20, 3, 0, 1, 0, 0], 10);
+    }
 }
