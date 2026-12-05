@@ -1,6 +1,7 @@
 use blind_bigint::Nat;
 use blind_codec::{decode, translate, Limits, Node};
-use blind_core::{run_census, CensusReport, Pool, PoolConfig, StopResult};
+use blind_core::census::{run_census_with_options, QuotientClass};
+use blind_core::{CensusReport, Pool, PoolConfig, StopResult};
 use blind_store::DiskStore;
 use clap::{Parser, Subcommand};
 use std::io::{self, BufRead, Write};
@@ -96,6 +97,10 @@ enum Commands {
         deltas: Option<u64>,
         #[arg(long, default_value_t = 5)]
         samples: usize,
+        #[arg(long)]
+        threads: Option<usize>,
+        #[arg(long)]
+        quotient: bool,
         #[arg(long)]
         json: bool,
     },
@@ -258,6 +263,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             depth,
             deltas,
             samples,
+            threads,
+            quotient,
             json,
         } => {
             let start_nat = Nat::from_decimal_str(&start)?;
@@ -267,7 +274,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..Limits::default()
             };
             lim.validate()?;
-            let report = run_census(&start_nat, count, &lim, samples);
+            let report =
+                run_census_with_options(&start_nat, count, &lim, samples, threads, quotient);
             if json {
                 print_census_json(&report);
             } else {
@@ -308,6 +316,64 @@ fn print_census_markdown(report: &CensusReport) {
             );
         }
     }
+    if let Some(ref q) = report.quotient {
+        let d0_ratio = quotient_ratio(q.d0_total, q.d0_unique_matrices);
+        println!(
+            "\nPureD0Unguarded Quotient: total={}, unique={}, compression={:.2}x",
+            q.d0_total, q.d0_unique_matrices, d0_ratio
+        );
+        print_quotient_table("Matrix Hash", "D0", q.d0_total, &q.d0_top_classes);
+
+        let gf_ratio = quotient_ratio(q.guard_flow_total, q.guard_flow_unique_classes);
+        println!(
+            "\nGuardFlowD0 Quotient: total={}, unique={}, compression={:.2}x",
+            q.guard_flow_total, q.guard_flow_unique_classes, gf_ratio
+        );
+        print_quotient_table(
+            "Quotient Hash",
+            "GF",
+            q.guard_flow_total,
+            &q.guard_flow_top_classes,
+        );
+    }
+}
+
+fn quotient_ratio(total: u64, unique: u64) -> f64 {
+    if unique > 0 {
+        (total as f64) / (unique as f64)
+    } else {
+        0.0
+    }
+}
+
+fn print_quotient_table(hash_col: &str, scope: &str, total: u64, classes: &[QuotientClass]) {
+    if classes.is_empty() {
+        return;
+    }
+    let denom = total.max(1) as f64;
+    println!("\n| Rank | {hash_col} | Count | Share ({scope}) | Min PID |");
+    println!("|---:|---|---:|---:|---|");
+    for (idx, c) in classes.iter().enumerate() {
+        let share = (c.count as f64) * 100.0 / denom;
+        println!(
+            "| {} | {} | {} | {:.2}% | {} |",
+            idx + 1,
+            c.hash_hex,
+            c.count,
+            share,
+            c.min_pid
+        );
+    }
+}
+
+fn print_quotient_classes_json(indent: &str, classes: &[QuotientClass]) {
+    for (idx, c) in classes.iter().enumerate() {
+        let comma = if idx + 1 < classes.len() { "," } else { "" };
+        println!(
+            "{indent}{{\"hash_hex\": \"{}\", \"count\": {}, \"min_pid\": \"{}\"}}{comma}",
+            c.hash_hex, c.count, c.min_pid
+        );
+    }
 }
 
 fn print_census_json(report: &CensusReport) {
@@ -335,7 +401,8 @@ fn print_census_json(report: &CensusReport) {
         );
     }
     let has_hier = !report.hierarchy_breakdown.is_empty();
-    println!("  ]{}", if has_hier { "," } else { "" });
+    let has_quot = report.quotient.is_some();
+    println!("  ]{}", if has_hier || has_quot { "," } else { "" });
     if has_hier {
         println!("  \"hierarchy_breakdown\": {{");
         for (idx, entry) in report.hierarchy_breakdown.iter().enumerate() {
@@ -355,6 +422,27 @@ fn print_census_json(report: &CensusReport) {
                 samples_json.join(", ")
             );
         }
+        println!("  }}{}", if has_quot { "," } else { "" });
+    }
+    if let Some(ref q) = report.quotient {
+        let d0_ratio = quotient_ratio(q.d0_total, q.d0_unique_matrices);
+        let gf_ratio = quotient_ratio(q.guard_flow_total, q.guard_flow_unique_classes);
+        println!("  \"quotient\": {{");
+        println!("    \"d0_total\": {},", q.d0_total);
+        println!("    \"d0_unique_matrices\": {},", q.d0_unique_matrices);
+        println!("    \"d0_compression_ratio\": {:.4},", d0_ratio);
+        println!("    \"d0_top_classes\": [");
+        print_quotient_classes_json("      ", &q.d0_top_classes);
+        println!("    ],");
+        println!("    \"guard_flow_total\": {},", q.guard_flow_total);
+        println!(
+            "    \"guard_flow_unique_classes\": {},",
+            q.guard_flow_unique_classes
+        );
+        println!("    \"guard_flow_compression_ratio\": {:.4},", gf_ratio);
+        println!("    \"guard_flow_top_classes\": [");
+        print_quotient_classes_json("      ", &q.guard_flow_top_classes);
+        println!("    ]");
         println!("  }}");
     }
     println!("}}");

@@ -140,6 +140,16 @@ class NativeLib:
         lib.blind_census_json.argtypes = [c_char_p, c_u64, c_char_p, c_u32]
         lib.blind_census_json.restype = c_void_p
 
+        lib.blind_census_json_ext.argtypes = [
+            c_char_p,
+            c_u64,
+            c_char_p,
+            c_u32,
+            c_u32,
+            ctypes.c_uint8,
+        ]
+        lib.blind_census_json_ext.restype = c_void_p
+
     def take_json(self, ptr: int) -> dict:
         if not ptr:
             raise RuntimeError("native FFI returned null pointer")

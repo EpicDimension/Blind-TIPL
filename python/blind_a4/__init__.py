@@ -181,6 +181,8 @@ def census(
     count: int = 10_000,
     limits: Limits | None = None,
     samples: int = 5,
+    threads: int | None = None,
+    quotient: bool = False,
     *,
     max_depth: int | None = None,
     max_deltas: int | None = None,
@@ -202,14 +204,27 @@ def census(
     samples_i = op_index(samples)
     if samples_i < 0:
         raise ValueError("samples must be >= 0")
+    if threads is None:
+        threads_u32 = 0
+    else:
+        if isinstance(threads, bool):
+            raise TypeError("threads must be an integer")
+        threads_i = op_index(threads)
+        if threads_i < 1:
+            raise ValueError("threads must be >= 1")
+        if threads_i > 0xFFFFFFFF:
+            raise ValueError("threads must fit in u32")
+        threads_u32 = threads_i
 
     lim = _resolve_limits(limits, max_depth, max_deltas, max_variables, max_children)
     nat = get_native()
-    ptr = nat.lib.blind_census_json(
+    ptr = nat.lib.blind_census_json_ext(
         str(start_i).encode("ascii"),
         count_i,
         lim.to_json_bytes(),
         samples_i,
+        threads_u32,
+        1 if quotient else 0,
     )
     d = nat.take_json(ptr)
     d.pop("ok", None)
