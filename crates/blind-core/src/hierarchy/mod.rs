@@ -1,14 +1,17 @@
 pub mod inductive;
 pub mod summary;
 
-use blind_bigint::Nat;
+use blind_bigint::{BitBudget, Nat};
 use blind_codec::{Node, Row};
-use blind_ir::{lower_tree, region_from_flat_ops, CompactOp, RegionIr, RegionItem};
+use blind_ir::{
+    decompose_region, lower_tree, region_from_flat_ops, CompactOp, RegionDecomposition, RegionIr,
+    RegionItem,
+};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use crate::l0::eval_l0_collaborative;
-use crate::literal::{check_state_budget, step_ops_nat};
+use crate::literal::{check_state_budget, step_ops_nat, try_step_ops_u64};
 use crate::pool::Pool;
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -63,9 +66,9 @@ pub fn eval_region_with_pool(
     }
 
     // Fast path for flat single-component L0 without decomposition overhead when width <= 4
-    // or on short horizons (steps <= 4).
+    // or on short horizons (steps <= 8).
     if let Some(ops) = region.flat_ops() {
-        if region.width <= 4 || steps.to_u64().is_some_and(|t| t <= 4) {
+        if region.width <= 4 || steps.to_u64().is_some_and(|t| t <= 8) {
             return eval_flat_cached(pool, region, ops, initial, steps, stop_variable);
         }
     }
@@ -82,11 +85,28 @@ pub fn eval_region_with_pool(
         });
     }
 
-    let decomp = pool.get_or_decompose(region);
-    if decomp.parts.len() <= 1 && decomp.write_only_sinks.is_empty() {
-        return eval_single_component(pool, region, initial, steps, stop_variable);
+    if region.flat_ops().is_some_and(|ops| ops.len() <= 2) {
+        let decomp = decompose_region(region);
+        if decomp.parts.len() <= 1 && decomp.write_only_sinks.is_empty() {
+            return eval_single_component(pool, region, initial, steps, stop_variable);
+        }
+        return eval_decomposed(pool, &decomp, initial, steps, stop_variable, &budget);
     }
 
+    let Some(decomp) = pool.get_or_decompose(region) else {
+        return eval_single_component(pool, region, initial, steps, stop_variable);
+    };
+    eval_decomposed(pool, &decomp, initial, steps, stop_variable, &budget)
+}
+
+fn eval_decomposed(
+    pool: &mut Pool,
+    decomp: &RegionDecomposition,
+    initial: &[Nat],
+    steps: &Nat,
+    stop_variable: Option<usize>,
+    budget: &BitBudget,
+) -> Result<EvalResult, EvalError> {
     // Determine effective horizon if `stop_variable` is present.
     let mut actual_steps = steps.clone();
     let mut stop_result = if stop_variable.is_some() {
@@ -183,6 +203,56 @@ pub fn eval_region_with_pool(
     })
 }
 
+fn eval_flat_short_unstopped(
+    ops: &[CompactOp],
+    width: usize,
+    initial: &[Nat],
+    t: u64,
+    budget: &BitBudget,
+) -> Result<EvalResult, EvalError> {
+    if width <= 64 && budget.max_value_bits.is_none_or(|b| b >= 64) {
+        let mut buf = SmallVec::<[u64; 16]>::with_capacity(width);
+        let mut all_u64 = true;
+        for v in initial {
+            if let Some(u) = v.to_u64() {
+                buf.push(u);
+            } else {
+                all_u64 = false;
+                break;
+            }
+        }
+        if all_u64 {
+            let mut ok = true;
+            for _ in 0..t {
+                if !try_step_ops_u64(ops, &mut buf) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                let values = buf.into_iter().map(Nat::from_u64).collect();
+                return Ok(EvalResult {
+                    values,
+                    steps: Nat::from_u64(t),
+                    first_zero: StopResult::Never,
+                    terminated: false,
+                });
+            }
+        }
+    }
+    let mut state = initial.to_vec();
+    for _ in 0..t {
+        step_ops_nat(ops, &mut state);
+        check_state_budget(&state, budget)?;
+    }
+    Ok(EvalResult {
+        values: state,
+        steps: Nat::from_u64(t),
+        first_zero: StopResult::Never,
+        terminated: false,
+    })
+}
+
 fn eval_flat_cached(
     pool: &mut Pool,
     region: &RegionIr,
@@ -192,6 +262,11 @@ fn eval_flat_cached(
     stop_variable: Option<usize>,
 ) -> Result<EvalResult, EvalError> {
     let budget = pool.config().bit_budget;
+    if stop_variable.is_none() {
+        if let Some(t) = steps.to_u64().filter(|&t| t <= 8) {
+            return eval_flat_short_unstopped(ops, region.width, initial, t, &budget);
+        }
+    }
     if !region.has_deltas && region.has_guards {
         return pool.eval_guard_flow(
             region.ir_hash,
@@ -211,21 +286,6 @@ fn eval_flat_cached(
             steps,
             stop_variable,
         );
-    }
-    if stop_variable.is_none() {
-        if let Some(t) = steps.to_u64().filter(|&t| t <= 4) {
-            let mut state = initial.to_vec();
-            for _ in 0..t {
-                step_ops_nat(ops, &mut state);
-                check_state_budget(&state, &budget)?;
-            }
-            return Ok(EvalResult {
-                values: state,
-                steps: steps.clone(),
-                first_zero: StopResult::Never,
-                terminated: false,
-            });
-        }
     }
     eval_l0_collaborative(
         ops,
@@ -308,7 +368,7 @@ fn eval_call_fast(
 ) -> Result<EvalResult, EvalError> {
     if let Some(ops) = child.flat_ops().filter(|_| !child.has_deltas) {
         if !child.has_guards {
-            let _summary = pool.get_or_build_child_summary(child);
+            pool.warm_child_summary(child);
             return pool.eval_pure_d0_cached(
                 child.ir_hash,
                 ops,

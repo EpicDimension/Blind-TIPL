@@ -40,6 +40,17 @@ def find_library() -> Path:
     )
 
 
+class BlindProgramMetaC(ctypes.Structure):
+    _fields_ = [
+        ("program_id", ctypes.c_uint64),
+        ("ir_hash_lo", ctypes.c_uint64),
+        ("ir_hash_hi", ctypes.c_uint64),
+        ("width", ctypes.c_uint32),
+        ("depth", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
 class NativeLib:
     def __init__(self, path: Path | None = None) -> None:
         self.path = find_library() if path is None else Path(path)
@@ -77,6 +88,18 @@ class NativeLib:
 
         lib.blind_pool_analyze.argtypes = [c_void_p, c_char_p, c_char_p, c_i64]
         lib.blind_pool_analyze.restype = c_void_p
+
+        lib.blind_pool_analyze_u64.argtypes = [
+            c_void_p,
+            c_u64,
+            c_i64,
+            c_i64,
+            c_i64,
+            c_i64,
+            c_i64,
+            ctypes.POINTER(BlindProgramMetaC),
+        ]
+        lib.blind_pool_analyze_u64.restype = c_i32
 
         lib.blind_pool_evaluate_json.argtypes = [c_void_p, c_u64, c_char_p, c_char_p, c_i64]
         lib.blind_pool_evaluate_json.restype = c_void_p
