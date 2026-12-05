@@ -1,5 +1,5 @@
 use blind_bigint::{BitBudget, Nat};
-use blind_ir::{classify_l0_topology, prune_dead_at_cut, CompactOp, L0Topology};
+use blind_ir::{classify_l0_topology, prune_dead_at_cut, prune_post_pass1, CompactOp, L0Topology};
 use smallvec::SmallVec;
 
 use crate::d0::{GuardFlowPlan, MaskKey};
@@ -126,6 +126,28 @@ pub fn eval_l0_collaborative(
             return Ok(combine_tail(&done, tail));
         }
 
+        // (b2) Cross-pass guaranteed-zero pruning for passes `k >= 2`.
+        if let Some(tail_ops) = prune_post_pass1(&current_ops, width) {
+            step_ops_nat(&current_ops, &mut state);
+            check_state_budget(&state, budget)?;
+            done = done.add_u64(1);
+            rem = rem.sub_u64_checked(1).unwrap();
+            if let Some(sv) = stop_variable {
+                if state[sv].is_zero() {
+                    return Ok(EvalResult {
+                        values: state,
+                        steps: done.clone(),
+                        first_zero: StopResult::Found(done),
+                        terminated: true,
+                    });
+                }
+            }
+            current_ops = tail_ops;
+            cached_gf = None;
+            poly_cooldown = 0;
+            continue;
+        }
+
         // (c) Dormant-delta D0 handoff: check if ANY delta can fire during the next pass.
         let entry_mask = MaskKey::from_state(&state);
         if !any_delta_can_fire_in_pass(&current_ops, width, &entry_mask) {
@@ -190,11 +212,13 @@ pub fn eval_l0_collaborative(
                 )? {
                     return Ok(combine_tail(&done, tail));
                 }
-                // Step a bounded active burst, returning immediately to (a)-(c) if deltas go dormant.
+                // Step a bounded active burst, returning immediately to (a)-(c) if deltas go dormant
+                // or a newly zeroed variable renders an instruction permanently dead.
                 let burst_limit =
                     ACTIVE_PROBE_BURST.min(rem.to_u64().unwrap_or(ACTIVE_PROBE_BURST));
-                let mut went_dormant = false;
+                let mut exit_early = false;
                 for _ in 0..burst_limit {
+                    let prev_mask = MaskKey::from_state(&state);
                     step_ops_nat(&current_ops, &mut state);
                     check_state_budget(&state, budget)?;
                     done = done.add_u64(1);
@@ -214,13 +238,20 @@ pub fn eval_l0_collaborative(
                         break;
                     }
                     let m = MaskKey::from_state(&state);
-                    if !any_delta_can_fire_in_pass(&current_ops, width, &m) {
-                        went_dormant = true;
+                    if !any_delta_can_fire_in_pass(&current_ops, width, &m)
+                        || (prev_mask
+                            .words
+                            .iter()
+                            .zip(&m.words)
+                            .any(|(&p, &c)| (p & !c) != 0)
+                            && has_unreachable_ops(&current_ops, &state, width))
+                    {
+                        exit_early = true;
                         break;
                     }
                 }
 
-                if rem.is_zero() || went_dormant {
+                if rem.is_zero() || exit_early {
                     continue;
                 }
 
@@ -269,16 +300,14 @@ pub fn eval_l0_collaborative(
     })
 }
 
-/// Prune permanently dead ops using monotone positivity closure from `state`.
-/// Returns `true` if at least one op was removed.
-fn prune_dead_ops(ops: &mut Vec<CompactOp>, state: &[Nat], width: usize) -> bool {
+fn compute_reachable(ops: &[CompactOp], state: &[Nat], width: usize) -> SmallVec<[bool; 64]> {
     let mut reachable: SmallVec<[bool; 64]> = state.iter().map(|v| !v.is_zero()).collect();
     debug_assert_eq!(reachable.len(), width);
 
     let mut changed = true;
     while changed {
         changed = false;
-        for op in ops.iter() {
+        for op in ops {
             if op_is_reachable(op, &reachable) {
                 for &t in op.target_slice() {
                     let ti = t as usize;
@@ -290,7 +319,18 @@ fn prune_dead_ops(ops: &mut Vec<CompactOp>, state: &[Nat], width: usize) -> bool
             }
         }
     }
+    reachable
+}
 
+fn has_unreachable_ops(ops: &[CompactOp], state: &[Nat], width: usize) -> bool {
+    let reachable = compute_reachable(ops, state, width);
+    ops.iter().any(|op| !op_is_reachable(op, &reachable))
+}
+
+/// Prune permanently dead ops using monotone positivity closure from `state`.
+/// Returns `true` if at least one op was removed.
+fn prune_dead_ops(ops: &mut Vec<CompactOp>, state: &[Nat], width: usize) -> bool {
+    let reachable = compute_reachable(ops, state, width);
     let before = ops.len();
     ops.retain(|op| op_is_reachable(op, &reachable));
     ops.len() != before
@@ -823,5 +863,59 @@ mod tests {
             CompactOp::from_slices(&[0, 2], &[], &[3]),
         ];
         assert!(try_extract_trigger_conjunctions(&ops_poison, 4).is_none());
+    }
+
+    #[test]
+    fn census_general_l0_samples_parity_and_t1e12() {
+        use blind_codec::{decode, Limits};
+        use blind_ir::lower_tree;
+
+        let pids = [
+            154_142u64,
+            155_324,
+            161_918,
+            4_294_868_372,
+            18_446_744_073_709_451_623,
+        ];
+        let budget = BitBudget::default();
+        let t_huge = Nat::from_u64(1_000_000_000_000);
+
+        for pid in pids {
+            let ir =
+                lower_tree(&decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap()).unwrap();
+            let ops = ir.flat_ops().unwrap();
+            let w = ir.width;
+
+            let init_a: Vec<u64> = (0..w).map(|i| (i as u64) + 3).collect();
+            let init_b: Vec<u64> = (0..w).map(|i| ((w - i) as u64) * 5 + 1).collect();
+            let mut init_c = vec![0u64; w];
+            init_c[0] = 17;
+            if w > 1 {
+                init_c[1] = 9;
+            }
+            if w > 3 {
+                init_c[3] = 4;
+            }
+
+            for init in [&init_a, &init_b, &init_c] {
+                for steps in [1u64, 2, 8, 9, 15, 30] {
+                    for sv in [None, Some(0), Some(w - 1)] {
+                        check_parity(ops, w, init, steps, sv);
+                    }
+                }
+                let init_nat: Vec<Nat> = init.iter().map(|&v| Nat::from_u64(v)).collect();
+                for sv in [None, Some(0), Some(w - 1)] {
+                    for dyn_en in [false, true] {
+                        let res =
+                            eval_l0_collaborative(ops, w, &init_nat, &t_huge, sv, &budget, dyn_en)
+                                .unwrap();
+                        assert_eq!(res.values.len(), w);
+                        if res.terminated {
+                            assert!(res.values[sv.unwrap()].is_zero());
+                        }
+                    }
+                }
+            }
+        }
     }
 }
