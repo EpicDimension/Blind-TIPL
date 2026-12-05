@@ -1,4 +1,5 @@
 pub mod inductive;
+pub mod lift;
 pub mod summary;
 
 use blind_bigint::{BitBudget, Nat};
@@ -7,9 +8,9 @@ use blind_ir::{
     decompose_region, lower_tree, region_from_flat_ops, CompactOp, RegionDecomposition, RegionIr,
     RegionItem,
 };
-use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
+use crate::hierarchy::lift::{collect_item_vars, compute_written_vars, has_no_duplicates};
 use crate::l0::eval_l0_collaborative;
 use crate::literal::{check_state_budget, step_ops_nat, try_step_ops_u64};
 use crate::pool::Pool;
@@ -313,6 +314,11 @@ fn eval_single_component(
         if let Some(res) = try_eval_autonomous_calls(pool, region, initial, steps, stop_variable)? {
             return Ok(res);
         }
+        if let Some(res) =
+            lift::try_eval_l1_resource_loop(pool, region, initial, steps, stop_variable)?
+        {
+            return Ok(res);
+        }
     }
     if pool.config().enable_hierarchy_induction && steps.to_u64().is_none_or(|t| t >= 12) {
         return inductive::eval_region_inductive(
@@ -446,49 +452,6 @@ struct StrippedCall<'a> {
     uses_shadow: bool,
 }
 
-fn collect_item_vars(item: &RegionItem, width: usize) -> Vec<bool> {
-    let mut touched = vec![false; width];
-    match item {
-        RegionItem::FlatBlock(ops) => {
-            for op in ops {
-                for &v in op
-                    .src_slice()
-                    .iter()
-                    .chain(op.guard_slice())
-                    .chain(op.target_slice())
-                {
-                    touched[v as usize] = true;
-                }
-            }
-        }
-        RegionItem::CallNode {
-            timer,
-            guard,
-            counter,
-            local_to_parent,
-            ..
-        } => {
-            touched[*timer as usize] = true;
-            if let Some(gv) = *guard {
-                touched[gv as usize] = true;
-            }
-            if let Some(cv) = *counter {
-                touched[cv as usize] = true;
-            }
-            for &pv in local_to_parent {
-                touched[pv as usize] = true;
-            }
-        }
-    }
-    touched
-}
-
-fn has_no_duplicates(slice: &[u32]) -> bool {
-    let mut seen = FxHashSet::default();
-    seen.reserve(slice.len());
-    slice.iter().all(|&v| seen.insert(v))
-}
-
 struct DriverBuilder {
     p2l: Vec<Option<u32>>,
     slot_to_parent: Vec<Option<u32>>,
@@ -585,15 +548,37 @@ fn try_eval_autonomous_calls(
     steps: &Nat,
     stop_variable: Option<usize>,
 ) -> Result<Option<EvalResult>, EvalError> {
+    let written = compute_written_vars(region);
     let item_vars: Vec<Vec<bool>> = region
         .items
         .iter()
         .map(|it| collect_item_vars(it, region.width))
         .collect();
 
-    let mut is_autonomous = vec![false; region.items.len()];
+    let n_items = region.items.len();
+    let mut is_dead_call = vec![false; n_items];
+    let mut guard_always_true = vec![false; n_items];
+    let mut is_autonomous = vec![false; n_items];
+    let mut any_dead_call = false;
+    let mut any_live_calls = false;
     let mut any_autonomous = false;
     let mut remaining_has_calls = false;
+
+    for (idx, item) in region.items.iter().enumerate() {
+        let RegionItem::CallNode { guard, .. } = item else {
+            continue;
+        };
+        if let Some(gv) = *guard {
+            if !written[gv as usize] {
+                if initial[gv as usize].is_zero() {
+                    is_dead_call[idx] = true;
+                    any_dead_call = true;
+                } else {
+                    guard_always_true[idx] = true;
+                }
+            }
+        }
+    }
 
     for (idx, item) in region.items.iter().enumerate() {
         let RegionItem::CallNode {
@@ -606,16 +591,21 @@ fn try_eval_autonomous_calls(
         else {
             continue;
         };
-        let ok = guard.is_none()
+        if is_dead_call[idx] {
+            continue;
+        }
+        any_live_calls = true;
+        let ok = (guard.is_none() || guard_always_true[idx])
             && !local_to_parent.contains(timer)
             && counter.is_none_or(|c| !local_to_parent.contains(&c) && c != *timer)
             && stop_variable.is_none_or(|sv| !local_to_parent.contains(&(sv as u32)))
             && has_no_duplicates(local_to_parent)
             && local_to_parent.iter().all(|&pv| {
-                item_vars
-                    .iter()
-                    .enumerate()
-                    .all(|(j, vars)| j == idx || !vars[pv as usize])
+                !written[pv as usize]
+                    || item_vars
+                        .iter()
+                        .enumerate()
+                        .all(|(j, vars)| j == idx || is_dead_call[j] || !vars[pv as usize])
             });
         if ok {
             is_autonomous[idx] = true;
@@ -625,7 +615,32 @@ fn try_eval_autonomous_calls(
         }
     }
 
-    if !any_autonomous {
+    if any_dead_call && !any_live_calls {
+        let mut flat_ops = Vec::new();
+        for item in &region.items {
+            if let RegionItem::FlatBlock(ops) = item {
+                flat_ops.extend_from_slice(ops);
+            }
+        }
+        if flat_ops.is_empty() {
+            return Ok(Some(EvalResult {
+                values: initial.to_vec(),
+                steps: steps.clone(),
+                first_zero: StopResult::Never,
+                terminated: false,
+            }));
+        }
+        let flat_ir = region_from_flat_ops(flat_ops, region.width);
+        return Ok(Some(eval_region_with_pool(
+            pool,
+            &flat_ir,
+            initial,
+            steps,
+            stop_variable,
+        )?));
+    }
+
+    if !any_autonomous && !any_dead_call {
         return Ok(None);
     }
 
@@ -682,6 +697,9 @@ fn try_eval_autonomous_calls(
                 child,
                 local_to_parent,
             } => {
+                if is_dead_call[idx] {
+                    continue;
+                }
                 if is_autonomous[idx] {
                     let t_slot = builder.intern_parent(*timer, initial, false);
                     let mut targets: SmallVec<[u32; 2]> = SmallVec::new();
@@ -689,7 +707,7 @@ fn try_eval_autonomous_calls(
                         let cv_untouched_elsewhere = item_vars
                             .iter()
                             .enumerate()
-                            .all(|(j, vars)| j == idx || !vars[cv as usize]);
+                            .all(|(j, vars)| j == idx || is_dead_call[j] || !vars[cv as usize]);
                         if cv_untouched_elsewhere && stop_variable != Some(cv as usize) {
                             let c_slot = builder.intern_parent(cv, initial, true);
                             targets.push(c_slot);
@@ -728,7 +746,8 @@ fn try_eval_autonomous_calls(
                     });
                 } else {
                     let t_slot = builder.intern_parent(*timer, initial, false);
-                    let g_slot = guard.map(|gv| builder.intern_parent(gv, initial, false));
+                    let eff_guard = if guard_always_true[idx] { None } else { *guard };
+                    let g_slot = eff_guard.map(|gv| builder.intern_parent(gv, initial, false));
                     let c_slot = counter.map(|cv| builder.intern_parent(cv, initial, false));
                     let mut hdr_s = SmallVec::<[u32; 2]>::new();
                     hdr_s.push(t_slot);
