@@ -139,23 +139,14 @@ pub fn eval_l0_collaborative(
                 GuardFlowPlan::new(d0_sub, width)
             });
 
-            let pred_res = if width <= 64 && delta_cone.iter().all(CompactOp::is_delta) {
-                let triggers: SmallVec<[u64; 8]> = delta_cone
-                    .iter()
-                    .map(|d| {
-                        let mut m = (1u64 << d.sources[0]) | (1u64 << d.sources[1]);
-                        for &g in d.guard_slice() {
-                            m |= 1u64 << g;
-                        }
-                        m
-                    })
-                    .collect();
-                gf.evaluate_until_conjunctions(&state, &rem, stop_variable, budget, &triggers)?
-            } else {
-                gf.evaluate_until_predicate(&state, &rem, stop_variable, budget, |mask| {
-                    any_delta_can_fire_in_pass(&delta_cone, width, mask)
-                })?
-            };
+            let pred_res =
+                if let Some(triggers) = try_extract_trigger_conjunctions(&delta_cone, width) {
+                    gf.evaluate_until_conjunctions(&state, &rem, stop_variable, budget, &triggers)?
+                } else {
+                    gf.evaluate_until_predicate(&state, &rem, stop_variable, budget, |mask| {
+                        any_delta_can_fire_in_pass(&delta_cone, width, mask)
+                    })?
+                };
 
             if pred_res.eval.terminated || !pred_res.triggered || pred_res.eval.steps == rem {
                 return Ok(combine_tail(&done, pred_res.eval));
@@ -334,6 +325,97 @@ fn delta_trigger_cone(ops: &[CompactOp], width: usize) -> Vec<CompactOp> {
     }
     cone.reverse();
     cone
+}
+
+/// Extract an exact positive-DNF trigger conjunction list for `any_delta_can_fire_in_pass`
+/// when `width <= 64` and `delta_cone` is either pure deltas or a simple monotone D0->delta cone
+/// (`<= 4` minimal conjunctions). Returns `None` if guarded D0 clears or branching exceeds 4.
+fn try_extract_trigger_conjunctions(
+    delta_cone: &[CompactOp],
+    width: usize,
+) -> Option<SmallVec<[u64; 8]>> {
+    if width > 64 {
+        return None;
+    }
+    if delta_cone.iter().all(CompactOp::is_delta) {
+        return Some(
+            delta_cone
+                .iter()
+                .map(|d| {
+                    d.guard_slice()
+                        .iter()
+                        .fold((1u64 << d.sources[0]) | (1u64 << d.sources[1]), |m, &g| {
+                            m | (1u64 << g)
+                        })
+                })
+                .collect(),
+        );
+    }
+    if delta_cone.len() > 16 {
+        return None;
+    }
+    let mut dnf: Vec<Option<SmallVec<[u64; 4]>>> = (0..width)
+        .map(|v| Some(smallvec::smallvec![1u64 << v]))
+        .collect();
+    let mut triggers: SmallVec<[u64; 8]> = SmallVec::new();
+    for op in delta_cone {
+        let mut g_dnf: SmallVec<[u64; 4]> = smallvec::smallvec![0u64];
+        for &g in op.guard_slice() {
+            g_dnf = and_dnf(&g_dnf, dnf[g as usize].as_deref()?, 4)?;
+        }
+        if op.is_delta() {
+            let d0 = and_dnf(&g_dnf, dnf[op.sources[0] as usize].as_deref()?, 4)?;
+            let fire = and_dnf(&d0, dnf[op.sources[1] as usize].as_deref()?, 4)?;
+            triggers = or_dnf(&triggers, &fire, 4)?;
+        } else {
+            let s = op.sources[0] as usize;
+            let fire = and_dnf(&g_dnf, dnf[s].as_deref()?, 4)?;
+            dnf[s] = (op.nguard == 0).then(SmallVec::new);
+            for &t in op.target_slice() {
+                let cur = dnf[t as usize].as_deref()?;
+                dnf[t as usize] = Some(or_dnf(cur, &fire, 4)?);
+            }
+        }
+    }
+    Some(triggers)
+}
+
+fn push_minimal_conj<A: smallvec::Array<Item = u64>>(
+    out: &mut SmallVec<A>,
+    m: u64,
+    cap: usize,
+) -> bool {
+    if out.iter().any(|&x| (m & x) == x) {
+        return true;
+    }
+    out.retain(|x| (*x & m) != m);
+    if out.len() >= cap {
+        return false;
+    }
+    out.push(m);
+    true
+}
+
+fn and_dnf(a: &[u64], b: &[u64], cap: usize) -> Option<SmallVec<[u64; 4]>> {
+    let mut out = SmallVec::new();
+    for &ca in a {
+        for &cb in b {
+            if !push_minimal_conj(&mut out, ca | cb, cap) {
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+fn or_dnf<A: smallvec::Array<Item = u64>>(a: &[u64], b: &[u64], cap: usize) -> Option<SmallVec<A>> {
+    let mut out = SmallVec::from_slice(a);
+    for &cb in b {
+        if !push_minimal_conj(&mut out, cb, cap) {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// Exact intra-pass predicate: returns `true` iff executing `ops` sequentially from any state
@@ -718,5 +800,28 @@ mod tests {
         )
         .unwrap();
         assert!(res.terminated && res.values[3].is_zero());
+    }
+
+    #[test]
+    fn trigger_conjunctions_dnf_matches_any_delta_exhaustive() {
+        // Monotone guarded D0 -> delta: (0) [1] -> (2), then delta (2, 3) -> (4).
+        let ops_ok = vec![
+            CompactOp::from_slices(&[0], &[1], &[2]),
+            CompactOp::from_slices(&[2, 3], &[], &[4]),
+        ];
+        let trig = try_extract_trigger_conjunctions(&ops_ok, 5).unwrap();
+        assert_eq!(trig.len(), 2);
+        for m in 0u64..32 {
+            let expected = any_delta_can_fire_in_pass(&ops_ok, 5, &MaskKey::from_u64(m));
+            let actual = trig.iter().any(|&req| (m & req) == req);
+            assert_eq!(actual, expected, "mask={m:#b}");
+        }
+
+        // Guarded D0 clear followed by read of cleared var must safely return None.
+        let ops_poison = vec![
+            CompactOp::from_slices(&[0], &[1], &[2]),
+            CompactOp::from_slices(&[0, 2], &[], &[3]),
+        ];
+        assert!(try_extract_trigger_conjunctions(&ops_poison, 4).is_none());
     }
 }
