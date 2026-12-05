@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import statistics
 import sys
 import tempfile
@@ -121,6 +122,42 @@ def run_l0_deltas(rounds: int) -> list[dict]:
         m = _bench_fn(lambda: pt.evaluate(init_t, steps=2_000_000, stop_variable=sv0), rounds)
         results.append({"suite": "l0_deltas", "case": "quadratic_induction_T1e6", **m})
 
+        # 4. Dormant-delta-then-D0-wake multi-phase L0 PID:
+        # Three coprime D0 cycles (periods 13, 17, 23 => 5,083 steps) advance before
+        # simultaneously unlocking the guard on a dormant delta loop that drains 100 units.
+        def _cycle_ops(start_idx: int, length: int) -> list:
+            return [
+                ((start_idx + i,), (), (start_idx + (i + 1) % length,))
+                for i in range(length - 1, -1, -1)
+            ]
+
+        wake_src, mid, b_var, a_var, out_var, b_bak = 56, 57, 58, 59, 60, 61
+        dormant_tree = (
+            ((a_var, b_var), (), (out_var, b_bak)),
+            ((b_bak,), (), (b_var,)),
+            ((wake_src,), (1, 15), (mid,)),
+            ((mid,), (33,), (b_var,)),
+            ((mid,), (), (wake_src,)),
+            *_cycle_ops(0, 14),
+            *_cycle_ops(14, 18),
+            *_cycle_ops(32, 24),
+        )
+        pid_dormant, ord_d = ba.encode(dormant_tree, limits=l0, index_to_name=True)
+        pd = pool.analyze(pid_dormant, limits=l0)
+        orig_d = [0] * 62
+        orig_d[2] = 1
+        orig_d[16] = 1
+        orig_d[34] = 1
+        orig_d[wake_src] = 1
+        orig_d[a_var] = 100
+        init_d = [orig_d[o] for o in ord_d]
+        sv_a = ord_d.index(a_var)
+        idx_out = ord_d.index(out_var)
+        res_d = pd.evaluate(init_d, steps=6000, stop_variable=sv_a)
+        assert res_d.terminated and res_d.steps == 5183 and res_d.values[idx_out] == 100
+        m_d = _bench_fn(lambda: pd.evaluate(init_d, steps=6000, stop_variable=sv_a), rounds)
+        results.append({"suite": "l0_deltas", "case": "dormant_delta_d0_wake_T5183", **m_d})
+
     return results
 
 
@@ -131,12 +168,22 @@ def run_hierarchy_xd(rounds: int) -> list[dict]:
             p = REPO_ROOT / "examples" / fname
             src = p.read_text(encoding="utf-8")
             # Warm compile once to measure execution, and full script parse+eval separately
+            if fname == "arithmetic.xd":
+                progs = read_definitions(Tokens(src, fname))
+                divmod_prog = progs["$divmod"]
+                assert divmod_prog.evaluate(pool, (1_000_000_000, 7)) == (142_857_142, 6)
+                m_div = _bench_fn(lambda dm=divmod_prog: dm.evaluate(pool, (1_000_000_000, 7)), rounds)
+                results.append({"suite": "hierarchy_xd", "case": "xd_divmod_1e9_7", **m_div})
             if fname == "binomial_inverse.xd":
                 progs = read_definitions(Tokens(src, fname))
                 tri = progs["$triangular"]
                 assert tri.evaluate(pool, (1000,)) == (500500,)
                 m = _bench_fn(lambda tr=tri: tr.evaluate(pool, (100_000,)), rounds)
                 results.append({"suite": "hierarchy_xd", "case": "xd_triangular_100k", **m})
+                binv = progs["$binomial_inv2"]
+                assert binv.evaluate(pool, (5_000_000_000,)) == (99_999, 50_000)
+                m_binv = _bench_fn(lambda bv=binv: bv.evaluate(pool, (5_000_000_000,)), rounds)
+                results.append({"suite": "hierarchy_xd", "case": "xd_binomial_inv2_5e9", **m_binv})
             m_script = _bench_fn(lambda s=src, pt=p: list(run_script(s, pool, path=pt)), rounds)
             results.append({"suite": "hierarchy_xd", "case": f"script_{fname}", **m_script})
     return results
@@ -179,6 +226,27 @@ def run_mnemotechnics(rounds: int) -> list[dict]:
                     ap.apply([2] * ap.width, steps=20)
 
         m_disk = _bench_fn(disk_reload, max(3, rounds // 2), warmup=1)
+
+        # Incremental 50 + 10 delta save into isolated copies of the 50-PID DB
+        inc_rounds = max(3, rounds // 2)
+        extra_pids = list(range(51, 61))
+        inc_dbs = []
+        for idx in range(inc_rounds + 1):
+            db_copy = Path(tmp) / f"bench_mnemo_inc_{idx}.sqlite"
+            shutil.copy2(db, db_copy)
+            inc_dbs.append(db_copy)
+        inc_iter = iter(inc_dbs)
+
+        def incremental_50_plus_10():
+            target_db = next(inc_iter)
+            with ba.Pool() as p3:
+                p3.load(target_db)
+                for pid in extra_pids:
+                    ap = p3.analyze(pid, limits=l0)
+                    ap.apply([2] * ap.width, steps=20)
+                p3.save(target_db)
+
+        m_inc = _bench_fn(incremental_50_plus_10, inc_rounds, warmup=1)
         return [
             {
                 "suite": "mnemotechnics",
@@ -200,6 +268,13 @@ def run_mnemotechnics(rounds: int) -> list[dict]:
                 "suite": "mnemotechnics",
                 "case": "50_pids_sqlite_wal_reload_eval",
                 **m_disk,
+                "ram_bytes": st_cold["tracked_bytes"],
+                "disk_bytes": saved["disk_payload_bytes"],
+            },
+            {
+                "suite": "mnemotechnics",
+                "case": "50_plus_10_incremental_delta_save",
+                **m_inc,
                 "ram_bytes": st_cold["tracked_bytes"],
                 "disk_bytes": saved["disk_payload_bytes"],
             },

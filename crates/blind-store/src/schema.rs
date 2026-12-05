@@ -12,6 +12,7 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
     if current_ver != SCHEMA_VERSION {
         conn.execute_batch(
             "
+            DROP TABLE IF EXISTS d0_links;
             DROP TABLE IF EXISTS summaries;
             DROP TABLE IF EXISTS supports;
             DROP TABLE IF EXISTS matrices;
@@ -51,5 +52,9 @@ pub fn initialize_schema(conn: &Connection) -> Result<()> {
         )?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS d0_links (ir_hash BLOB PRIMARY KEY, mat_hash BLOB NOT NULL, sup_hash BLOB NOT NULL, updated_at INTEGER NOT NULL);",
+    )?;
     Ok(())
 }

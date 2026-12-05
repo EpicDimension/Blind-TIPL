@@ -1,6 +1,6 @@
 use blind_bigint::Nat;
 use blind_codec::{decode, translate, Limits, Node};
-use blind_core::{Pool, PoolConfig, StopResult};
+use blind_core::{run_census, CensusReport, Pool, PoolConfig, StopResult};
 use blind_store::DiskStore;
 use clap::{Parser, Subcommand};
 use std::io::{self, BufRead, Write};
@@ -79,6 +79,25 @@ enum Commands {
         l0: bool,
         #[arg(long)]
         d0: bool,
+    },
+    /// Run a fast structural engine coverage census over a contiguous PID range
+    Census {
+        #[arg(long, default_value = "1")]
+        start: String,
+        #[arg(long, default_value_t = 10_000)]
+        count: u64,
+        #[arg(long)]
+        l0: bool,
+        #[arg(long)]
+        d0: bool,
+        #[arg(long)]
+        depth: Option<u64>,
+        #[arg(long)]
+        deltas: Option<u64>,
+        #[arg(long, default_value_t = 5)]
+        samples: usize,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -231,8 +250,81 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             run_repl(db, max_ram_mb, l0, d0)?;
         }
+        Commands::Census {
+            start,
+            count,
+            l0,
+            d0,
+            depth,
+            deltas,
+            samples,
+            json,
+        } => {
+            let start_nat = Nat::from_decimal_str(&start)?;
+            let lim = Limits {
+                max_depth: depth.or_else(|| l0.then_some(0)),
+                max_deltas: deltas.or_else(|| d0.then_some(0)),
+                ..Limits::default()
+            };
+            lim.validate()?;
+            let report = run_census(&start_nat, count, &lim, samples);
+            if json {
+                print_census_json(&report);
+            } else {
+                print_census_markdown(&report);
+            }
+        }
     }
     Ok(())
+}
+
+fn print_census_markdown(report: &CensusReport) {
+    println!(
+        "Census: start={}, count={}, decoded={}, errors={}, elapsed={:.2} ms ({:.0} PIDs/s)\n",
+        report.start.to_decimal_string(),
+        report.count,
+        report.total_decoded,
+        report.decode_errors,
+        report.elapsed_ms,
+        report.pids_per_sec
+    );
+    println!("| Engine Class | Count | Share | Samples |");
+    println!("|---|---:|---:|---|");
+    for entry in &report.classes {
+        let samples = entry.samples.join(", ");
+        println!(
+            "| {} | {} | {:.2}% | {} |",
+            entry.label, entry.count, entry.percentage, samples
+        );
+    }
+}
+
+fn print_census_json(report: &CensusReport) {
+    println!("{{");
+    println!("  \"start\": \"{}\",", report.start.to_decimal_string());
+    println!("  \"count\": {},", report.count);
+    println!("  \"total_decoded\": {},", report.total_decoded);
+    println!("  \"decode_errors\": {},", report.decode_errors);
+    println!("  \"elapsed_ms\": {:.3},", report.elapsed_ms);
+    println!("  \"pids_per_sec\": {:.2},", report.pids_per_sec);
+    println!("  \"classes\": [");
+    for (idx, entry) in report.classes.iter().enumerate() {
+        let comma = if idx + 1 < report.classes.len() {
+            ","
+        } else {
+            ""
+        };
+        let samples_json: Vec<String> = entry.samples.iter().map(|s| format!("\"{s}\"")).collect();
+        println!(
+            "    {{\"class\": \"{}\", \"count\": {}, \"percentage\": {:.4}, \"samples\": [{}]}}{comma}",
+            entry.label,
+            entry.count,
+            entry.percentage,
+            samples_json.join(", ")
+        );
+    }
+    println!("  ]");
+    println!("}}");
 }
 
 fn run_repl(
