@@ -526,7 +526,7 @@ pub unsafe extern "C" fn blind_pool_save_disk(
         };
         let bp = &mut *pool_ptr;
         match DiskStore::open(path).and_then(|mut st| {
-            let n = st.save_pool(&mut bp.pool)?;
+            let n = st.save_pool_delta(&mut bp.pool)?;
             let ds = st.stats()?;
             Ok((n, ds))
         }) {
@@ -570,4 +570,92 @@ pub unsafe extern "C" fn blind_pool_load_disk(
         }
     }))
     .unwrap_or_else(|_| err_json("panic in blind_pool_load_disk"))
+}
+
+/// Prune cold LRU entries in a SQLite WAL cache down to `max_payload_bytes` and truncate WAL.
+///
+/// # Safety
+/// `db_path` must be a valid null-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn blind_pool_prune_disk(
+    db_path: *const c_char,
+    max_payload_bytes: u64,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let path = match read_cstr(db_path) {
+            Ok(s) => s,
+            Err(e) => return err_json(e),
+        };
+        match DiskStore::open(path).and_then(|mut st| {
+            let deleted = st.prune_lru(max_payload_bytes as usize)?;
+            st.checkpoint_truncate()?;
+            let ds = st.stats()?;
+            Ok((deleted, ds))
+        }) {
+            Ok((deleted, ds)) => to_c_string(
+                serde_json::json!({
+                    "ok": true,
+                    "deleted": deleted,
+                    "disk_payload_bytes": ds.total_payload_bytes,
+                })
+                .to_string(),
+            ),
+            Err(e) => err_json(e),
+        }
+    }))
+    .unwrap_or_else(|_| err_json("panic in blind_pool_prune_disk"))
+}
+
+/// Run a structural engine coverage census over `count` consecutive PIDs from `start_dec`.
+///
+/// # Safety
+/// `start_dec` and `limits_json` (if non-null) must be valid null-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn blind_census_json(
+    start_dec: *const c_char,
+    count: u64,
+    limits_json: *const c_char,
+    sample_cap: u32,
+) -> *mut c_char {
+    catch_unwind(|| {
+        let start_str = match read_cstr(start_dec) {
+            Ok(s) => s,
+            Err(e) => return err_json(e),
+        };
+        let start = match Nat::from_decimal_str(start_str) {
+            Ok(n) => n,
+            Err(e) => return err_json(e),
+        };
+        let limits = match parse_limits(limits_json) {
+            Ok(l) => l,
+            Err(e) => return err_json(e),
+        };
+        let report = blind_core::run_census(&start, count, &limits, sample_cap as usize);
+        let classes: Vec<serde_json::Value> = report
+            .classes
+            .into_iter()
+            .map(|c| {
+                serde_json::json!({
+                    "class": c.label,
+                    "count": c.count,
+                    "percentage": c.percentage,
+                    "samples": c.samples,
+                })
+            })
+            .collect();
+        to_c_string(
+            serde_json::json!({
+                "ok": true,
+                "start": report.start.to_decimal_string(),
+                "count": report.count,
+                "total_decoded": report.total_decoded,
+                "decode_errors": report.decode_errors,
+                "elapsed_ms": report.elapsed_ms,
+                "pids_per_sec": report.pids_per_sec,
+                "classes": classes,
+            })
+            .to_string(),
+        )
+    })
+    .unwrap_or_else(|_| err_json("panic in blind_census_json"))
 }

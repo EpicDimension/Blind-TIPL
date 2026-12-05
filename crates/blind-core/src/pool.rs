@@ -1,6 +1,8 @@
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
-use blind_ir::{lower_tree, CompactOp, IrHash, RegionIr};
+use blind_ir::{
+    decompose_region, lower_tree, CompactOp, ComponentPart, IrHash, RegionDecomposition, RegionIr,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
@@ -26,6 +28,7 @@ pub struct Pool {
     stats: PoolStats,
     pid_index: FxHashMap<(Nat, Limits), IrHash>,
     ir_cache: FxHashMap<IrHash, CacheEntry<Arc<RegionIr>>>,
+    decomp_cache: FxHashMap<IrHash, CacheEntry<Arc<RegionDecomposition>>>,
     matrix_cache: FxHashMap<MatrixHash, CacheEntry<Arc<NatMatrix>>>,
     support_cache: FxHashMap<SupportHash, CacheEntry<SupportGraph>>,
     guard_flows: FxHashMap<IrHash, CacheEntry<GuardFlowPlan>>,
@@ -58,6 +61,7 @@ impl Pool {
             stats,
             pid_index: FxHashMap::default(),
             ir_cache: FxHashMap::default(),
+            decomp_cache: FxHashMap::default(),
             matrix_cache: FxHashMap::default(),
             support_cache: FxHashMap::default(),
             guard_flows: FxHashMap::default(),
@@ -286,6 +290,28 @@ impl Pool {
 
     pub fn get_matrix(&self, hash: &MatrixHash) -> Option<&Arc<NatMatrix>> {
         self.matrix_cache.get(hash).map(|e| &e.value)
+    }
+
+    pub fn get_or_decompose(&mut self, region: &RegionIr) -> Arc<RegionDecomposition> {
+        let hash = region.ir_hash;
+        let now = self.tick();
+        if let Some(entry) = self.decomp_cache.get_mut(&hash) {
+            entry.last_used = now;
+            return Arc::clone(&entry.value);
+        }
+        let decomp = Arc::new(decompose_region(region));
+        let bytes = decomp_approx_bytes(&decomp);
+        self.tracked_bytes += bytes;
+        self.decomp_cache.insert(
+            hash,
+            CacheEntry {
+                value: Arc::clone(&decomp),
+                bytes,
+                last_used: now,
+            },
+        );
+        self.enforce_budget();
+        decomp
     }
 
     pub fn get_support(&self, hash: &SupportHash) -> Option<&SupportGraph> {
@@ -547,6 +573,7 @@ impl Pool {
                 Support(SupportHash),
                 GuardFlow(IrHash),
                 Summary(IrHash),
+                Decomp(IrHash),
                 Ir(IrHash),
             }
 
@@ -569,6 +596,11 @@ impl Pool {
             for (&h, e) in &self.child_summaries {
                 if best.is_none_or(|(t, _)| e.last_used < t) {
                     best = Some((e.last_used, Victim::Summary(h)));
+                }
+            }
+            for (&h, e) in &self.decomp_cache {
+                if best.is_none_or(|(t, _)| e.last_used < t) {
+                    best = Some((e.last_used, Victim::Decomp(h)));
                 }
             }
             for (&h, e) in &self.ir_cache {
@@ -594,6 +626,7 @@ impl Pool {
                     self.dirty_summaries.remove(&h);
                     self.child_summaries.remove(&h).map_or(0, |e| e.bytes)
                 }
+                Victim::Decomp(h) => self.decomp_cache.remove(&h).map_or(0, |e| e.bytes),
                 Victim::Ir(h) => {
                     self.pid_index.retain(|_, v| *v != h);
                     self.dirty_irs.remove(&h);
@@ -603,5 +636,44 @@ impl Pool {
             self.tracked_bytes = self.tracked_bytes.saturating_sub(removed_bytes);
             self.stats.evictions += 1;
         }
+    }
+}
+
+fn decomp_approx_bytes(d: &RegionDecomposition) -> usize {
+    let mut total = core::mem::size_of::<RegionDecomposition>()
+        + d.parts.capacity() * core::mem::size_of::<ComponentPart>()
+        + (d.untouched_vars.capacity() + d.write_only_sinks.capacity()) * 4;
+    for part in &d.parts {
+        total += (part.local_to_parent.capacity() + part.additive_local_sinks.capacity()) * 4
+            + part.region.approx_bytes();
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blind_codec::Limits;
+
+    #[test]
+    fn decomp_cache_reuses_and_evicts_under_budget() {
+        let mut pool = Pool::new(PoolConfig {
+            max_ram_bytes: 2048,
+            ..PoolConfig::default()
+        });
+        let ir = pool
+            .analyze(&Nat::from_u64(1771), &Limits::l0(), None)
+            .unwrap();
+        let d1 = pool.get_or_decompose(&ir);
+        let d2 = pool.get_or_decompose(&ir);
+        assert!(Arc::ptr_eq(&d1, &d2));
+        for p in 1u64..=60 {
+            let ir_p = pool
+                .analyze(&Nat::from_u64(p), &Limits::l0(), None)
+                .unwrap();
+            let _ = pool.get_or_decompose(&ir_p);
+        }
+        assert!(pool.stats().evictions > 0);
+        assert!(pool.stats().tracked_bytes <= 2048 + 1024);
     }
 }
