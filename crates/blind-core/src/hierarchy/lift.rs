@@ -98,9 +98,7 @@ pub fn classify_hierarchy_kind(region: &RegionIr) -> HierarchyClass {
             return false;
         };
         guard.is_none_or(|g| !wr[g as usize])
-            && !l2p.contains(timer)
-            && counter.is_none_or(|c| !l2p.contains(&c) && c != *timer)
-            && has_no_duplicates(l2p)
+            && call_wiring_ok(*timer, *counter, l2p)
             && l2p.iter().all(|&p| {
                 !wr[p as usize]
                     || ivs
@@ -164,11 +162,27 @@ fn find_pure_reservoirs(region: &RegionIr) -> (Vec<usize>, Vec<bool>) {
         }
     }
     let res: Vec<usize> = (0..w).filter(|&v| in_d[v] && !non_r[v]).collect();
-    let mut is_res = vec![false; w];
-    for &v in &res {
-        is_res[v] = true;
-    }
+    let is_res = (0..w).map(|v| in_d[v] && !non_r[v]).collect();
     (res, is_res)
+}
+
+fn call_wiring_ok(t: u32, c: Option<u32>, l2p: &[u32]) -> bool {
+    !l2p.contains(&t) && c.is_none_or(|cv| !l2p.contains(&cv) && cv != t) && has_no_duplicates(l2p)
+}
+
+fn child_tree_ok(region: &RegionIr) -> bool {
+    !region.has_deltas
+        && !region.has_guards
+        && region.items.iter().all(|it| match it {
+            RegionItem::FlatBlock(_) => true,
+            RegionItem::CallNode {
+                timer,
+                guard,
+                counter,
+                child,
+                local_to_parent: l2p,
+            } => guard.is_none() && call_wiring_ok(*timer, *counter, l2p) && child_tree_ok(child),
+        })
 }
 
 fn call_ok(item: &RegionItem, wr: &[bool]) -> bool {
@@ -183,12 +197,8 @@ fn call_ok(item: &RegionItem, wr: &[bool]) -> bool {
         return false;
     };
     guard.is_none_or(|gv| !wr[gv as usize])
-        && !child.has_calls
-        && !child.has_deltas
-        && !child.has_guards
-        && !l2p.contains(timer)
-        && counter.is_none_or(|cv| !l2p.contains(&cv) && cv != *timer)
-        && has_no_duplicates(l2p)
+        && child_tree_ok(child)
+        && call_wiring_ok(*timer, *counter, l2p)
 }
 
 /// Lift L1 `ResourceLoop` (or non-autonomous `PureD0Tree`) with constant-refilled or
@@ -218,7 +228,17 @@ fn try_eval_l1_inner(
     b.check_matrix_dims(region.width, region.width)?;
     let wr = compute_written_vars(region);
     let (res_vars, is_res) = find_pure_reservoirs(region);
-    let Some((mat, debits, timers)) = build_l1_model(region, initial, &wr, &res_vars, &is_res, &b)?
+    let mut vals: Vec<Option<Nat>> = initial.iter().cloned().map(Some).collect();
+    for &f in &res_vars {
+        vals[f] = None;
+    }
+    let Some((mat, debits, timers)) = build_model_inner(
+        region,
+        &vals,
+        Some((initial, &wr, &res_vars, &is_res)),
+        &b,
+        0,
+    )?
     else {
         return Ok(None);
     };
@@ -226,7 +246,8 @@ fn try_eval_l1_inner(
     for &f in &res_vars {
         u0[f] = Nat::ZERO;
     }
-    if !verify_timers(&timers, &mat, &u0, &b)? {
+    let u0_opt: Vec<Option<Nat>> = u0.iter().cloned().map(Some).collect();
+    if !verify_timers(&timers, &mat, &u0_opt, &b)? {
         if peel && steps > &Nat::ONE {
             let mut p1 = initial.to_vec();
             step_region_with_pool(pool, region, &mut p1)?;
@@ -235,8 +256,7 @@ fn try_eval_l1_inner(
                 return Ok(Some(found_res(p1, Nat::ONE)));
             }
             let rem1 = steps.sub_u64_checked(1).unwrap();
-            let tail = try_eval_l1_inner(pool, region, &p1, &rem1, stop, false)?;
-            if let Some(t) = tail {
+            if let Some(t) = try_eval_l1_inner(pool, region, &p1, &rem1, stop, false)? {
                 return Ok(Some(shift_res(t, &Nat::ONE)));
             }
         }
@@ -291,48 +311,63 @@ fn add_scaled(dst: &mut [Nat], src: &[Nat], sc: &Nat, b: &BitBudget) -> Result<(
 }
 
 type BuiltModel = (NatMatrix, Vec<Vec<Nat>>, Vec<(Vec<Nat>, Nat)>);
+type TreePass = (NatMatrix, Vec<(Vec<Nat>, Nat)>);
+type L1Ctx<'a> = (&'a [Nat], &'a [bool], &'a [usize], &'a [bool]);
 
-fn build_l1_model(
-    region: &RegionIr,
-    initial: &[Nat],
-    wr: &[bool],
-    res: &[usize],
-    is_res: &[bool],
+fn map_row_through(
+    tr: &[Nat],
+    basis: &[Vec<Nat>],
+    w: usize,
     b: &BitBudget,
-) -> Result<Option<BuiltModel>, EvalError> {
-    let w = region.width;
-    let mut res_idx = vec![None; w];
-    for (r, &f) in res.iter().enumerate() {
-        res_idx[f] = Some(r);
+) -> Result<Vec<Nat>, EvalError> {
+    let mut out = vec![Nat::ZERO; w];
+    for (i, w_i) in tr.iter().enumerate() {
+        add_scaled(&mut out, &basis[i], w_i, b)?;
     }
+    Ok(out)
+}
+
+fn build_model_inner(
+    region: &RegionIr,
+    vals: &[Option<Nat>],
+    l1: Option<L1Ctx<'_>>,
+    b: &BitBudget,
+    depth: usize,
+) -> Result<Option<BuiltModel>, EvalError> {
+    if depth > 6 {
+        return Ok(None);
+    }
+    let w = region.width;
+    let nr = l1.map_or(0, |c| c.2.len());
     let mut rows = vec![Nat::ZERO; w * w];
     for i in 0..w {
         rows[i * w + i] = Nat::ONE;
     }
-    let mut u0 = initial.to_vec();
-    for &f in res {
-        u0[f] = Nat::ZERO;
-    }
-    let (mut debits, mut timers) = (vec![vec![Nat::ZERO; w]; res.len()], Vec::new());
+    let (mut debits, mut timers) = (vec![vec![Nat::ZERO; w]; nr], Vec::new());
 
     for item in &region.items {
         match item {
             RegionItem::FlatBlock(ops) => {
                 for op in ops {
-                    if op.guard_slice().iter().any(|&g| wr[g as usize]) {
-                        return Ok(None);
-                    }
-                    if op
-                        .guard_slice()
-                        .iter()
-                        .any(|&g| initial[g as usize].is_zero())
-                    {
-                        continue;
+                    if let Some((initial, wr, _, _)) = l1 {
+                        if op.guard_slice().iter().any(|&g| wr[g as usize]) {
+                            return Ok(None);
+                        }
+                        if op
+                            .guard_slice()
+                            .iter()
+                            .any(|&g| initial[g as usize].is_zero())
+                        {
+                            continue;
+                        }
                     }
                     let (s, cp) = if !op.is_delta() {
                         let s = op.sources[0] as usize;
                         (s, rows[s * w..][..w].to_vec())
                     } else {
+                        let Some((initial, _, res, is_res)) = l1 else {
+                            return Ok(None);
+                        };
                         let (s0, s1) = (op.sources[0] as usize, op.sources[1] as usize);
                         let (f, u) = match (is_res[s0], is_res[s1]) {
                             (true, false) => (s0, s1),
@@ -346,7 +381,8 @@ fn build_l1_model(
                         if res.iter().any(|&rf| !cp[rf].is_zero()) {
                             return Ok(None);
                         }
-                        add_scaled(&mut debits[res_idx[f].unwrap()], &cp, &Nat::ONE, b)?;
+                        let ri = res.iter().position(|&x| x == f).unwrap();
+                        add_scaled(&mut debits[ri], &cp, &Nat::ONE, b)?;
                         (u, cp)
                     };
                     rows[s * w..][..w].fill(Nat::ZERO);
@@ -362,38 +398,55 @@ fn build_l1_model(
                 child,
                 local_to_parent: l2p,
             } => {
-                if !call_ok(item, wr) {
+                if let Some((initial, wr, _, _)) = l1 {
+                    if !call_ok(item, wr) {
+                        return Ok(None);
+                    }
+                    if guard.is_some_and(|g| initial[g as usize].is_zero()) {
+                        continue;
+                    }
+                } else if guard.is_some() || child.has_deltas || child.has_guards {
                     return Ok(None);
-                }
-                if guard.is_some_and(|g| initial[g as usize].is_zero()) {
-                    continue;
                 }
                 let t = *timer as usize;
                 let t_row = rows[t * w..][..w].to_vec();
-                if res.iter().any(|&rf| !t_row[rf].is_zero()) {
+                let Some(b_val) = eval_const_dot(&t_row, vals, b)? else {
                     return Ok(None);
-                }
+                };
                 rows[t * w..][..w].fill(Nat::ZERO);
                 if t_row.iter().all(Nat::is_zero) {
                     continue;
                 }
-                let Some(c_ops) = child.flat_ops() else {
-                    return Ok(None);
-                };
-                let c_mat = NatMatrix::from_d0_ops(c_ops, child.width);
-                if !c_mat.is_identity() {
-                    let b_val = dot(&t_row, &u0, b)?;
+                if !child
+                    .flat_ops()
+                    .is_some_and(|ops| NatMatrix::from_d0_ops(ops, child.width).is_identity())
+                {
                     timers.push((t_row.clone(), b_val.clone()));
                     if !b_val.is_zero() {
-                        let p_mat = c_mat.pow(&b_val, b)?;
-                        let old: Vec<_> = l2p
+                        let entry: Vec<_> = l2p
                             .iter()
                             .map(|&p| rows[p as usize * w..][..w].to_vec())
                             .collect();
+                        let sub_vals: Vec<_> = entry
+                            .iter()
+                            .map(|r| eval_const_dot(r, vals, b))
+                            .collect::<Result<_, _>>()?;
+                        let Some((p_mat, c_timers)) =
+                            eval_pure_d0_tree_matrix(child, &sub_vals, &b_val, b, depth + 1)?
+                        else {
+                            return Ok(None);
+                        };
+                        for (c_tr, c_bv) in c_timers {
+                            let root_tr = map_row_through(&c_tr, &entry, w, b)?;
+                            if eval_const_dot(&root_tr, vals, b)?.is_none() {
+                                return Ok(None);
+                            }
+                            timers.push((root_tr, c_bv));
+                        }
                         for (li, &pv) in l2p.iter().enumerate() {
                             let dst = &mut rows[pv as usize * w..][..w];
                             dst.fill(Nat::ZERO);
-                            for (lj, sr) in old.iter().enumerate() {
+                            for (lj, sr) in entry.iter().enumerate() {
                                 add_scaled(dst, sr, p_mat.get(li, lj), b)?;
                             }
                         }
@@ -408,26 +461,95 @@ fn build_l1_model(
     Ok(Some((NatMatrix::from_dense(w, w, rows), debits, timers)))
 }
 
-fn verify_timers(
+fn eval_const_dot(
+    row: &[Nat],
+    vals: &[Option<Nat>],
+    b: &BitBudget,
+) -> Result<Option<Nat>, EvalError> {
+    let mut acc = Nat::ZERO;
+    for (a, ov) in row.iter().zip(vals) {
+        if !a.is_zero() {
+            let Some(v) = ov else { return Ok(None) };
+            if !v.is_zero() {
+                acc.add_assign_owned(&a.checked_mul_budget(v, b)?);
+                b.check_value_bits(acc.bit_len())?;
+            }
+        }
+    }
+    Ok(Some(acc))
+}
+
+pub(crate) fn build_tree_pass(
+    region: &RegionIr,
+    vals: &[Option<Nat>],
+    b: &BitBudget,
+) -> Result<Option<BuiltModel>, EvalError> {
+    build_model_inner(region, vals, None, b, 0)
+}
+
+fn map_mat_row(tr: &[Nat], mat: &NatMatrix, b: &BitBudget) -> Result<Vec<Nat>, EvalError> {
+    let mut out = vec![Nat::ZERO; mat.cols];
+    for (k, rk) in tr.iter().enumerate() {
+        add_scaled(&mut out, &mat.data[k * mat.cols..][..mat.cols], rk, b)?;
+    }
+    Ok(out)
+}
+
+pub(crate) fn eval_pure_d0_tree_matrix(
+    region: &RegionIr,
+    vals: &[Option<Nat>],
+    b_nat: &Nat,
+    b: &BitBudget,
+    depth: usize,
+) -> Result<Option<TreePass>, EvalError> {
+    if b_nat.is_zero() {
+        return Ok(Some((NatMatrix::identity(region.width), Vec::new())));
+    }
+    if depth > 6 || region.has_deltas || region.has_guards {
+        return Ok(None);
+    }
+    if let Some(ops) = region.flat_ops() {
+        let m = NatMatrix::from_d0_ops(ops, region.width).pow(b_nat, b)?;
+        return Ok(Some((m, Vec::new())));
+    }
+    let Some((m1, _, mut timers1)) = build_model_inner(region, vals, None, b, depth)? else {
+        return Ok(None);
+    };
+    if b_nat.is_one() || verify_timers(&timers1, &m1, vals, b)? {
+        return Ok(Some((m1.pow(b_nat, b)?, timers1)));
+    }
+    let w = region.width;
+    let vals2: Vec<Option<Nat>> = (0..w)
+        .map(|r| eval_const_dot(&m1.data[r * w..][..w], vals, b))
+        .collect::<Result<_, _>>()?;
+    let Some((m2, _, timers2)) = build_model_inner(region, &vals2, None, b, depth)? else {
+        return Ok(None);
+    };
+    if !verify_timers(&timers2, &m2, &vals2, b)? {
+        return Ok(None);
+    }
+    for (tr2, bv2) in timers2 {
+        timers1.push((map_mat_row(&tr2, &m1, b)?, bv2));
+    }
+    let tail = m2.pow(&b_nat.sub_u64_checked(1).unwrap(), b)?;
+    Ok(Some((tail.mul_mat(&m1, b)?, timers1)))
+}
+
+pub(crate) fn verify_timers(
     timers: &[(Vec<Nat>, Nat)],
     mat: &NatMatrix,
-    u0: &[Nat],
+    vals: &[Option<Nat>],
     b: &BitBudget,
 ) -> Result<bool, EvalError> {
     for (t_row, b_val) in timers {
         let (mut hist, mut closed) = (vec![t_row.clone()], false);
         for _ in 0..4 {
-            let mut next = vec![Nat::ZERO; t_row.len()];
-            for (k, rk) in hist.last().unwrap().iter().enumerate() {
-                if !rk.is_zero() {
-                    add_scaled(&mut next, &mat.data[k * mat.cols..][..mat.cols], rk, b)?;
-                }
-            }
+            let next = map_mat_row(hist.last().unwrap(), mat, b)?;
             if hist.contains(&next) {
                 closed = true;
                 break;
             }
-            if dot(&next, u0, b)? != *b_val {
+            if eval_const_dot(&next, vals, b)? != Some(b_val.clone()) {
                 return Ok(false);
             }
             hist.push(next);
@@ -455,17 +577,19 @@ fn eval_semigroup(
     let (w, nr) = (m_mat.rows, res.len());
     let (mut state, mut done, mut rem) = (initial.to_vec(), Nat::ZERO, steps.clone());
     let u1 = m_mat.mul_vec(u0, b)?;
+    let u0_opt: Vec<Option<Nat>> = u0.iter().cloned().map(Some).collect();
     let deb1: Vec<Nat> = deb_rows
         .iter()
-        .map(|r| dot(r, u0, b))
-        .collect::<Result<_, _>>()?;
+        .map(|r| Ok(eval_const_dot(r, &u0_opt, b)?.unwrap()))
+        .collect::<Result<_, EvalError>>()?;
     let avail: Vec<Nat> = res
         .iter()
         .map(|&f| {
+            let v = &state[f];
             if stop == Some(f) {
-                state[f].sub_u64_checked(1).unwrap()
+                v.sub_u64_checked(1).unwrap()
             } else {
-                state[f].clone()
+                v.clone()
             }
         })
         .collect();
@@ -496,10 +620,12 @@ fn eval_semigroup(
         }
     } else {
         let mut eff_rem = rem.clone();
-        if let Some(sv) = stop.filter(|sv| !res.contains(sv)) {
+        if let Some(sv) = stop {
             let mut sg = SupportGraph::new(SupportMatrix::from_nat_matrix(m_mat));
-            if let StopResult::Found(t) = sg.first_zero(&MaskKey::from_state(u0), sv) {
-                eff_rem = eff_rem.min_ref(&t).clone();
+            if !res.contains(&sv) {
+                if let StopResult::Found(t) = sg.first_zero(&MaskKey::from_state(u0), sv) {
+                    eff_rem = eff_rem.min_ref(&t).clone();
+                }
             }
         }
         let dim = w + nr;
@@ -536,13 +662,10 @@ fn eval_semigroup(
             for (pm, p2) in pows.iter().rev() {
                 let nk = ck.add_ref(p2);
                 if nk <= eff_rem {
-                    if let Some(cand) = pm
-                        .mul_vec(&cur, b)
-                        .ok()
-                        .filter(|v| (0..nr).all(|i| v[w + i] <= avail[i]))
-                    {
+                    let cand = pm.mul_vec(&cur, b).ok();
+                    if let Some(v) = cand.filter(|v| (0..nr).all(|i| v[w + i] <= avail[i])) {
                         ck = nk;
-                        cur = cand;
+                        cur = v;
                     }
                 }
             }
@@ -588,11 +711,7 @@ fn eval_semigroup(
     Ok(Some(EvalResult {
         values: state,
         steps: done.clone(),
-        first_zero: if stop.is_some() {
-            StopResult::UpTo(done)
-        } else {
-            StopResult::Never
-        },
+        first_zero: stop.map_or(StopResult::Never, |_| StopResult::UpTo(done)),
         terminated: false,
     }))
 }
@@ -616,42 +735,27 @@ fn shift_res(mut tail: EvalResult, off: &Nat) -> EvalResult {
     tail
 }
 
-fn dot(row: &[Nat], x: &[Nat], b: &BitBudget) -> Result<Nat, EvalError> {
-    let mut acc = Nat::ZERO;
-    for (a, bv) in row.iter().zip(x) {
-        if !a.is_zero() && !bv.is_zero() {
-            acc.add_assign_owned(&a.checked_mul_budget(bv, b)?);
-            b.check_value_bits(acc.bit_len())?;
-        }
-    }
-    Ok(acc)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::literal::eval_region_literal;
     use blind_codec::{encode, Limits, Node, Row};
-    use smallvec::SmallVec;
 
     fn ops(list: &[(&[u32], &[u32], &[u32])]) -> Vec<Node> {
         list.iter()
-            .map(|(s, g, t)| {
-                Node::Ordinary(Row::new(
-                    SmallVec::from_slice(s),
-                    SmallVec::from_slice(g),
-                    SmallVec::from_slice(t),
-                ))
-            })
+            .map(|&(a, g, t)| Node::Ordinary(Row::new(a, g, t)))
             .collect()
     }
-    fn call(t: u32, g: Option<u32>, c: Option<u32>, body: &[(&[u32], &[u32], &[u32])]) -> Node {
-        let (gv, cv): (SmallVec<[u32; 2]>, SmallVec<[u32; 2]>) =
-            (g.into_iter().collect(), c.into_iter().collect());
+    const SWAP: &[(&[u32], &[u32], &[u32])] = &[(&[0], &[], &[1]), (&[1], &[], &[0])];
+    fn call_n(t: u32, g: Option<u32>, c: Option<u32>, body: Vec<Node>) -> Node {
+        let f = |x: Option<u32>| x.into_iter().collect::<Vec<_>>();
         Node::Call {
-            header: Row::new(SmallVec::from_elem(t, 1), gv, cv),
-            body: ops(body),
+            header: Row::new(&[t][..], f(g), f(c)),
+            body,
         }
+    }
+    fn call(t: u32, g: Option<u32>, c: Option<u32>, body: &[(&[u32], &[u32], &[u32])]) -> Node {
+        call_n(t, g, c, ops(body))
     }
     fn cook(pool: &mut Pool, nodes: &[Node]) -> (std::sync::Arc<RegionIr>, Vec<u32>) {
         let (pid, ord) = encode(nodes, &Limits::default()).unwrap();
@@ -665,21 +769,24 @@ mod tests {
     fn p(ord: &[u32], v: u32) -> usize {
         ord.iter().position(|&x| x == v).unwrap()
     }
+    fn ev(pool: &mut Pool, ir: &RegionIr, init: &[Nat], t: u64, sv: Option<usize>) -> EvalResult {
+        pool.evaluate(ir, init, &Nat::from_u64(t), sv).unwrap()
+    }
     fn par(pool: &mut Pool, ir: &RegionIr, init: &[Nat], t: u64, sv: Option<usize>) {
-        let f = pool.evaluate(ir, init, &Nat::from_u64(t), sv).unwrap();
-        let l = eval_region_literal(ir, init, &Nat::from_u64(t), sv, &pool.config().bit_budget)
-            .unwrap();
-        assert_eq!(
-            (&f.values, &f.steps, f.terminated),
-            (&l.values, &l.steps, l.terminated)
-        );
+        let (f, tn) = (ev(pool, ir, init, t, sv), Nat::from_u64(t));
+        let l = eval_region_literal(ir, init, &tn, sv, &pool.config().bit_budget).unwrap();
+        assert_eq!((&f.values, &f.steps), (&l.values, &l.steps));
+        assert_eq!(f.terminated, l.terminated);
         if matches!(l.first_zero, StopResult::Found(_)) {
             assert_eq!(f.first_zero, l.first_zero);
         }
     }
+    fn cl(pool: &mut Pool, nodes: &[Node], cls: HierarchyClass) {
+        assert_eq!(classify_hierarchy_kind(&cook(pool, nodes).0), cls);
+    }
 
     #[test]
-    fn classify_hierarchy_kind_covers_all_four_variants() {
+    fn hierarchy_lift_and_guarded_delta_coverage() {
         let mut pool = Pool::default();
         let c1 = vec![call(2, None, None, &[(&[0], &[], &[1])])];
         let mut c2 = vec![call(3, Some(4), None, &[(&[0, 1], &[], &[2])])];
@@ -692,25 +799,12 @@ mod tests {
         ]));
         let mut c4 = vec![call(3, Some(4), None, &[(&[0, 1], &[], &[2])])];
         c4.extend(ops(&[(&[4], &[], &[0])]));
-        for (tree, exp) in [
-            (c1, HierarchyClass::PureD0Tree),
-            (c2, HierarchyClass::AutonomousCalls),
-            (c3, HierarchyClass::ConstantTimerLinear),
-            (c4, HierarchyClass::GeneralHierarchical),
-        ] {
-            assert_eq!(classify_hierarchy_kind(&cook(&mut pool, &tree).0), exp);
-        }
-    }
+        cl(&mut pool, &c1, HierarchyClass::PureD0Tree);
+        cl(&mut pool, &c2, HierarchyClass::AutonomousCalls);
+        cl(&mut pool, &c3, HierarchyClass::ConstantTimerLinear);
+        cl(&mut pool, &c4, HierarchyClass::GeneralHierarchical);
 
-    #[test]
-    fn readonly_guarded_calls_strip_dead_and_accumulate_live() {
-        let mut pool = Pool::default();
-        let mut t1 = vec![call(
-            2,
-            Some(4),
-            Some(3),
-            &[(&[0], &[], &[1]), (&[1], &[], &[0])],
-        )];
+        let mut t1 = vec![call(2, Some(4), Some(3), SWAP)];
         t1.extend(ops(&[(&[5], &[], &[2, 6]), (&[6], &[], &[5])]));
         let (ir, ord) = cook(&mut pool, &t1);
         let dead = mi(&ord, &[7, 0, 1, 0, 0, 2, 0]);
@@ -718,51 +812,88 @@ mod tests {
             par(&mut pool, &ir, &dead, t, None);
             par(&mut pool, &ir, &dead, t, Some(p(&ord, 0)));
         }
-        let mut t2 = vec![call(
-            3,
-            Some(4),
-            Some(5),
-            &[(&[0], &[], &[1]), (&[1], &[], &[2]), (&[2], &[], &[0])],
-        )];
+        let b2: &[(&[u32], &[u32], &[u32])] =
+            &[(&[0], &[], &[1]), (&[1], &[], &[2]), (&[2], &[], &[0])];
+        let mut t2 = vec![call(3, Some(4), Some(5), b2)];
         t2.extend(ops(&[(&[6], &[], &[3, 7]), (&[7], &[], &[6])]));
         let (air, aord) = cook(&mut pool, &t2);
         let live = mi(&aord, &[10, 20, 30, 0, 1, 0, 1, 0]);
         par(&mut pool, &air, &live, 11, None);
-        let big = pool
-            .evaluate(&air, &live, &Nat::from_u64(1_000_000_000), None)
-            .unwrap();
-        assert_eq!(
-            (&big.values[p(&aord, 5)], &big.values[p(&aord, 0)]),
-            (&Nat::from_u64(999_999_999), &Nat::from_u64(60))
-        );
+        let big = ev(&mut pool, &air, &live, 1_000_000_000, None);
+        assert_eq!(big.values[p(&aord, 5)], Nat::from_u64(999_999_999));
+        assert_eq!(big.values[p(&aord, 0)], Nat::from_u64(60));
     }
 
     #[test]
-    fn l1_resource_loop_lifting_parameter_timer_t1e10() {
+    fn l1_resource_loop_and_depth2_constant_timer_folding() {
         let mut pool = Pool::default();
         let mut t = ops(&[(&[2], &[], &[3, 6]), (&[6], &[], &[2])]);
-        t.push(call(
-            3,
-            None,
-            None,
-            &[(&[0], &[], &[7]), (&[7], &[], &[1]), (&[1], &[], &[0])],
-        ));
+        let b3: &[(&[u32], &[u32], &[u32])] =
+            &[(&[0], &[], &[7]), (&[7], &[], &[1]), (&[1], &[], &[0])];
+        t.push(call(3, None, None, b3));
         t.extend(ops(&[(&[4, 0], &[], &[5]), (&[5], &[], &[0])]));
         let (ir, ord) = cook(&mut pool, &t);
-        assert_eq!(
-            classify_hierarchy_kind(&ir),
-            HierarchyClass::ConstantTimerLinear
-        );
+        let ctl = HierarchyClass::ConstantTimerLinear;
+        assert_eq!(classify_hierarchy_kind(&ir), ctl);
         let init = mi(&ord, &[5, 2, 3, 0, 25, 0, 0, 0]);
         for k in [4u64, 7, 15, 25] {
             par(&mut pool, &ir, &init, k, None);
             par(&mut pool, &ir, &init, k, Some(p(&ord, 4)));
         }
         let big = mi(&ord, &[5, 2, 3, 0, 10_000_000_000, 0, 0, 0]);
-        let res = pool
-            .evaluate(&ir, &big, &Nat::from_u64(10_000_000_000), Some(p(&ord, 4)))
-            .unwrap();
+        let res = ev(&mut pool, &ir, &big, 10_000_000_000, Some(p(&ord, 4)));
         assert!(res.terminated && res.values[p(&ord, 4)].is_zero());
+
+        let mut mid = ops(&[(&[5], &[], &[2, 6]), (&[6], &[], &[5])]);
+        mid.push(call(2, None, None, SWAP));
+        let mut l2 = vec![call_n(3, None, Some(4), mid)];
+        l2.extend(ops(&[(&[7], &[], &[3, 8]), (&[8], &[], &[7])]));
+        l2.extend(ops(&[(&[9, 0], &[], &[10]), (&[10], &[], &[0])]));
+        let (d2ir, d2ord) = cook(&mut pool, &l2);
+        assert_eq!(classify_hierarchy_kind(&d2ir), ctl);
+        let d2i = mi(&d2ord, &[4, 2, 0, 5, 0, 3, 0, 100, 0, 50, 0]);
+        for k in [1u64, 4, 15] {
+            par(&mut pool, &d2ir, &d2i, k, None);
+        }
+        let d2b = mi(&d2ord, &[4, 2, 0, 5, 0, 3, 0, 100, 0, 1_000_000, 0]);
+        let d2r = ev(&mut pool, &d2ir, &d2b, 1_000_000, Some(p(&d2ord, 9)));
+        assert!(d2r.terminated && d2r.values[p(&d2ord, 9)].is_zero());
+
+        let nr_c = call(1, None, None, &[(&[0], &[], &[3])]);
+        let mut nr = vec![call_n(2, None, None, vec![nr_c])];
+        nr.extend(ops(&[(&[4], &[], &[2, 5]), (&[5], &[], &[4])]));
+        let (nrir, nrord) = cook(&mut pool, &nr);
+        let nr_i = mi(&nrord, &[7, 500, 1_000_000, 0, 1_000_000, 0]);
+        let nr_r = ev(&mut pool, &nrir, &nr_i, 100, None);
+        assert_eq!(nr_r.values[p(&nrord, 3)], Nat::from_u64(7));
+    }
+
+    #[test]
+    fn guarded_delta_pids_526_528_570_and_l2_outer_loop_t1e6() {
+        let (mut pool, lim) = (Pool::default(), Limits::default());
+        for pid in [526u64, 528, 570] {
+            let ir = pool.analyze(&Nat::from_u64(pid), &lim, None).unwrap();
+            for st in [[10u64, 3, 5, 0], [10, 5, 3, 0], [10, 0, 5, 0]] {
+                let init: Vec<Nat> = st[..ir.width].iter().copied().map(Nat::from_u64).collect();
+                for t in [1u64, 5, 20] {
+                    par(&mut pool, &ir, &init, t, None);
+                    par(&mut pool, &ir, &init, t, Some(0));
+                }
+                let r = ev(&mut pool, &ir, &init, 1_000_000, None);
+                assert_eq!(r.values, ev(&mut pool, &ir, &init, 20, None).values);
+            }
+        }
+        let mut l2 = vec![call(0, Some(1), Some(3), &[(&[1, 2], &[], &[])])];
+        l2.extend(ops(&[(&[4], &[], &[0, 5]), (&[5], &[], &[4])]));
+        let (oir, oord) = cook(&mut pool, &l2);
+        for (g, exp_c) in [(3u64, 1u64), (5, 1_000_001)] {
+            let init = mi(&oord, &[2, g, 4, 0, 1, 0]);
+            for t in [1u64, 5, 18] {
+                par(&mut pool, &oir, &init, t, None);
+            }
+            let r = ev(&mut pool, &oir, &init, 1_000_000, None);
+            assert_eq!(r.values[p(&oord, 3)], Nat::from_u64(exp_c));
+        }
     }
 
     #[test]
@@ -774,62 +905,43 @@ mod tests {
             (&[12], &[], &[4]),
             (&[13], &[], &[4]),
         ]);
-        t.push(call(
-            4,
-            None,
-            None,
-            &[
-                (&[1, 2], &[], &[5]),
-                (&[3], &[], &[6, 7]),
-                (&[7], &[], &[3]),
-                (&[6], &[1], &[0]),
-                (&[3], &[], &[8, 9]),
-                (&[9], &[], &[3]),
-                (&[8], &[2], &[0]),
-                (&[5], &[1], &[2]),
-                (&[5], &[2], &[1]),
-                (&[5], &[], &[1, 2]),
-            ],
-        ));
+        let sb = ops(&[
+            (&[1, 2], &[], &[5]),
+            (&[3], &[], &[6, 7]),
+            (&[7], &[], &[3]),
+            (&[6], &[1], &[0]),
+            (&[3], &[], &[8, 9]),
+            (&[9], &[], &[3]),
+            (&[8], &[2], &[0]),
+            (&[5], &[1], &[2]),
+            (&[5], &[2], &[1]),
+            (&[5], &[], &[1, 2]),
+        ]);
+        t.push(call_n(4, None, None, sb));
         let (ir, ord) = cook(&mut pool, &t);
-        assert_eq!(
-            classify_hierarchy_kind(&ir),
-            HierarchyClass::GeneralHierarchical
-        );
+        let gh = HierarchyClass::GeneralHierarchical;
+        assert_eq!(classify_hierarchy_kind(&ir), gh);
         let oracle = |mut a: u64, mut b: u64| {
             let (mut s, mut f1, mut f2) = (0u64, 0u64, 0u64);
             while a != b {
-                if a > b {
-                    let q = (a - 1) / b;
-                    s += q + f1;
-                    f1 = 0;
-                    f2 += q;
-                    a -= q * b;
+                let gt = a > b;
+                let q = if gt { (a - 1) / b } else { (b - 1) / a };
+                s += q + if gt { f1 } else { f2 };
+                if gt {
+                    (f1, f2, a) = (0, f2 + q, a - q * b);
                 } else {
-                    let q = (b - 1) / a;
-                    s += q + f2;
-                    f2 = 0;
-                    f1 += q;
-                    b -= q * a;
+                    (f2, f1, b) = (0, f1 + q, b - q * a);
                 }
             }
             (s, a, b)
         };
-        for (a, b) in [
-            (13, 8),
-            (21, 13),
-            (100, 35),
-            (1_000_000_000, 7),
-            (100_000_000, 61_803_399),
-        ] {
+        let c1 = [(13, 8), (21, 13), (100, 35)];
+        let c2 = [(1_000_000_000, 7), (100_000_000, 61_803_399)];
+        for (a, b) in c1.into_iter().chain(c2) {
             let init = mi(&ord, &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, a, b, 0, 0]);
-            let res = pool.evaluate(&ir, &init, &Nat::ONE, None).unwrap();
-            let got = (
-                res.values[p(&ord, 0)].to_u64().unwrap(),
-                res.values[p(&ord, 1)].to_u64().unwrap(),
-                res.values[p(&ord, 2)].to_u64().unwrap(),
-            );
-            assert_eq!(got, oracle(a, b));
+            let v = ev(&mut pool, &ir, &init, 1, None).values;
+            let u = |k| v[p(&ord, k)].to_u64().unwrap();
+            assert_eq!((u(0), u(1), u(2)), oracle(a, b));
         }
     }
 }

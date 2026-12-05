@@ -43,25 +43,19 @@ pub fn eval_region_with_pool(
     }
     check_state_budget(initial, &budget)?;
 
-    if let Some(sv) = stop_variable {
-        if initial[sv].is_zero() {
-            return Ok(EvalResult {
-                values: initial.to_vec(),
-                steps: Nat::ZERO,
-                first_zero: StopResult::Found(Nat::ZERO),
-                terminated: true,
-            });
-        }
+    if stop_variable.is_some_and(|sv| initial[sv].is_zero()) {
+        return Ok(EvalResult {
+            values: initial.to_vec(),
+            steps: Nat::ZERO,
+            first_zero: StopResult::Found(Nat::ZERO),
+            terminated: true,
+        });
     }
     if steps.is_zero() {
         return Ok(EvalResult {
             values: initial.to_vec(),
             steps: Nat::ZERO,
-            first_zero: if stop_variable.is_some() {
-                StopResult::UpTo(Nat::ZERO)
-            } else {
-                StopResult::Never
-            },
+            first_zero: stop_variable.map_or(StopResult::Never, |_| StopResult::UpTo(Nat::ZERO)),
             terminated: false,
         });
     }
@@ -100,6 +94,18 @@ pub fn eval_region_with_pool(
     eval_decomposed(pool, &decomp, initial, steps, stop_variable, &budget)
 }
 
+fn build_part_in(part: &blind_ir::ComponentPart, initial: &[Nat]) -> Vec<Nat> {
+    let mut sub_in: Vec<Nat> = part
+        .local_to_parent
+        .iter()
+        .map(|&pv| initial[pv as usize].clone())
+        .collect();
+    for &lsink in &part.additive_local_sinks {
+        sub_in[lsink as usize] = Nat::ZERO;
+    }
+    sub_in
+}
+
 fn eval_decomposed(
     pool: &mut Pool,
     decomp: &RegionDecomposition,
@@ -108,36 +114,22 @@ fn eval_decomposed(
     stop_variable: Option<usize>,
     budget: &BitBudget,
 ) -> Result<EvalResult, EvalError> {
-    // Determine effective horizon if `stop_variable` is present.
     let mut actual_steps = steps.clone();
-    let mut stop_result = if stop_variable.is_some() {
-        StopResult::UpTo(steps.clone())
-    } else {
-        StopResult::Never
-    };
+    let mut stop_result =
+        stop_variable.map_or(StopResult::Never, |_| StopResult::UpTo(steps.clone()));
     let mut terminated = false;
-
     let mut part_results: Vec<Option<EvalResult>> = vec![None; decomp.parts.len()];
     let mut stop_owner: Option<usize> = None;
 
     if let Some(sv) = stop_variable {
         let sv_u32 = sv as u32;
         if decomp.untouched_vars.contains(&sv_u32) || decomp.write_only_sinks.contains(&sv_u32) {
-            // Never consumed or strictly nondecreasing from initial[sv] > 0!
             stop_result = StopResult::Never;
         } else {
-            // Find unique owner component of `sv`.
             for (pi, part) in decomp.parts.iter().enumerate() {
                 if let Some(local_sv) = part.local_to_parent.iter().position(|&p| p == sv_u32) {
                     stop_owner = Some(pi);
-                    let mut sub_in: Vec<Nat> = part
-                        .local_to_parent
-                        .iter()
-                        .map(|&pv| initial[pv as usize].clone())
-                        .collect();
-                    for &lsink in &part.additive_local_sinks {
-                        sub_in[lsink as usize] = Nat::ZERO;
-                    }
+                    let sub_in = build_part_in(part, initial);
                     let res =
                         eval_single_component(pool, &part.region, &sub_in, steps, Some(local_sv))?;
                     actual_steps = res.steps.clone();
@@ -158,26 +150,19 @@ fn eval_decomposed(
         }
     }
 
-    // Evaluate all remaining independent components up to `actual_steps`.
-    let mut sub_in: SmallVec<[Nat; 16]> = SmallVec::new();
     for (pi, part) in decomp.parts.iter().enumerate() {
-        if stop_owner == Some(pi) {
-            continue;
+        if stop_owner != Some(pi) {
+            let sub_in = build_part_in(part, initial);
+            part_results[pi] = Some(eval_single_component(
+                pool,
+                &part.region,
+                &sub_in,
+                &actual_steps,
+                None,
+            )?);
         }
-        sub_in.clear();
-        sub_in.extend(
-            part.local_to_parent
-                .iter()
-                .map(|&pv| initial[pv as usize].clone()),
-        );
-        for &lsink in &part.additive_local_sinks {
-            sub_in[lsink as usize] = Nat::ZERO;
-        }
-        let res = eval_single_component(pool, &part.region, &sub_in, &actual_steps, None)?;
-        part_results[pi] = Some(res);
     }
 
-    // Merge outputs: start with initial (for untouched vars & write-only sink base balances).
     let mut out = initial.to_vec();
     for (pi, part) in decomp.parts.iter().enumerate() {
         let res = part_results[pi].take().unwrap();
@@ -212,28 +197,14 @@ fn eval_flat_short_unstopped(
     budget: &BitBudget,
 ) -> Result<EvalResult, EvalError> {
     if width <= 64 && budget.max_value_bits.is_none_or(|b| b >= 64) {
-        let mut buf = SmallVec::<[u64; 16]>::with_capacity(width);
-        let mut all_u64 = true;
-        for v in initial {
-            if let Some(u) = v.to_u64() {
-                buf.push(u);
-            } else {
-                all_u64 = false;
-                break;
-            }
-        }
-        if all_u64 {
-            let mut ok = true;
-            for _ in 0..t {
-                if !try_step_ops_u64(ops, &mut buf) {
-                    ok = false;
-                    break;
-                }
-            }
-            if ok {
-                let values = buf.into_iter().map(Nat::from_u64).collect();
+        if let Some(mut buf) = initial
+            .iter()
+            .map(Nat::to_u64)
+            .collect::<Option<SmallVec<[u64; 16]>>>()
+        {
+            if (0..t).all(|_| try_step_ops_u64(ops, &mut buf)) {
                 return Ok(EvalResult {
-                    values,
+                    values: buf.into_iter().map(Nat::from_u64).collect(),
                     steps: Nat::from_u64(t),
                     first_zero: StopResult::Never,
                     terminated: false,
@@ -372,10 +343,20 @@ fn eval_call_fast(
     passes: &Nat,
     guard_local: Option<usize>,
 ) -> Result<EvalResult, EvalError> {
-    if let Some(ops) = child.flat_ops().filter(|_| !child.has_deltas) {
-        if !child.has_guards {
-            pool.warm_child_summary(child);
-            return pool.eval_pure_d0_cached(
+    if let Some(ops) = child.flat_ops() {
+        if !child.has_deltas {
+            if !child.has_guards {
+                pool.warm_child_summary(child);
+                return pool.eval_pure_d0_cached(
+                    child.ir_hash,
+                    ops,
+                    child.width,
+                    sub_in,
+                    passes,
+                    guard_local,
+                );
+            }
+            return pool.eval_guard_flow(
                 child.ir_hash,
                 ops,
                 child.width,
@@ -384,7 +365,15 @@ fn eval_call_fast(
                 guard_local,
             );
         }
-        return pool.eval_guard_flow(child.ir_hash, ops, child.width, sub_in, passes, guard_local);
+        return eval_l0_collaborative(
+            ops,
+            child.width,
+            sub_in,
+            passes,
+            guard_local,
+            &pool.config().bit_budget,
+            pool.config().enable_dynamic_induction,
+        );
     }
     eval_region_with_pool(pool, child, sub_in, passes, guard_local)
 }
@@ -445,6 +434,67 @@ pub fn step_region_with_pool(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_pure_d0_tree_const_timer(
+    pool: &Pool,
+    child: &RegionIr,
+    sub_in: &[crate::l0::NewtonPoly],
+    b_nat: &Nat,
+    guard_local: Option<usize>,
+    k_safe: &mut Option<Nat>,
+    cap: &Nat,
+    deg: usize,
+) -> Option<(Vec<crate::l0::NewtonPoly>, Nat)> {
+    let b = &pool.config().bit_budget;
+    if sub_in.iter().any(|p| p.c[0].is_negative()) {
+        return None;
+    }
+    let vals: Vec<Option<Nat>> = sub_in
+        .iter()
+        .map(|p| {
+            p.c[1..]
+                .iter()
+                .all(blind_bigint::SignedInt::is_zero)
+                .then(|| p.c[0].to_nat().unwrap())
+        })
+        .collect();
+    if let Some(gl) = guard_local {
+        let (m1, _, timers1) = lift::build_tree_pass(child, &vals, b).ok()??;
+        let exec = if b_nat.is_one() {
+            Nat::ONE
+        } else {
+            if !lift::verify_timers(&timers1, &m1, &vals, b).ok()? {
+                return None;
+            }
+            let mut sg =
+                crate::d0::SupportGraph::new(crate::d0::SupportMatrix::from_nat_matrix(&m1));
+            let mut mask = crate::d0::MaskKey::zeros(child.width);
+            for (li, p) in sub_in.iter().enumerate() {
+                if p.c[0].is_positive() {
+                    mask.set(li);
+                }
+            }
+            let z = match sg.first_zero(&mask, gl) {
+                StopResult::Found(z) if &z < b_nat => z,
+                _ => b_nat.clone(),
+            };
+            for p in sub_in {
+                if &z != b_nat || p.c[0].is_positive() {
+                    summary::shrink_horizon(k_safe, p, cap);
+                }
+            }
+            z
+        };
+        let mpow = m1.pow(&exec, b).ok()?;
+        return Some((summary::apply_nat_matrix_to_polys(&mpow, sub_in, deg), exec));
+    }
+    let (mpow, _) = lift::eval_pure_d0_tree_matrix(child, &vals, b_nat, b, 0).ok()??;
+    Some((
+        summary::apply_nat_matrix_to_polys(&mpow, sub_in, deg),
+        b_nat.clone(),
+    ))
+}
+
 struct StrippedCall<'a> {
     child: &'a RegionIr,
     local_to_parent: &'a [u32],
@@ -468,7 +518,6 @@ impl DriverBuilder {
             init: Vec::new(),
         }
     }
-
     fn intern_parent(&mut self, pv: u32, initial: &[Nat], zero_init: bool) -> u32 {
         if let Some(lv) = self.p2l[pv as usize] {
             return lv;
@@ -484,7 +533,6 @@ impl DriverBuilder {
         });
         lv
     }
-
     fn alloc_shadow(&mut self) -> u32 {
         let lv = self.slot_to_parent.len() as u32;
         self.slot_to_parent.push(None);
@@ -500,13 +548,20 @@ fn region_to_nodes_intern(region: &RegionIr, map_var: &mut dyn FnMut(u32) -> u32
         match item {
             RegionItem::FlatBlock(ops) => {
                 for op in ops {
-                    let s: SmallVec<[u32; 2]> =
-                        op.src_slice().iter().map(|&v| map_var(v)).collect();
-                    let g: SmallVec<[u32; 2]> =
-                        op.guard_slice().iter().map(|&v| map_var(v)).collect();
-                    let t: SmallVec<[u32; 2]> =
-                        op.target_slice().iter().map(|&v| map_var(v)).collect();
-                    out.push(Node::Ordinary(Row::new(s, g, t)));
+                    out.push(Node::Ordinary(Row::new(
+                        op.src_slice()
+                            .iter()
+                            .map(|&v| map_var(v))
+                            .collect::<SmallVec<[u32; 2]>>(),
+                        op.guard_slice()
+                            .iter()
+                            .map(|&v| map_var(v))
+                            .collect::<SmallVec<[u32; 2]>>(),
+                        op.target_slice()
+                            .iter()
+                            .map(|&v| map_var(v))
+                            .collect::<SmallVec<[u32; 2]>>(),
+                    )));
                 }
             }
             RegionItem::CallNode {
@@ -516,26 +571,45 @@ fn region_to_nodes_intern(region: &RegionIr, map_var: &mut dyn FnMut(u32) -> u32
                 child,
                 local_to_parent,
             } => {
-                let mut s = SmallVec::<[u32; 2]>::new();
-                s.push(map_var(*timer));
-                let mut g = SmallVec::<[u32; 2]>::new();
-                if let Some(gv) = *guard {
-                    g.push(map_var(gv));
-                }
-                let mut t = SmallVec::<[u32; 2]>::new();
-                if let Some(cv) = *counter {
-                    t.push(map_var(cv));
-                }
+                let (gv, cv): (SmallVec<[u32; 2]>, SmallVec<[u32; 2]>) = (
+                    guard.map(&mut *map_var).into_iter().collect(),
+                    counter.map(&mut *map_var).into_iter().collect(),
+                );
                 let body =
                     region_to_nodes_intern(child, &mut |lv| map_var(local_to_parent[lv as usize]));
                 out.push(Node::Call {
-                    header: Row::new(s, g, t),
+                    header: Row::new(smallvec::smallvec![map_var(*timer)], gv, cv),
                     body,
                 });
             }
         }
     }
     out
+}
+
+fn mark_producers(region: &RegionIr, map: &dyn Fn(u32) -> u32, prod: &mut [bool]) {
+    for item in &region.items {
+        match item {
+            RegionItem::FlatBlock(ops) => {
+                for op in ops {
+                    for &t in op.target_slice() {
+                        prod[map(t) as usize] = true;
+                    }
+                }
+            }
+            RegionItem::CallNode {
+                counter,
+                child,
+                local_to_parent,
+                ..
+            } => {
+                if let Some(cv) = *counter {
+                    prod[map(cv) as usize] = true;
+                }
+                mark_producers(child, &|lv| map(local_to_parent[lv as usize]), prod);
+            }
+        }
+    }
 }
 
 /// Collapse autonomous unguarded `CallNode`s whose body variables are disjoint from the rest
@@ -549,6 +623,8 @@ fn try_eval_autonomous_calls(
     stop_variable: Option<usize>,
 ) -> Result<Option<EvalResult>, EvalError> {
     let written = compute_written_vars(region);
+    let mut has_producer = vec![false; region.width];
+    mark_producers(region, &|v| v, &mut has_producer);
     let item_vars: Vec<Vec<bool>> = region
         .items
         .iter()
@@ -569,13 +645,11 @@ fn try_eval_autonomous_calls(
             continue;
         };
         if let Some(gv) = *guard {
-            if !written[gv as usize] {
-                if initial[gv as usize].is_zero() {
-                    is_dead_call[idx] = true;
-                    any_dead_call = true;
-                } else {
-                    guard_always_true[idx] = true;
-                }
+            if !has_producer[gv as usize] && initial[gv as usize].is_zero() {
+                is_dead_call[idx] = true;
+                any_dead_call = true;
+            } else if !written[gv as usize] {
+                guard_always_true[idx] = true;
             }
         }
     }
@@ -654,39 +728,35 @@ fn try_eval_autonomous_calls(
         match item {
             RegionItem::FlatBlock(ops) => {
                 for op in ops {
-                    let s: Vec<u32> = op
+                    let s: SmallVec<[u32; 2]> = op
                         .src_slice()
                         .iter()
                         .map(|&v| builder.intern_parent(v, initial, false))
                         .collect();
-                    let g: Vec<u32> = op
+                    let g: SmallVec<[u32; 2]> = op
                         .guard_slice()
                         .iter()
                         .map(|&v| builder.intern_parent(v, initial, false))
                         .collect();
-                    let t: Vec<u32> = op
+                    let t: SmallVec<[u32; 2]> = op
                         .target_slice()
                         .iter()
                         .map(|&v| builder.intern_parent(v, initial, false))
                         .collect();
                     if remaining_has_calls {
-                        tree_nodes.push(Node::Ordinary(Row::new(
-                            SmallVec::from_slice(&s),
-                            SmallVec::from_slice(&g),
-                            SmallVec::from_slice(&t),
-                        )));
+                        tree_nodes.push(Node::Ordinary(Row::new(s, g, t)));
                     } else {
-                        let mut mapped = CompactOp::from_slices(&s, &g, &t);
-                        if mapped.nsrc == 2 && mapped.sources[0] > mapped.sources[1] {
-                            mapped.sources.swap(0, 1);
+                        let mut m = CompactOp::from_slices(&s, &g, &t);
+                        if m.nsrc == 2 && m.sources[0] > m.sources[1] {
+                            m.sources.swap(0, 1);
                         }
-                        if mapped.nguard == 2 && mapped.guards[0] > mapped.guards[1] {
-                            mapped.guards.swap(0, 1);
+                        if m.nguard == 2 && m.guards[0] > m.guards[1] {
+                            m.guards.swap(0, 1);
                         }
-                        if mapped.ntarget == 2 && mapped.targets[0] > mapped.targets[1] {
-                            mapped.targets.swap(0, 1);
+                        if m.ntarget == 2 && m.targets[0] > m.targets[1] {
+                            m.targets.swap(0, 1);
                         }
-                        flat_ops.push(mapped);
+                        flat_ops.push(m);
                     }
                 }
             }
@@ -704,26 +774,27 @@ fn try_eval_autonomous_calls(
                     let t_slot = builder.intern_parent(*timer, initial, false);
                     let mut targets: SmallVec<[u32; 2]> = SmallVec::new();
                     let (acc_local, uses_shadow) = if let Some(cv) = *counter {
-                        let cv_untouched_elsewhere = item_vars
+                        let cv_untouched = item_vars
                             .iter()
                             .enumerate()
                             .all(|(j, vars)| j == idx || is_dead_call[j] || !vars[cv as usize]);
-                        if cv_untouched_elsewhere && stop_variable != Some(cv as usize) {
+                        if cv_untouched && stop_variable != Some(cv as usize) {
                             let c_slot = builder.intern_parent(cv, initial, true);
                             targets.push(c_slot);
                             (c_slot as usize, false)
                         } else {
-                            let c_slot = builder.intern_parent(cv, initial, false);
-                            let sh_slot = builder.alloc_shadow();
-                            targets.push(c_slot);
-                            targets.push(sh_slot);
-                            (sh_slot as usize, true)
+                            let (c_slot, sh) = (
+                                builder.intern_parent(cv, initial, false),
+                                builder.alloc_shadow(),
+                            );
+                            targets.extend([c_slot, sh]);
+                            (sh as usize, true)
                         }
                     } else {
                         any_counter_none_shadow = true;
-                        let sh_slot = builder.alloc_shadow();
-                        targets.push(sh_slot);
-                        (sh_slot as usize, true)
+                        let sh = builder.alloc_shadow();
+                        targets.push(sh);
+                        (sh as usize, true)
                     };
                     if remaining_has_calls {
                         tree_nodes.push(Node::Ordinary(Row::new(
@@ -732,11 +803,10 @@ fn try_eval_autonomous_calls(
                             targets,
                         )));
                     } else {
-                        let mut sorted_t = targets;
-                        if sorted_t.len() == 2 && sorted_t[0] > sorted_t[1] {
-                            sorted_t.swap(0, 1);
+                        if targets.len() == 2 && targets[0] > targets[1] {
+                            targets.swap(0, 1);
                         }
-                        flat_ops.push(CompactOp::from_slices(&[t_slot], &[], &sorted_t));
+                        flat_ops.push(CompactOp::from_slices(&[t_slot], &[], &targets));
                     }
                     stripped_calls.push(StrippedCall {
                         child,
@@ -746,24 +816,20 @@ fn try_eval_autonomous_calls(
                     });
                 } else {
                     let t_slot = builder.intern_parent(*timer, initial, false);
-                    let eff_guard = if guard_always_true[idx] { None } else { *guard };
-                    let g_slot = eff_guard.map(|gv| builder.intern_parent(gv, initial, false));
-                    let c_slot = counter.map(|cv| builder.intern_parent(cv, initial, false));
-                    let mut hdr_s = SmallVec::<[u32; 2]>::new();
-                    hdr_s.push(t_slot);
-                    let mut hdr_g = SmallVec::<[u32; 2]>::new();
-                    if let Some(g) = g_slot {
-                        hdr_g.push(g);
-                    }
-                    let mut hdr_t = SmallVec::<[u32; 2]>::new();
-                    if let Some(c) = c_slot {
-                        hdr_t.push(c);
-                    }
+                    let eff_g = if guard_always_true[idx] { None } else { *guard };
+                    let gv: SmallVec<[u32; 2]> = eff_g
+                        .map(|g| builder.intern_parent(g, initial, false))
+                        .into_iter()
+                        .collect();
+                    let cv: SmallVec<[u32; 2]> = counter
+                        .map(|c| builder.intern_parent(c, initial, false))
+                        .into_iter()
+                        .collect();
                     let body = region_to_nodes_intern(child, &mut |lv| {
                         builder.intern_parent(local_to_parent[lv as usize], initial, false)
                     });
                     tree_nodes.push(Node::Call {
-                        header: Row::new(hdr_s, hdr_g, hdr_t),
+                        header: Row::new(smallvec::smallvec![t_slot], gv, cv),
                         body,
                     });
                 }
