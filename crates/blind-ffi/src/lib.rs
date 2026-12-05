@@ -750,6 +750,19 @@ pub unsafe extern "C" fn blind_pool_prune_disk(
     .unwrap_or_else(|_| err_json("panic in blind_pool_prune_disk"))
 }
 
+fn quotient_classes_json(classes: &[blind_core::census::QuotientClass]) -> Vec<serde_json::Value> {
+    classes
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "hash_hex": c.hash_hex,
+                "count": c.count,
+                "min_pid": c.min_pid,
+            })
+        })
+        .collect()
+}
+
 /// Run a structural engine coverage census over `count` consecutive PIDs from `start_dec`.
 ///
 /// # Safety
@@ -760,6 +773,22 @@ pub unsafe extern "C" fn blind_census_json(
     count: u64,
     limits_json: *const c_char,
     sample_cap: u32,
+) -> *mut c_char {
+    blind_census_json_ext(start_dec, count, limits_json, sample_cap, 0, 0)
+}
+
+/// Run a structural engine coverage census with explicit thread count (`0` = auto) and quotient flag.
+///
+/// # Safety
+/// `start_dec` and `limits_json` (if non-null) must be valid null-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn blind_census_json_ext(
+    start_dec: *const c_char,
+    count: u64,
+    limits_json: *const c_char,
+    sample_cap: u32,
+    threads: u32,
+    with_quotient: u8,
 ) -> *mut c_char {
     catch_unwind(|| {
         let start_str = match read_cstr(start_dec) {
@@ -774,7 +803,15 @@ pub unsafe extern "C" fn blind_census_json(
             Ok(l) => l,
             Err(e) => return err_json(e),
         };
-        let report = blind_core::run_census(&start, count, &limits, sample_cap as usize);
+        let threads_opt = (threads > 0).then_some(threads as usize);
+        let report = blind_core::census::run_census_with_options(
+            &start,
+            count,
+            &limits,
+            sample_cap as usize,
+            threads_opt,
+            with_quotient != 0,
+        );
         let classes: Vec<serde_json::Value> = report
             .classes
             .into_iter()
@@ -787,21 +824,41 @@ pub unsafe extern "C" fn blind_census_json(
                 })
             })
             .collect();
-        to_c_string(
-            serde_json::json!({
-                "ok": true,
-                "start": report.start.to_decimal_string(),
-                "count": report.count,
-                "total_decoded": report.total_decoded,
-                "decode_errors": report.decode_errors,
-                "elapsed_ms": report.elapsed_ms,
-                "pids_per_sec": report.pids_per_sec,
-                "classes": classes,
-            })
-            .to_string(),
-        )
+        let mut resp = serde_json::json!({
+            "ok": true,
+            "start": report.start.to_decimal_string(),
+            "count": report.count,
+            "total_decoded": report.total_decoded,
+            "decode_errors": report.decode_errors,
+            "elapsed_ms": report.elapsed_ms,
+            "pids_per_sec": report.pids_per_sec,
+            "classes": classes,
+        });
+        if let Some(q) = report.quotient {
+            let d0_ratio = if q.d0_unique_matrices > 0 {
+                (q.d0_total as f64) / (q.d0_unique_matrices as f64)
+            } else {
+                0.0
+            };
+            let gf_ratio = if q.guard_flow_unique_classes > 0 {
+                (q.guard_flow_total as f64) / (q.guard_flow_unique_classes as f64)
+            } else {
+                0.0
+            };
+            resp["quotient"] = serde_json::json!({
+                "d0_total": q.d0_total,
+                "d0_unique_matrices": q.d0_unique_matrices,
+                "d0_compression_ratio": d0_ratio,
+                "d0_top_classes": quotient_classes_json(&q.d0_top_classes),
+                "guard_flow_total": q.guard_flow_total,
+                "guard_flow_unique_classes": q.guard_flow_unique_classes,
+                "guard_flow_compression_ratio": gf_ratio,
+                "guard_flow_top_classes": quotient_classes_json(&q.guard_flow_top_classes),
+            });
+        }
+        to_c_string(resp.to_string())
     })
-    .unwrap_or_else(|_| err_json("panic in blind_census_json"))
+    .unwrap_or_else(|_| err_json("panic in blind_census_json_ext"))
 }
 
 #[cfg(test)]
