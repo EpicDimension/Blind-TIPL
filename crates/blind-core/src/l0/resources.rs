@@ -74,6 +74,33 @@ pub fn eval_l0_component(
         return Ok(unfinished_res(initial.to_vec(), Nat::ZERO, stop_variable));
     }
 
+    let pos0 = reachable_from_state(ops, initial);
+    if ops.iter().any(|op| !op_can_fire(op, &pos0)) {
+        let live: Vec<CompactOp> = ops
+            .iter()
+            .copied()
+            .filter(|op| op_can_fire(op, &pos0))
+            .collect();
+        let pruned = blind_ir::prune_dead_at_cut(&live, width);
+        if pruned.is_empty() {
+            return Ok(mk_res(
+                initial.to_vec(),
+                steps.clone(),
+                StopResult::Never,
+                false,
+            ));
+        }
+        return eval_l0_component(
+            &pruned,
+            width,
+            initial,
+            steps,
+            stop_variable,
+            budget,
+            enable_dynamic,
+        );
+    }
+
     match classify_l0_topology(ops, width) {
         L0Topology::PureD0 => eval_pure_d0(ops, width, initial, steps, stop_variable, budget),
         L0Topology::Nonrenewable | L0Topology::FiniteSupply { .. } => eval_finite_supply(
@@ -181,17 +208,16 @@ fn eval_finite_supply(
     budget: &BitBudget,
     enable_dynamic: bool,
 ) -> Result<EvalResult, EvalError> {
-    let d0_only: Vec<CompactOp> = ops.iter().copied().filter(|op| !op.is_delta()).collect();
     let mut live_ops: Vec<CompactOp> = ops.to_vec();
     let (mut state, mut done, mut rem) = (initial.to_vec(), Nat::ZERO, steps.clone());
 
     let pos0 = reachable_from_state(&live_ops, &state);
     live_ops.retain(|op| !op.is_delta() || op_can_fire(op, &pos0));
     if !live_ops.iter().any(|op| op.is_delta()) {
-        return if d0_only.is_empty() {
+        return if live_ops.is_empty() {
             Ok(mk_res(state, steps.clone(), StopResult::Never, false))
         } else {
-            eval_pure_d0(&d0_only, width, &state, &rem, stop_variable, budget)
+            eval_pure_d0(&live_ops, width, &state, &rem, stop_variable, budget)
         };
     }
 
@@ -223,10 +249,10 @@ fn eval_finite_supply(
             if rem.is_zero() {
                 break;
             }
-            if d0_only.is_empty() {
+            if live_ops.is_empty() {
                 return Ok(mk_res(state, steps.clone(), StopResult::Never, false));
             }
-            let tail = eval_pure_d0(&d0_only, width, &state, &rem, stop_variable, budget)?;
+            let tail = eval_pure_d0(&live_ops, width, &state, &rem, stop_variable, budget)?;
             return Ok(offset_tail(&done, tail));
         }
         stalled = if any_delta { 0 } else { stalled + 1 };
@@ -273,32 +299,6 @@ fn eval_resource_loop(
                 && !(op.nsrc == 1 && is_res[op.sources[0] as usize])
         });
         if pure {
-            if finite_sources.iter().any(|&f| init[f as usize].is_zero()) {
-                let pruned: Vec<CompactOp> = ops
-                    .iter()
-                    .copied()
-                    .filter(|op| {
-                        !op.src_slice()
-                            .iter()
-                            .any(|&s| is_res[s as usize] && init[s as usize].is_zero())
-                            && !op
-                                .guard_slice()
-                                .iter()
-                                .any(|&g| is_res[g as usize] && init[g as usize].is_zero())
-                    })
-                    .collect();
-                if pruned.is_empty() {
-                    return Ok(mk_res(
-                        init.to_vec(),
-                        steps.clone(),
-                        StopResult::Never,
-                        false,
-                    ));
-                }
-                if pruned.len() < ops.len() {
-                    return eval_l0_component(&pruned, w, init, steps, sv, b, dyn_en);
-                }
-            }
             let rvars: Vec<usize> = finite_sources.iter().map(|&f| f as usize).collect();
             if let Some(res) =
                 try_eval_reservoir_semigroup(ops, w, &rvars, init, steps, sv, b, dyn_en)?

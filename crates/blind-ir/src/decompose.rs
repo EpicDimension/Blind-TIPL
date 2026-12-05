@@ -426,6 +426,26 @@ fn tarjan_scc(adj: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
     (node_to_scc, st.sccs)
 }
 
+fn simulate_pass_must_zero(ops: &[CompactOp], mz_entry: &[bool]) -> (Vec<bool>, Vec<CompactOp>) {
+    let mut mz = mz_entry.to_vec();
+    let mut out = Vec::with_capacity(ops.len());
+    for &op in ops {
+        let dead_guard = op.guard_slice().iter().any(|&g| mz[g as usize]);
+        let dead_src = op.src_slice().iter().any(|&s| mz[s as usize]);
+        if dead_guard || dead_src {
+            continue;
+        }
+        out.push(op);
+        if !op.is_delta() && op.nguard == 0 && op.nsrc == 1 {
+            mz[op.sources[0] as usize] = true;
+        }
+        for &t in op.target_slice() {
+            mz[t as usize] = false;
+        }
+    }
+    (mz, out)
+}
+
 /// Static intra-pass dead-op elimination using exact sequential `must_zero` tracking.
 ///
 /// An unguarded D0 instruction `(s || T)` unconditionally empties `s` into `T` on every pass.
@@ -433,23 +453,30 @@ fn tarjan_scc(adj: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
 /// again) is permanently dead on all inputs across all passes.
 #[must_use]
 pub fn prune_dead_at_cut(ops: &[CompactOp], width: usize) -> Vec<CompactOp> {
-    let mut must_zero = vec![false; width];
-    let mut out = Vec::with_capacity(ops.len());
-    for &op in ops {
-        let dead_guard = op.guard_slice().iter().any(|&g| must_zero[g as usize]);
-        let dead_src = op.src_slice().iter().any(|&s| must_zero[s as usize]);
-        if dead_guard || dead_src {
-            continue;
+    simulate_pass_must_zero(ops, &vec![false; width]).1
+}
+
+/// Cross-pass guaranteed-zero pruning for passes `k >= 2`.
+///
+/// Simulates Pass 1 from an unconstrained entry state to obtain the guaranteed-zero set at the end
+/// of Pass 1, then computes the greatest inductive invariant `mz_inv` preserved across every
+/// subsequent pass `k >= 2`. Returns `Some(surviving_ops)` whenever strictly fewer ops survive.
+#[must_use]
+pub fn prune_post_pass1(ops: &[CompactOp], width: usize) -> Option<Vec<CompactOp>> {
+    let (mut mz_inv, ops_p1) = simulate_pass_must_zero(ops, &vec![false; width]);
+    loop {
+        let (mz_out, surviving) = simulate_pass_must_zero(&ops_p1, &mz_inv);
+        let mut shrunk = false;
+        for v in 0..width {
+            if mz_inv[v] && !mz_out[v] {
+                mz_inv[v] = false;
+                shrunk = true;
+            }
         }
-        out.push(op);
-        if !op.is_delta() && op.nguard == 0 && op.nsrc == 1 {
-            must_zero[op.sources[0] as usize] = true;
-        }
-        for &t in op.target_slice() {
-            must_zero[t as usize] = false;
+        if !shrunk {
+            return (surviving.len() < ops.len()).then_some(surviving);
         }
     }
-    out
 }
 
 fn is_synchronized_pair(ops: &[CompactOp], u: u32, v: u32) -> bool {
@@ -560,6 +587,64 @@ fn try_resource_loop_from_finite(
     })
 }
 
+struct FlowAnalysis {
+    d0_adj: Vec<Vec<usize>>,
+    d0_preds: Vec<Vec<usize>>,
+    writers_of: Vec<Vec<usize>>,
+    is_strict_dag_finite: Vec<bool>,
+}
+
+fn analyze_flow(ops: &[CompactOp], width: usize) -> FlowAnalysis {
+    let mut full_adj: Vec<Vec<usize>> = vec![Vec::new(); width];
+    let mut d0_adj: Vec<Vec<usize>> = vec![Vec::new(); width];
+    let mut d0_preds: Vec<Vec<usize>> = vec![Vec::new(); width];
+    let mut writers_of: Vec<Vec<usize>> = vec![Vec::new(); width];
+
+    for (op_idx, op) in ops.iter().enumerate() {
+        for &t in op.target_slice() {
+            writers_of[t as usize].push(op_idx);
+        }
+        for &s in op.src_slice() {
+            for &t in op.target_slice() {
+                full_adj[s as usize].push(t as usize);
+                if !op.is_delta() {
+                    d0_adj[s as usize].push(t as usize);
+                    d0_preds[t as usize].push(s as usize);
+                }
+            }
+        }
+    }
+
+    // Tarjan outputs SCCs in reverse topological order; `.rev()` visits in topological order.
+    let (_full_scc_id, full_sccs) = tarjan_scc(&full_adj);
+    let mut is_strict_dag_finite = vec![false; width];
+    for scc in full_sccs.iter().rev() {
+        if scc.len() > 1 || full_adj[scc[0]].contains(&scc[0]) {
+            continue;
+        }
+        let v = scc[0];
+        let all_writers_finite = writers_of[v].iter().all(|&op_idx| {
+            let op = &ops[op_idx];
+            if op.is_delta() {
+                is_strict_dag_finite[op.sources[0] as usize]
+                    || is_strict_dag_finite[op.sources[1] as usize]
+            } else {
+                op.nsrc == 1 && is_strict_dag_finite[op.sources[0] as usize]
+            }
+        });
+        if all_writers_finite {
+            is_strict_dag_finite[v] = true;
+        }
+    }
+
+    FlowAnalysis {
+        d0_adj,
+        d0_preds,
+        writers_of,
+        is_strict_dag_finite,
+    }
+}
+
 /// Classify a flat L0 component according to the author's topology map:
 /// `PureD0` -> `Nonrenewable` -> `FiniteSupply` -> `ResourceLoop (Type A / Type B / Mixed)` -> `GeneralL0`.
 #[must_use]
@@ -586,67 +671,16 @@ pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
         return L0Topology::Nonrenewable;
     }
 
-    // Build full flow graph (edges: source -> target for ALL ops).
-    // Exact finite-supply DAG theorem:
-    // A variable `v` has finite total lifetime inflow (`is_strict_dag_finite[v] = true`) iff:
-    //  - `v` is in a singleton acyclic SCC of `full_adj` (not in any cycle or self-loop), AND
-    //  - EVERY writer `op` producing into `v` produces at most finite total supply:
-    //    - if `!op.is_delta()`: `is_strict_dag_finite[op.sources[0]]` is `true`;
-    //    - if `op.is_delta()`: AT LEAST ONE source (`is_strict_dag_finite[s0] || is_strict_dag_finite[s1]`) is `true`,
-    //      because `min(s0, s1)` consumes every transferred unit from BOTH `s0` and `s1`.
-    let mut full_adj: Vec<Vec<usize>> = vec![Vec::new(); width];
-    let mut d0_adj: Vec<Vec<usize>> = vec![Vec::new(); width];
-    let mut d0_preds: Vec<Vec<usize>> = vec![Vec::new(); width];
-    let mut writers_of: Vec<Vec<usize>> = vec![Vec::new(); width];
-
-    for (op_idx, op) in ops.iter().enumerate() {
-        for &t in op.target_slice() {
-            writers_of[t as usize].push(op_idx);
-        }
-        for &s in op.src_slice() {
-            for &t in op.target_slice() {
-                full_adj[s as usize].push(t as usize);
-                if !op.is_delta() {
-                    d0_adj[s as usize].push(t as usize);
-                    d0_preds[t as usize].push(s as usize);
-                }
-            }
-        }
-    }
-
-    // Compute SCCs of full_adj. Remember Tarjan outputs SCCs in reverse topological order
-    // (sinks first, sources last). Iterating `sccs.iter().rev()` visits in topological order!
-    let (_full_scc_id, full_sccs) = tarjan_scc(&full_adj);
-    let mut is_strict_dag_finite = vec![false; width];
-    for scc in full_sccs.iter().rev() {
-        if scc.len() > 1 {
-            continue;
-        }
-        let v = scc[0];
-        if full_adj[v].contains(&v) {
-            continue;
-        }
-        let all_writers_finite = writers_of[v].iter().all(|&op_idx| {
-            let op = &ops[op_idx];
-            if op.is_delta() {
-                is_strict_dag_finite[op.sources[0] as usize]
-                    || is_strict_dag_finite[op.sources[1] as usize]
-            } else {
-                op.nsrc == 1 && is_strict_dag_finite[op.sources[0] as usize]
-            }
-        });
-        if all_writers_finite {
-            is_strict_dag_finite[v] = true;
-        }
-    }
+    let flow = analyze_flow(ops, width);
 
     let all_both_finite = deltas.iter().all(|d| {
         d.src_slice()
             .iter()
-            .all(|&s| is_strict_dag_finite[s as usize])
+            .all(|&s| flow.is_strict_dag_finite[s as usize])
     });
     if all_both_finite {
-        let finite_vars: Vec<u32> = is_strict_dag_finite
+        let finite_vars: Vec<u32> = flow
+            .is_strict_dag_finite
             .iter()
             .enumerate()
             .filter_map(|(i, &f)| f.then_some(i as u32))
@@ -654,22 +688,26 @@ pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
         return L0Topology::FiniteSupply { finite_vars };
     }
 
-    if let Some(topo) =
-        try_resource_loop_from_finite(&deltas, &is_strict_dag_finite, &d0_adj, &d0_preds, width)
-    {
+    if let Some(topo) = try_resource_loop_from_finite(
+        &deltas,
+        &flow.is_strict_dag_finite,
+        &flow.d0_adj,
+        &flow.d0_preds,
+        width,
+    ) {
         return topo;
     }
 
     // Extended reservoir finite-cut fixed point seeded from `is_strict_dag_finite`.
     // Handles cycles whose inflow is strictly bounded by an upstream finite-supply delta.
-    let mut is_reservoir_finite = is_strict_dag_finite;
+    let mut is_reservoir_finite = flow.is_strict_dag_finite;
     loop {
         let mut changed = false;
         for v in 0..width {
             if is_reservoir_finite[v] {
                 continue;
             }
-            let all_writers_finite = writers_of[v].iter().all(|&op_idx| {
+            let all_writers_finite = flow.writers_of[v].iter().all(|&op_idx| {
                 let op = &ops[op_idx];
                 if op.is_delta() {
                     is_reservoir_finite[op.sources[0] as usize]
@@ -688,6 +726,78 @@ pub fn classify_l0_topology(ops: &[CompactOp], width: usize) -> L0Topology {
         }
     }
 
-    try_resource_loop_from_finite(&deltas, &is_reservoir_finite, &d0_adj, &d0_preds, width)
-        .unwrap_or(L0Topology::GeneralL0)
+    try_resource_loop_from_finite(
+        &deltas,
+        &is_reservoir_finite,
+        &flow.d0_adj,
+        &flow.d0_preds,
+        width,
+    )
+    .unwrap_or(L0Topology::GeneralL0)
+}
+
+fn remap_pair_coords(slice: &[u32], u: u32, v: u32) -> smallvec::SmallVec<[u32; 2]> {
+    let mut out = smallvec::SmallVec::<[u32; 2]>::new();
+    for &x in slice {
+        let y = if x == v { u } else { x };
+        if !out.contains(&y) {
+            out.push(y);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+fn is_covered_by_topology_or_pair(ops: &[CompactOp], width: usize) -> bool {
+    let mut cur = prune_dead_at_cut(ops, width);
+    loop {
+        if !matches!(classify_l0_topology(&cur, width), L0Topology::GeneralL0) {
+            return true;
+        }
+        let Some((u, v)) = find_synchronized_pair(&cur, width) else {
+            return false;
+        };
+        let mut next = Vec::with_capacity(cur.len());
+        for &op in &cur {
+            let g = remap_pair_coords(op.guard_slice(), u, v);
+            let t = remap_pair_coords(op.target_slice(), u, v);
+            let new_op = if op.is_delta()
+                && ((op.sources[0] == u && op.sources[1] == v)
+                    || (op.sources[0] == v && op.sources[1] == u))
+            {
+                CompactOp::from_slices(&[u], &g, &t)
+            } else {
+                CompactOp::from_slices(op.src_slice(), &g, &t)
+            };
+            let s = new_op.src_slice();
+            if s.iter().any(|x| g.contains(x) || t.contains(x)) || g.iter().any(|x| t.contains(x)) {
+                return false;
+            }
+            next.push(new_op);
+        }
+        cur = prune_dead_at_cut(&next, width);
+    }
+}
+
+/// Returns `true` when iteratively stripping deltas with `strict_dag_finite` sources yields a
+/// component covered by `PureD0`, `Nonrenewable`, `FiniteSupply`, `ResourceLoop`, or
+/// cascaded `SynchronizedPair`.
+#[must_use]
+pub fn has_finite_prefix_to_covered(ops: &[CompactOp], width: usize) -> bool {
+    let mut cur = prune_dead_at_cut(ops, width);
+    loop {
+        if is_covered_by_topology_or_pair(&cur, width) {
+            return true;
+        }
+        let is_finite = analyze_flow(&cur, width).is_strict_dag_finite;
+        let before = cur.len();
+        cur.retain(|op| {
+            !(op.is_delta()
+                && (is_finite[op.sources[0] as usize] || is_finite[op.sources[1] as usize]))
+        });
+        if cur.len() == before {
+            return false;
+        }
+        cur = prune_dead_at_cut(&cur, width);
+    }
 }

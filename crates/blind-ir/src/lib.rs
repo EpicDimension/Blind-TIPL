@@ -4,8 +4,9 @@ pub mod ir;
 pub mod lower;
 
 pub use decompose::{
-    classify_l0_topology, decompose_region, find_synchronized_pair, prune_dead_at_cut,
-    ComponentPart, L0Topology, RegionDecomposition, ResourceLoopKind,
+    classify_l0_topology, decompose_region, find_synchronized_pair, has_finite_prefix_to_covered,
+    prune_dead_at_cut, prune_post_pass1, ComponentPart, L0Topology, RegionDecomposition,
+    ResourceLoopKind,
 };
 pub use hash::{Hasher128, IrHash};
 pub use ir::{CompactOp, PortSignature, RegionIr, RegionItem};
@@ -64,5 +65,46 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn crosspass_pruning_and_finite_prefix_on_census_samples() {
+        let decode_ops = |pid: u64| -> (Vec<CompactOp>, usize) {
+            let tree = decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap();
+            let ir = lower_tree(&tree).unwrap();
+            (ir.flat_ops().unwrap().to_vec(), ir.width)
+        };
+
+        // 154142: (0,1||2) (2||0,1) (0) -> post-pass-1 is empty PureD0!
+        let (ops_154, w_154) = decode_ops(154_142);
+        let tail_154 = prune_post_pass1(&ops_154, w_154).expect("154142 prunes post pass 1");
+        assert!(tail_154.is_empty());
+
+        // 155324: (0,1) (1||0) (0||1) -> post-pass-1 is [(1||0), (0||1)] PureD0!
+        let (ops_155, w_155) = decode_ops(155_324);
+        let tail_155 = prune_post_pass1(&ops_155, w_155).expect("155324 prunes post pass 1");
+        assert!(!tail_155.iter().any(CompactOp::is_delta));
+        assert_eq!(tail_155.len(), 2);
+
+        // 161918: (0,1||2) (2||0,1) (0,3) -> unpruned post-pass-1, finite prefix to SynchronizedPair!
+        let (ops_161, w_161) = decode_ops(161_918);
+        assert!(prune_post_pass1(&ops_161, w_161).is_none());
+        assert!(has_finite_prefix_to_covered(&ops_161, w_161));
+
+        // 18446744073709451623: drops (3||1,2) post-pass-1!
+        let (ops_64, w_64) = decode_ops(18_446_744_073_709_451_623);
+        let tail_64 = prune_post_pass1(&ops_64, w_64).expect("64-bit tail drops (3||1,2)");
+        assert!(tail_64.len() < ops_64.len());
+
+        // Pass 1 ends with mz={1}; Pass 2 skips (1,3||4) and (1||()), leaving 2 ops.
+        let ops_shrink = vec![
+            CompactOp::from_slices(&[0], &[], &[3]),
+            CompactOp::from_slices(&[1, 3], &[], &[4]),
+            CompactOp::from_slices(&[2], &[], &[0]),
+            CompactOp::from_slices(&[1], &[], &[]),
+        ];
+        let tail_shrink = prune_post_pass1(&ops_shrink, 5).expect("1 stays inductive");
+        assert_eq!(tail_shrink.len(), 1); // only (0||3) survives; 1 and 2 are both inductive!
+        assert!(!tail_shrink.iter().any(CompactOp::is_delta));
     }
 }
