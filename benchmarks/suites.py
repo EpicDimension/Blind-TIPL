@@ -184,6 +184,63 @@ def run_l0_deltas(rounds: int) -> list[dict]:
         m_d = _bench_fn(lambda: pd.evaluate(init_d, steps=6000, stop_variable=sv_a), rounds)
         results.append({"suite": "l0_deltas", "case": "dormant_delta_d0_wake_T5183", **m_d})
 
+        # 5. Multi-stage coprime CRT dormancy (>1,000,000 D0 steps) within width <= 64:
+        # Four cascaded coprime cycle stages (periods 7*9=63, 5*7=35, 5*7=35, 3*5=15)
+        # advance 1,078,182 D0 steps before unlocking the delta loop that drains 25 units.
+        def _guarded_cycle_ops(start_idx: int, length: int, guard: int | None = None) -> list:
+            g = (guard,) if guard is not None else ()
+            return [
+                ((start_idx + i,), g, (start_idx + (i + 1) % length,))
+                for i in range(length - 1, -1, -1)
+            ]
+
+        crt_lens = (8, 10, 6, 8, 6, 8, 4, 6)
+        crt_offs = []
+        cur_off = 0
+        for clen in crt_lens:
+            crt_offs.append(cur_off)
+            cur_off += clen
+        w_crt, t1_crt, t2_crt, t3_crt, b_crt, a_crt, out_crt, bbak_crt = range(56, 64)
+        crt_tree = (
+            ((a_crt, b_crt), (), (out_crt, bbak_crt)),
+            ((bbak_crt,), (), (b_crt,)),
+            ((w_crt,), (crt_offs[0] + 1, crt_offs[1] + 1), (t1_crt,)),
+            *_guarded_cycle_ops(crt_offs[2], crt_lens[2], t1_crt),
+            *_guarded_cycle_ops(crt_offs[3], crt_lens[3], t1_crt),
+            ((t1_crt,), (crt_offs[2] + 1, crt_offs[3] + 1), (t2_crt,)),
+            *_guarded_cycle_ops(crt_offs[4], crt_lens[4], t2_crt),
+            *_guarded_cycle_ops(crt_offs[5], crt_lens[5], t2_crt),
+            ((t2_crt,), (crt_offs[4] + 1, crt_offs[5] + 1), (t3_crt,)),
+            *_guarded_cycle_ops(crt_offs[6], crt_lens[6], t3_crt),
+            *_guarded_cycle_ops(crt_offs[7], crt_lens[7], t3_crt),
+            ((t3_crt,), (crt_offs[6] + 1, crt_offs[7] + 1), (b_crt,)),
+            ((t3_crt,), (), (w_crt,)),
+            ((t2_crt,), (), (w_crt,)),
+            ((t1_crt,), (), (w_crt,)),
+            *_guarded_cycle_ops(crt_offs[0], crt_lens[0]),
+            *_guarded_cycle_ops(crt_offs[1], crt_lens[1]),
+        )
+        pid_crt, ord_crt = ba.encode(crt_tree, limits=l0, index_to_name=True)
+        pcrt = pool.analyze(pid_crt, limits=l0)
+        orig_crt = [0] * 64
+        for off in crt_offs:
+            orig_crt[off + 2] = 1
+        orig_crt[w_crt] = 1
+        orig_crt[a_crt] = 25
+        init_crt = [orig_crt[o] for o in ord_crt]
+        sv_crt_a = ord_crt.index(a_crt)
+        idx_crt_out = ord_crt.index(out_crt)
+        o_crt_prefix, *_ = oracle_evaluate(ba.decode(pid_crt, limits=l0), init_crt, steps=200)
+        assert pcrt.apply(init_crt, steps=200) == o_crt_prefix
+        res_crt = pcrt.evaluate(init_crt, steps=1_200_000, stop_variable=sv_crt_a)
+        assert res_crt.terminated and res_crt.steps == 1_078_207 and res_crt.values[idx_crt_out] == 25
+        m_crt = _bench_fn(
+            lambda: pcrt.evaluate(init_crt, steps=1_200_000, stop_variable=sv_crt_a),
+            max(3, rounds // 2),
+            warmup=1,
+        )
+        results.append({"suite": "l0_deltas", "case": "dormant_delta_crt_1M_steps", **m_crt})
+
     return results
 
 
@@ -210,6 +267,12 @@ def run_hierarchy_xd(rounds: int) -> list[dict]:
                 assert binv.evaluate(pool, (5_000_000_000,)) == (99_999, 50_000)
                 m_binv = _bench_fn(lambda bv=binv: bv.evaluate(pool, (5_000_000_000,)), rounds)
                 results.append({"suite": "hierarchy_xd", "case": "xd_binomial_inv2_5e9", **m_binv})
+            if fname == "stern_brocot.xd":
+                progs = read_definitions(Tokens(src, fname))
+                sb = progs["$stern_brocot_steps"]
+                assert sb.evaluate(pool, (1_000_000_000, 7)) == (285_714_291, 1, 1)
+                m_sb = _bench_fn(lambda sbp=sb: sbp.evaluate(pool, (1_000_000_000, 7)), rounds)
+                results.append({"suite": "hierarchy_xd", "case": "xd_stern_brocot_1e9_7", **m_sb})
             m_script = _bench_fn(lambda s=src, pt=p: list(run_script(s, pool, path=pt)), rounds)
             results.append({"suite": "hierarchy_xd", "case": f"script_{fname}", **m_script})
     return results
@@ -273,6 +336,26 @@ def run_mnemotechnics(rounds: int) -> list[dict]:
                 p3.save(target_db)
 
         m_inc = _bench_fn(incremental_50_plus_10, inc_rounds, warmup=1)
+
+        # Attached persistent WAL session: attach_disk + 10 new PIDs (51..60) + flush_disk
+        att_dbs = []
+        for idx in range(inc_rounds + 1):
+            db_att = Path(tmp) / f"bench_mnemo_att_{idx}.sqlite"
+            shutil.copy2(db, db_att)
+            att_dbs.append(db_att)
+        att_iter = iter(att_dbs)
+
+        def attached_flush_10():
+            target_db = next(att_iter)
+            with ba.Pool() as p4:
+                loaded = p4.attach_disk(target_db)
+                assert loaded >= len(pids)
+                for pid in extra_pids:
+                    ap = p4.analyze(pid, limits=l0)
+                    ap.apply([2] * ap.width, steps=20)
+                p4.flush_disk()
+
+        m_att = _bench_fn(attached_flush_10, inc_rounds, warmup=1)
         return [
             {
                 "suite": "mnemotechnics",
@@ -301,6 +384,13 @@ def run_mnemotechnics(rounds: int) -> list[dict]:
                 "suite": "mnemotechnics",
                 "case": "50_plus_10_incremental_delta_save",
                 **m_inc,
+                "ram_bytes": st_cold["tracked_bytes"],
+                "disk_bytes": saved["disk_payload_bytes"],
+            },
+            {
+                "suite": "mnemotechnics",
+                "case": "attached_wal_incremental_flush_10",
+                **m_att,
                 "ram_bytes": st_cold["tracked_bytes"],
                 "disk_bytes": saved["disk_payload_bytes"],
             },

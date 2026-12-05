@@ -297,6 +297,17 @@ fn print_census_markdown(report: &CensusReport) {
             entry.label, entry.count, entry.percentage, samples
         );
     }
+    if !report.hierarchy_breakdown.is_empty() {
+        println!("\n| Hierarchical Sub-Class | Count | Share (Hier) | Share (Total) | Samples |");
+        println!("|---|---:|---:|---:|---|");
+        for entry in &report.hierarchy_breakdown {
+            let samples = entry.samples.join(", ");
+            println!(
+                "| {} | {} | {:.2}% | {:.2}% | {} |",
+                entry.label, entry.count, entry.percentage, entry.total_percentage, samples
+            );
+        }
+    }
 }
 
 fn print_census_json(report: &CensusReport) {
@@ -323,7 +334,29 @@ fn print_census_json(report: &CensusReport) {
             samples_json.join(", ")
         );
     }
-    println!("  ]");
+    let has_hier = !report.hierarchy_breakdown.is_empty();
+    println!("  ]{}", if has_hier { "," } else { "" });
+    if has_hier {
+        println!("  \"hierarchy_breakdown\": {{");
+        for (idx, entry) in report.hierarchy_breakdown.iter().enumerate() {
+            let comma = if idx + 1 < report.hierarchy_breakdown.len() {
+                ","
+            } else {
+                ""
+            };
+            let samples_json: Vec<String> =
+                entry.samples.iter().map(|s| format!("\"{s}\"")).collect();
+            println!(
+                "    \"{}\": {{\"count\": {}, \"percentage\": {:.4}, \"total_percentage\": {:.4}, \"samples\": [{}]}}{comma}",
+                entry.label,
+                entry.count,
+                entry.percentage,
+                entry.total_percentage,
+                samples_json.join(", ")
+            );
+        }
+        println!("  }}");
+    }
     println!("}}");
 }
 
