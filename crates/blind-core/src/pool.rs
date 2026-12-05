@@ -1,5 +1,6 @@
 use blind_bigint::Nat;
-use blind_codec::{decode, Limits};
+use blind_codec::decode;
+pub use blind_codec::Limits;
 use blind_ir::{
     decompose_region, lower_tree, CompactOp, ComponentPart, IrHash, RegionDecomposition, RegionIr,
 };
@@ -45,6 +46,7 @@ pub struct Pool {
     dirty_supports: FxHashSet<SupportHash>,
     dirty_summaries: FxHashSet<IrHash>,
     dirty_d0_links: FxHashSet<IrHash>,
+    dirty_pid_index: FxHashSet<(Nat, Limits)>,
 }
 
 impl Default for Pool {
@@ -78,6 +80,7 @@ impl Pool {
             dirty_supports: FxHashSet::default(),
             dirty_summaries: FxHashSet::default(),
             dirty_d0_links: FxHashSet::default(),
+            dirty_pid_index: FxHashSet::default(),
         }
     }
 
@@ -125,7 +128,8 @@ impl Pool {
         let nodes = decode(pid, limits, max_instructions)?;
         let ir = lower_tree(&nodes)?;
         self.intern_ir(ir.clone());
-        self.pid_index.insert(key, ir.ir_hash);
+        self.pid_index.insert(key.clone(), ir.ir_hash);
+        self.dirty_pid_index.insert(key);
         self.enforce_budget();
         Ok(ir)
     }
@@ -231,6 +235,17 @@ impl Pool {
             return;
         }
         self.d0_ir_to_pair.insert(ir_hash, (mat_hash, sup_hash));
+        self.stats.disk_loads += 1;
+    }
+
+    /// Insert a persisted `(pid, limits) -> ir_hash` mapping loaded from disk
+    /// without marking it dirty or mutating `tracked_bytes`.
+    pub fn insert_loaded_pid_index(&mut self, pid: Nat, limits: Limits, ir_hash: IrHash) {
+        let key = (pid, limits);
+        if self.pid_index.contains_key(&key) {
+            return;
+        }
+        self.pid_index.insert(key, ir_hash);
         self.stats.disk_loads += 1;
     }
 
@@ -376,6 +391,10 @@ impl Pool {
         self.d0_ir_to_pair.iter()
     }
 
+    pub fn pid_index_entries(&self) -> impl Iterator<Item = (&(Nat, Limits), &IrHash)> {
+        self.pid_index.iter()
+    }
+
     pub fn dirty_ir_hashes(&self) -> impl Iterator<Item = &IrHash> {
         self.dirty_irs.iter()
     }
@@ -396,13 +415,20 @@ impl Pool {
         self.dirty_d0_links.iter()
     }
 
+    pub fn dirty_pid_index_entries(&self) -> impl Iterator<Item = (&(Nat, Limits), &IrHash)> {
+        self.dirty_pid_index
+            .iter()
+            .filter_map(|key| self.pid_index.get(key).map(|hash| (key, hash)))
+    }
+
     #[must_use]
     pub fn has_dirty(&self) -> bool {
         !(self.dirty_irs.is_empty()
             && self.dirty_matrices.is_empty()
             && self.dirty_supports.is_empty()
             && self.dirty_summaries.is_empty()
-            && self.dirty_d0_links.is_empty())
+            && self.dirty_d0_links.is_empty()
+            && self.dirty_pid_index.is_empty())
     }
 
     pub fn clear_dirty(&mut self) {
@@ -411,6 +437,7 @@ impl Pool {
         self.dirty_supports.clear();
         self.dirty_summaries.clear();
         self.dirty_d0_links.clear();
+        self.dirty_pid_index.clear();
     }
 
     pub fn note_disk_save(&mut self, count: u64) {
@@ -687,6 +714,8 @@ impl Pool {
                 Victim::Decomp(h) => self.decomp_cache.remove(&h).map_or(0, |e| e.bytes),
                 Victim::Ir(h) => {
                     self.pid_index.retain(|_, v| *v != h);
+                    self.dirty_pid_index
+                        .retain(|k| self.pid_index.contains_key(k));
                     self.dirty_irs.remove(&h);
                     self.ir_cache.remove(&h).map_or(0, |e| e.bytes)
                 }

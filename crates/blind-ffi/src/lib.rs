@@ -3,15 +3,17 @@ use blind_codec::{decode, encode, translate, Limits, Node, Row};
 use blind_core::{Pool, PoolConfig, StopResult};
 use blind_ir::RegionIr;
 use blind_store::DiskStore;
-use core::ffi::{c_char, CStr};
+use core::ffi::{c_char, c_int, CStr};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub struct BlindPool {
     pool: Pool,
     programs: Vec<Arc<RegionIr>>,
+    attached_disk: Option<(PathBuf, DiskStore)>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -146,6 +148,7 @@ pub extern "C" fn blind_pool_new(max_ram_bytes: u64, max_value_bits: u64) -> *mu
         Box::into_raw(Box::new(BlindPool {
             pool: Pool::new(cfg),
             programs: Vec::new(),
+            attached_disk: None,
         }))
     });
     res.unwrap_or(core::ptr::null_mut())
@@ -590,11 +593,18 @@ pub unsafe extern "C" fn blind_pool_save_disk(
             Err(e) => return err_json(e),
         };
         let bp = &mut *pool_ptr;
-        match DiskStore::open(path).and_then(|mut st| {
-            let n = st.save_pool_delta(&mut bp.pool)?;
-            let ds = st.stats()?;
-            Ok((n, ds))
-        }) {
+        let req_path = Path::new(path);
+        let res = match bp.attached_disk.as_mut() {
+            Some((attached_path, store)) if attached_path.as_path() == req_path => store
+                .save_pool_delta(&mut bp.pool)
+                .and_then(|n| store.stats().map(|ds| (n, ds))),
+            _ => DiskStore::open(req_path).and_then(|mut st| {
+                let n = st.save_pool_delta(&mut bp.pool)?;
+                let ds = st.stats()?;
+                Ok((n, ds))
+            }),
+        };
+        match res {
             Ok((written, ds)) => to_c_string(
                 serde_json::json!({
                     "ok": true,
@@ -635,6 +645,75 @@ pub unsafe extern "C" fn blind_pool_load_disk(
         }
     }))
     .unwrap_or_else(|_| err_json("panic in blind_pool_load_disk"))
+}
+
+/// Attach a persistent SQLite WAL cache to `pool_ptr`, hydrate cached entries into RAM,
+/// and keep the `DiskStore` connection open for zero-reopen delta flushes.
+/// Returns `0` on success, `-1` on null/invalid pointers or panic, `-2` on invalid UTF-8 path,
+/// and `-3` on SQLite store errors.
+///
+/// # Safety
+/// `pool_ptr` must be a valid non-null `BlindPool` pointer, `path_utf8` must be a valid
+/// null-terminated UTF-8 C string, and `out_loaded` must be a valid writable `u64` pointer.
+#[no_mangle]
+pub unsafe extern "C" fn blind_pool_attach_disk(
+    pool_ptr: *mut BlindPool,
+    path_utf8: *const c_char,
+    out_loaded: *mut u64,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if pool_ptr.is_null() || path_utf8.is_null() || out_loaded.is_null() {
+            return -1;
+        }
+        let Ok(path_str) = read_cstr(path_utf8) else {
+            return -2;
+        };
+        let bp = &mut *pool_ptr;
+        bp.attached_disk = None;
+        let path_buf = PathBuf::from(path_str);
+        let Ok(store) = DiskStore::open(&path_buf) else {
+            return -3;
+        };
+        let Ok(loaded) = store.load_into_pool(&mut bp.pool) else {
+            return -3;
+        };
+        *out_loaded = loaded as u64;
+        bp.attached_disk = Some((path_buf, store));
+        0
+    }))
+    .unwrap_or(-1)
+}
+
+/// Incrementally flush dirty entries from `pool_ptr` to its currently attached `DiskStore`
+/// without reopening the connection or running schema DDL.
+/// Returns `0` on success, `-1` on null pointers or panic, `-2` if no disk store is attached,
+/// and `-3` on SQLite store errors.
+///
+/// # Safety
+/// `pool_ptr` must be a valid non-null `BlindPool` pointer and `out_written` must be a valid
+/// writable `u64` pointer.
+#[no_mangle]
+pub unsafe extern "C" fn blind_pool_flush_disk(
+    pool_ptr: *mut BlindPool,
+    out_written: *mut u64,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if pool_ptr.is_null() || out_written.is_null() {
+            return -1;
+        }
+        let bp = &mut *pool_ptr;
+        let Some((_, ref mut store)) = bp.attached_disk else {
+            return -2;
+        };
+        match store.save_pool_delta(&mut bp.pool) {
+            Ok(written) => {
+                *out_written = written as u64;
+                0
+            }
+            Err(_) => -3,
+        }
+    }))
+    .unwrap_or(-1)
 }
 
 /// Prune cold LRU entries in a SQLite WAL cache down to `max_payload_bytes` and truncate WAL.
@@ -723,4 +802,82 @@ pub unsafe extern "C" fn blind_census_json(
         )
     })
     .unwrap_or_else(|_| err_json("panic in blind_census_json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn attached_disk_session_roundtrip_and_errors() {
+        let mut path = std::env::temp_dir();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        path.push(format!("blind_a4_ffi_attach_{stamp}.sqlite"));
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+
+        unsafe {
+            let p1 = blind_pool_new(0, 0);
+            assert!(!p1.is_null());
+
+            // Flushing before attaching must return -2.
+            let mut written = 999u64;
+            assert_eq!(blind_pool_flush_disk(p1, &mut written), -2);
+
+            let mut loaded = 999u64;
+            assert_eq!(blind_pool_attach_disk(p1, c_path.as_ptr(), &mut loaded), 0);
+            assert_eq!(loaded, 0);
+
+            let mut meta = BlindProgramMetaC {
+                program_id: 0,
+                ir_hash_lo: 0,
+                ir_hash_hi: 0,
+                width: 0,
+                depth: 0,
+                flags: 0,
+            };
+            assert_eq!(
+                blind_pool_analyze_u64(p1, 1771, 0, -1, -1, -1, -1, &mut meta),
+                0
+            );
+
+            assert_eq!(blind_pool_flush_disk(p1, &mut written), 0);
+            assert!(written >= 2);
+            // Second flush is a clean no-op.
+            assert_eq!(blind_pool_flush_disk(p1, &mut written), 0);
+            assert_eq!(written, 0);
+
+            // blind_pool_save_disk on same attached path reuses attached store cleanly.
+            assert_eq!(
+                blind_pool_analyze_u64(p1, 7, -1, -1, -1, -1, -1, &mut meta),
+                0
+            );
+            let save_ptr = blind_pool_save_disk(p1, c_path.as_ptr());
+            let save_str = CStr::from_ptr(save_ptr).to_str().unwrap().to_string();
+            blind_free_cstr(save_ptr);
+            assert!(save_str.contains("\"ok\":true"));
+
+            blind_pool_free(p1);
+
+            let p2 = blind_pool_new(0, 0);
+            assert_eq!(blind_pool_attach_disk(p2, c_path.as_ptr(), &mut loaded), 0);
+            assert!(loaded >= 4);
+            assert_eq!(
+                blind_pool_analyze_u64(p2, 1771, 0, -1, -1, -1, -1, &mut meta),
+                0
+            );
+            let st = (&*p2).pool.stats();
+            assert_eq!(st.ir_hits, 1);
+            assert_eq!(st.ir_misses, 0);
+            blind_pool_free(p2);
+        }
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
 }
