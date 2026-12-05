@@ -1,7 +1,15 @@
 use blind_bigint::{BitBudget, Nat};
 use blind_codec::{encode, Limits, Node, Row};
-use blind_core::d0::NatMatrix;
-use blind_core::l0::{eval_l0_collaborative, eval_l0_component, eval_l0_dynamic};
+use blind_core::d0::{
+    ComponentOrbitPlan, CrtQueryResult128, GuardFlowPlan, MaskKey, NatMatrix, SupportHash,
+    SupportMatrix,
+};
+use blind_core::hierarchy::lift::{
+    classify_hierarchy_kind, try_eval_l1_resource_loop, HierarchyClass,
+};
+use blind_core::l0::{
+    eval_l0_collaborative, eval_l0_component, eval_l0_dynamic, try_eval_synchronized_pair,
+};
 use blind_core::literal::eval_region_literal;
 use blind_core::{EvalError, Pool, PoolConfig, StopResult};
 use blind_ir::{classify_l0_topology, region_from_flat_ops, CompactOp, L0Topology};
@@ -522,29 +530,20 @@ fn boundary_t_all_zero_huge_t_and_stop_edge_cases() {
     );
     // T = 0 & T = 1 & all-zero
     for t in [0u64, 1, 7] {
-        assert_matches_literal(
-            &mut pool,
-            &d0_ir,
-            &nats(&[0; 8]),
-            &Nat::from_u64(t),
-            Some(0),
-            &format!("d0 all-zero t={t}"),
-        );
-        assert_matches_literal(
+        aml(&mut pool, &d0_ir, &nats(&[0; 8]), t, Some(0));
+        aml(
             &mut pool,
             &d0_ir,
             &nats(&[1, 0, 0, 2, 0, 5, 0, 0]),
-            &Nat::from_u64(t),
+            t,
             Some(5),
-            &format!("d0 step1 stop t={t}"),
         );
-        assert_matches_literal(
+        aml(
             &mut pool,
             &d0_ir,
             &nats(&[1, 0, 0, 2, 0, 5, 0, 0]),
-            &Nat::from_u64(t),
+            t,
             Some(1),
-            &format!("d0 sv init 0 t={t}"),
         );
     }
     // At T = 10^18 (10^18 % 3 == 1, 10^18 % 2 == 0): sv=3 is Never when x3>0 and x4>0 (both stay positive on 3<->4).
@@ -767,4 +766,213 @@ fn boundary_t_all_zero_huge_t_and_stop_edge_cases() {
         Some(0),
         "cyclic D0 10^18 vs literal Brent",
     );
+}
+
+fn add_cyc(ops: &mut Vec<CompactOp>, off: u32, len: u32) {
+    for i in (0..len).rev() {
+        ops.push(CompactOp::from_slices(
+            &[off + i],
+            &[],
+            &[off + (i + 1) % len],
+        ));
+    }
+}
+
+fn aml(p: &mut Pool, ir: &blind_ir::RegionIr, x0: &[Nat], t: u64, sv: Option<usize>) {
+    assert_matches_literal(p, ir, x0, &Nat::from_u64(t), sv, "audit");
+}
+
+#[test]
+fn l0_pair_budget_stop_hi_never_and_cascaded_multipair() {
+    let (cop, pair) = (CompactOp::from_slices, try_eval_synchronized_pair);
+    let mut b16 = tight_budget();
+    b16.max_value_bits = Some(16);
+    let g_ops = vec![
+        cop(&[0, 1], &[], &[2]),
+        cop(&[2], &[], &[0, 1]),
+        cop(&[3], &[], &[4, 5]),
+        cop(&[4], &[], &[0, 1]),
+        cop(&[5], &[], &[3]),
+    ];
+    let ok_in = nats(&[1, (1 << 16) - 250, 0, 200, 0, 0]);
+    let ok = pair(&g_ops, 6, &ok_in, &Nat::ONE, None, &b16, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ok.values[1], Nat::from_u64((1 << 16) - 50));
+    assert!(matches!(
+        pair(&g_ops, 6, &ok_in, &Nat::from_u64(2), None, &b16, true),
+        Err(EvalError::Budget(_))
+    ));
+
+    let (t_huge, b_def) = (Nat::from_u64(1_000_000_000_000), BitBudget::default());
+    let sr = pair(
+        &g_ops,
+        6,
+        &nats(&[1, 9, 0, 0, 0, 0]),
+        &t_huge,
+        Some(1),
+        &b_def,
+        true,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        !sr.terminated && sr.first_zero == StopResult::Never && sr.values[1] == Nat::from_u64(9)
+    );
+
+    let c_ops = vec![
+        cop(&[0, 1], &[], &[4]),
+        cop(&[4], &[], &[0, 1]),
+        cop(&[2, 3], &[], &[0, 1]),
+    ];
+    let c_ir = region_from_flat_ops(c_ops.clone(), 5);
+    let mut pool = Pool::default();
+    for u in [[5u64, 5, 3, 3, 1], [12, 4, 2, 9, 0], [3, 11, 8, 2, 4]] {
+        for sv in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
+            aml(&mut pool, &c_ir, &nats(&u), 17, sv);
+        }
+    }
+    let big = eval_l0_collaborative(
+        &c_ops,
+        5,
+        &nats(&[3, 11, 8, 2, 4]),
+        &t_huge,
+        Some(1),
+        &b_def,
+        true,
+    )
+    .unwrap();
+    assert!(
+        !big.terminated
+            && big.first_zero == StopResult::Never
+            && big.values[1] == Nat::from_u64(17)
+    );
+}
+
+#[test]
+fn d0_crt_huge_dormancy_early_stop_and_impossible() {
+    let (budget, t_huge) = (BitBudget::default(), Nat::from_u64(1_000_000_000_000));
+    let (mut ops, mut init, mut off, mut trig) = (Vec::new(), vec![Nat::ZERO; 48], 0u32, 0u64);
+    for len in [4u32, 6, 8, 12, 14] {
+        init[(off + 1) as usize] = Nat::ONE;
+        add_cyc(&mut ops, off, len);
+        trig |= 1u64 << (off + len - 1);
+        off += len;
+    }
+    let woken = GuardFlowPlan::new(ops.clone(), 48)
+        .evaluate_until_conjunctions(&init, &t_huge, None, &budget, &[trig])
+        .unwrap();
+    assert!(woken.triggered && woken.eval.steps == Nat::from_u64(15_014));
+
+    let mut early_ops = ops;
+    early_ops.push(CompactOp::from_slices(&[45], &[], &[46]));
+    init[45] = Nat::ONE;
+    let st = GuardFlowPlan::new(early_ops, 48)
+        .evaluate_until_conjunctions(&init, &t_huge, Some(45), &budget, &[trig])
+        .unwrap();
+    assert!(!st.triggered && st.eval.terminated);
+    assert_eq!(st.eval.first_zero, StopResult::Found(Nat::ONE));
+
+    let (mut cols, mut sm, mut co, mut pt) = (vec![0u64; 39], 0u64, 0usize, 0u64);
+    for len in [3usize, 5, 7, 11, 13] {
+        sm |= 1u64 << co;
+        for i in 0..len {
+            cols[co + i] = 1u64 << (co + (i + 1) % len);
+        }
+        pt |= 1u64 << (co + len - 1);
+        co += len;
+    }
+    let reach = cols.into_iter().map(MaskKey::from_u64).collect();
+    let smat = SupportMatrix {
+        width: 39,
+        cols_reach: reach,
+        hash: SupportHash([0; 16]),
+    };
+    let plan = ComponentOrbitPlan::from_support_u64(&smat, 39, sm).unwrap();
+    assert_eq!(
+        plan.earliest_any_event_u128(1_000_000_000_000, 1_000_000_050_000, None, 0, &[pt]),
+        CrtQueryResult128::HitAt(1_000_000_006_004)
+    );
+
+    let mut bops = vec![
+        CompactOp::from_slices(&[34, 35], &[], &[36]),
+        CompactOp::from_slices(&[37], &[14, 32], &[35]),
+    ];
+    add_cyc(&mut bops, 0, 15);
+    add_cyc(&mut bops, 15, 19);
+    let mut bi = vec![Nat::ZERO; 38];
+    (bi[0], bi[15], bi[34], bi[37]) = (Nat::ONE, Nat::ONE, Nat::from_u64(9), Nat::ONE);
+    let bad = eval_l0_collaborative(&bops, 38, &bi, &t_huge, Some(34), &budget, true).unwrap();
+    assert!(
+        !bad.terminated
+            && bad.first_zero == StopResult::Never
+            && bad.values[34] == Nat::from_u64(9)
+    );
+}
+
+#[test]
+fn hierarchy_lift_guarded_stripping_budget_and_tiny_ram() {
+    let mut pool = Pool::new(PoolConfig {
+        bit_budget: tight_budget(),
+        max_ram_bytes: 2048,
+        ..PoolConfig::default()
+    });
+    let r = |s: &[u32], g: &[u32], t: &[u32]| Node::Ordinary(Row::new(s, g, t));
+    let c = |t: u32, g: &[u32], cv: &[u32], b: Vec<Node>| Node::Call {
+        header: Row::new(&[t][..], g, cv),
+        body: b,
+    };
+    let tree = vec![
+        c(2, &[4], &[5], vec![r(&[0], &[], &[1]), r(&[1], &[], &[0])]),
+        r(&[6], &[], &[2, 7]),
+        r(&[7], &[], &[6]),
+        r(&[3, 8], &[], &[9]),
+        r(&[9], &[], &[8]),
+        c(
+            6,
+            &[],
+            &[],
+            vec![r(&[10], &[], &[11]), r(&[11], &[], &[10])],
+        ),
+    ];
+    let (pid, ord) = encode(&tree, &Limits::default()).unwrap();
+    let ir = pool.analyze(&pid, &Limits::default(), None).unwrap();
+    let pos = |v: u32| ord.iter().position(|&x| x == v).unwrap();
+    for gv in [0u64, 1] {
+        let mut init = vec![Nat::ZERO; ir.width];
+        for (v, val) in [(0, 5), (3, 20), (4, gv), (6, 3), (8, 2), (10, 7)] {
+            init[pos(v)] = Nat::from_u64(val);
+        }
+        aml(&mut pool, &ir, &init, 13, Some(pos(3)));
+    }
+    let l1_tree = vec![
+        r(&[2], &[], &[3, 6]),
+        r(&[6], &[], &[2]),
+        c(3, &[], &[], vec![r(&[0], &[], &[1, 7]), r(&[7], &[], &[1])]),
+        r(&[4, 0], &[], &[5]),
+        r(&[5], &[], &[0]),
+    ];
+    let (l1_pid, l1_ord) = encode(&l1_tree, &Limits::default()).unwrap();
+    let l1_ir = pool.analyze(&l1_pid, &Limits::default(), None).unwrap();
+    assert_eq!(
+        classify_hierarchy_kind(&l1_ir),
+        HierarchyClass::ConstantTimerLinear
+    );
+    let p1 = |v: u32| l1_ord.iter().position(|&x| x == v).unwrap();
+    let mut l1_init = vec![Nat::ZERO; l1_ir.width];
+    for (v, val) in [(0, 5), (1, 2), (2, 3), (4, 20)] {
+        l1_init[p1(v)] = Nat::from_u64(val);
+    }
+    aml(&mut pool, &l1_ir, &l1_init, 15, Some(p1(4)));
+    l1_init[p1(4)] = Nat::from_u64(1 << 25);
+    let err = try_eval_l1_resource_loop(
+        &mut pool,
+        &l1_ir,
+        &l1_init,
+        &Nat::from_u64(100),
+        Some(p1(4)),
+    );
+    assert!(matches!(err, Err(EvalError::Budget(_))));
+    pool.enforce_budget();
+    assert!(pool.stats().tracked_bytes <= 2048);
 }
