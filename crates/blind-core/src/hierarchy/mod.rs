@@ -3,9 +3,7 @@ pub mod summary;
 
 use blind_bigint::Nat;
 use blind_codec::{Node, Row};
-use blind_ir::{
-    decompose_region, lower_tree, region_from_flat_ops, CompactOp, RegionIr, RegionItem,
-};
+use blind_ir::{lower_tree, region_from_flat_ops, CompactOp, RegionIr, RegionItem};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
@@ -84,7 +82,7 @@ pub fn eval_region_with_pool(
         });
     }
 
-    let decomp = decompose_region(region);
+    let decomp = pool.get_or_decompose(region);
     if decomp.parts.len() <= 1 && decomp.write_only_sinks.is_empty() {
         return eval_single_component(pool, region, initial, steps, stop_variable);
     }
