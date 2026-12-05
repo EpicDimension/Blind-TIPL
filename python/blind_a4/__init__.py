@@ -172,6 +172,46 @@ def translate(pid: int, source: Limits | None = None, target: Limits | None = No
     return int(resp["pid"])
 
 
+def census(
+    start: int = 1,
+    count: int = 10_000,
+    limits: Limits | None = None,
+    samples: int = 5,
+    *,
+    max_depth: int | None = None,
+    max_deltas: int | None = None,
+    max_variables: int | None = None,
+    max_children: int | None = None,
+) -> dict:
+    if isinstance(start, bool):
+        raise TypeError("start must be an integer")
+    start_i = op_index(start)
+    if start_i < 1:
+        raise ValueError("start must be >= 1")
+    if isinstance(count, bool):
+        raise TypeError("count must be an integer")
+    count_i = op_index(count)
+    if count_i < 0:
+        raise ValueError("count must be >= 0")
+    if isinstance(samples, bool):
+        raise TypeError("samples must be an integer")
+    samples_i = op_index(samples)
+    if samples_i < 0:
+        raise ValueError("samples must be >= 0")
+
+    lim = _resolve_limits(limits, max_depth, max_deltas, max_variables, max_children)
+    nat = get_native()
+    ptr = nat.lib.blind_census_json(
+        str(start_i).encode("ascii"),
+        count_i,
+        lim.to_json_bytes(),
+        samples_i,
+    )
+    d = nat.take_json(ptr)
+    d.pop("ok", None)
+    return d
+
+
 class AnalyzedProgram:
     def __init__(self, pool: Pool, meta: dict) -> None:
         self._pool = pool
@@ -351,6 +391,21 @@ class Pool:
         d.pop("ok", None)
         return d
 
+    def prune_disk(self, path: str | Path, max_bytes: int) -> int:
+        if not self._ptr:
+            raise RuntimeError("Pool is closed")
+        if isinstance(max_bytes, bool):
+            raise TypeError("max_bytes must be an integer")
+        mb = op_index(max_bytes)
+        if mb < 0:
+            raise ValueError("max_bytes must be >= 0")
+        ptr = self._nat.lib.blind_pool_prune_disk(
+            str(path).encode("utf-8"),
+            mb,
+        )
+        d = self._nat.take_json(ptr)
+        return int(d["deleted"])
+
 
 __all__ = [
     "AnalyzedProgram",
@@ -361,6 +416,7 @@ __all__ = [
     "Limits",
     "Pool",
     "StopResult",
+    "census",
     "decode",
     "encode",
     "translate",

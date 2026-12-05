@@ -82,6 +82,32 @@ def run_d0_core(rounds: int) -> list[dict]:
         m = _bench_fn(lambda: pr.apply(init_r, steps=10**9 + 5), rounds)
         results.append({"suite": "d0_core", "case": "perm_12_cycle_T1e9", **m})
 
+        # 5. 12-variable non-functional SCC D0 system (three 4-var cyclic/linear blocks) at T = 10^9
+        scc_tree = (
+            ((0,), (), (1,)),
+            ((1,), (), (2,)),
+            ((2,), (), (3,)),
+            ((3,), (), (0, 4)),
+            ((4,), (), (5,)),
+            ((5,), (), (6,)),
+            ((6,), (), (7,)),
+            ((7,), (), (4, 8)),
+            ((8,), (), (9,)),
+            ((9,), (), (10,)),
+            ((10,), (), (11,)),
+            ((11,), (), (8,)),
+        )
+        pid_s, ord_s = ba.encode(scc_tree)
+        ps = pool.analyze(pid_s)
+        init_s = [0] * ps.width
+        init_s[ord_s[0]] = 2
+        init_s[ord_s[4]] = 1
+        init_s[ord_s[8]] = 3
+        o_scc, *_ = oracle_evaluate(ba.decode(pid_s), init_s, steps=20)
+        assert ps.apply(init_s, steps=20) == o_scc
+        m = _bench_fn(lambda: ps.apply(init_s, steps=10**9), rounds)
+        results.append({"suite": "d0_core", "case": "d0_scc_12var_T1e9", **m})
+
     return results
 
 

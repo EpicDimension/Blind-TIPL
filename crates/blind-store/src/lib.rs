@@ -407,6 +407,88 @@ impl DiskStore {
             total_payload_bytes: bytes as usize,
         })
     }
+
+    /// Evict oldest cached entries across all payload tables until `total_payload_bytes <= max_payload_bytes`.
+    /// Also removes any orphaned `d0_links` whose `ir_hash` was deleted from `ir_programs`.
+    pub fn prune_lru(&mut self, max_payload_bytes: usize) -> Result<usize, StoreError> {
+        const BATCH_SIZE: usize = 64;
+        let mut total_deleted = 0usize;
+
+        loop {
+            let current_bytes = self.stats()?.total_payload_bytes;
+            if current_bytes <= max_payload_bytes {
+                break;
+            }
+            let excess = current_bytes - max_payload_bytes;
+
+            let candidates: Vec<(i64, Vec<u8>, usize)> = {
+                let mut stmt = self.conn.prepare(
+                    "SELECT tbl, key_hash, payload_len FROM (
+                        SELECT 0 AS tbl, ir_hash AS key_hash, LENGTH(canonical_blob) AS payload_len, updated_at FROM ir_programs
+                        UNION ALL
+                        SELECT 1 AS tbl, mat_hash AS key_hash, LENGTH(data) AS payload_len, updated_at FROM matrices
+                        UNION ALL
+                        SELECT 2 AS tbl, sup_hash AS key_hash, LENGTH(orbits_blob) AS payload_len, updated_at FROM supports
+                        UNION ALL
+                        SELECT 3 AS tbl, ir_hash AS key_hash, LENGTH(payload) AS payload_len, updated_at FROM summaries
+                    )
+                    ORDER BY updated_at ASC
+                    LIMIT ?1",
+                )?;
+                let mut rows = stmt.query([BATCH_SIZE as i64])?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let tbl: i64 = row.get(0)?;
+                    let key_hash: Vec<u8> = row.get(1)?;
+                    let payload_len: i64 = row.get(2)?;
+                    out.push((tbl, key_hash, payload_len.max(0) as usize));
+                }
+                out
+            };
+
+            if candidates.is_empty() {
+                break;
+            }
+
+            let tx = self.conn.transaction()?;
+            let mut freed = 0usize;
+            let mut round_deleted = 0usize;
+            for (tbl, key_hash, payload_len) in candidates {
+                let sql = match tbl {
+                    0 => "DELETE FROM ir_programs WHERE ir_hash = ?1",
+                    1 => "DELETE FROM matrices WHERE mat_hash = ?1",
+                    2 => "DELETE FROM supports WHERE sup_hash = ?1",
+                    3 => "DELETE FROM summaries WHERE ir_hash = ?1",
+                    _ => continue,
+                };
+                let n = tx.execute(sql, [key_hash.as_slice()])?;
+                round_deleted += n;
+                freed += payload_len;
+                if freed >= excess && round_deleted > 0 {
+                    break;
+                }
+            }
+            let orphan_deleted = tx.execute(
+                "DELETE FROM d0_links WHERE ir_hash NOT IN (SELECT ir_hash FROM ir_programs)",
+                [],
+            )?;
+            tx.commit()?;
+
+            total_deleted += round_deleted + orphan_deleted;
+            if round_deleted == 0 {
+                break;
+            }
+        }
+
+        Ok(total_deleted)
+    }
+
+    /// Checkpoint and truncate the SQLite WAL log so reclaimed disk space is released.
+    pub fn checkpoint_truncate(&self) -> Result<(), StoreError> {
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -550,6 +632,63 @@ mod tests {
             assert_eq!(store.save_pool_delta(&mut pool2).unwrap(), 0);
         }
 
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn sqlite_wal_prune_lru_and_checkpoint_truncate() {
+        let mut path = std::env::temp_dir();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        path.push(format!("blind_a4_prune_test_{stamp}.sqlite"));
+
+        let mut store = DiskStore::open(&path).unwrap();
+        let mut pool = Pool::default();
+        for pid in [7u64, 1771, 1879, 2402, 2420] {
+            let ir = pool
+                .analyze(&Nat::from_u64(pid), &Limits::l0(), None)
+                .unwrap();
+            let init = vec![Nat::from_u64(2); ir.width];
+            let _ = pool
+                .evaluate(&ir, &init, &Nat::from_u64(10), Some(0))
+                .unwrap();
+        }
+        store.save_pool_delta(&mut pool).unwrap();
+
+        let before = store.stats().unwrap();
+        assert!(before.total_payload_bytes > 0);
+        assert!(before.ir_rows >= 5);
+
+        let target = before.total_payload_bytes / 2;
+        let deleted = store.prune_lru(target).unwrap();
+        assert!(deleted > 0);
+        let after = store.stats().unwrap();
+        assert!(after.total_payload_bytes <= target);
+
+        // Verify no orphaned d0_links remain.
+        let orphan_count: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM d0_links WHERE ir_hash NOT IN (SELECT ir_hash FROM ir_programs)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphan_count, 0);
+
+        // Pruning down to 0 clears all tables cleanly and stops without infinite looping.
+        let deleted_rest = store.prune_lru(0).unwrap();
+        assert!(deleted_rest > 0);
+        assert_eq!(store.stats().unwrap().total_payload_bytes, 0);
+        assert_eq!(store.prune_lru(0).unwrap(), 0);
+
+        store.checkpoint_truncate().unwrap();
+
+        drop(store);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));

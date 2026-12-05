@@ -49,6 +49,7 @@ class NativeLib:
         c_char_p = ctypes.c_char_p
         c_void_p = ctypes.c_void_p
         c_u64 = ctypes.c_uint64
+        c_u32 = ctypes.c_uint32
         c_i64 = ctypes.c_int64
         c_i32 = ctypes.c_int32
         c_usize = ctypes.c_size_t
@@ -102,6 +103,12 @@ class NativeLib:
 
         lib.blind_pool_load_disk.argtypes = [c_void_p, c_char_p]
         lib.blind_pool_load_disk.restype = c_void_p
+
+        lib.blind_pool_prune_disk.argtypes = [c_char_p, c_u64]
+        lib.blind_pool_prune_disk.restype = c_void_p
+
+        lib.blind_census_json.argtypes = [c_char_p, c_u64, c_char_p, c_u32]
+        lib.blind_census_json.restype = c_void_p
 
     def take_json(self, ptr: int) -> dict:
         if not ptr:
