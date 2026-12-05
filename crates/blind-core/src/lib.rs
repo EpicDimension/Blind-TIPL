@@ -1,3 +1,4 @@
+pub mod census;
 pub mod d0;
 pub mod hierarchy;
 pub mod l0;
@@ -5,6 +6,7 @@ pub mod literal;
 pub mod pool;
 pub mod types;
 
+pub use census::{classify_region_engine, run_census, CensusClassStats, CensusReport, EngineClass};
 pub use pool::Pool;
 pub use types::{EvalError, EvalResult, PoolConfig, PoolStats, StopResult};
 

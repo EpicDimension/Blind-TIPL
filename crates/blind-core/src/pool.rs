@@ -1,7 +1,7 @@
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
 use blind_ir::{lower_tree, CompactOp, IrHash, RegionIr};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 use crate::d0::{
@@ -31,6 +31,11 @@ pub struct Pool {
     guard_flows: FxHashMap<IrHash, CacheEntry<GuardFlowPlan>>,
     child_summaries: FxHashMap<IrHash, CacheEntry<ChildSummary>>,
     d0_ir_to_pair: FxHashMap<IrHash, (MatrixHash, SupportHash)>,
+    dirty_irs: FxHashSet<IrHash>,
+    dirty_matrices: FxHashSet<MatrixHash>,
+    dirty_supports: FxHashSet<SupportHash>,
+    dirty_summaries: FxHashSet<IrHash>,
+    dirty_d0_links: FxHashSet<IrHash>,
 }
 
 impl Default for Pool {
@@ -58,6 +63,11 @@ impl Pool {
             guard_flows: FxHashMap::default(),
             child_summaries: FxHashMap::default(),
             d0_ir_to_pair: FxHashMap::default(),
+            dirty_irs: FxHashSet::default(),
+            dirty_matrices: FxHashSet::default(),
+            dirty_supports: FxHashSet::default(),
+            dirty_summaries: FxHashSet::default(),
+            dirty_d0_links: FxHashSet::default(),
         }
     }
 
@@ -127,6 +137,7 @@ impl Pool {
                 last_used: now,
             },
         );
+        self.dirty_irs.insert(hash);
         hash
     }
 
@@ -153,6 +164,7 @@ impl Pool {
                     last_used: now,
                 },
             );
+            self.dirty_matrices.insert(mhash);
             arc
         };
 
@@ -174,9 +186,42 @@ impl Pool {
                     last_used: now,
                 },
             );
+            self.dirty_supports.insert(shash);
         }
 
         (mhash, shash, mat_arc)
+    }
+
+    pub fn insert_loaded_ir(&mut self, ir: Arc<RegionIr>) {
+        let hash = ir.ir_hash;
+        if self.ir_cache.contains_key(&hash) {
+            return;
+        }
+        let bytes = ir.approx_bytes();
+        let now = self.tick();
+        self.tracked_bytes += bytes;
+        self.ir_cache.insert(
+            hash,
+            CacheEntry {
+                value: ir,
+                bytes,
+                last_used: now,
+            },
+        );
+        self.stats.disk_loads += 1;
+    }
+
+    pub fn insert_loaded_d0_link(
+        &mut self,
+        ir_hash: IrHash,
+        mat_hash: MatrixHash,
+        sup_hash: SupportHash,
+    ) {
+        if self.d0_ir_to_pair.contains_key(&ir_hash) {
+            return;
+        }
+        self.d0_ir_to_pair.insert(ir_hash, (mat_hash, sup_hash));
+        self.stats.disk_loads += 1;
     }
 
     pub fn insert_loaded_matrix(&mut self, mat: NatMatrix) {
@@ -239,6 +284,27 @@ impl Pool {
         self.ir_cache.get(hash).map(|e| &e.value)
     }
 
+    pub fn get_matrix(&self, hash: &MatrixHash) -> Option<&Arc<NatMatrix>> {
+        self.matrix_cache.get(hash).map(|e| &e.value)
+    }
+
+    pub fn get_support(&self, hash: &SupportHash) -> Option<&SupportGraph> {
+        self.support_cache.get(hash).map(|e| &e.value)
+    }
+
+    pub fn get_summary(&self, hash: &IrHash) -> Option<&ChildSummary> {
+        self.child_summaries.get(hash).map(|e| &e.value)
+    }
+
+    pub fn get_d0_link(&self, hash: &IrHash) -> Option<&(MatrixHash, SupportHash)> {
+        self.d0_ir_to_pair.get(hash)
+    }
+
+    #[must_use]
+    pub const fn pid_index(&self) -> &FxHashMap<(Nat, Limits), IrHash> {
+        &self.pid_index
+    }
+
     pub fn ir_entries(&self) -> impl Iterator<Item = (&IrHash, &Arc<RegionIr>)> {
         self.ir_cache.iter().map(|(h, e)| (h, &e.value))
     }
@@ -253,6 +319,47 @@ impl Pool {
 
     pub fn summary_entries(&self) -> impl Iterator<Item = (&IrHash, &ChildSummary)> {
         self.child_summaries.iter().map(|(h, e)| (h, &e.value))
+    }
+
+    pub fn d0_links(&self) -> impl Iterator<Item = (&IrHash, &(MatrixHash, SupportHash))> {
+        self.d0_ir_to_pair.iter()
+    }
+
+    pub fn dirty_ir_hashes(&self) -> impl Iterator<Item = &IrHash> {
+        self.dirty_irs.iter()
+    }
+
+    pub fn dirty_matrix_hashes(&self) -> impl Iterator<Item = &MatrixHash> {
+        self.dirty_matrices.iter()
+    }
+
+    pub fn dirty_support_hashes(&self) -> impl Iterator<Item = &SupportHash> {
+        self.dirty_supports.iter()
+    }
+
+    pub fn dirty_summary_hashes(&self) -> impl Iterator<Item = &IrHash> {
+        self.dirty_summaries.iter()
+    }
+
+    pub fn dirty_d0_link_hashes(&self) -> impl Iterator<Item = &IrHash> {
+        self.dirty_d0_links.iter()
+    }
+
+    #[must_use]
+    pub fn has_dirty(&self) -> bool {
+        !(self.dirty_irs.is_empty()
+            && self.dirty_matrices.is_empty()
+            && self.dirty_supports.is_empty()
+            && self.dirty_summaries.is_empty()
+            && self.dirty_d0_links.is_empty())
+    }
+
+    pub fn clear_dirty(&mut self) {
+        self.dirty_irs.clear();
+        self.dirty_matrices.clear();
+        self.dirty_supports.clear();
+        self.dirty_summaries.clear();
+        self.dirty_d0_links.clear();
     }
 
     pub fn note_disk_save(&mut self, count: u64) {
@@ -292,6 +399,7 @@ impl Pool {
                 last_used: now,
             },
         );
+        self.dirty_summaries.insert(ir_hash);
         self.enforce_budget();
         summary
     }
@@ -311,6 +419,7 @@ impl Pool {
             let mat = NatMatrix::from_d0_ops(ops, width);
             let (mh, sh, _) = self.intern_matrix_and_support(mat);
             self.d0_ir_to_pair.insert(ir_hash, (mh, sh));
+            self.dirty_d0_links.insert(ir_hash);
             (mh, sh)
         };
 
@@ -340,6 +449,9 @@ impl Pool {
             let stop_res = sentry.value.first_zero(&start_mask, sv);
             let new_bytes = sentry.value.approx_bytes();
             sentry.bytes = new_bytes;
+            if new_bytes != old_bytes {
+                self.dirty_supports.insert(shash);
+            }
             self.tracked_bytes = self.tracked_bytes.saturating_sub(old_bytes) + new_bytes;
             self.enforce_budget();
 
@@ -469,12 +581,22 @@ impl Pool {
                 break;
             };
             let removed_bytes = match victim {
-                Victim::Matrix(h) => self.matrix_cache.remove(&h).map_or(0, |e| e.bytes),
-                Victim::Support(h) => self.support_cache.remove(&h).map_or(0, |e| e.bytes),
+                Victim::Matrix(h) => {
+                    self.dirty_matrices.remove(&h);
+                    self.matrix_cache.remove(&h).map_or(0, |e| e.bytes)
+                }
+                Victim::Support(h) => {
+                    self.dirty_supports.remove(&h);
+                    self.support_cache.remove(&h).map_or(0, |e| e.bytes)
+                }
                 Victim::GuardFlow(h) => self.guard_flows.remove(&h).map_or(0, |e| e.bytes),
-                Victim::Summary(h) => self.child_summaries.remove(&h).map_or(0, |e| e.bytes),
+                Victim::Summary(h) => {
+                    self.dirty_summaries.remove(&h);
+                    self.child_summaries.remove(&h).map_or(0, |e| e.bytes)
+                }
                 Victim::Ir(h) => {
                     self.pid_index.retain(|_, v| *v != h);
+                    self.dirty_irs.remove(&h);
                     self.ir_cache.remove(&h).map_or(0, |e| e.bytes)
                 }
             };
