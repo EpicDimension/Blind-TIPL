@@ -48,7 +48,11 @@ pub fn eval_region_inductive(
 
     while !rem.is_zero() {
         if in_stall_burst {
-            let probe_limit = (16usize << stall_count.saturating_sub(1).min(4)).min(256) as u64;
+            let probe_limit = match stall_count {
+                1 => 1,
+                2 => 4,
+                _ => (16usize << (stall_count - 3).min(4)).min(256),
+            } as u64;
             if let Some(res) = run_brent_core_probe(
                 pool,
                 region,
