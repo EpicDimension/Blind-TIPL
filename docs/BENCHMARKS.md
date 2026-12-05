@@ -29,32 +29,30 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
 .\target\release\blind.exe census --start 1 --count 1000000 --quotient
 ```
 
-## Verified v0.4.0 Worktree Census & Quick Snapshot (Wave 7)
+## Verified v0.4.0 Gate 8 Census, Full Benchmarks & Blind-V3 Comparison
 
-Measured in the Wave 7 worktree (`blind.exe` release build + `python benchmarks/run.py --mode quick`).
-> [!NOTE]
-> The final Gate 8 `benchmarks/run.py --mode full` and `Blind-V3` comparison (`compare_v3.py`) tables will be appended by the coordinator after Wave 8 merge.
+Measured on merged `master` (`blind.exe` release build + `python benchmarks/run.py --mode full` + `python benchmarks/compare_v3.py --mode quick`):
 
-### Engine Coverage Census (`1..1,000,000`, `32-bit`, `64-bit` & Quotient Compression)
+### Engine Coverage Census (`1,000,000` PIDs across `1..1M`, `32-bit tail`, `64-bit tail` & ROBDD Quotient)
 
-**L0 1M (`blind.exe census --l0 --start 1 --count 1000000 --quotient`):** 1,000,000 decoded, 0 errors, `419.05 ms` (`2,386,369 PIDs/s`), **`99.98%` covered (`242 GeneralL0`, `0.02%`)**:
+**L0 1M (`blind.exe census --l0 --start 1 --count 1000000 --samples 6 --quotient`):** 1,000,000 decoded, 0 errors, `399.61 ms` (`2,502,441 PIDs/s`), **`99.98%` covered (`242 GeneralL0`, `0.02%`)**:
 
 | Engine Class | Count | Share | Samples |
 |---|---:|---:|---|
-| NonrenewableL0 | 492969 | 49.30% | 2, 4, 6, 8, 10 |
-| FiniteSupplyL0 | 263034 | 26.30% | 691, 697, 727, 733, 763 |
-| GuardFlowD0 | 155833 | 15.58% | 3, 5, 9, 11, 15 |
-| ResourceLoopDeltaClosed | 50085 | 5.01% | 1771, 1879, 2402, 2420, 2421 |
-| PureD0Unguarded | 32629 | 3.26% | 1, 7, 13, 19, 25 |
-| SynchronizedPairL0 | 2184 | 0.22% | 4693, 4801, 5991, 6099, 6398 |
-| ResourceLoopAutonomousD0 | 2112 | 0.21% | 40633, 40741, 44521, 44629, 48409 |
-| PostPass1PrefixL0 | 912 | 0.09% | 154142, 155324, 161918, 166988, 169694 |
-| GeneralL0 | 242 | 0.02% | 260084, 271748, 328255, 365299, 376963 |
+| NonrenewableL0 | 492969 | 49.30% | 2, 4, 6, 8, 10, 12 |
+| FiniteSupplyL0 | 263034 | 26.30% | 691, 697, 727, 733, 763, 769 |
+| GuardFlowD0 | 155833 | 15.58% | 3, 5, 9, 11, 15, 17 |
+| ResourceLoopDeltaClosed | 50085 | 5.01% | 1771, 1879, 2402, 2420, 2421, 2425 |
+| PureD0Unguarded | 32629 | 3.26% | 1, 7, 13, 19, 25, 31 |
+| SynchronizedPairL0 | 2184 | 0.22% | 4693, 4801, 5991, 6099, 6398, 7289 |
+| ResourceLoopAutonomousD0 | 2112 | 0.21% | 40633, 40741, 44521, 44629, 48409, 48517 |
+| PostPass1PrefixL0 | 912 | 0.09% | 154142, 155324, 161918, 166988, 169694, 177470 |
+| GeneralL0 | 242 | 0.02% | 260084, 271748, 328255, 365299, 376963, 400376 |
 
 - **L0 1M Quotient (`PureD0Unguarded`):** `total=32629`, `unique=1710`, **`compression=19.08x`** (top class: `c63c0201b0dff09346ada91c11914ade`, count `1689`, `5.18%`, min PID `649`).
 - **L0 1M Quotient (`GuardFlowD0`, canonical `LeafMatrixHash`):** `total=155833`, `unique=80045`, **`compression=1.95x`** (top class: `5873fc93143c0b6a18df10efd359115a`, count `564`, `0.36%`, min PID `631`).
 
-**Canonical 1M (`blind.exe census --start 1 --count 1000000 --quotient`):** 1,000,000 decoded, 0 errors, `432.24 ms` (`2,313,548 PIDs/s`), **`26 GeneralL0` (`0.00%`, `99.9974%` covered)**:
+**Canonical 1M (`blind.exe census --start 1 --count 1000000 --samples 5 --quotient`):** 1,000,000 decoded, 0 errors, `441.52 ms` (`2,264,928 PIDs/s`), **`26 GeneralL0` (`0.00%`, `99.9974%` covered)**:
 
 | Engine Class | Count | Share | Samples |
 |---|---:|---:|---|
@@ -84,40 +82,71 @@ Measured in the Wave 7 worktree (`blind.exe` release build + `python benchmarks/
 - **Canonical 1M Quotient (`PureD0Unguarded`):** `total=19351`, `unique=1229`, **`compression=15.75x`** (top class: `c63c0201b0dff09346ada91c11914ade`, count `1035`, `5.35%`, min PID `881`).
 - **Canonical 1M Quotient (`GuardFlowD0`, canonical `LeafMatrixHash`):** `total=90139`, `unique=49864`, **`compression=1.81x`** (top class: `5873fc93143c0b6a18df10efd359115a`, count `396`, `0.44%`, min PID `859`).
 
-**L0 32-bit Frontier (`blind.exe census --l0 --start 4293967296 --count 100000`):** 100,000 decoded, 0 errors, `50.31 ms` (`1,987,803 PIDs/s`), **`99.36%` covered (`636 GeneralL0`, `0.64%`)**:
-- `FiniteSupplyL0`: `42716` (`42.72%`), `NonrenewableL0`: `33131` (`33.13%`), `ResourceLoopDeltaClosed`: `10438` (`10.44%`), `GuardFlowD0`: `9922` (`9.92%`), `PureD0Unguarded`: `1600` (`1.60%`), `ResourceLoopAutonomousD0`: `731` (`0.73%`), `GeneralL0`: `636` (`0.64%`), `PostPass1PrefixL0`: `605` (`0.60%`), `SynchronizedPairL0`: `220` (`0.22%`), `ResourceLoopMixed`: `1` (`0.00%`).
+**L0 32-bit Tail 1M (`blind.exe census --l0 --start 4293967296 --count 1000000 --samples 6`):** 1,000,000 decoded, 0 errors, `477.92 ms` (`2,092,400 PIDs/s`), **`99.49%` covered (`5,066 GeneralL0`, `0.51%`)**:
+- `FiniteSupplyL0`: `424074` (`42.41%`), `NonrenewableL0`: `333644` (`33.36%`), `ResourceLoopDeltaClosed`: `110627` (`11.06%`), `GuardFlowD0`: `95346` (`9.53%`), `PureD0Unguarded`: `15980` (`1.60%`), `ResourceLoopAutonomousD0`: `7977` (`0.80%`), `GeneralL0`: `5066` (`0.51%`), `PostPass1PrefixL0`: `5056` (`0.51%`), `SynchronizedPairL0`: `2204` (`0.22%`), `ResourceLoopMixed`: `26` (`0.00%`).
 
-**L0 64-bit Frontier (`blind.exe census --l0 --start 18446744073709451616 --count 100000`):** 100,000 decoded, 0 errors, `98.55 ms` (`1,014,752 PIDs/s`), **`97.51%` covered (`2,493 GeneralL0`, `2.49%`)**:
-- `FiniteSupplyL0`: `50793` (`50.79%`), `ResourceLoopDeltaClosed`: `21453` (`21.45%`), `NonrenewableL0`: `16190` (`16.19%`), `GuardFlowD0`: `3993` (`3.99%`), `GeneralL0`: `2493` (`2.49%`), `ResourceLoopAutonomousD0`: `2182` (`2.18%`), `PostPass1PrefixL0`: `1792` (`1.79%`), `PureD0Unguarded`: `561` (`0.56%`), `SynchronizedPairL0`: `459` (`0.46%`), `ResourceLoopMixed`: `84` (`0.08%`).
+**L0 64-bit Tail 1M (`blind.exe census --l0 --start 18446744073708551616 --count 1000000 --samples 6`):** 1,000,000 decoded, 0 errors, `820.74 ms` (`1,218,410 PIDs/s`), **`97.42%` covered (`25,789 GeneralL0`, `2.58%`)**:
+- `FiniteSupplyL0`: `506996` (`50.70%`), `ResourceLoopDeltaClosed`: `222979` (`22.30%`), `NonrenewableL0`: `148380` (`14.84%`), `GuardFlowD0`: `42608` (`4.26%`), `GeneralL0`: `25789` (`2.58%`), `ResourceLoopAutonomousD0`: `22848` (`2.28%`), `PostPass1PrefixL0`: `19885` (`1.99%`), `PureD0Unguarded`: `5124` (`0.51%`), `SynchronizedPairL0`: `4080` (`0.41%`), `ResourceLoopMixed`: `1311` (`0.13%`).
 
-### North Star `benchmarks/run.py --mode quick` (Wave 7 Worktree Snapshot)
+### North Star `benchmarks/run.py --mode full` vs v0.3.0 (`Geomean Speedup: 1.508x`)
 
-| Suite | Case | p50 (us) | p95 (us) | Extra |
-|---|---|---:|---:|---|
-| d0_core | pid7_hot_stop | 2.60 | 4.60 | |
-| d0_core | fib_2x2_T200_bigint | 17.00 | 21.70 | |
-| d0_core | guard_flow_cycle_T1e9 | 2.70 | 3.00 | |
-| d0_core | perm_12_cycle_T1e9 | 2.80 | 3.00 | |
-| d0_core | d0_scc_12var_T1e9 | 11.70 | 11.80 | |
-| l0_deltas | pid1771_T1e12_stop | 7.60 | 7.80 | |
-| l0_deltas | loops_1879_2402_2420_T500 | 22.00 | 23.10 | |
-| l0_deltas | quadratic_induction_T1e6 | 10.20 | 10.60 | |
-| l0_deltas | dormant_delta_d0_wake_T5183 | 239.40 | 272.00 | |
-| l0_deltas | dormant_delta_crt_1M_steps | 914.10 | 965.70 | |
-| hierarchy_xd | xd_divmod_1e9_7 | 15.20 | 18.00 | |
-| hierarchy_xd | script_arithmetic.xd | 234.20 | 335.40 | |
-| hierarchy_xd | xd_triangular_100k | 8.30 | 8.90 | |
-| hierarchy_xd | xd_binomial_inv2_5e9 | 17.20 | 17.70 | |
-| hierarchy_xd | script_binomial_inverse.xd | 233.00 | 271.70 | |
-| hierarchy_xd | xd_stern_brocot_1e9_7 | 20.30 | 25.20 | |
-| hierarchy_xd | script_stern_brocot.xd | 200.10 | 214.10 | |
-| hierarchy_xd | script_counter_machine.xd | 192.50 | 299.50 | |
-| mnemotechnics | 50_pids_cold_cook_and_save | 21377.50 | 21377.50 | RAM=50.6 KiB, Disk=2.3 KiB |
-| mnemotechnics | 50_pids_warm_ram_eval | 197.00 | 202.50 | RAM=50.6 KiB, Disk=2.3 KiB |
-| mnemotechnics | 50_pids_sqlite_wal_reload_eval | 1434.90 | 1557.30 | RAM=50.6 KiB, Disk=2.3 KiB |
-| mnemotechnics | 50_plus_10_incremental_delta_save | 11942.00 | 12899.10 | RAM=50.6 KiB, Disk=2.3 KiB |
-| mnemotechnics | attached_wal_incremental_flush_10 | 10958.80 | 11525.40 | RAM=50.6 KiB, Disk=2.3 KiB |
-| throughput_corpus | 200_mixed_pids_analyze_eval_T5 | 646.40 | 683.00 | RAM=227.7 KiB, 309,406 PIDs/s |
+| Suite | Case | p50 (us) | p95 (us) | Speedup vs v0.3.0 | Extra |
+|---|---|---:|---:|---:|---|
+| d0_core | pid7_hot_stop | 2.30 | 3.40 | 0.96x | |
+| d0_core | fib_2x2_T200_bigint | 16.55 | 19.70 | 0.98x | |
+| d0_core | guard_flow_cycle_T1e9 | 2.60 | 2.90 | 1.00x | |
+| d0_core | perm_12_cycle_T1e9 | 2.80 | 3.00 | 1.00x | |
+| d0_core | d0_scc_12var_T1e9 | 11.60 | 11.80 | 0.99x | |
+| l0_deltas | pid1771_T1e12_stop | 7.20 | 7.40 | 0.89x | |
+| l0_deltas | loops_1879_2402_2420_T500 | 21.80 | 22.20 | 0.95x | |
+| l0_deltas | quadratic_induction_T1e6 | 10.30 | 11.60 | 1.00x | |
+| l0_deltas | dormant_delta_d0_wake_T5183 | 264.15 | 311.60 | 0.80x | |
+| l0_deltas | dormant_delta_crt_1M_steps | 912.90 | 1013.60 | **199.18x** | Multi-stage CRT relay |
+| hierarchy_xd | xd_divmod_1e9_7 | 14.70 | 17.00 | 1.25x | |
+| hierarchy_xd | script_arithmetic.xd | 214.85 | 391.20 | **2.32x** | Direct `.xd` interpreter |
+| hierarchy_xd | xd_triangular_100k | 8.20 | 8.50 | 1.13x | |
+| hierarchy_xd | xd_binomial_inv2_5e9 | 17.60 | 18.10 | 1.17x | |
+| hierarchy_xd | script_binomial_inverse.xd | 223.35 | 244.70 | **2.63x** | Direct `.xd` interpreter |
+| hierarchy_xd | xd_stern_brocot_1e9_7 | 19.90 | 20.50 | 1.13x | |
+| hierarchy_xd | script_stern_brocot.xd | 199.00 | 314.70 | **7.96x** | Direct `.xd` interpreter |
+| hierarchy_xd | script_counter_machine.xd | 176.55 | 198.20 | **2.24x** | Direct `.xd` interpreter |
+| mnemotechnics | 50_pids_cold_cook_and_save | 22889.10 | 22889.10 | 0.98x | RAM=50.6 KiB, Disk=2.3 KiB, dRAM=+11.6 KiB, dDisk=+0.0 KiB |
+| mnemotechnics | 50_pids_warm_ram_eval | 197.65 | 201.00 | 0.86x | RAM=50.6 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_pids_sqlite_wal_reload_eval | 1421.90 | 1542.10 | 0.97x | RAM=50.6 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_plus_10_incremental_delta_save | 11886.10 | 12257.40 | 0.93x | RAM=50.6 KiB, Disk=2.3 KiB |
+| mnemotechnics | attached_wal_incremental_flush_10 | 9992.20 | 11717.10 | 1.00x | RAM=50.6 KiB, Disk=2.3 KiB |
+| throughput_corpus | 200_mixed_pids_analyze_eval_T5 | 644.00 | 773.60 | 0.99x | RAM=227.7 KiB, **310,559 PIDs/s** |
+
+### Head-to-Head: Blind-A4 v0.4.0 (`blind_ffi.dll`) vs Blind-V3 (Python Engine, `compare_v3.py --mode quick`)
+
+Executed read-only against `3_PID_system` (`23/24` matched cases with 100% parity; **Geometric mean speedup A4/V3: `2.65x`**; `dormant_delta_crt_1M_steps` timed out in Blind-V3 at `>3.0s`):
+
+| Case | Blind-A4 p50 (us) | Blind-V3 p50 (us) | Speedup A4/V3 | Parity / RAM / Notes |
+|---|---:|---:|---:|---|
+| pid7_T2_stop0 | 2.60 | 4.80 | 1.85x | parity OK |
+| fib_2x2_T200 | 17.70 | 5.00 | 0.28x | BigInt parity OK (FFI ctypes marshaling overhead on single small call) |
+| perm_12_cycle_T1e9_5 | 2.90 | 7.60 | 2.62x | parity OK |
+| d0_scc_12var_T1e9 | 13.00 | 5.50 | 0.42x | BigInt parity OK (FFI ctypes marshaling overhead on single small call) |
+| guard_flow_cycle_T1e9 | 2.90 | 4.20 | 1.45x | parity OK |
+| dormant_delta_d0_wake_T5183 | 240.20 | 94780.80 | **394.59x** | parity OK |
+| dormant_delta_crt_1M_steps | 768.75 | TIMEOUT | **N/A** | V3 timed out (>3.0s) |
+| pid1771_T1e12_stop2 | 6.90 | 31.80 | 4.61x | parity OK |
+| loops_1879_2402_2420_T500 | 19.50 | 23.70 | 1.22x | parity OK |
+| quadratic_induction_T2e6_stop | 15.10 | 199.95 | **13.24x** | parity OK |
+| pair_4693_T1e9 | 7.00 | 6.20 | 0.89x | apply+stop parity OK |
+| pair_5990_T1e9 | 12.40 | 22.00 | 1.77x | apply+stop parity OK |
+| pair_6398_T1e9 | 4.30 | 4.00 | 0.93x | apply+stop parity OK |
+| cross_pass_154142_T1e9 | 2.20 | 2.40 | 1.09x | apply+stop parity OK |
+| cross_pass_155324_T1e9 | 4.20 | 5.40 | 1.29x | apply+stop parity OK |
+| cross_pass_196501_T1e9 | 4.90 | 13.40 | 2.73x | apply+stop parity OK |
+| xd_triangular_100k | 9.00 | 13.10 | 1.46x | PID+out parity OK |
+| xd_divmod_1e9_7 | 14.20 | 112.00 | 7.89x | PID+out parity OK |
+| xd_stern_brocot_1e9_7 | 19.80 | 356.40 | **18.00x** | PID+out parity OK |
+| 200_mixed_pids_analyze_eval_T5 | 885.30 | 1894.25 | 2.14x | A4=225,912 PIDs/s (227.7 KiB) vs V3=105,583 PIDs/s (334.9 KiB) |
+| 50_pids_cold_cook_save_sqlite | 22618.20 | 91863.50 | 4.06x | RAM 50.6 vs 489.6 KiB (**9.68x less**); Disk 2.3 vs 40.0 KiB (**17.39x smaller**) |
+| 50_pids_warm_ram_eval | 192.80 | 237.40 | 1.23x | parity OK |
+| 50_pids_sqlite_reload_eval | 1532.90 | 2839.45 | 1.85x | parity OK |
+| census_20k_decode_classify | 10065.30 | 95330.10 | **9.47x** | A4=1,987,025 vs V3=209,797 PIDs/s (1k decode parity OK) |
 
 ## Historical v0.3.0 Census & Full Snapshot (Post-Wave-5 Gate 5 Measurement)
 
