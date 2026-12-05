@@ -101,6 +101,28 @@ pub fn eval_l0_component(
         );
     }
 
+    let (stripped, guard_changed) = blind_ir::decompose::strip_readonly_guards(ops, width);
+    if guard_changed {
+        let pruned = blind_ir::prune_dead_at_cut(&stripped, width);
+        if pruned.is_empty() {
+            return Ok(mk_res(
+                initial.to_vec(),
+                steps.clone(),
+                StopResult::Never,
+                false,
+            ));
+        }
+        return eval_l0_component(
+            &pruned,
+            width,
+            initial,
+            steps,
+            stop_variable,
+            budget,
+            enable_dynamic,
+        );
+    }
+
     match classify_l0_topology(ops, width) {
         L0Topology::PureD0 => eval_pure_d0(ops, width, initial, steps, stop_variable, budget),
         L0Topology::Nonrenewable | L0Topology::FiniteSupply { .. } => eval_finite_supply(
@@ -152,8 +174,23 @@ pub fn eval_pure_d0(
             budget,
         );
     }
-    let mat = NatMatrix::from_d0_ops(ops, width);
-    let mut sgraph = SupportGraph::new(SupportMatrix::from_nat_matrix(&mat));
+    eval_nat_matrix(
+        &NatMatrix::from_d0_ops(ops, width),
+        initial,
+        steps,
+        stop_variable,
+        budget,
+    )
+}
+
+pub(crate) fn eval_nat_matrix(
+    mat: &NatMatrix,
+    initial: &[Nat],
+    steps: &Nat,
+    stop_variable: Option<usize>,
+    budget: &BitBudget,
+) -> Result<EvalResult, EvalError> {
+    let mut sgraph = SupportGraph::new(SupportMatrix::from_nat_matrix(mat));
     if let Some(sv) = stop_variable {
         match sgraph.first_zero(&MaskKey::from_state(initial), sv) {
             StopResult::Found(t) if &t <= steps => {

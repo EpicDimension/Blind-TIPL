@@ -406,4 +406,88 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn wave7_frontier_pids_parity_t1e12_and_coverage() {
+        use blind_ir::decompose::is_parametric_guard_covered;
+
+        let covered_pids = [
+            196_501u64,
+            196_609,
+            169_694,
+            185_246,
+            206_869,
+            227_605,
+            4_293_967_314,
+            4_293_967_318,
+            4_293_967_515,
+            4_293_967_533,
+            4_293_967_605,
+            4_293_967_857,
+            18_446_744_073_709_451_743,
+            18_446_744_073_709_451_745,
+        ];
+        for pid in covered_pids {
+            let ir =
+                lower_tree(&decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap()).unwrap();
+            let ops = ir.flat_ops().unwrap();
+            assert!(
+                is_parametric_guard_covered(ops, ir.width),
+                "expected static coverage for pid={pid}"
+            );
+        }
+
+        let all_pids = [
+            196_501u64,
+            169_694,
+            185_246,
+            4_293_967_314,
+            4_293_967_318,
+            4_293_967_399,
+            18_446_744_073_709_451_743,
+        ];
+        let budget = BitBudget::default();
+        let t_huge = Nat::from_u64(1_000_000_000_000);
+        for pid in all_pids {
+            let ir =
+                lower_tree(&decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap()).unwrap();
+            let ops = ir.flat_ops().unwrap();
+            let w = ir.width;
+
+            let init_all_pos: Vec<u64> = (0..w).map(|i| (i as u64) + 3).collect();
+            let init_zero_guards: Vec<u64> = (0..w)
+                .map(|i| if i < 2 { (i as u64) + 5 } else { 0 })
+                .collect();
+            let mut init_alt = vec![2u64; w];
+            init_alt[0] = 9;
+            if w > 2 {
+                init_alt[2] = 0;
+            }
+
+            let mut stops = vec![None, Some(0)];
+            if w > 1 {
+                stops.push(Some(1));
+                stops.push(Some(w - 1));
+            }
+            for init in [&init_all_pos, &init_zero_guards, &init_alt] {
+                for steps in [1u64, 2, 3, 8, 9, 15, 30] {
+                    for &sv in &stops {
+                        check_pid_parity(pid, init, steps, sv);
+                    }
+                }
+                let init_nat: Vec<Nat> = init.iter().map(|&v| Nat::from_u64(v)).collect();
+                for &sv in &stops {
+                    for dyn_en in [false, true] {
+                        let res =
+                            eval_l0_collaborative(ops, w, &init_nat, &t_huge, sv, &budget, dyn_en)
+                                .unwrap();
+                        assert_eq!(res.values.len(), w);
+                        if res.terminated {
+                            assert!(res.values[sv.unwrap()].is_zero());
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
