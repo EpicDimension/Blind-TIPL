@@ -1,134 +1,82 @@
-use blind_ir::CompactOp;
+use blind_bigint::BitBudget;
+use blind_ir::{CompactOp, Hasher128};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::d0::support::SupportMatrix;
+use crate::d0::support::{MaskKey, SupportHash, SupportMatrix};
+use crate::types::EvalError;
 
-/// Precomputed guard metadata for a single D0 op in `width <= 64`.
-#[derive(Clone, Copy, Debug)]
-pub struct OpGuardSpec {
-    pub guard_mask: u64,
-    /// Nonzero iff at least one guard of this op is modified by an earlier op in `ops`.
-    pub cone_mask: u64,
-}
-
-/// Build per-op guard watch specs for `ops` (`width <= 64`).
-#[must_use]
-pub fn build_op_guard_specs(ops: &[CompactOp]) -> Vec<OpGuardSpec> {
-    let mut specs = Vec::with_capacity(ops.len());
-    let mut modified_so_far = 0u64;
-    for (idx, op) in ops.iter().enumerate() {
-        let mut guard_mask = 0u64;
-        for &g in op.guard_slice() {
-            guard_mask |= 1u64 << g;
-        }
-        let cone_mask = if guard_mask != 0 && (guard_mask & modified_so_far) != 0 {
-            compute_intra_cone_u64(&ops[..idx], guard_mask)
-        } else {
-            0
-        };
-        specs.push(OpGuardSpec {
-            guard_mask,
-            cone_mask,
-        });
-        modified_so_far |= 1u64 << op.sources[0];
-        for &t in op.target_slice() {
-            modified_so_far |= 1u64 << t;
-        }
+/// Compute `(watch_zero_mask, enable_conjunctions)` detecting mask entries that alter `cur_u64`'s active ops.
+fn push_uniq(v: &mut SmallVec<[u64; 16]>, x: u64) {
+    if !v.contains(&x) {
+        v.push(x);
     }
-    specs
 }
 
-/// Compute `(watch_zero_mask, enable_conjunctions)` detecting any future entry mask that
-/// could alter the active op set compiled from `cur_u64`.
 #[must_use]
-pub fn compute_face_watches_u64(
-    ops: &[CompactOp],
-    specs: &[OpGuardSpec],
-    cur_u64: u64,
-) -> (u64, SmallVec<[u64; 16]>) {
-    let mut pos = cur_u64;
-    let mut watch_zero_mask = 0u64;
-    let mut face_conjunctions: SmallVec<[u64; 16]> = SmallVec::new();
-    for (op, spec) in ops.iter().zip(specs.iter()) {
-        let active = op.guard_slice().iter().all(|&g| ((pos >> g) & 1) != 0);
-        if active {
-            let s = op.sources[0];
-            let s_pos = (pos >> s) & 1;
-            pos &= !(1u64 << s);
-            if s_pos != 0 {
-                for &t in op.target_slice() {
-                    pos |= 1u64 << t;
-                }
-            }
-        }
-        if spec.guard_mask == 0 {
-            continue;
-        }
-        if spec.cone_mask == 0 {
+pub fn compute_face_watches_u64(ops: &[CompactOp], cur_u64: u64) -> (u64, SmallVec<[u64; 16]>) {
+    let (mut pos, mut wz, mut fc) = (cur_u64, 0u64, SmallVec::<[u64; 16]>::new());
+    let mut cone: [u64; 64] = core::array::from_fn(|i| 1u64 << i);
+    for op in ops {
+        let gs = op.guard_slice();
+        let active = gs.iter().all(|&g| ((pos >> g) & 1) != 0);
+        if !gs.is_empty() {
             if active {
-                watch_zero_mask |= spec.guard_mask;
-            } else if !face_conjunctions.contains(&spec.guard_mask) {
-                face_conjunctions.push(spec.guard_mask);
-            }
-        } else {
-            watch_zero_mask |= spec.cone_mask & cur_u64;
-            let mut zeros = spec.cone_mask & !cur_u64;
-            while zeros != 0 {
-                let b = zeros.trailing_zeros() as usize;
-                let bit = 1u64 << b;
-                if !face_conjunctions.contains(&bit) {
-                    face_conjunctions.push(bit);
+                gs.iter().for_each(|&g| wz |= cone[g as usize] & cur_u64);
+            } else {
+                let mut prod = 1usize;
+                let union = gs.iter().fold(0u64, |u, &g| {
+                    let c = cone[g as usize];
+                    prod = prod.saturating_mul(c.count_ones() as usize);
+                    u | c
+                });
+                if (1..=16).contains(&prod) {
+                    let mut conjs: SmallVec<[u64; 16]> = smallvec::smallvec![0u64];
+                    for &g in gs {
+                        let (mut vc, prev) = (cone[g as usize], core::mem::take(&mut conjs));
+                        while vc != 0 {
+                            let bit = 1u64 << vc.trailing_zeros();
+                            vc &= vc - 1;
+                            prev.iter().for_each(|&c| conjs.push(c | bit));
+                        }
+                    }
+                    conjs.into_iter().for_each(|c| push_uniq(&mut fc, c));
+                } else if prod > 0 {
+                    wz |= union & cur_u64;
+                    let mut z = union & !cur_u64;
+                    while z != 0 {
+                        push_uniq(&mut fc, 1u64 << z.trailing_zeros());
+                        z &= z - 1;
+                    }
                 }
-                zeros &= zeros - 1;
+            }
+        }
+        if active {
+            let s = op.sources[0] as usize;
+            let (sc, sp) = (core::mem::replace(&mut cone[s], 0), (pos >> s) & 1);
+            pos &= !(1u64 << s);
+            for &t in op.target_slice() {
+                pos |= sp << t;
+                cone[t as usize] |= sc;
             }
         }
     }
-    (watch_zero_mask, face_conjunctions)
+    (wz, fc)
 }
 
-fn compute_intra_cone_u64(prefix: &[CompactOp], guard_mask: u64) -> u64 {
-    let mut needed = guard_mask;
-    for prev in prefix.iter().rev() {
-        let writes_needed = prev
-            .target_slice()
-            .iter()
-            .any(|&t| ((needed >> t) & 1) != 0);
-        let s = prev.sources[0];
-        let clears_needed = ((needed >> s) & 1) != 0;
-        if writes_needed || clears_needed {
-            if writes_needed {
-                needed |= 1u64 << s;
-            }
-            for &g in prev.guard_slice() {
-                needed |= 1u64 << g;
-            }
-        }
-    }
-    needed
-}
-
-/// Maximum local orbit length (`mu + period`) per connected component before
-/// falling back to literal mask stepping.
+/// Maximum local orbit length (`mu + period`) per connected component before literal fallback.
 pub const MAX_COMP_ORBIT: usize = 4096;
-
 /// Maximum candidate residue combinations kept while folding CRT across components.
 pub const MAX_CRT_COMBINATIONS: usize = 1024;
 
-/// Result of querying a [`ComponentOrbitPlan`] for the earliest watched event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrtQueryResult {
-    /// Earliest step `t` in `[min_t, max_t]` where a watched event occurs.
     HitAt(u64),
-    /// Proven that NO watched event occurs for ANY `t >= min_t` (pre-period and periodic regime).
     ProvenNever,
-    /// No watched event occurs in `[min_t, max_t]`, though at least one occurs at some `t > max_t`.
     NoneInWindow,
-    /// Candidate residue combinations or LCM exceeded safe bounds; caller should step literally.
     TooComplex,
 }
 
-/// Result of [`ComponentOrbitPlan::earliest_any_event_u128`] supporting horizons beyond `u64::MAX`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrtQueryResult128 {
     HitAt(u128),
@@ -139,32 +87,32 @@ pub enum CrtQueryResult128 {
 
 #[derive(Debug, Clone)]
 struct ComponentOrbit {
-    comp_mask: u64,
+    cm: u64,
     mu: usize,
-    period: usize,
-    /// `masks[t]` for `t < mu + period`.
+    p: usize,
     masks: Vec<u64>,
-    /// Bitwise OR of `masks[mu..]`, for O(1) impossibility pruning.
-    periodic_or_mask: u64,
-    /// Bitwise AND of `masks[mu..]`, for O(1) always-1 pruning on zero-watches.
-    periodic_and_mask: u64,
+    por: u64,
+    pand: u64,
 }
 
 impl ComponentOrbit {
     #[inline]
     fn mask_at(&self, t: u128) -> u64 {
         let mu = self.mu as u128;
-        if t < mu {
-            self.masks[t as usize]
+        let idx = if t < mu {
+            t as usize
+        } else if self.p == 1 {
+            self.mu
+        } else if t <= u64::MAX as u128 {
+            self.mu + ((t as u64 - self.mu as u64) % (self.p as u64)) as usize
         } else {
-            let off = ((t - mu) % (self.period as u128)) as usize;
-            self.masks[self.mu + off]
-        }
+            self.mu + ((t - mu) % (self.p as u128)) as usize
+        };
+        self.masks[idx]
     }
 }
 
-/// Component-factored local orbit summary and exact Chinese Remainder Theorem (CRT)
-/// solver for `SupportMatrix` dynamics with `width <= 64`.
+/// Component-factored local orbit summary and exact CRT solver for `width <= 64`.
 #[derive(Debug, Clone)]
 pub struct ComponentOrbitPlan {
     width: usize,
@@ -174,67 +122,47 @@ pub struct ComponentOrbitPlan {
 }
 
 impl ComponentOrbitPlan {
-    /// Factor `smat` (`width <= 64`) into undirected connected components and compute each
-    /// component's exact local `u64` orbit from `start_mask`.
-    ///
-    /// Returns `None` if `width > 64`, fewer than 2 components exist, or any component's orbit
-    /// does not close within [`MAX_COMP_ORBIT`] steps.
+    /// Factor `smat` (`width <= 64`) into connected components and compute local orbits from `start_mask`.
     #[must_use]
     pub fn from_support_u64(smat: &SupportMatrix, width: usize, start_mask: u64) -> Option<Self> {
         if !(2..=64).contains(&width) {
             return None;
         }
-        let valid_mask = if width == 64 {
-            u64::MAX
-        } else {
-            (1u64 << width) - 1
-        };
-
+        let valid_mask = u64::MAX >> (64 - width);
         let mut adj = [0u64; 64];
         for (c, col_key) in smat.cols_reach.iter().enumerate().take(width) {
             let mut reach = col_key.words[0] & valid_mask;
             adj[c] |= reach;
             while reach != 0 {
-                let r = reach.trailing_zeros() as usize;
-                adj[r] |= 1u64 << c;
+                adj[reach.trailing_zeros() as usize] |= 1u64 << c;
                 reach &= reach - 1;
             }
         }
-
-        let mut comp_masks: SmallVec<[u64; 16]> = SmallVec::new();
-        let mut unvisited = valid_mask;
+        let (mut comp_masks, mut unvisited) = (SmallVec::<[u64; 16]>::new(), valid_mask);
         while unvisited != 0 {
-            let seed = unvisited.trailing_zeros() as usize;
-            let mut comp_mask = 0u64;
-            let mut frontier = 1u64 << seed;
-            unvisited &= !frontier;
-            while frontier != 0 {
-                comp_mask |= frontier;
-                let mut next_frontier = 0u64;
-                let mut f = frontier;
-                while f != 0 {
-                    let u = f.trailing_zeros() as usize;
-                    next_frontier |= adj[u];
-                    f &= f - 1;
+            let (mut comp, mut front) = (0u64, 1u64 << unvisited.trailing_zeros());
+            unvisited &= !front;
+            while front != 0 {
+                comp |= front;
+                let mut next = 0u64;
+                while front != 0 {
+                    next |= adj[front.trailing_zeros() as usize];
+                    front &= front - 1;
                 }
-                frontier = next_frontier & unvisited;
-                unvisited &= !frontier;
+                front = next & unvisited;
+                unvisited &= !front;
             }
-            comp_masks.push(comp_mask);
+            comp_masks.push(comp);
         }
-
         if comp_masks.len() < 2 {
             return None;
         }
-
-        let mut components = Vec::with_capacity(comp_masks.len());
-        let mut mu_max = 0usize;
-        for comp_mask in comp_masks {
-            let orbit = build_component_orbit(smat, comp_mask, start_mask & comp_mask)?;
+        let (mut components, mut mu_max) = (Vec::with_capacity(comp_masks.len()), 0usize);
+        for cm in comp_masks {
+            let orbit = build_component_orbit(smat, cm, start_mask & cm)?;
             mu_max = mu_max.max(orbit.mu);
             components.push(orbit);
         }
-
         Some(Self {
             width,
             valid_mask,
@@ -253,45 +181,23 @@ impl ComponentOrbitPlan {
         self.components.len()
     }
 
-    /// Reconstruct the exact global `u64` positivity mask at step `t`.
+    #[inline]
     #[must_use]
     pub fn mask_at(&self, t: u64) -> u64 {
-        let t128 = t as u128;
         self.components
             .iter()
-            .fold(0u64, |acc, c| acc | c.mask_at(t128))
+            .fold(0u64, |acc, c| acc | c.mask_at(t as u128))
     }
 
-    /// Find the earliest `t` in `[min_t, max_t]` where `stop_bit` turns `0` OR any conjunction
-    /// `req` in `trigger_conjunctions` satisfies `(M(t) & req) == req`.
     #[must_use]
     pub fn earliest_any_event(
         &self,
         min_t: u64,
         max_t: u64,
-        stop_bit: Option<usize>,
-        trigger_conjunctions: &[u64],
+        sb: Option<usize>,
+        trig: &[u64],
     ) -> CrtQueryResult {
-        self.earliest_any_event_with_zeros(min_t, max_t, stop_bit, 0, trigger_conjunctions)
-    }
-
-    /// Same as [`Self::earliest_any_event`], plus waking if any bit in `watch_zero_mask` turns `0`.
-    #[must_use]
-    pub fn earliest_any_event_with_zeros(
-        &self,
-        min_t: u64,
-        max_t: u64,
-        stop_bit: Option<usize>,
-        watch_zero_mask: u64,
-        trigger_conjunctions: &[u64],
-    ) -> CrtQueryResult {
-        match self.earliest_any_event_u128(
-            min_t as u128,
-            max_t as u128,
-            stop_bit,
-            watch_zero_mask,
-            trigger_conjunctions,
-        ) {
+        match self.earliest_any_event_u128(min_t as u128, max_t as u128, sb, 0, trig) {
             CrtQueryResult128::HitAt(t) => CrtQueryResult::HitAt(t as u64),
             CrtQueryResult128::ProvenNever => CrtQueryResult::ProvenNever,
             CrtQueryResult128::NoneInWindow => CrtQueryResult::NoneInWindow,
@@ -299,651 +205,776 @@ impl ComponentOrbitPlan {
         }
     }
 
-    /// Find the earliest `t` in `[min_t, max_t]` (as `u128`) where `stop_bit` turns `0`, any bit
-    /// in `watch_zero_mask` turns `0`, or any `req` in `trigger_conjunctions` satisfies
-    /// `(M(t) & req) == req`.
     #[must_use]
     pub fn earliest_any_event_u128(
         &self,
         min_t: u128,
         max_t: u128,
-        stop_bit: Option<usize>,
-        watch_zero_mask: u64,
-        trigger_conjunctions: &[u64],
+        sb: Option<usize>,
+        wz: u64,
+        trig: &[u64],
     ) -> CrtQueryResult128 {
+        use CrtQueryResult128::*;
         if min_t > max_t {
-            return CrtQueryResult128::NoneInWindow;
+            return NoneInWindow;
         }
-
-        let mut all_zero_mask = watch_zero_mask & self.valid_mask;
-        if let Some(sb) = stop_bit {
-            if sb < self.width {
-                all_zero_mask |= 1u64 << sb;
+        let sb_m = sb.filter(|&s| s < self.width).map_or(0, |s| 1u64 << s);
+        let all_zero = (wz & self.valid_mask) | sb_m;
+        let (mut best, mut beyond) = (None::<u128>, false);
+        let upd = |b: &mut Option<u128>, bey: &mut bool, t: u128| {
+            if t <= max_t {
+                *b = Some(b.map_or(t, |p| p.min(t)));
+            } else {
+                *bey = true;
+            }
+            t == min_t
+        };
+        for c in self.components.iter().filter(|c| (all_zero & c.cm) != 0) {
+            let h = earliest_in_component(c, all_zero & c.cm, false, min_t, best);
+            if h.is_some_and(|t| upd(&mut best, &mut beyond, t)) {
+                return HitAt(min_t);
             }
         }
-
-        let mut best_in_window: Option<u128> = None;
-        let mut any_future_beyond_window = false;
-
-        // 1. Single-component scan for any watched bit turning 0.
-        if all_zero_mask != 0 {
-            for comp in &self.components {
-                let cz = all_zero_mask & comp.comp_mask;
-                if cz == 0 {
-                    continue;
-                }
-                if let Some(t) = earliest_zero_in_component(comp, cz, min_t, best_in_window) {
-                    record_hit(t, max_t, &mut best_in_window, &mut any_future_beyond_window);
-                    if best_in_window == Some(min_t) {
-                        return CrtQueryResult128::HitAt(min_t);
-                    }
-                }
-            }
-        }
-
-        // 2. Check each trigger conjunction (1-component direct scan or multi-component CRT).
-        for &req in trigger_conjunctions {
+        for &req in trig {
             if (req & !self.valid_mask) != 0 {
                 continue;
             }
             if req == 0 {
-                return CrtQueryResult128::HitAt(min_t);
+                return HitAt(min_t);
             }
-
-            let mut constrained: SmallVec<[usize; 16]> = SmallVec::new();
-            for (idx, comp) in self.components.iter().enumerate() {
-                if (req & comp.comp_mask) != 0 {
-                    constrained.push(idx);
-                }
-            }
-            debug_assert!(!constrained.is_empty());
-
-            if constrained.len() == 1 {
-                let comp = &self.components[constrained[0]];
-                let req_j = req & comp.comp_mask;
-                if let Some(t) = earliest_req_in_component(comp, req_j, min_t, best_in_window) {
-                    record_hit(t, max_t, &mut best_in_window, &mut any_future_beyond_window);
-                    if best_in_window == Some(min_t) {
-                        return CrtQueryResult128::HitAt(min_t);
-                    }
-                }
-                continue;
-            }
-
-            match self.solve_conjunction_crt(req, &constrained, min_t, best_in_window) {
-                ConjunctionOutcome::Hit(t) => {
-                    record_hit(t, max_t, &mut best_in_window, &mut any_future_beyond_window);
-                    if best_in_window == Some(min_t) {
-                        return CrtQueryResult128::HitAt(min_t);
-                    }
-                }
-                ConjunctionOutcome::Never => {}
-                ConjunctionOutcome::TooComplex => return CrtQueryResult128::TooComplex,
+            let con: SmallVec<[usize; 16]> = (0..self.components.len())
+                .filter(|&i| (req & self.components[i].cm) != 0)
+                .collect();
+            let hit = if con.len() == 1 {
+                let c = &self.components[con[0]];
+                earliest_in_component(c, req & c.cm, true, min_t, best)
+            } else if let Ok(h) = self.solve_conjunction_crt(req, &con, min_t, best) {
+                h
+            } else {
+                return TooComplex;
+            };
+            if hit.is_some_and(|t| upd(&mut best, &mut beyond, t)) {
+                return HitAt(min_t);
             }
         }
-
-        if let Some(t) = best_in_window {
-            CrtQueryResult128::HitAt(t)
-        } else if any_future_beyond_window {
-            CrtQueryResult128::NoneInWindow
-        } else {
-            CrtQueryResult128::ProvenNever
-        }
+        let fb = if beyond { NoneInWindow } else { ProvenNever };
+        best.map_or(fb, HitAt)
     }
 
     fn solve_conjunction_crt(
         &self,
         req: u64,
-        constrained: &[usize],
+        con: &[usize],
         min_t: u128,
         cutoff: Option<u128>,
-    ) -> ConjunctionOutcome {
-        let mu_c_max = constrained
+    ) -> Result<Option<u128>, ()> {
+        let mu_max = con
             .iter()
             .map(|&j| self.components[j].mu)
             .max()
             .unwrap_or(0) as u128;
-
-        let pre_end = match cutoff {
-            Some(c) => mu_c_max.min(c),
-            None => mu_c_max,
-        };
-        if min_t < pre_end {
-            for t in min_t..pre_end {
-                if constrained.iter().all(|&j| {
-                    let c = &self.components[j];
-                    let req_j = req & c.comp_mask;
-                    (c.mask_at(t) & req_j) == req_j
-                }) {
-                    return ConjunctionOutcome::Hit(t);
-                }
+        for t in min_t..cutoff.map_or(mu_max, |c| mu_max.min(c)) {
+            if con.iter().all(|&j| {
+                let c = &self.components[j];
+                (c.mask_at(t) & (req & c.cm)) == (req & c.cm)
+            }) {
+                return Ok(Some(t));
             }
         }
-        // If cutoff <= mu_c_max and nothing hit before cutoff, periodic hits >= cutoff cannot beat it,
-        // unless we need to know whether a hit exists past cutoff? Wait: `cutoff` is ONLY `Some` when
-        // `best_in_window` is ALREADY `Some(cutoff <= max_t)`, so any hit `>= cutoff` cannot improve
-        // `best_in_window` AND `ProvenNever` won't be returned anyway!
-        if cutoff.is_some_and(|c| c <= mu_c_max) {
-            return ConjunctionOutcome::Never;
+        if cutoff.is_some_and(|c| c <= mu_max) {
+            return Ok(None);
         }
-
-        // Fast O(1) periodic impossibility check across all constrained components.
-        for &j in constrained {
+        let mut comp_res: SmallVec<[(u64, SmallVec<[u64; 8]>); 16]> = SmallVec::new();
+        for &j in con {
             let c = &self.components[j];
-            let req_j = req & c.comp_mask;
-            if (c.periodic_or_mask & req_j) != req_j {
-                return ConjunctionOutcome::Never;
+            let (rj, p) = (req & c.cm, c.p as u64);
+            if (c.por & rj) != rj {
+                return Ok(None);
             }
-        }
-
-        // Gather valid residues `t ≡ (mu + off) (mod period)` per constrained component.
-        let mut comp_residues: SmallVec<[(u64, SmallVec<[u64; 8]>); 16]> = SmallVec::new();
-        for &j in constrained {
-            let c = &self.components[j];
-            let req_j = req & c.comp_mask;
-            let mut residues: SmallVec<[u64; 8]> = SmallVec::new();
-            let p = c.period as u64;
-            for off in 0..c.period {
-                if (c.masks[c.mu + off] & req_j) == req_j {
-                    residues.push(((c.mu + off) as u64) % p);
-                }
+            let res: SmallVec<[u64; 8]> = (0..c.p)
+                .filter(|&o| (c.masks[c.mu + o] & rj) == rj)
+                .map(|o| ((c.mu + o) as u64) % p)
+                .collect();
+            if res.is_empty() {
+                return Ok(None);
             }
-            if residues.is_empty() {
-                return ConjunctionOutcome::Never;
-            }
-            comp_residues.push((p, residues));
+            comp_res.push((p, res));
         }
-
-        // Process components with fewest valid residues first to minimize branching.
-        comp_residues.sort_unstable_by_key(|(p, r)| (r.len(), *p));
-
-        if comp_residues[0].1.len() > MAX_CRT_COMBINATIONS {
-            return ConjunctionOutcome::TooComplex;
-        }
-        let first_p = comp_residues[0].0 as u128;
-        let mut acc: Vec<(u128, u128)> = comp_residues[0]
-            .1
-            .iter()
-            .map(|&r| (r as u128, first_p))
-            .collect();
-
-        for (p2, res2) in &comp_residues[1..] {
+        comp_res.sort_unstable_by_key(|(p, r)| (r.len(), *p));
+        let mut acc = vec![(0u128, 1u128)];
+        for (p2, res2) in &comp_res {
             let mut next = Vec::new();
             for &(r1, m1) in &acc {
                 for &r2 in res2 {
-                    match crt_pair(r1, m1, r2, *p2) {
-                        Ok(Some(pair)) => {
-                            if next.len() >= MAX_CRT_COMBINATIONS {
-                                return ConjunctionOutcome::TooComplex;
-                            }
-                            next.push(pair);
+                    if let Some(pair) = crt_pair(r1, m1, r2, *p2)? {
+                        if next.len() >= MAX_CRT_COMBINATIONS {
+                            return Err(());
                         }
-                        Ok(None) => {}
-                        Err(()) => return ConjunctionOutcome::TooComplex,
+                        next.push(pair);
                     }
                 }
             }
             if next.is_empty() {
-                return ConjunctionOutcome::Never;
+                return Ok(None);
             }
             acc = next;
         }
-
-        let start_p = min_t.max(mu_c_max);
-        let mut earliest: Option<u128> = None;
-        for &(r, lcm) in &acc {
+        let start_p = min_t.max(mu_max);
+        acc.into_iter().try_fold(None::<u128>, |best, (r, lcm)| {
             let t = if start_p <= r {
                 r
             } else {
-                let k = (start_p - r).div_ceil(lcm);
-                let Some(kl) = k.checked_mul(lcm) else {
-                    return ConjunctionOutcome::TooComplex;
-                };
-                let Some(val) = r.checked_add(kl) else {
-                    return ConjunctionOutcome::TooComplex;
-                };
-                val
+                let kl = (start_p - r).div_ceil(lcm).checked_mul(lcm);
+                kl.and_then(|k| r.checked_add(k)).ok_or(())?
             };
-            earliest = Some(match earliest {
-                Some(prev) => prev.min(t),
-                None => t,
-            });
-        }
-
-        match earliest {
-            Some(t) => ConjunctionOutcome::Hit(t),
-            None => ConjunctionOutcome::Never,
-        }
+            Ok(Some(best.map_or(t, |p| p.min(t))))
+        })
     }
 }
 
-#[inline]
-fn record_hit(
-    t: u128,
-    max_t: u128,
-    best_in_window: &mut Option<u128>,
-    any_future_beyond_window: &mut bool,
-) {
-    if t <= max_t {
-        *best_in_window = Some(match *best_in_window {
-            Some(prev) => prev.min(t),
-            None => t,
-        });
+fn build_component_orbit(sm: &SupportMatrix, cm: u64, st: u64) -> Option<ComponentOrbit> {
+    let (masks, mu) = if st == 0 {
+        (vec![0], 0)
     } else {
-        *any_future_beyond_window = true;
-    }
-}
-
-enum ConjunctionOutcome {
-    Hit(u128),
-    Never,
-    TooComplex,
-}
-
-fn build_component_orbit(
-    smat: &SupportMatrix,
-    comp_mask: u64,
-    start_local: u64,
-) -> Option<ComponentOrbit> {
-    if start_local == 0 {
-        return Some(ComponentOrbit {
-            comp_mask,
-            mu: 0,
-            period: 1,
-            masks: vec![0],
-            periodic_or_mask: 0,
-            periodic_and_mask: 0,
-        });
-    }
-
-    let mut masks = Vec::with_capacity(64);
-    let mut seen: FxHashMap<u64, usize> = FxHashMap::default();
-    let mut cur = start_local;
-    let mu = loop {
-        if let Some(&prev_t) = seen.get(&cur) {
-            break prev_t;
-        }
-        if masks.len() >= MAX_COMP_ORBIT {
-            return None;
-        }
-        seen.insert(cur, masks.len());
-        masks.push(cur);
-        cur = smat.step_u64(cur);
-        debug_assert_eq!(cur & !comp_mask, 0);
+        let (mut m, mut seen, mut cur) = (Vec::with_capacity(64), FxHashMap::default(), st);
+        let mu = loop {
+            if let Some(&prev_t) = seen.get(&cur) {
+                break prev_t;
+            }
+            if m.len() >= MAX_COMP_ORBIT {
+                return None;
+            }
+            seen.insert(cur, m.len());
+            m.push(cur);
+            cur = sm.step_u64(cur);
+        };
+        (m, mu)
     };
-
-    let period = masks.len() - mu;
-    let mut periodic_or_mask = 0u64;
-    let mut periodic_and_mask = comp_mask;
-    for &m in &masks[mu..] {
-        periodic_or_mask |= m;
-        periodic_and_mask &= m;
-    }
-
+    let (por, pand) = masks[mu..]
+        .iter()
+        .fold((0u64, cm), |(o, a), &m| (o | m, a & m));
     Some(ComponentOrbit {
-        comp_mask,
+        cm,
         mu,
-        period,
+        p: masks.len() - mu,
         masks,
-        periodic_or_mask,
-        periodic_and_mask,
+        por,
+        pand,
     })
 }
 
-fn earliest_zero_in_component(
+fn earliest_in_component(
     comp: &ComponentOrbit,
-    cz: u64,
+    mask: u64,
+    want_ones: bool,
     min_t: u128,
     cutoff: Option<u128>,
 ) -> Option<u128> {
+    let hit = |m: u64| ((m & mask) == mask) == want_ones;
     let mu = comp.mu as u128;
-    let pre_end = match cutoff {
-        Some(c) => mu.min(c),
-        None => mu,
-    };
-    if min_t < pre_end {
-        for t in min_t..pre_end {
-            if (comp.masks[t as usize] & cz) != cz {
-                return Some(t);
-            }
-        }
-    }
-    if (comp.periodic_and_mask & cz) == cz {
-        return None;
-    }
-    let start_p = min_t.max(mu);
-    if cutoff.is_some_and(|c| start_p >= c) {
-        return None;
-    }
-    let p = comp.period as u128;
-    for off in 0..p {
-        let t = start_p + off;
-        if cutoff.is_some_and(|c| t >= c) {
-            return None;
-        }
-        let idx = comp.mu + ((t - mu) % p) as usize;
-        if (comp.masks[idx] & cz) != cz {
+    for t in min_t..cutoff.map_or(mu, |c| mu.min(c)) {
+        if hit(comp.masks[t as usize]) {
             return Some(t);
         }
     }
-    None
-}
-
-fn earliest_req_in_component(
-    comp: &ComponentOrbit,
-    req_j: u64,
-    min_t: u128,
-    cutoff: Option<u128>,
-) -> Option<u128> {
-    let mu = comp.mu as u128;
-    let pre_end = match cutoff {
-        Some(c) => mu.min(c),
-        None => mu,
-    };
-    if min_t < pre_end {
-        for t in min_t..pre_end {
-            if (comp.masks[t as usize] & req_j) == req_j {
-                return Some(t);
-            }
-        }
-    }
-    if (comp.periodic_or_mask & req_j) != req_j {
-        return None;
-    }
+    let pm = if want_ones { comp.por } else { comp.pand };
     let start_p = min_t.max(mu);
-    if cutoff.is_some_and(|c| start_p >= c) {
+    if ((pm & mask) == mask) != want_ones || cutoff.is_some_and(|c| start_p >= c) {
         return None;
     }
-    let p = comp.period as u128;
-    for off in 0..p {
-        let t = start_p + off;
-        if cutoff.is_some_and(|c| t >= c) {
-            return None;
-        }
-        let idx = comp.mu + ((t - mu) % p) as usize;
-        if (comp.masks[idx] & req_j) == req_j {
-            return Some(t);
-        }
-    }
-    None
+    let p = comp.p as u128;
+    (0..p)
+        .map(|o| start_p + o)
+        .take_while(|&t| cutoff.is_none_or(|c| t < c))
+        .find(|&t| hit(comp.masks[comp.mu + ((t - mu) % p) as usize]))
 }
 
 /// Exact CRT combination of `t ≡ r1 (mod m1)` and `t ≡ r2 (mod m2)`, where `m2 <= MAX_COMP_ORBIT`.
-///
-/// Returns `Ok(Some((r, lcm)))` with `0 <= r < lcm`, `Ok(None)` if incompatible residues, or
-/// `Err(())` if `lcm` would overflow `u128`.
 fn crt_pair(r1: u128, m1: u128, r2: u64, m2: u64) -> Result<Option<(u128, u128)>, ()> {
-    debug_assert!(m1 >= 1 && m2 >= 1);
-    debug_assert!(r1 < m1 && r2 < m2);
-    let m2_128 = m2 as u128;
-    let m1_mod = (m1 % m2_128) as i64;
-    let r1_mod = (r1 % m2_128) as i64;
-    let m2_i = m2 as i64;
-    let (g, x, _) = extended_gcd(m1_mod, m2_i);
-    let diff = (r2 as i64) - r1_mod;
+    let (m2_128, m2_i) = (m2 as u128, m2 as i64);
+    let (g, x, _) = extended_gcd((m1 % m2_128) as i64, m2_i);
+    let diff = (r2 as i64) - (r1 % m2_128) as i64;
     if diff % g != 0 {
         return Ok(None);
     }
     let m2_g = m2_i / g;
-    let a = (diff / g).rem_euclid(m2_g);
-    let b = x.rem_euclid(m2_g);
-    let k = (a * b).rem_euclid(m2_g) as u128;
+    let k = ((diff / g).rem_euclid(m2_g) * x.rem_euclid(m2_g)).rem_euclid(m2_g) as u128;
     let lcm = m1.checked_mul(m2_g as u128).ok_or(())?;
-    let new_r = r1 + k * m1;
-    Ok(Some((new_r, lcm)))
+    Ok(Some((r1 + k * m1, lcm)))
 }
 
 #[inline]
 fn extended_gcd(a: i64, b: i64) -> (i64, i64, i64) {
-    let (mut old_r, mut r) = (a, b);
-    let (mut old_s, mut s) = (1i64, 0i64);
-    let (mut old_t, mut t) = (0i64, 1i64);
+    let (mut old_r, mut r, mut old_s, mut s, mut old_t, mut t) = (a, b, 1i64, 0i64, 0i64, 1i64);
     while r != 0 {
         let q = old_r / r;
-        let nr = old_r - q * r;
-        old_r = r;
-        r = nr;
-        let ns = old_s - q * s;
-        old_s = s;
-        s = ns;
-        let nt = old_t - q * t;
-        old_t = t;
-        t = nt;
+        (old_r, r) = (r, old_r - q * r);
+        (old_s, s) = (s, old_s - q * s);
+        (old_t, t) = (t, old_t - q * t);
     }
     (old_r, old_s, old_t)
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct RelayNode {
+    pub len: u128,
+    cols: [u64; 64],
+    sc: Option<[u64; 64]>,
+    am: u64,
+    w: Vec<(u64, SmallVec<[u64; 16]>)>,
+    ch: Vec<(usize, u128)>,
+}
+
+#[inline]
+pub(crate) fn mat_step_u64(cols: &[u64; 64], mut x: u64) -> u64 {
+    let mut out = 0u64;
+    while x != 0 {
+        out |= cols[x.trailing_zeros() as usize];
+        x &= x - 1;
+    }
+    out
+}
+
+fn mat_mul_u64(b: &[u64; 64], a: &[u64; 64], w: usize) -> [u64; 64] {
+    let mut out = [0u64; 64];
+    (0..w).for_each(|c| out[c] = mat_step_u64(b, a[c]));
+    out
+}
+
+fn mat_pow_u64(base: &[u64; 64], mut exp: u128, w: usize) -> [u64; 64] {
+    let (mut acc, mut b) = (core::array::from_fn(|i| 1u64 << i), *base);
+    while exp > 0 {
+        if (exp & 1) != 0 {
+            acc = mat_mul_u64(&b, &acc, w);
+        }
+        exp >>= 1;
+        if exp > 0 {
+            b = mat_mul_u64(&b, &b, w);
+        }
+    }
+    acc
+}
+
+pub(crate) fn cols_to_support(cols: &[u64; 64], width: usize) -> SupportMatrix {
+    let mut h = Hasher128::new();
+    h.write_u64(width as u64);
+    let mut cols_reach = Vec::with_capacity(width);
+    for (c, &col) in cols[..width].iter().enumerate() {
+        let mut x = col;
+        while x != 0 {
+            h.write_u64((x.trailing_zeros() as usize * width + c) as u64);
+            x &= x - 1;
+        }
+        cols_reach.push(MaskKey::from_u64(col));
+    }
+    SupportMatrix {
+        width,
+        cols_reach,
+        hash: SupportHash(h.finish().0),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FacePowerPlan {
+    edges: [u8; 64],
+    cycle_of: [(u8, u16); 64],
+    cycles: Vec<Vec<u8>>,
+    ncm: u64,
+}
+
+impl FacePowerPlan {
+    pub fn from_support_u64(smat: &SupportMatrix) -> Option<Self> {
+        let w = smat.width;
+        if w > 64 {
+            return None;
+        }
+        let mut plan = Self {
+            edges: [u8::MAX; 64],
+            cycle_of: [(u8::MAX, 0); 64],
+            cycles: Vec::new(),
+            ncm: 0,
+        };
+        for (i, c) in smat.cols_reach.iter().enumerate() {
+            let cw = c.words[0];
+            if cw.count_ones() > 1 {
+                return None;
+            }
+            if cw != 0 {
+                plan.edges[i] = cw.trailing_zeros() as u8;
+            }
+        }
+        let mut st = [0u8; 64];
+        for s in 0..w {
+            let (mut path, mut cur) = (SmallVec::<[u8; 64]>::new(), s);
+            while st[cur] == 0 {
+                st[cur] = 1;
+                path.push(cur as u8);
+                if plan.edges[cur] == u8::MAX {
+                    break;
+                }
+                cur = plan.edges[cur] as usize;
+            }
+            if st[cur] == 1 && plan.edges[cur] != u8::MAX {
+                let cs = path.iter().position(|&v| v as usize == cur).unwrap();
+                let (cyc, cid) = (path[cs..].to_vec(), plan.cycles.len() as u8);
+                cyc.iter()
+                    .enumerate()
+                    .for_each(|(p, &n)| plan.cycle_of[n as usize] = (cid, p as u16));
+                plan.cycles.push(cyc);
+            }
+            path.into_iter().for_each(|v| st[v as usize] = 2);
+        }
+        plan.ncm = (0..w).fold(0u64, |m, i| {
+            m | (u64::from(plan.cycle_of[i].0 == u8::MAX) << i)
+        });
+        Some(plan)
+    }
+
+    #[inline]
+    pub fn hit1(&self, mut cur_w0: u64, target: usize) -> Option<Option<u64>> {
+        if (cur_w0 & self.ncm) != 0 {
+            return None;
+        }
+        let (tcid, tpos) = self.cycle_of[target];
+        if tcid == u8::MAX {
+            return Some(None);
+        }
+        let (l, mut best) = (self.cycles[tcid as usize].len() as u32, u32::MAX);
+        while cur_w0 != 0 {
+            let j = cur_w0.trailing_zeros() as usize;
+            cur_w0 &= cur_w0 - 1;
+            let (cid, jpos) = self.cycle_of[j];
+            if cid == tcid {
+                let d = tpos as u32 + l - 1 - jpos as u32;
+                best = best.min(if d >= l { d - l + 1 } else { d + 1 });
+            }
+        }
+        Some((best != u32::MAX).then_some(best as u64))
+    }
+
+    #[inline]
+    pub fn try_apply_u64(
+        &self,
+        x: &mut [u64],
+        mut act: u64,
+        jump: u64,
+        b: &BitBudget,
+    ) -> Option<Result<u64, EvalError>> {
+        if act.count_ones() > 16 || b.max_value_bits.is_some_and(|m| m < 64) {
+            return None;
+        }
+        let (mut mv, mut nm, mut m) = ([(0u8, 0u64); 16], 0usize, act);
+        while m != 0 {
+            let j = m.trailing_zeros() as usize;
+            m &= m - 1;
+            if x[j] >= (1u64 << 59) {
+                return None;
+            }
+            let (mut cur, mut rem) = (j, jump);
+            while rem > 0 && self.cycle_of[cur].0 == u8::MAX && self.edges[cur] != u8::MAX {
+                cur = self.edges[cur] as usize;
+                rem -= 1;
+            }
+            if rem == 0 || self.cycle_of[cur].0 != u8::MAX {
+                let d = if rem == 0 {
+                    cur as u8
+                } else {
+                    let (cid, pos) = self.cycle_of[cur];
+                    let cyc = &self.cycles[cid as usize];
+                    let (l, r) = (cyc.len(), rem as usize);
+                    let idx = if l == 1 {
+                        0
+                    } else {
+                        pos as usize + if r < l { r } else { r % l }
+                    };
+                    cyc[if idx >= l { idx - l } else { idx }]
+                };
+                mv[nm] = (d, x[j]);
+                nm += 1;
+            }
+        }
+        while act != 0 {
+            x[act.trailing_zeros() as usize] = 0;
+            act &= act - 1;
+        }
+        let mut nw0 = 0u64;
+        for &(d, v) in &mv[..nm] {
+            x[d as usize] += v;
+            nw0 |= 1u64 << d;
+        }
+        Some(Ok(nw0))
+    }
+}
+
+struct RelayQueryCtx<'a> {
+    nodes: &'a [RelayNode],
+    plan: &'a ComponentOrbitPlan,
+    w: usize,
+    m: [u64; 3],
+    trig: &'a [u64],
+    max_r: u128,
+    best: Option<u128>,
+    bey: bool,
+}
+
+impl RelayQueryCtx<'_> {
+    fn query(&mut self, prefix: &[u64; 64], wz: u64, fc: &[u64]) -> Option<()> {
+        if wz == 0 && fc.is_empty() {
+            return Some(());
+        }
+        let mut rm = [0u64; 64];
+        for (c, &col) in prefix[..self.w].iter().enumerate() {
+            let mut x = col;
+            while x != 0 {
+                rm[x.trailing_zeros() as usize] |= 1u64 << c;
+                x &= x - 1;
+            }
+        }
+        let map_m = |mut m: u64| -> Option<(bool, u64)> {
+            let mut out = 0u64;
+            while m != 0 {
+                let b = m.trailing_zeros() as usize;
+                m &= m - 1;
+                if (rm[b] & self.m[0]) == 0 {
+                    let v = rm[b] & self.m[1];
+                    if v == 0 {
+                        return Some((true, 0));
+                    }
+                    if v.count_ones() != 1 {
+                        return None;
+                    }
+                    out |= v;
+                }
+            }
+            Some((false, out))
+        };
+        let (imm, wz_q) = map_m(wz)?;
+        if imm {
+            return None;
+        }
+        let mut fc_q: SmallVec<[u64; 16]> = SmallVec::new();
+        for &req in fc {
+            let (dead, ro) = map_m(req)?;
+            if !dead {
+                if ro == 0 {
+                    return None;
+                }
+                push_uniq(&mut fc_q, ro);
+            }
+        }
+        if wz_q == 0 && fc_q.is_empty() {
+            return Some(());
+        }
+        use CrtQueryResult128::*;
+        let p = self.plan;
+        match p.earliest_any_event_u128(0, self.max_r, None, wz_q, &fc_q) {
+            HitAt(0) | TooComplex => return None,
+            HitAt(r) => self.best = Some(self.best.map_or(r, |p| p.min(r))),
+            NoneInWindow => self.bey = true,
+            ProvenNever => {}
+        }
+        Some(())
+    }
+
+    fn scan(&mut self, node_id: usize, prefix: &mut [u64; 64], var: &mut u64) -> Option<()> {
+        for &(ch_id, ch_cnt) in &self.nodes[node_id].ch {
+            let ch = &self.nodes[ch_id];
+            if (*var & ch.am) == 0 {
+                let const_or = mat_step_u64(prefix, self.m[0]) | ch.am;
+                for (wz, fc) in &ch.w {
+                    let mut fc_v: SmallVec<[u64; 16]> = SmallVec::new();
+                    for &req in fc.iter().chain(self.trig) {
+                        let (rv, rc) = (req & *var, req & !*var);
+                        if rv != 0 && (const_or & rc) == rc {
+                            push_uniq(&mut fc_v, rv);
+                        }
+                    }
+                    self.query(prefix, (wz | self.m[2]) & *var, &fc_v)?;
+                }
+            } else if ch.ch.is_empty() {
+                let ((wz, fc), a) = (&ch.w[0], ch.sc.as_ref().unwrap());
+                let (mut reach, mut nx) = (0u64, *var);
+                while nx != reach {
+                    reach = nx;
+                    nx = reach | mat_step_u64(a, reach);
+                }
+                let wb = *wz | self.m[2] | fc.iter().chain(self.trig).fold(0, |x, &r| x | r);
+                if (reach & wb) != 0 {
+                    if ch.len > 64 {
+                        return None;
+                    }
+                    let mut fc_all = fc.clone();
+                    self.trig.iter().for_each(|&r| push_uniq(&mut fc_all, r));
+                    let mut sp = *prefix;
+                    for s in 0..ch.len {
+                        self.query(&sp, *wz | self.m[2], &fc_all)?;
+                        if s + 1 < ch.len {
+                            sp = mat_mul_u64(a, &sp, self.w);
+                        }
+                    }
+                }
+            } else if ch_cnt == 1 {
+                self.scan(ch_id, prefix, var)?;
+                continue;
+            } else {
+                return None;
+            }
+            let ch_pow = mat_pow_u64(&ch.cols, ch_cnt, self.w);
+            *prefix = mat_mul_u64(&ch_pow, prefix, self.w);
+            *var = mat_step_u64(&ch_pow, *var);
+        }
+        Some(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_relay_cycles(
+    nodes: &[RelayNode],
+    node_id: usize,
+    w: usize,
+    w0: u64,
+    prev_w0: u64,
+    max_r: u128,
+    sv: Option<usize>,
+    trig: &[u64],
+) -> Option<(u128, bool, SupportMatrix)> {
+    use CrtQueryResult128::*;
+    let smat = cols_to_support(&nodes[node_id].cols, w);
+    let plan = ComponentOrbitPlan::from_support_u64(&smat, w, w0)?;
+    let cm = plan
+        .components
+        .iter()
+        .filter(|c| c.mu == 0 && c.p == 1)
+        .fold(0u64, |a, c| a | c.cm);
+    if (w0 & cm) != (prev_w0 & cm) {
+        return None;
+    }
+    let m = [w0 & cm, plan.valid_mask & !cm, sv.map_or(0, |b| 1u64 << b)];
+    let mut ctx = RelayQueryCtx {
+        nodes,
+        plan: &plan,
+        w,
+        m,
+        trig,
+        max_r,
+        best: None,
+        bey: false,
+    };
+    let (mut prefix, mut var) = (core::array::from_fn(|i| 1u64 << i), m[1]);
+    ctx.scan(node_id, &mut prefix, &mut var)?;
+    let (k, is_never) = match plan.earliest_any_event_u128(1, max_r, sv, 0, trig) {
+        HitAt(r) => (ctx.best.map_or(r, |b| b.min(r)), false),
+        NoneInWindow => (ctx.best.unwrap_or(max_r), false),
+        ProvenNever => (ctx.best.unwrap_or(max_r), ctx.best.is_none() && !ctx.bey),
+        TooComplex => return None,
+    };
+    Some((k, is_never, smat))
+}
+
+#[derive(Default)]
+pub(crate) struct RelayStack {
+    pub nodes: Vec<RelayNode>,
+    prim_map: FxHashMap<(SupportHash, u128, u64, u64), usize>,
+    comp_map: FxHashMap<Vec<(usize, u128)>, usize>,
+    pub stack: Vec<(u64, u128, u64, u64, usize, u128)>,
+}
+
+fn fc_hash(fc: &[u64]) -> u64 {
+    fc.iter()
+        .fold(0u64, |h, &r| h.wrapping_mul(0x9e3779b97f4a7c15) ^ r)
+}
+
+impl RelayStack {
+    pub fn push_raw(&mut self, sh: [u8; 16], len: u128, fk: u64, w0: u64, wz: u64, fc: &[u64]) {
+        if self.stack.len() > 256 {
+            self.stack.drain(..128);
+        }
+        let sh0 = u64::from_le_bytes(sh[..8].try_into().unwrap());
+        let tag = sh0 ^ wz.wrapping_mul(0x517cc1b727220a95) ^ fc_hash(fc);
+        self.stack.push((tag, len, fk, w0, usize::MAX, 1));
+    }
+
+    pub fn intern_prim(
+        &mut self,
+        smat: &SupportMatrix,
+        am: u64,
+        len: u128,
+        wz: u64,
+        fc: SmallVec<[u64; 16]>,
+    ) -> usize {
+        let key = (smat.hash, len, wz, fc_hash(&fc));
+        if let Some(&id) = self
+            .prim_map
+            .get(&key)
+            .filter(|&&i| self.nodes[i].w[0].1 == fc)
+        {
+            return id;
+        }
+        let mut sc = [0u64; 64];
+        for (c, col) in smat.cols_reach.iter().enumerate() {
+            sc[c] = col.words[0];
+        }
+        let id = self.nodes.len();
+        self.nodes.push(RelayNode {
+            len,
+            cols: mat_pow_u64(&sc, len, smat.width),
+            sc: Some(sc),
+            am,
+            w: vec![(wz, fc)],
+            ch: Vec::new(),
+        });
+        self.prim_map.insert(key, id);
+        id
+    }
+
+    pub fn intern_comp(&mut self, start: usize, end: usize, w: usize) -> Option<usize> {
+        let key: Vec<(usize, u128)> = self.stack[start..end].iter().map(|e| (e.4, e.5)).collect();
+        if let Some(&id) = self.comp_map.get(&key) {
+            return Some(id);
+        }
+        let mut len = 0u128;
+        for &(cid, cnt) in &key {
+            len = len.checked_add(self.nodes[cid].len.checked_mul(cnt)?)?;
+        }
+        let f = &self.nodes[key[0].0];
+        let (mut cols, mut am, mut ws) = (mat_pow_u64(&f.cols, key[0].1, w), f.am, f.w.clone());
+        for &(cid, cnt) in &key[1..] {
+            let cn = &self.nodes[cid];
+            cols = mat_mul_u64(&mat_pow_u64(&cn.cols, cnt, w), &cols, w);
+            am |= cn.am;
+            cn.w.iter().for_each(|it| {
+                if !ws.contains(it) {
+                    ws.push(it.clone());
+                }
+            });
+        }
+        if !cols[..w].iter().all(|c| c.count_ones() <= 1) {
+            return None;
+        }
+        let id = self.nodes.len();
+        self.nodes.push(RelayNode {
+            len,
+            cols,
+            sc: None,
+            am,
+            w: ws,
+            ch: key.clone(),
+        });
+        self.comp_map.insert(key, id);
+        Some(id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::d0::support::MaskKey;
+    use {
+        super::*,
+        crate::d0::{guard_flow::GuardFlowPlan, support::MaskKey},
+        crate::types::StopResult,
+        blind_bigint::Nat,
+        std::sync::Arc,
+    };
 
-    fn cycle_support(cycles: &[usize], extra_pre_shift: usize) -> (SupportMatrix, usize, u64) {
-        let total_vars: usize = cycles.iter().sum::<usize>() + extra_pre_shift;
-        assert!(total_vars <= 64);
-        let mut cols = vec![0u64; total_vars];
-        let mut start = 0u64;
-        let mut off = 0usize;
-        for &len in cycles {
+    fn cyc_plan(cycles: &[usize], extra: usize) -> Option<ComponentOrbitPlan> {
+        let total = cycles.iter().sum::<usize>() + extra;
+        let (mut cols, mut start, mut off) = ([0u64; 64], 0u64, 0usize);
+        for &l in cycles {
             start |= 1u64 << off;
-            for i in 0..len {
-                let next = if i + 1 == len { 0 } else { i + 1 };
-                cols[off + i] = 1u64 << (off + next);
-            }
-            off += len;
+            (0..l).for_each(|i| cols[off + i] = 1u64 << (off + (i + 1) % l));
+            off += l;
         }
-        if extra_pre_shift > 0 {
+        if extra > 0 {
             start |= 1u64 << off;
-            for i in 0..(extra_pre_shift - 1) {
-                cols[off + i] = 1u64 << (off + i + 1);
-            }
-            // Final node loops onto itself or clears: let's loop onto itself for stop_bit=0 test
+            (0..extra - 1).for_each(|i| cols[off + i] = 1u64 << (off + i + 1));
         }
-        let smat = SupportMatrix {
-            width: total_vars,
-            cols_reach: cols.into_iter().map(MaskKey::from_u64).collect(),
-            hash: crate::d0::support::SupportHash([0; 16]),
-        };
-        (smat, total_vars, start)
+        ComponentOrbitPlan::from_support_u64(&cols_to_support(&cols, total), total, start)
     }
 
-    #[test]
-    fn crt_solves_3_coprime_cycles_over_1m_steps() {
-        // Cycles of length 101, 103, 107 => lcm = 1,113,121.
-        // Target bits: 100 (hit at t=100 mod 101), 101+102=203? Wait: 101+103+107 = 311 > 64!
-        // Use a single 64-bit layout? Wait: 101+103+107 > 64! Let's check:
-        // In SupportMatrix, 3 cycles of length 101, 103, 107 need >64 vars UNLESS each cycle
-        // uses binary/polynomial states OR cycles fit in 64 vars?!
-        // Wait: 2^6 = 64 bits can hold a cycle of length 101 via bit-subset orbits (e.g. 8 vars
-        // with period 101?), OR let's test `ComponentOrbitPlan` directly with 3 synthetic
-        // components of periods 101, 103, 107!
-        let make_comp = |bit: usize, period: usize, target_step: usize| -> ComponentOrbit {
-            let comp_mask = 1u64 << bit;
-            let mut masks = vec![0u64; period];
-            masks[target_step] = comp_mask;
-            ComponentOrbit {
-                comp_mask,
-                mu: 0,
-                period,
-                masks,
-                periodic_or_mask: comp_mask,
-                periodic_and_mask: 0,
-            }
-        };
-        let plan = ComponentOrbitPlan {
-            width: 3,
-            valid_mask: 0b111,
-            mu_max: 0,
-            components: vec![
-                make_comp(0, 101, 100),
-                make_comp(1, 103, 102),
-                make_comp(2, 107, 106),
-            ],
-        };
-        // t ≡ -1 (mod 101, 103, 107) => t = 1,113,120!
-        let res = plan.earliest_any_event(1, 2_000_000, None, &[0b111]);
-        assert_eq!(res, CrtQueryResult::HitAt(1_113_120));
-
-        // Window too small -> NoneInWindow (NOT ProvenNever!)
-        let small = plan.earliest_any_event(1, 1_000_000, None, &[0b111]);
-        assert_eq!(small, CrtQueryResult::NoneInWindow);
-    }
-
-    #[test]
-    fn crt_non_coprime_possible_and_impossible() {
-        // Cycles of length 14, 18, 24 = 56 vars (fits inside u64!)
-        let (smat, w, start) = cycle_support(&[14, 18, 24], 0);
-        let plan = ComponentOrbitPlan::from_support_u64(&smat, w, start).unwrap();
-        assert_eq!(plan.component_count(), 3);
-        assert_eq!(plan.mu_max(), 0);
-
-        // Bits (13, 14+17=31, 14+18+23=55) align at t = lcm(14,18,24) - 1 = 503.
-        let req_ok = (1u64 << 13) | (1u64 << 31) | (1u64 << 55);
-        assert_eq!(
-            plan.earliest_any_event(1, 10_000, None, &[req_ok]),
-            CrtQueryResult::HitAt(503)
-        );
-
-        // Bits (13, 14+16=30): t ≡ 13 (mod 14) [odd] and t ≡ 16 (mod 18) [even] => IMPOSSIBLE!
-        let req_bad = (1u64 << 13) | (1u64 << 30);
-        assert_eq!(
-            plan.earliest_any_event(1, 10_000, None, &[req_bad]),
-            CrtQueryResult::ProvenNever
-        );
-    }
-
-    #[test]
-    fn crt_pre_period_and_stop_bit_priority() {
-        // Cycle of len 3 (vars 0..3), cycle of len 5 (vars 3..8), plus pre-period shift of 4 (vars 8..12)
-        // where var 8 drains to 9->10->11->0 (clears at step 4!).
-        let (smat, w, start) = cycle_support(&[3, 5], 4);
-        let plan = ComponentOrbitPlan::from_support_u64(&smat, w, start).unwrap();
-        assert_eq!(plan.component_count(), 3);
-        assert_eq!(plan.mu_max(), 4);
-
-        // Conjunction (bit 2 | bit 3+4=7): t ≡ 2 (mod 3), t ≡ 4 (mod 5) => t = 14.
-        let req = (1u64 << 2) | (1u64 << 7);
-        assert_eq!(
-            plan.earliest_any_event(1, 100, None, &[req]),
-            CrtQueryResult::HitAt(14)
-        );
-        // With stop_bit = 8: bit 8 turns 0 at t = 1 (earlier than t = 14)!
-        assert_eq!(
-            plan.earliest_any_event(1, 100, Some(8), &[req]),
-            CrtQueryResult::HitAt(1)
-        );
-        // Pre-period conjunction (bit 1 | bit 4 | bit 9): hits at t = 1!
-        let pre_req = (1u64 << 1) | (1u64 << 4) | (1u64 << 9);
-        assert_eq!(
-            plan.earliest_any_event(1, 100, None, &[pre_req]),
-            CrtQueryResult::HitAt(1)
-        );
-    }
-
-    #[test]
-    fn crt_returns_none_when_single_component_or_exceeds_max_orbit() {
-        let (smat1, w1, start1) = cycle_support(&[5], 0);
-        assert!(ComponentOrbitPlan::from_support_u64(&smat1, w1, start1).is_none());
-
-        let (smat2, w2, start2) = cycle_support(&[5, 7], 0);
-        assert!(ComponentOrbitPlan::from_support_u64(&smat2, w2, start2).is_some());
-    }
-
-    fn add_d0_cycle_ops(ops: &mut Vec<CompactOp>, start: u32, len: u32) {
+    fn cyc_ops(ops: &mut Vec<CompactOp>, st: u32, len: u32, g: Option<u32>) {
+        let gs: &[u32] = g.as_slice();
         for i in (0..len).rev() {
-            ops.push(CompactOp::from_slices(
-                &[start + i],
-                &[],
-                &[start + (i + 1) % len],
-            ));
+            ops.push(CompactOp::from_slices(&[st + i], gs, &[st + (i + 1) % len]));
         }
     }
 
     #[test]
-    fn guard_flow_crt_6_cycles_non_coprime_never_and_dedup() {
-        use crate::d0::guard_flow::GuardFlowPlan;
-        use crate::types::StopResult;
-        use blind_bigint::{BitBudget, Nat};
-        use std::sync::Arc;
+    fn crt_unit_queries() {
+        use CrtQueryResult::*;
+        let a = |p: &ComponentOrbitPlan, hi, sb, m: u64, exp| {
+            assert_eq!(p.earliest_any_event(1, hi, sb, &[m]), exp);
+        };
+        let p4 = cyc_plan(&[11, 13, 17, 23], 0).unwrap();
+        let r4 = (1 << 10) | (1 << 23) | (1 << 40) | (1 << 63);
+        a(&p4, 100_000, None, r4, HitAt(55_912));
+        a(&p4, 50_000, None, r4, NoneInWindow);
+        let pnc = cyc_plan(&[14, 18, 24], 0).unwrap();
+        let rnc = (1 << 13) | (1 << 31) | (1 << 55);
+        assert_eq!((pnc.component_count(), pnc.mu_max()), (3, 0));
+        a(&pnc, 10_000, None, rnc, HitAt(503));
+        a(&pnc, 10_000, None, (1 << 13) | (1 << 30), ProvenNever);
+        let (pp, req) = (cyc_plan(&[3, 5], 4).unwrap(), (1u64 << 2) | (1u64 << 7));
+        assert_eq!((pp.component_count(), pp.mu_max()), (3, 4));
+        a(&pp, 100, None, req, HitAt(14));
+        a(&pp, 100, Some(8), req, HitAt(1));
+        a(&pp, 100, None, (1 << 1) | (1 << 4) | (1 << 9), HitAt(1));
+        assert!(cyc_plan(&[5], 0).is_none() && cyc_plan(&[5, 7], 0).is_some());
+    }
 
-        let budget = BitBudget::default();
-        // 6 coprime cycles (periods 3, 5, 7, 11, 13, 19 => lcm = 285,285) in 64 vars.
-        let mut ops = Vec::new();
-        let mut init = vec![Nat::ZERO; 64];
-        let mut trig = 0u64;
-        for (start, len) in [(0u32, 4u32), (4, 6), (10, 8), (18, 12), (30, 14), (44, 20)] {
-            add_d0_cycle_ops(&mut ops, start, len);
-            init[start as usize] = Nat::ONE;
-            trig |= 1u64 << (start + len - 1);
+    #[test]
+    fn guard_flow_crt_6_cycles_non_coprime_never_dedup_and_relay_parity() {
+        let (b, op, n) = (BitBudget::default(), CompactOp::from_slices, Nat::from_u64);
+        let gf = GuardFlowPlan::new;
+        let chk = |ops: Vec<CompactOp>, w, init: &[Nat], lim, sb, m: u64| {
+            let rc = gf(ops.clone(), w).evaluate_until_conjunctions(init, &n(lim), sb, &b, &[m]);
+            let rl = gf(ops, w).evaluate_until_predicate(init, &n(lim), sb, &b, |k| {
+                (0..w).all(|i| ((m >> i) & 1) == 0 || k.test(i))
+            });
+            assert_eq!(rc.unwrap(), rl.unwrap());
+        };
+        let (mut ops, mut init, mut trig) = (Vec::new(), vec![Nat::ZERO; 64], 0u64);
+        for (st, l) in [(0u32, 4u32), (4, 6), (10, 8), (18, 12), (30, 14), (44, 20)] {
+            cyc_ops(&mut ops, st, l, None);
+            init[st as usize] = Nat::ONE;
+            trig |= 1u64 << (st + l - 1);
         }
-        let mut gf = GuardFlowPlan::new(ops, 64);
-        let res = gf
-            .evaluate_until_conjunctions(&init, &Nat::from_u64(1_000_000), None, &budget, &[trig])
-            .unwrap();
-        assert!(res.triggered);
-        assert_eq!(res.eval.steps, Nat::from_u64(285_285));
-
-        // Non-coprime periods 14 and 18 with misaligned residues => StopResult::Never (1 CRT jump!).
-        let mut nc_ops = vec![CompactOp::from_slices(&[34], &[14, 32], &[])];
-        add_d0_cycle_ops(&mut nc_ops, 0, 15);
-        add_d0_cycle_ops(&mut nc_ops, 15, 19);
+        let r6 = gf(ops, 64).evaluate_until_conjunctions(&init, &n(1_000_000), None, &b, &[trig]);
+        assert!(r6.is_ok_and(|ok| ok.triggered && ok.eval.steps == n(285_285)));
+        let mut nc_ops = vec![op(&[34], &[14, 32], &[])];
+        cyc_ops(&mut nc_ops, 0, 15, None);
+        cyc_ops(&mut nc_ops, 15, 19, None);
         let mut nc_init = vec![Nat::ZERO; 35];
-        nc_init[0] = Nat::ONE;
-        nc_init[15] = Nat::ONE;
-        nc_init[34] = Nat::from_u64(99);
-        let mut gf_nc = GuardFlowPlan::new(nc_ops, 35);
-        let eval_nc = gf_nc
-            .evaluate(&nc_init, &Nat::from_u64(1_000_000), Some(34), &budget)
+        (nc_init[0], nc_init[15], nc_init[34]) = (Nat::ONE, Nat::ONE, n(99));
+        let ev = gf(nc_ops, 35)
+            .evaluate(&nc_init, &n(1_000_000), Some(34), &b)
             .unwrap();
-        assert!(!eval_nc.terminated);
-        assert_eq!(eval_nc.first_zero, StopResult::Never);
-        assert_eq!(eval_nc.values[34], Nat::from_u64(99));
-
-        // Intra-pass guard + stop priority parity against evaluate_until_predicate.
-        let mut p_ops = Vec::new();
-        add_d0_cycle_ops(&mut p_ops, 0, 3);
-        add_d0_cycle_ops(&mut p_ops, 3, 4);
-        p_ops.push(CompactOp::from_slices(&[7], &[2], &[8]));
-        p_ops.push(CompactOp::from_slices(&[8], &[1, 6], &[]));
-        let mut gf_c = GuardFlowPlan::new(p_ops.clone(), 9);
-        let mut gf_l = GuardFlowPlan::new(p_ops, 9);
-        let p_init = vec![
-            Nat::ONE,
-            Nat::ZERO,
-            Nat::ZERO,
-            Nat::ONE,
-            Nat::ZERO,
-            Nat::ZERO,
-            Nat::ZERO,
-            Nat::from_u64(7),
-            Nat::from_u64(3),
-        ];
-        for &(b1, b2) in &[(1u32, 6u32), (2, 4)] {
-            let m = (1u64 << b1) | (1u64 << b2);
-            let rc = gf_c
-                .evaluate_until_conjunctions(&p_init, &Nat::from_u64(20), Some(8), &budget, &[m])
-                .unwrap();
-            let rl = gf_l
-                .evaluate_until_predicate(&p_init, &Nat::from_u64(20), Some(8), &budget, |k| {
-                    k.test(b1 as usize) && k.test(b2 as usize)
-                })
-                .unwrap();
-            assert_eq!(rc, rl);
-        }
-
-        // Active-op matrix deduplication across distinct relevant_mask keys.
-        let mut d_ops = Vec::new();
-        add_d0_cycle_ops(&mut d_ops, 0, 3);
-        d_ops.push(CompactOp::from_slices(&[3], &[1, 2], &[4]));
-        let mut gf_d = GuardFlowPlan::new(d_ops, 5);
-        let (k0, k1) = (MaskKey::from_u64(0), MaskKey::from_u64(1 << 1));
+        assert!(!ev.terminated && ev.first_zero == StopResult::Never && ev.values[34] == n(99));
+        let mut p_ops = vec![op(&[7], &[2], &[8]), op(&[8], &[1, 6], &[])];
+        cyc_ops(&mut p_ops, 0, 3, None);
+        cyc_ops(&mut p_ops, 3, 4, None);
+        let mut pi = vec![Nat::ZERO; 9];
+        (pi[0], pi[3], pi[7], pi[8]) = (Nat::ONE, Nat::ONE, n(7), n(3));
+        chk(p_ops.clone(), 9, &pi, 20, Some(8), (1 << 1) | (1 << 6));
+        chk(p_ops, 9, &pi, 20, Some(8), (1 << 2) | (1 << 4));
+        let mut d_ops = vec![op(&[3], &[1, 2], &[4])];
+        cyc_ops(&mut d_ops, 0, 3, None);
+        let mut gf_d = gf(d_ops, 5);
+        let (k0, k1) = (MaskKey::from_u64(0), MaskKey::from_u64(2));
         gf_d.compile_face_support(&k0);
         gf_d.compile_face_support(&k1);
-        assert!(Arc::ptr_eq(
-            &gf_d.ensure_face_matrix(&k0),
-            &gf_d.ensure_face_matrix(&k1)
-        ));
-        assert_eq!(gf_d.faces.len(), 2);
-        assert_eq!(gf_d.active_matrices.len(), 1);
+        let (m0, m1) = (gf_d.ensure_face_matrix(&k0), gf_d.ensure_face_matrix(&k1));
+        assert!(Arc::ptr_eq(&m0, &m1) && gf_d.faces.len() == 2 && gf_d.active_matrices.len() == 1);
+        let (mut rops, mut rinit, mut c) = (Vec::new(), vec![Nat::ZERO; 36], 0u32);
+        for (l, g) in [(4, 99), (5, 99), (4, 28), (6, 28), (3, 29), (5, 29)] {
+            rinit[(c + 1) as usize] = Nat::ONE;
+            cyc_ops(&mut rops, c, l, (g < 99).then_some(g));
+            c += l;
+        }
+        for (s, x, y, t) in [(27, 1, 5, 28), (28, 10, 14, 29), (29, 20, 23, 30)] {
+            rops.push(op(&[s], &[x, y], &[t]));
+        }
+        let (r1, r2) = (op(&[29], &[], &[27]), op(&[28], &[], &[27]));
+        rops.extend([r1, r2]);
+        rinit[27] = Nat::ONE;
+        chk(rops, 36, &rinit, 20_000, None, 1 << 30);
     }
 }
