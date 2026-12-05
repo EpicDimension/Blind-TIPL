@@ -10,8 +10,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub mod synth;
+pub use synth::*;
+
 pub struct BlindPool {
-    pool: Pool,
+    pub(crate) pool: Pool,
     programs: Vec<Arc<RegionIr>>,
     attached_disk: Option<(PathBuf, DiskStore)>,
 }
@@ -79,7 +82,7 @@ fn json_to_node(j: &TreeNodeJson) -> Node {
     }
 }
 
-unsafe fn read_cstr<'a>(ptr: *const c_char) -> Result<&'a str, String> {
+pub(crate) unsafe fn read_cstr<'a>(ptr: *const c_char) -> Result<&'a str, String> {
     if ptr.is_null() {
         return Err("null C string pointer".into());
     }
@@ -88,7 +91,7 @@ unsafe fn read_cstr<'a>(ptr: *const c_char) -> Result<&'a str, String> {
         .map_err(|e| format!("invalid UTF-8: {e}"))
 }
 
-fn to_c_string(s: String) -> *mut c_char {
+pub(crate) fn to_c_string(s: String) -> *mut c_char {
     match std::ffi::CString::new(s) {
         Ok(cs) => cs.into_raw(),
         Err(_) => std::ffi::CString::new("{\"ok\":false,\"error\":\"interior nul\"}")
@@ -97,7 +100,7 @@ fn to_c_string(s: String) -> *mut c_char {
     }
 }
 
-fn err_json(msg: impl core::fmt::Display) -> *mut c_char {
+pub(crate) fn err_json(msg: impl core::fmt::Display) -> *mut c_char {
     let val = serde_json::json!({ "ok": false, "error": msg.to_string() });
     to_c_string(val.to_string())
 }

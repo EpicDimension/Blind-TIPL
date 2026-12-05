@@ -40,6 +40,15 @@ def find_library() -> Path:
     )
 
 
+class BlindLimitsC(ctypes.Structure):
+    _fields_ = [
+        ("max_depth", ctypes.c_int64),
+        ("max_deltas", ctypes.c_int64),
+        ("max_variables", ctypes.c_int64),
+        ("max_children", ctypes.c_int64),
+    ]
+
+
 class BlindProgramMetaC(ctypes.Structure):
     _fields_ = [
         ("program_id", ctypes.c_uint64),
@@ -67,6 +76,8 @@ class NativeLib:
         c_usize = ctypes.c_size_t
         c_u64_p = ctypes.POINTER(c_u64)
         c_i32_p = ctypes.POINTER(c_i32)
+        c_void_p_p = ctypes.POINTER(c_void_p)
+        c_u8 = ctypes.c_uint8
 
         # Memory freeing returns raw pointer via c_void_p so ctypes does not auto-convert to bytes.
         lib.blind_free_cstr.argtypes = [c_void_p]
@@ -150,14 +161,34 @@ class NativeLib:
         ]
         lib.blind_census_json_ext.restype = c_void_p
 
-    def take_json(self, ptr: int) -> dict:
+        lib.blind_synth_matrix_json.argtypes = [c_char_p, c_u8, c_void_p_p]
+        lib.blind_synth_matrix_json.restype = c_int
+
+        lib.blind_leaf_matrix_json.argtypes = [
+            c_char_p,
+            ctypes.POINTER(BlindLimitsC),
+            c_u8,
+            c_void_p_p,
+        ]
+        lib.blind_leaf_matrix_json.restype = c_int
+
+        lib.blind_synth_leaf_matrix_json.argtypes = [c_char_p, c_void_p_p]
+        lib.blind_synth_leaf_matrix_json.restype = c_int
+
+        lib.blind_pool_lookup_reverse_pid.argtypes = [c_void_p, c_u8, c_char_p, c_void_p_p]
+        lib.blind_pool_lookup_reverse_pid.restype = c_int
+
+    def take_cstr(self, ptr: int) -> str:
         if not ptr:
             raise RuntimeError("native FFI returned null pointer")
         try:
             raw = ctypes.cast(ptr, ctypes.c_char_p).value
-            data = json.loads(raw.decode("utf-8"))
+            return raw.decode("utf-8")
         finally:
             self.lib.blind_free_cstr(ptr)
+
+    def take_json(self, ptr: int) -> dict:
+        data = json.loads(self.take_cstr(ptr))
         if not data.get("ok"):
             raise ValueError(data.get("error", "unknown native error"))
         return data
