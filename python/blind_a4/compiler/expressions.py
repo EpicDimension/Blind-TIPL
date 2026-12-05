@@ -201,3 +201,65 @@ def compile_expression(
         all_outputs=all_outputs,
         globals=globals,
     )
+
+
+def evaluate_parsed_expression(
+    actions,
+    pool,
+    *,
+    all_outputs: bool = False,
+    globals: Mapping[str, tuple[int, ...]] | None = None,
+    max_instructions: int | None = None,
+) -> tuple[int, ...]:
+    """Evaluate parsed expression RPN actions directly using each Program's PID."""
+    if not actions:
+        raise ValueError("empty expression")
+    stack: list[int] = []
+    last = len(actions) - 1
+    for position, action in enumerate(actions):
+        if isinstance(action, int):
+            stack.append(action)
+        elif isinstance(action, _Global):
+            if globals is None:
+                raise KeyError(action.name)
+            stack.append(globals[action.name][action.index])
+        else:
+            program = action.program
+            arity = len(program.parameters)
+            if arity:
+                args = stack[-arity:]
+                del stack[-arity:]
+            else:
+                args = ()
+            result = program.evaluate(pool, args, max_instructions=max_instructions)
+            if position == last:
+                if all_outputs and action.output is None:
+                    return result
+                return (result[0 if action.output is None else action.output],)
+            stack.append(result[0 if action.output is None else action.output])
+    if len(stack) != 1:
+        raise ValueError("invalid expression actions")
+    return (stack[0],)
+
+
+def evaluate_expression(
+    source: str,
+    programs: Mapping[str, Program],
+    pool,
+    *,
+    globals: Mapping[str, tuple[int, ...]] | None = None,
+    all_outputs: bool = False,
+    max_instructions: int | None = None,
+) -> tuple[int, ...]:
+    """Parse and evaluate a closed `.xd` expression directly against `pool`."""
+    tokens = Tokens(source)
+    sizes = None if globals is None else {key: len(values) for key, values in globals.items()}
+    actions = read_expression(tokens, programs, sizes)
+    tokens.expect("")
+    return evaluate_parsed_expression(
+        actions,
+        pool,
+        all_outputs=all_outputs,
+        globals=globals,
+        max_instructions=max_instructions,
+    )
