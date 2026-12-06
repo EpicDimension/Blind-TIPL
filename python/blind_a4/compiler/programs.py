@@ -38,8 +38,14 @@ class Program:
             values[index] = value
         return tuple(values)
 
-    def _analyzed(self, pool, max_instructions: int | None):
-        if getattr(pool, "_ptr", True) is None:
+    def _analyzed(
+        self,
+        pool,
+        max_instructions: int | None,
+        *,
+        use_cache: bool = True,
+    ):
+        if not use_cache or getattr(pool, "_ptr", True) is None:
             return pool.analyze(self.pid, max_instructions=max_instructions)
         mi = (
             None
@@ -60,9 +66,16 @@ class Program:
             by_pid[key] = analyzed
         return analyzed
 
-    def evaluate(self, pool, args=(), *, max_instructions: int | None = None) -> tuple[int, ...]:
+    def evaluate(
+        self,
+        pool,
+        args=(),
+        *,
+        max_instructions: int | None = None,
+        use_cache: bool = True,
+    ) -> tuple[int, ...]:
         initial = self.initial_values(args)
-        analyzed = self._analyzed(pool, max_instructions)
+        analyzed = self._analyzed(pool, max_instructions, use_cache=use_cache)
         values = analyzed.apply(initial, steps=1)
         outputs = self.outputs
         n_out = len(outputs)
@@ -158,11 +171,22 @@ def _unique(tokens, known: dict, message: str) -> None:
         known[text] = token
 
 
-def read_program(tokens: Tokens):
+def _tree_instruction_count(tree: tuple) -> int:
+    count = 0
+    stack = [tree]
+    while stack:
+        for node in stack.pop():
+            count += 1
+            if type(node) is not tuple:
+                stack.append(node.body)
+    return count
+
+
+def read_program(tokens: Tokens, *, work_limit: int | None = None):
     expect = tokens.expect
     take = tokens.take
     peek = tokens.peek
-    expect("program")
+    start = expect("program")
     name = take()
     if not is_program_name(name.text):
         raise CompileError("expected a program name starting with '$'", name)
@@ -191,6 +215,8 @@ def read_program(tokens: Tokens):
 
     tree, labels = read_tree(tokens, "}")
     expect("}")
+    if work_limit is not None and _tree_instruction_count(tree) > work_limit:
+        raise CompileError("compiler preparation instruction limit exceeded", start)
 
     param_coords = []
     for token in parameters:

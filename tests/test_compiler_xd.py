@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import blind_a4 as ba
 from blind_a4.compiler import (
@@ -20,6 +22,8 @@ from blind_a4.compiler import (
     run_script,
 )
 from blind_a4.compiler.expressions import compile_parsed_expression
+from blind_a4.compiler.imports import read_source
+from blind_a4.compiler.programs import _ANALYZED_CACHE
 from blind_a4.compiler.script import _validate
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -219,6 +223,127 @@ class CompilerXdTests(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             progs["$add"].evaluate(pool, (1, 2))
+
+    def test_dos_char_and_statement_bounds_on_scripts_and_imports(self) -> None:
+        class BoundedReader(io.StringIO):
+            def read(self, size: int = -1) -> str:
+                if size < 0:
+                    raise AssertionError("unbounded read on bounded input")
+                return super().read(min(size, 4))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_f = root / "main.xd"
+            big_lib = root / "big_lib.xd"
+            big_lib.write_text("#" * 200 + "\n9\n", encoding="utf-8")
+
+            # read_source enforces character budget incrementally without reading unboundedly.
+            tok = _validate("0", main_f)[0].start
+            with self.assertRaisesRegex(CompileError, "source character limit"):
+                read_source(BoundedReader("a" * 64), tok, 16)
+            self.assertEqual(read_source(BoundedReader("\ufeffhello"), tok, 16, strip_bom=True), "hello")
+
+            # Root script source character limit rejects before tokenizing oversized input.
+            with (
+                patch("blind_a4.compiler.script.DEFAULT_MAX_INSTRUCTIONS", 2),
+                patch("blind_a4.compiler.script._SOURCE_CHARS_PER_STATEMENT", 10),
+                ba.Pool() as pool,
+            ):
+                with self.assertRaisesRegex(CompileError, "expanded script source character limit"):
+                    run_script("1\n" + "#" * 30, pool, path=main_f)
+
+            # Import expansion shares remaining_chars across root + imported files.
+            import_src = 'import "big_lib.xd"\n'
+            with (
+                patch("blind_a4.compiler.script.DEFAULT_MAX_INSTRUCTIONS", 4),
+                patch("blind_a4.compiler.script._SOURCE_CHARS_PER_STATEMENT", 20),
+                ba.Pool() as pool,
+            ):
+                with self.assertRaisesRegex(CompileError, "expanded script source character limit"):
+                    run_script(import_src, pool, path=main_f)
+
+            # Statement count limit bounds root + imported statements.
+            small_lib = root / "small_lib.xd"
+            small_lib.write_text("$v = 9\n$v\n", encoding="utf-8")
+            stmt_src = '7\nimport "small_lib.xd"\nimport "small_lib.xd"\n'
+            with ba.Pool() as pool:
+                with self.assertRaisesRegex(CompileError, "expanded script statement limit"):
+                    run_script(stmt_src, pool, path=main_f, max_instructions=6)
+                self.assertEqual(
+                    list(run_script(stmt_src, pool, path=main_f, max_instructions=7)),
+                    [(7,), (9,), (9,)],
+                )
+                # Explicit max_instructions=None disables script bounds (unbounded mode).
+                self.assertEqual(
+                    list(run_script(stmt_src, pool, path=main_f, max_instructions=None)),
+                    [(7,), (9,), (9,)],
+                )
+
+                # Oversized program body is rejected before encoding when bounded.
+                big_prog = "program $p(x) { 0=[r] " + "(x||t) (t||x) " * 10 + "(x||r) }"
+                with self.assertRaisesRegex(CompileError, "instruction limit exceeded"):
+                    run_script(big_prog + "\n$p(3)\n", pool, max_instructions=5)
+
+    def test_run_script_optimize_true_vs_false_parity_and_preflight(self) -> None:
+        with ba.Pool() as pool:
+            # 1. All real examples produce identical outputs for optimize=True and optimize=False.
+            for name in (
+                "arithmetic.xd",
+                "binomial_inverse.xd",
+                "stern_brocot.xd",
+                "counter_machine.xd",
+            ):
+                p = REPO_ROOT / "examples" / name
+                src = p.read_text(encoding="utf-8")
+                opt_out = list(run_script(src, pool, optimize=True, path=p))
+                raw_out = list(run_script(src, pool, optimize=False, path=p))
+                self.assertEqual(raw_out, opt_out, f"optimize parity mismatch in {name}")
+
+            # 2. optimize=False disables _ANALYZED_CACHE usage while matching optimize=True outputs.
+            script = """
+            program $pair(x, y) {
+                0=[a, b]
+                (x||a)
+                (y||b)
+            }
+            program $add(x, y) {
+                0=[r]
+                (x||r)
+                (y||r)
+            }
+            $p = $pair(12, 30)
+            0
+            42
+            $p.0
+            $add($p.0, $p.1)
+            """
+            with ba.Pool() as fresh_raw_pool:
+                raw_res = list(run_script(script, fresh_raw_pool, optimize=False))
+                self.assertEqual(_ANALYZED_CACHE.get(fresh_raw_pool, {}), {})
+            with ba.Pool() as fresh_opt_pool:
+                opt_res = list(run_script(script, fresh_opt_pool, optimize=True))
+                self.assertGreater(len(_ANALYZED_CACHE.get(fresh_opt_pool, {})), 0)
+            self.assertEqual(raw_res, opt_res)
+            self.assertEqual(raw_res, [(0,), (42,), (12,), (42,)])
+
+            # 3. Preflight size bound stops large AST expansion under optimize=False BEFORE compile.
+            nested_src = (
+                "program $step(x) { 0=[r] (x||a) (a||b) (b||c) (c||r) }\n"
+                "$step($step($step($step(5))))\n"
+            )
+            self.assertEqual(list(run_script(nested_src, pool, optimize=True, max_instructions=6)), [(5,)])
+            with (
+                patch(
+                    "blind_a4.compiler.script.compile_parsed_expression",
+                    side_effect=AssertionError("AST expansion must be blocked by preflight"),
+                ),
+                self.assertRaisesRegex(CompileError, "expanded expression instruction limit"),
+            ):
+                list(run_script(nested_src, pool, optimize=False, max_instructions=6))
+            self.assertEqual(
+                list(run_script(nested_src, pool, optimize=False, max_instructions=20)),
+                [(5,)],
+            )
 
 
 if __name__ == "__main__":
