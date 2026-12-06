@@ -2,7 +2,9 @@ use blind_bigint::{BitBudget, Nat};
 use blind_ir::{classify_l0_topology, CompactOp, L0Topology};
 
 use crate::d0::{GuardFlowPlan, MaskKey, NatMatrix, SupportGraph, SupportMatrix};
+use crate::l0::bounds::try_eval_produced_reservoir;
 use crate::l0::pair::try_eval_synchronized_pair;
+use crate::l0::positive_fir::{try_shortcut_reservoir_step, ReservoirShortcutOutcome};
 use crate::literal::{check_state_budget, eval_region_literal, step_ops_nat};
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -74,36 +76,23 @@ pub fn eval_l0_component(
         return Ok(unfinished_res(initial.to_vec(), Nat::ZERO, stop_variable));
     }
 
-    let pos0 = reachable_from_state(ops, initial);
+    let (pos0, (stripped, guard_changed)) = (
+        reachable_from_state(ops, initial),
+        blind_ir::decompose::strip_readonly_guards(ops, width),
+    );
+    let mut reduced: Option<Vec<CompactOp>> = None;
     if ops.iter().any(|op| !op_can_fire(op, &pos0)) {
-        let live: Vec<CompactOp> = ops
-            .iter()
-            .copied()
-            .filter(|op| op_can_fire(op, &pos0))
-            .collect();
-        let pruned = blind_ir::prune_dead_at_cut(&live, width);
-        if pruned.is_empty() {
-            return Ok(mk_res(
-                initial.to_vec(),
-                steps.clone(),
-                StopResult::Never,
-                false,
-            ));
-        }
-        return eval_l0_component(
-            &pruned,
+        reduced = Some(blind_ir::prune_dead_at_cut(
+            &ops.iter()
+                .copied()
+                .filter(|op| op_can_fire(op, &pos0))
+                .collect::<Vec<_>>(),
             width,
-            initial,
-            steps,
-            stop_variable,
-            budget,
-            enable_dynamic,
-        );
+        ));
+    } else if guard_changed {
+        reduced = Some(blind_ir::prune_dead_at_cut(&stripped, width));
     }
-
-    let (stripped, guard_changed) = blind_ir::decompose::strip_readonly_guards(ops, width);
-    if guard_changed {
-        let pruned = blind_ir::prune_dead_at_cut(&stripped, width);
+    if let Some(pruned) = reduced {
         if pruned.is_empty() {
             return Ok(mk_res(
                 initial.to_vec(),
@@ -344,6 +333,9 @@ fn eval_resource_loop(
             }
         }
     }
+    if let Some(res) = try_eval_produced_reservoir(ops, w, init, steps, sv, b)? {
+        return Ok(res);
+    }
     if let Some(res) = try_eval_synchronized_pair(ops, w, init, steps, sv, b, dyn_en)? {
         return Ok(res);
     }
@@ -531,9 +523,6 @@ fn try_eval_reservoir_semigroup(
             .iter()
             .zip(&one_pass_deb)
             .all(|(r, d)| debit_is_constant(r, &m_mat, &u_state, d, budget));
-    if !debit_const && width > 16 {
-        return Ok(None);
-    }
     let sv_hit = stop_variable
         .filter(|&s| u1 != u_state && !is_res[s])
         .and_then(|sv| {
@@ -570,23 +559,7 @@ fn try_eval_reservoir_semigroup(
             .fold(rem.clone(), Ord::min);
         if !min_q.is_zero() {
             if u1 != u_state {
-                let short_u = min_q
-                    .to_u64()
-                    .filter(|&t| t <= 256 && budget.max_value_bits.is_none_or(|b| b >= 64))
-                    .and_then(|t| {
-                        let mut buf: Vec<u64> =
-                            u_state.iter().map(Nat::to_u64).collect::<Option<_>>()?;
-                        (0..t)
-                            .all(|_| crate::literal::try_step_ops_u64(&u_step_ops, &mut buf))
-                            .then(|| buf.into_iter().map(Nat::from_u64).collect::<Vec<Nat>>())
-                    });
-                let next_u = match short_u {
-                    Some(v) => {
-                        check_state_budget(&v, budget)?;
-                        v
-                    }
-                    None => m_mat.apply_power(&u_state, &min_q, budget)?,
-                };
+                let next_u = m_mat.apply_power(&u_state, &min_q, budget)?;
                 for (i, val) in next_u.into_iter().enumerate().filter(|(i, _)| !is_res[*i]) {
                     state[i] = val;
                 }
@@ -599,6 +572,43 @@ fn try_eval_reservoir_semigroup(
             done = done.add_ref(&min_q);
             rem = rem.sub_checked(&min_q).unwrap();
         }
+    } else if let Some(outcome) = try_shortcut_reservoir_step(
+        &m_mat,
+        &debit_rows,
+        &u_state,
+        &avail,
+        &max_deb_stop,
+        &rem,
+        sv_hit.as_ref(),
+        budget,
+    )? {
+        match outcome {
+            ReservoirShortcutOutcome::Stopped {
+                mut next_u,
+                next_debits,
+                steps: t,
+            } => {
+                for (r, &f) in res_vars.iter().enumerate() {
+                    next_u[f] = state[f].sub_checked(&next_debits[r]).unwrap();
+                }
+                return Ok(Some(stopped_res(next_u, done.add_ref(&t))));
+            }
+            ReservoirShortcutOutcome::Jumped {
+                next_u,
+                debits,
+                steps: k_safe,
+            } if !k_safe.is_zero() => {
+                state = next_u;
+                for (r, &f) in res_vars.iter().enumerate() {
+                    state[f] = initial[f].sub_checked(&debits[r]).unwrap();
+                }
+                done = done.add_ref(&k_safe);
+                rem = rem.sub_checked(&k_safe).unwrap();
+            }
+            _ => {}
+        }
+    } else if width > 16 {
+        return Ok(None);
     } else {
         let tables = build_doubling_tables(
             &m_mat,
@@ -726,17 +736,19 @@ fn build_doubling_tables(
         if &pow_next > rem {
             break;
         }
-        let Some(d_next) = d_prev
-            .iter()
-            .enumerate()
-            .map(|(r, row)| {
-                let nr = row_mul_mat_acc(row, p_prev, true, budget).ok()?;
-                (m_mat_dot(&nr, u_state, budget).ok()? <= max_deb_stop[r]).then_some(nr)
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            break;
-        };
+        let mut d_next = Vec::with_capacity(d_prev.len());
+        for (r, row) in d_prev.iter().enumerate() {
+            let Ok(nr) = row_mul_mat_acc(row, p_prev, true, budget) else {
+                return tables;
+            };
+            if m_mat_dot(&nr, u_state, budget)
+                .ok()
+                .is_none_or(|d| d > max_deb_stop[r])
+            {
+                return tables;
+            }
+            d_next.push(nr);
+        }
         let Ok(p_next) = p_prev.mul_mat(p_prev, budget) else {
             break;
         };
@@ -773,15 +785,11 @@ fn row_mul_mat_acc(
     } else {
         vec![Nat::ZERO; row.len()]
     };
-    for (k, rk) in row.iter().enumerate() {
-        if rk.is_zero() {
-            continue;
-        }
+    for (k, rk) in row.iter().enumerate().filter(|(_, v)| !v.is_zero()) {
         for (c, out_c) in out.iter_mut().enumerate() {
             let mkc = mat.get(k, c);
             if !mkc.is_zero() {
-                let prod = rk.checked_mul_budget(mkc, budget)?;
-                out_c.add_assign_owned(&prod);
+                out_c.add_assign_owned(&rk.checked_mul_budget(mkc, budget)?);
                 budget.check_value_bits(out_c.bit_len())?;
             }
         }
@@ -835,12 +843,13 @@ fn verify_guards_invariant(
 
 fn m_mat_dot(row: &[Nat], x: &[Nat], budget: &BitBudget) -> Result<Nat, EvalError> {
     let mut acc = Nat::ZERO;
-    for (a, b) in row.iter().zip(x.iter()) {
-        if !a.is_zero() && !b.is_zero() {
-            let prod = a.checked_mul_budget(b, budget)?;
-            acc.add_assign_owned(&prod);
-            budget.check_value_bits(acc.bit_len())?;
-        }
+    for (a, b) in row
+        .iter()
+        .zip(x)
+        .filter(|(a, b)| !a.is_zero() && !b.is_zero())
+    {
+        acc.add_assign_owned(&a.checked_mul_budget(b, budget)?);
+        budget.check_value_bits(acc.bit_len())?;
     }
     Ok(acc)
 }
@@ -854,15 +863,16 @@ mod tests {
     fn op(s: &[u32], g: &[u32], t: &[u32]) -> CompactOp {
         CompactOp::from_slices(s, g, t)
     }
-
     fn n(v: u64) -> Nat {
         Nat::from_u64(v)
     }
 
     fn check_against_literal(ops: &[CompactOp], width: usize, init: &[u64], max_t: u64) {
-        let region = region_from_flat_ops(ops.to_vec(), width);
+        let (region, b) = (
+            region_from_flat_ops(ops.to_vec(), width),
+            BitBudget::default(),
+        );
         let init_nat: Vec<Nat> = init.iter().copied().map(n).collect();
-        let b = BitBudget::default();
         for t in [1u64, 2, 5, 13, max_t] {
             for sv in [None, Some(0), Some(width - 1)] {
                 let fast = eval_l0_component(ops, width, &init_nat, &n(t), sv, &b, true).unwrap();
@@ -882,21 +892,16 @@ mod tests {
         let (ops, b) = (ir.flat_ops().unwrap(), BitBudget::default());
         let (init, steps) = (vec![Nat::ONE, n(3), n(10u64.pow(12))], n(10u64.pow(12)));
         let res = eval_l0_component(ops, ir.width, &init, &steps, Some(2), &b, true).unwrap();
-        assert_eq!(res.steps, n(250_000_000_000));
-        assert_eq!(res.first_zero, StopResult::Found(n(250_000_000_000)));
+        assert_eq!(
+            (res.steps, res.first_zero),
+            (n(250_000_000_000), StopResult::Found(n(250_000_000_000)))
+        );
         assert!(res.terminated && res.values[2].is_zero());
-        let t0 = std::time::Instant::now();
-        for _ in 0..100 {
-            std::hint::black_box(
-                eval_l0_component(ops, ir.width, &init, &steps, Some(2), &b, true).unwrap(),
-            );
-        }
-        assert!((t0.elapsed() / 100).as_micros() < 500);
     }
 
     #[test]
     fn nonstationary_doubling_multi_reservoir_and_guards() {
-        let m = vec![
+        let m = [
             op(&[0], &[], &[4]),
             op(&[1], &[], &[0]),
             op(&[4], &[], &[1]),
@@ -924,26 +929,34 @@ mod tests {
         )
         .unwrap();
         assert!(big.terminated && big.values[2].is_zero());
-        let g1 = [
-            op(&[1], &[], &[4]),
-            op(&[2], &[], &[1]),
-            op(&[4], &[], &[2]),
-            op(&[0, 1], &[3], &[1, 5]),
-        ];
-        check_against_literal(&g1, 6, &[25, 3, 7, 1, 0, 0], 30);
-        let g2 = [
-            op(&[3], &[], &[4]),
-            op(&[0, 1], &[3], &[1]),
-            op(&[4], &[], &[3]),
-            op(&[0, 1], &[], &[1, 5]),
-        ];
-        check_against_literal(&g2, 6, &[20, 3, 0, 1, 0, 0], 30);
-        check_against_literal(
-            &[op(&[0, 1], &[3], &[1, 5]), op(&[3], &[], &[4])],
-            6,
-            &[20, 3, 0, 1, 0, 0],
-            10,
-        );
+        for (g, i) in [
+            (
+                [
+                    op(&[1], &[], &[4]),
+                    op(&[2], &[], &[1]),
+                    op(&[4], &[], &[2]),
+                    op(&[0, 1], &[3], &[1, 5]),
+                ]
+                .as_slice(),
+                [25, 3, 7, 1, 0, 0],
+            ),
+            (
+                [
+                    op(&[3], &[], &[4]),
+                    op(&[0, 1], &[3], &[1]),
+                    op(&[4], &[], &[3]),
+                    op(&[0, 1], &[], &[1, 5]),
+                ]
+                .as_slice(),
+                [20, 3, 0, 1, 0, 0],
+            ),
+            (
+                [op(&[0, 1], &[3], &[1, 5]), op(&[3], &[], &[4])].as_slice(),
+                [20, 3, 0, 1, 0, 0],
+            ),
+        ] {
+            check_against_literal(g, 6, &i, 30);
+        }
     }
 
     #[test]

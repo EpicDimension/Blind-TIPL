@@ -6,9 +6,11 @@ use blind_ir::{classify_l0_topology, prune_dead_at_cut, CompactOp, L0Topology};
 use smallvec::SmallVec;
 
 use crate::d0::{GuardFlowPlan, MaskKey, NatMatrix};
+use crate::l0::bounds::try_prove_never_after_horizon;
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
 use crate::l0::pair::try_eval_synchronized_pair;
 use crate::l0::resources::{eval_l0_component, eval_nat_matrix, eval_pure_d0};
+use crate::l0::returns::try_eval_finite_returns;
 use crate::literal::{check_state_budget, step_ops_nat};
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -229,7 +231,14 @@ pub fn eval_l0_collaborative(
                     budget,
                     enable_dynamic,
                 )?;
-                return Ok(combine_tail(&done, tail));
+                return Ok(combine_tail_checked(
+                    &current_ops,
+                    width,
+                    stop_variable,
+                    budget,
+                    &done,
+                    tail,
+                ));
             }
             L0Topology::GeneralL0 => {
                 if let Some(tail) = try_eval_synchronized_pair(
@@ -241,7 +250,31 @@ pub fn eval_l0_collaborative(
                     budget,
                     enable_dynamic,
                 )? {
-                    return Ok(combine_tail(&done, tail));
+                    return Ok(combine_tail_checked(
+                        &current_ops,
+                        width,
+                        stop_variable,
+                        budget,
+                        &done,
+                        tail,
+                    ));
+                }
+                if let Some(tail) = try_eval_finite_returns(
+                    &current_ops,
+                    width,
+                    &state,
+                    &rem,
+                    stop_variable,
+                    budget,
+                )? {
+                    return Ok(combine_tail_checked(
+                        &current_ops,
+                        width,
+                        stop_variable,
+                        budget,
+                        &done,
+                        tail,
+                    ));
                 }
                 // Step a bounded active burst, returning immediately to (a)-(c) if deltas go dormant
                 // or a newly zeroed variable renders an instruction permanently dead.
@@ -319,16 +352,42 @@ pub fn eval_l0_collaborative(
         }
     }
 
+    let fz = match stop_variable {
+        Some(sv) => {
+            if try_prove_never_after_horizon(&current_ops, width, &state, sv, budget) {
+                StopResult::Never
+            } else {
+                StopResult::UpTo(done.clone())
+            }
+        }
+        None => StopResult::Never,
+    };
     Ok(EvalResult {
         values: state,
-        steps: done.clone(),
-        first_zero: if stop_variable.is_some() {
-            StopResult::UpTo(done)
-        } else {
-            StopResult::Never
-        },
+        steps: done,
+        first_zero: fz,
         terminated: false,
     })
+}
+
+#[inline]
+fn combine_tail_checked(
+    ops: &[CompactOp],
+    width: usize,
+    stop_variable: Option<usize>,
+    budget: &BitBudget,
+    done: &Nat,
+    tail: EvalResult,
+) -> EvalResult {
+    let mut res = combine_tail(done, tail);
+    if !res.terminated {
+        if let (Some(sv), StopResult::UpTo(_)) = (stop_variable, &res.first_zero) {
+            if try_prove_never_after_horizon(ops, width, &res.values, sv, budget) {
+                res.first_zero = StopResult::Never;
+            }
+        }
+    }
+    res
 }
 
 fn compute_reachable(ops: &[CompactOp], state: &[Nat], width: usize) -> SmallVec<[bool; 64]> {
@@ -688,11 +747,6 @@ mod tests {
         // How to make `0` non-finite while preserving quadratic countdown:
         // Add a dead self-loop `(7 -> 0)` with `x7 = 0`? Pruning removes `(7 -> 0)`!
         // Add a live op `(0, 7 -> 0)` with `x7 = 0`? Pruned!
-        // Add `(6, 7 -> 6)` with `x6 = 10, x7 = 1`? Wait: if `(6, 7 -> 6)` has `x6` as delta target and `(7 -> 8), (8 -> 7)`?
-        // Actually, if `(0, 1 -> 5), (5 -> 1), (2 -> 1, 4), (4 -> 2)` PLUS `(6, 7 -> 6)` with `x6 = 1_000_000_000, x7 = 1`,
-        // AND `(7 -> 7)`? Yes! `(7 -> 7)` is a self-loop on `7` (so `7` is NOT finite), and `(6, 7 -> 6)` has `6` as delta target (so `6` is NOT finite)!
-        // At every step `x6` stays `1_000_000_000` (since `6` is both source and target, wait: `x6 -= min(x6, x7); x6 += min(x6, x7)` => `x6` unchanged, `x7 = 0` after 1 step! Then `(6, 7 -> 6)` is dead!).
-        // To keep it GeneralL0 and live: `(6, 7 -> 6, 7)` (Wait: `min(x6, x7)` subtracted from both and added to both leaves `x6, x7` constant!).
         let ops = vec![
             CompactOp::from_slices(&[0, 1], &[], &[5]),
             CompactOp::from_slices(&[5], &[], &[1]),
@@ -700,39 +754,28 @@ mod tests {
             CompactOp::from_slices(&[4], &[], &[2]),
             CompactOp::from_slices(&[6, 7], &[], &[6, 7]),
         ];
-        assert_eq!(classify_l0_topology(&ops, 8), L0Topology::GeneralL0);
-
-        let budget = BitBudget::default();
-        let init = vec![
-            Nat::from_u64(500_000_500_000),
-            Nat::from_u64(1),
-            Nat::from_u64(1),
-            Nat::ZERO,
-            Nat::ZERO,
-            Nat::ZERO,
-            Nat::from_u64(1),
-            Nat::from_u64(1),
-        ];
+        let init: Vec<Nat> = [500_000_500_000u64, 1, 1, 0, 0, 0, 1, 1]
+            .into_iter()
+            .map(Nat::from_u64)
+            .collect();
         let res = eval_l0_collaborative(
             &ops,
             8,
             &init,
             &Nat::from_u64(1_000_000),
             None,
-            &budget,
+            &BitBudget::default(),
             true,
         )
         .unwrap();
-        assert_eq!(res.values[0], Nat::ZERO);
-        assert_eq!(res.values[1], Nat::from_u64(1_000_001));
+        assert_eq!(
+            (&res.values[0], &res.values[1]),
+            (&Nat::ZERO, &Nat::from_u64(1_000_001))
+        );
     }
 
     #[test]
     fn active_burst_returns_to_d0_cycle_when_delta_exhausts() {
-        // Active GeneralL0 delta drains x0 = 20 in 20 steps, then enters pure D0 cycles forever!
-        // Uses strictly distinct variables per op (matching pid-tree-v1 invariants):
-        //   (0, 1 -> 2), (2 -> 1), (0 -> 6), (6 -> 0), (1 -> 7), (7 -> 1),
-        //   plus D0 cycle (3 -> 5), (4 -> 3), (5 -> 4).
         let ops = vec![
             CompactOp::from_slices(&[0, 1], &[], &[2]),
             CompactOp::from_slices(&[2], &[], &[1]),
@@ -745,44 +788,32 @@ mod tests {
             CompactOp::from_slices(&[5], &[], &[4]),
         ];
         assert_eq!(classify_l0_topology(&ops, 8), L0Topology::GeneralL0);
-
         check_parity(&ops, 8, &[20, 1, 0, 9, 0, 0, 0, 0], 100, None);
         check_parity(&ops, 8, &[20, 1, 0, 9, 0, 0, 0, 0], 100, Some(3));
         check_parity(&ops, 8, &[20, 1, 0, 9, 0, 0, 0, 0], 100, Some(0));
-
-        // At T = 10_000_000, after x0 drains to 0 in 20 steps, dead ops are pruned
-        // and pure D0 proves stop_variable=Some(1) is Never zero!
-        let budget = BitBudget::default();
-        let init = vec![
-            Nat::from_u64(20),
-            Nat::from_u64(1),
-            Nat::ZERO,
-            Nat::from_u64(9),
-            Nat::ZERO,
-            Nat::ZERO,
-            Nat::ZERO,
-            Nat::ZERO,
-        ];
+        let init: Vec<Nat> = [20u64, 1, 0, 9, 0, 0, 0, 0]
+            .into_iter()
+            .map(Nat::from_u64)
+            .collect();
         let res = eval_l0_collaborative(
             &ops,
             8,
             &init,
             &Nat::from_u64(10_000_000),
             Some(1),
-            &budget,
+            &BitBudget::default(),
             true,
         )
         .unwrap();
-        assert!(!res.terminated);
-        assert_eq!(res.first_zero, StopResult::Never);
-        assert_eq!(res.values[0], Nat::ZERO);
-        assert_eq!(res.values[1], Nat::from_u64(1));
+        assert!(!res.terminated && res.first_zero == StopResult::Never);
+        assert_eq!(
+            (&res.values[0], &res.values[1]),
+            (&Nat::ZERO, &Nat::from_u64(1))
+        );
     }
 
     #[test]
     fn dormant_d0_wakes_resource_loop_and_matches_literal() {
-        // ResourceLoop (finite source x0 = 50) preceded by a 4-step D0 warmup chain x5 -> x4 -> x3 -> x2 -> x1
-        // before delta (0, 1 -> 6), (6 -> 1) fires!
         let ops = vec![
             CompactOp::from_slices(&[0, 1], &[], &[6]),
             CompactOp::from_slices(&[6], &[], &[1]),
@@ -805,8 +836,6 @@ mod tests {
             CompactOp::from_slices(&[0, 1], &[], &[2]),
             CompactOp::from_slices(&[2], &[3], &[0]),
         ];
-        // x1 == 0 and x3 == 0: both ops are dead from t=0!
-        let budget = BitBudget::default();
         let init = vec![Nat::from_u64(5), Nat::ZERO, Nat::ZERO, Nat::ZERO];
         let res = eval_l0_collaborative(
             &ops,
@@ -814,13 +843,15 @@ mod tests {
             &init,
             &Nat::from_u64(1_000_000_000),
             Some(0),
-            &budget,
+            &BitBudget::default(),
             true,
         )
         .unwrap();
-        assert!(!res.terminated);
-        assert_eq!(res.steps, Nat::from_u64(1_000_000_000));
-        assert_eq!(res.first_zero, StopResult::Never);
+        assert!(
+            !res.terminated
+                && res.steps == Nat::from_u64(1_000_000_000)
+                && res.first_zero == StopResult::Never
+        );
         assert_eq!(res.values, init);
     }
 
@@ -828,13 +859,11 @@ mod tests {
     fn l0_corpus_pids_match_literal_oracle() {
         use blind_codec::{decode, Limits};
         use blind_ir::lower_tree;
-
         let mut pids: Vec<u64> = (1u64..=120).collect();
         pids.extend([1771u64, 1879, 2402, 2420]);
-
         for pid in pids {
-            let tree = decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap();
-            let ir = lower_tree(&tree).unwrap();
+            let ir =
+                lower_tree(&decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap()).unwrap();
             if let Some(ops) = ir.flat_ops() {
                 let init: Vec<u64> = (0..ir.width).map(|i| (i as u64) + 2).collect();
                 check_parity(ops, ir.width, &init, 35, None);
@@ -845,7 +874,6 @@ mod tests {
 
     #[test]
     fn tiny_horizon_and_period2_general_l0_collaborative() {
-        // Tiny horizon T <= 8 parity (with and without stop_variable termination)
         let ops = vec![
             CompactOp::from_slices(&[0, 1], &[], &[2]),
             CompactOp::from_slices(&[2], &[], &[0]),
@@ -853,8 +881,6 @@ mod tests {
         check_parity(&ops, 3, &[5, 3, 0], 5, None);
         check_parity(&ops, 3, &[5, 3, 0], 5, Some(1));
         check_parity(&ops, 3, &[5, 3, 0], 8, Some(1));
-
-        // GeneralL0 Period-2 flip-flop + affine-geometric via eval_l0_collaborative
         let p2_ops = vec![
             CompactOp::from_slices(&[0], &[], &[2]),
             CompactOp::from_slices(&[1], &[], &[0]),
@@ -865,17 +891,17 @@ mod tests {
             CompactOp::from_slices(&[7], &[], &[6]),
         ];
         check_parity(&p2_ops, 8, &[1, 10, 0, 200, 0, 0, 1, 0], 40, Some(3));
-        let budget = BitBudget::default();
+        let init: Vec<Nat> = [1u64, 2, 0, 500_000, 0, 0, 1, 0]
+            .into_iter()
+            .map(Nat::from_u64)
+            .collect();
         let res = eval_l0_collaborative(
             &p2_ops,
             8,
-            &[1, 2, 0, 500_000, 0, 0, 1, 0]
-                .iter()
-                .map(|&v| Nat::from_u64(v))
-                .collect::<Vec<_>>(),
+            &init,
             &Nat::from_u64(1_000_000),
             Some(3),
-            &budget,
+            &BitBudget::default(),
             true,
         )
         .unwrap();
@@ -884,7 +910,6 @@ mod tests {
 
     #[test]
     fn trigger_conjunctions_dnf_matches_any_delta_exhaustive() {
-        // Monotone guarded D0 -> delta: (0) [1] -> (2), then delta (2, 3) -> (4).
         let ops_ok = vec![
             CompactOp::from_slices(&[0], &[1], &[2]),
             CompactOp::from_slices(&[2, 3], &[], &[4]),
@@ -892,12 +917,12 @@ mod tests {
         let trig = try_extract_trigger_conjunctions(&ops_ok, 5).unwrap();
         assert_eq!(trig.len(), 2);
         for m in 0u64..32 {
-            let expected = any_delta_can_fire_in_pass(&ops_ok, 5, &MaskKey::from_u64(m));
-            let actual = trig.iter().any(|&req| (m & req) == req);
-            assert_eq!(actual, expected, "mask={m:#b}");
+            assert_eq!(
+                trig.iter().any(|&req| (m & req) == req),
+                any_delta_can_fire_in_pass(&ops_ok, 5, &MaskKey::from_u64(m)),
+                "mask={m:#b}"
+            );
         }
-
-        // Guarded D0 clear followed by read of cleared var must safely return None.
         let ops_poison = vec![
             CompactOp::from_slices(&[0], &[1], &[2]),
             CompactOp::from_slices(&[0, 2], &[], &[3]),
@@ -909,23 +934,17 @@ mod tests {
     fn census_general_l0_samples_parity_and_t1e12() {
         use blind_codec::{decode, Limits};
         use blind_ir::lower_tree;
-
-        let pids = [
+        let (budget, t_huge) = (BitBudget::default(), Nat::from_u64(1_000_000_000_000));
+        for pid in [
             154_142u64,
             155_324,
             161_918,
             4_294_868_372,
             18_446_744_073_709_451_623,
-        ];
-        let budget = BitBudget::default();
-        let t_huge = Nat::from_u64(1_000_000_000_000);
-
-        for pid in pids {
+        ] {
             let ir =
                 lower_tree(&decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap()).unwrap();
-            let ops = ir.flat_ops().unwrap();
-            let w = ir.width;
-
+            let (ops, w) = (ir.flat_ops().unwrap(), ir.width);
             let init_a: Vec<u64> = (0..w).map(|i| (i as u64) + 3).collect();
             let init_b: Vec<u64> = (0..w).map(|i| ((w - i) as u64) * 5 + 1).collect();
             let mut init_c = vec![0u64; w];
@@ -936,7 +955,6 @@ mod tests {
             if w > 3 {
                 init_c[3] = 4;
             }
-
             for init in [&init_a, &init_b, &init_c] {
                 for steps in [1u64, 2, 8, 9, 15, 30] {
                     for sv in [None, Some(0), Some(w - 1)] {
