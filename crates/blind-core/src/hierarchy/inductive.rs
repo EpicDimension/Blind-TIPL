@@ -1,3 +1,8 @@
+#[path = "feedback.rs"]
+pub mod feedback;
+#[path = "lower.rs"]
+pub mod lower;
+
 use blind_bigint::{BitBudget, Nat, SignedInt};
 use blind_ir::{CompactOp, RegionIr, RegionItem};
 use rustc_hash::FxHashMap;
@@ -27,24 +32,35 @@ pub fn eval_region_inductive(
     stop_variable: Option<usize>,
     budget: &BitBudget,
 ) -> Result<EvalResult, EvalError> {
-    let width = region.width;
-    let mut state = initial.to_vec();
-    let mut done = Nat::ZERO;
-    let mut rem = steps.clone();
-    let mut stall_count = 0usize;
-    let mut in_stall_burst = false;
-    let mut proven_never_zero = false;
+    let sv = stop_variable;
+    if let Some(res) = lower::try_eval_lowered(pool, region, initial, steps, sv, budget)? {
+        return Ok(res);
+    }
+    if let Some(res) = feedback::early(pool, region, initial, steps, sv, budget)? {
+        return Ok(res);
+    }
+    eval_region_inductive_inner(pool, region, initial, steps, sv, budget)
+}
 
-    let write_only: Vec<usize> = region
+pub(crate) fn eval_region_inductive_inner(
+    pool: &mut Pool,
+    region: &RegionIr,
+    initial: &[Nat],
+    steps: &Nat,
+    stop_variable: Option<usize>,
+    budget: &BitBudget,
+) -> Result<EvalResult, EvalError> {
+    let (width, mut state, mut done, mut rem) =
+        (region.width, initial.to_vec(), Nat::ZERO, steps.clone());
+    let (mut stall_count, mut in_stall_burst, mut proven_never_zero) = (0usize, false, false);
+    let write_only: Vec<_> = region
         .ports
         .write_only
         .iter()
         .map(|&v| v as usize)
         .collect();
     let mut is_write_only = vec![false; width];
-    for &wo in &write_only {
-        is_write_only[wo] = true;
-    }
+    write_only.iter().for_each(|&wo| is_write_only[wo] = true);
 
     while !rem.is_zero() {
         if in_stall_burst {
@@ -70,7 +86,6 @@ pub fn eval_region_inductive(
             in_stall_burst = false;
             continue;
         }
-
         if rem.to_u64().is_some_and(|t| t < 8) {
             while !rem.is_zero() {
                 if let Some(res) = step_one_checked(
@@ -161,6 +176,16 @@ pub fn eval_region_inductive(
         } else {
             state = samples.pop().unwrap();
             if !rem.is_zero() {
+                let sv = stop_variable;
+                if let Some((res, done_all)) =
+                    feedback::step(pool, region, &mut state, &mut done, &mut rem, sv, budget)?
+                {
+                    if done_all {
+                        return Ok(res);
+                    }
+                    stall_count = 0;
+                    continue;
+                }
                 stall_count += 1;
                 in_stall_burst = true;
             }
@@ -297,10 +322,7 @@ fn try_apply_poly_jump(
     let target_k = actual_jump.add_u64(m);
     let mut next_state = Vec::with_capacity(polys.len());
     for p in polys {
-        let nat = p
-            .eval(&target_k)
-            .to_nat()
-            .expect("verified polynomial state nonnegative");
+        let nat = p.eval(&target_k).to_nat().expect("nonneg poly");
         budget.check_value_bits(nat.bit_len())?;
         next_state.push(nat);
     }
@@ -312,7 +334,6 @@ fn try_apply_poly_jump(
     *state = next_state;
     *done = done.add_ref(&step_delta);
     *rem = rem.sub_checked(&step_delta).unwrap();
-
     if stop_variable.is_some_and(|sv| state[sv].is_zero()) {
         return Ok(JumpOutcome::Terminated(EvalResult {
             values: state.clone(),
