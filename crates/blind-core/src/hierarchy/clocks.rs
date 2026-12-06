@@ -1,4 +1,4 @@
-use blind_bigint::{BitBudget, Nat};
+use blind_bigint::{BitBudget, Nat, SignedInt};
 use blind_ir::{CompactOp, RegionIr, RegionItem};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -25,8 +25,7 @@ const MAX_CLOCK_BITS: u64 = 256;
 fn mask_from_nats(vals: &[Nat]) -> u64 {
     vals.iter()
         .enumerate()
-        .map(|(i, v)| if v.is_zero() { 0 } else { 1u64 << i })
-        .sum()
+        .fold(0u64, |m, (i, v)| m | (u64::from(!v.is_zero()) << i))
 }
 
 fn compile_pay_ops(ops: &[CompactOp], slots: &[Option<u8>], l2p: Option<&[u32]>) -> Vec<PayOp> {
@@ -44,9 +43,7 @@ fn compile_pay_ops(ops: &[CompactOp], slots: &[Option<u8>], l2p: Option<&[u32]>)
                 let pt = mv(t);
                 target_mask |= 1u64 << pt;
                 targets.push(pt as u8);
-                if let Some(sl) = slots[pt] {
-                    target_slots.push(sl);
-                }
+                target_slots.extend(slots[pt]);
             }
             PayOp {
                 src: src as u8,
@@ -70,24 +67,22 @@ fn build_payment_shape(region: &RegionIr) -> Option<PaymentShape> {
             RegionItem::FlatBlock(ops) => rows += ops.len(),
             RegionItem::CallNode { timer, child, .. } => {
                 calls += 1;
-                rows += child.flat_ops().filter(|_| !child.has_deltas)?.len();
                 cm |= 1u64 << *timer;
+                rows += child.flat_ops().filter(|_| !child.has_deltas)?.len();
             }
         }
-        if rows > MAX_PAY_ROWS || calls > MAX_PAY_CALLS {
-            return None;
-        }
+        (rows <= MAX_PAY_ROWS && calls <= MAX_PAY_CALLS).then_some(())?;
     }
     loop {
         let prev = cm;
         for item in &region.items {
-            let (ops, l2p): (&[CompactOp], Option<&[u32]>) = match item {
-                RegionItem::FlatBlock(ops) => (ops, None),
+            let (ops, l2p) = match item {
+                RegionItem::FlatBlock(o) => (&o[..], None),
                 RegionItem::CallNode {
                     child,
-                    local_to_parent,
+                    local_to_parent: l,
                     ..
-                } => (child.flat_ops().unwrap(), Some(local_to_parent)),
+                } => (child.flat_ops().unwrap(), Some(&l[..])),
             };
             let mv = |v: u32| l2p.map_or(v as usize, |m| m[v as usize] as usize);
             for op in ops {
@@ -101,11 +96,13 @@ fn build_payment_shape(region: &RegionIr) -> Option<PaymentShape> {
         }
     }
     let (mut control, mut slots) = (Vec::new(), vec![None; region.width]);
-    for (v, slot) in slots.iter_mut().enumerate() {
-        if (cm >> v) & 1 != 0 {
-            *slot = Some(control.len() as u8);
-            control.push(v);
-        }
+    for (v, slot) in slots
+        .iter_mut()
+        .enumerate()
+        .filter(|(v, _)| (cm >> *v) & 1 != 0)
+    {
+        *slot = Some(control.len() as u8);
+        control.push(v);
     }
     let items = region
         .items
@@ -113,18 +110,18 @@ fn build_payment_shape(region: &RegionIr) -> Option<PaymentShape> {
         .map(|it| match it {
             RegionItem::FlatBlock(ops) => PayItem::Flat(compile_pay_ops(ops, &slots, None)),
             RegionItem::CallNode {
-                timer,
-                guard,
-                counter,
+                timer: t,
+                guard: g,
+                counter: c,
                 child,
-                local_to_parent,
+                local_to_parent: l,
             } => PayItem::Call {
-                timer: *timer as u8,
-                timer_slot: slots[*timer as usize].unwrap(),
-                guard_bit: guard.map_or(0, |g| 1u64 << g),
-                counter: counter.map(|c| c as u8),
-                counter_slot: counter.and_then(|c| slots[c as usize]),
-                body: compile_pay_ops(child.flat_ops().unwrap(), &slots, Some(local_to_parent)),
+                timer: *t as u8,
+                timer_slot: slots[*t as usize].unwrap(),
+                guard_bit: g.map_or(0, |x| 1u64 << x),
+                counter: c.map(|x| x as u8),
+                counter_slot: c.and_then(|x| slots[x as usize]),
+                body: compile_pay_ops(child.flat_ops().unwrap(), &slots, Some(l)),
             },
         })
         .collect();
@@ -138,9 +135,7 @@ fn build_payment_shape(region: &RegionIr) -> Option<PaymentShape> {
 #[inline]
 fn run_pay_ops(ops: &[PayOp], mut mask: u64, ctrl: &mut [Nat], work: &mut i32) -> Option<u64> {
     *work -= ops.len() as i32;
-    if *work < 0 {
-        return None;
-    }
+    (*work >= 0).then_some(())?;
     for op in ops {
         if (mask & op.need_mask) != op.need_mask {
             continue;
@@ -151,9 +146,7 @@ fn run_pay_ops(ops: &[PayOp], mut mask: u64, ctrl: &mut [Nat], work: &mut i32) -
             if !amt.is_zero() {
                 for &ts in &op.target_slots {
                     ctrl[ts as usize].add_assign_owned(&amt);
-                    if ctrl[ts as usize].bit_len() > MAX_CLOCK_BITS {
-                        return None;
-                    }
+                    (ctrl[ts as usize].bit_len() <= MAX_CLOCK_BITS).then_some(())?;
                 }
             }
         }
@@ -174,19 +167,20 @@ fn simulate_pay_child(
     });
     let mut seen: FxHashMap<(u64, SmallVec<[Nat; 4]>), usize> = FxHashMap::default();
     let mut states: Vec<(u64, SmallVec<[Nat; 4]>)> = Vec::new();
-    let mk = |sts: Vec<(u64, SmallVec<[Nat; 4]>)>, repeat, paid: Nat, residual| ChildPayment {
+    let mk = |sts: Vec<(u64, SmallVec<[Nat; 4]>)>, r, paid, residual| ChildPayment {
         masks: sts.into_iter().map(|(m, _)| m).collect(),
-        repeat,
+        repeat: r,
         paid,
         residual,
     };
     for paid in 0..cap {
         let key = (mask, ctrl.clone());
         if let Some(&rep) = seen.get(&key) {
+            let cyc = (paid - rep) as u64;
             let off = avail
                 .sub_u64_checked(rep as u64)
                 .unwrap()
-                .div_rem_u64((paid - rep) as u64)
+                .div_rem_u64(cyc)
                 .1;
             let (end_mask, end_ctrl) = &states[rep + off as usize];
             *ctrl = end_ctrl.clone();
@@ -200,15 +194,8 @@ fn simulate_pay_child(
         mask = run_pay_ops(body, mask, ctrl, work)?;
         if guard_bit != 0 && (mask & guard_bit) == 0 {
             let done_n = Nat::from_u64((paid + 1) as u64);
-            return Some((
-                mask,
-                mk(
-                    states,
-                    paid + 1,
-                    done_n.clone(),
-                    avail.sub_checked(&done_n).unwrap(),
-                ),
-            ));
+            let rem = avail.sub_checked(&done_n).unwrap();
+            return Some((mask, mk(states, paid + 1, done_n, rem)));
         }
     }
     Some((mask, mk(states, cap, avail.clone(), Nat::ZERO)))
@@ -319,11 +306,7 @@ fn apply_plain(ops: &[PayOp], mut mask: u64, mat: &mut NatMatrix, b: &BitBudget)
         }
         for &t in &op.targets {
             let dst = &mut mat.data[(t as usize) * dim..(t as usize + 1) * dim];
-            for (d, sv) in dst
-                .iter_mut()
-                .zip(src_row.iter())
-                .filter(|(_, sv)| !sv.is_zero())
-            {
+            for (d, sv) in dst.iter_mut().zip(&src_row).filter(|(_, sv)| !sv.is_zero()) {
                 d.add_assign_owned(sv);
                 b.check_value_bits(d.bit_len()).ok()?;
             }
@@ -429,10 +412,8 @@ pub fn try_eval_payment_calendar(
     else {
         return Ok(None);
     };
-    let (init_mask, stop_bit) = (
-        mask_from_nats(initial),
-        stop_variable.map_or(0u64, |sv| 1u64 << sv),
-    );
+    let init_mask = mask_from_nats(initial);
+    let stop_bit = stop_variable.map_or(0u64, |sv| 1u64 << sv);
     let exact_ctrl: SmallVec<[Nat; 4]> =
         shape.control.iter().map(|&v| initial[v].clone()).collect();
     if exact_ctrl.iter().any(|v| v.bit_len() > MAX_CLOCK_BITS) {
@@ -470,10 +451,10 @@ pub fn try_eval_payment_calendar(
     let budget = pool.config().bit_budget;
     if cal.compiled.is_none() {
         let dim = shape.width + 1;
-        let Some(phase_mats) = (0..cal.phases.len())
+        let phase_mats = (0..cal.phases.len())
             .map(|i| build_phase_matrix(&shape, &cal, i, &budget))
-            .collect::<Option<Vec<_>>>()
-        else {
+            .collect::<Option<Vec<_>>>();
+        let Some(phase_mats) = phase_mats else {
             return Ok(None);
         };
         let (Some(prefix_mat), Some(cycle_mat)) = (
@@ -499,18 +480,16 @@ pub fn try_eval_payment_calendar(
         if cal.repeat > 0 {
             aug = comp.prefix_mat.mul_vec(&aug, &budget)?;
         }
+        let cyc_len = (cal.phases.len() - cal.repeat) as u64;
         let (laps, part) = elapsed
             .sub_u64_checked(cal.repeat as u64)
             .unwrap()
-            .div_rem_u64((cal.phases.len() - cal.repeat) as u64);
+            .div_rem_u64(cyc_len);
         if !laps.is_zero() && !comp.cycle_mat.is_identity() {
             aug = pool.eval_matrix_power_cached(&comp.cycle_mat, &aug, &laps)?;
         }
-        aug = mul_vec_seq(
-            &comp.phase_mats[cal.repeat..cal.repeat + part as usize],
-            aug,
-            &budget,
-        )?;
+        let tail = &comp.phase_mats[cal.repeat..cal.repeat + part as usize];
+        aug = mul_vec_seq(tail, aug, &budget)?;
     }
     aug.pop();
     for v in &aug {
@@ -557,24 +536,21 @@ fn build_child_orbit(child: &RegionIr, sub_in: &[Nat], child_sv: usize) -> Optio
     }
     let mut is_src = vec![false; child.width];
     ops.iter()
-        .flat_map(|op| op.src_slice())
+        .flat_map(|o| o.src_slice())
         .for_each(|&s| is_src[s as usize] = true);
-    let mut state: Vec<Nat> = sub_in
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            if is_src[i] || v.is_zero() {
-                v.clone()
-            } else {
-                Nat::ONE
-            }
-        })
-        .collect();
+    let nz = |i: usize, v: &Nat| {
+        if is_src[i] || v.is_zero() {
+            v.clone()
+        } else {
+            Nat::ONE
+        }
+    };
+    let mut state: Vec<Nat> = sub_in.iter().enumerate().map(|(i, v)| nz(i, v)).collect();
     let (mut seen, mut zeros) = (FxHashMap::default(), Vec::new());
     for at in 0..budget {
         for (i, v) in state.iter_mut().enumerate() {
             if !is_src[i] {
-                *v = if v.is_zero() { Nat::ZERO } else { Nat::ONE };
+                *v = Nat::from_u64(u64::from(!v.is_zero()));
             } else if v.bit_len() > 512 {
                 return None;
             }
@@ -672,21 +648,15 @@ impl<'a> ClockQuery<'a> {
         horizon: &Nat,
         budget: usize,
     ) -> Option<Result<Option<Nat>, EvalError>> {
-        let (cap, modu, pref) = (
-            orbit.prefix.max(1) as u64,
-            orbit.period() as u64,
-            orbit.prefix as u64,
-        );
-        let mut st: Vec<(u64, u64)> = self
-            .driver_init
-            .iter()
-            .map(|v| {
-                (
-                    v.to_u64().map_or(cap, |x| x.min(cap)),
-                    v.div_rem_u64(modu).1,
-                )
-            })
-            .collect();
+        let (pref, modu) = (orbit.prefix as u64, orbit.period() as u64);
+        let cap = pref.max(1);
+        let pair = |v: &Nat| {
+            (
+                v.to_u64().map_or(cap, |x| x.min(cap)),
+                v.div_rem_u64(modu).1,
+            )
+        };
+        let mut st: Vec<(u64, u64)> = self.driver_init.iter().map(pair).collect();
         let mut seen = FxHashSet::default();
         seen.insert(st.clone());
         let bound = horizon
@@ -705,12 +675,12 @@ impl<'a> ClockQuery<'a> {
                 }
             }
             let (c, r) = st[self.paid_slot];
-            let tick = Nat::from_u64(if c < pref {
+            let tick = if c < pref {
                 c
             } else {
                 pref + (r + modu - (pref % modu)) % modu
-            });
-            if orbit.empty(&tick) {
+            };
+            if orbit.empty(&Nat::from_u64(tick)) {
                 return Some(Ok(Some(Nat::from_u64(at))));
             }
             if !seen.insert(st.clone()) {
@@ -727,18 +697,99 @@ impl<'a> ClockQuery<'a> {
         horizon: &Nat,
         budget: usize,
     ) -> Option<Result<Option<Nat>, EvalError>> {
-        let mut state = self.driver_init.to_vec();
-        let bound = horizon
-            .to_u64()
-            .map_or(32usize.min(budget), |h| (h as usize).min(32).min(budget));
-        for at in 1..=bound {
-            step_ops_nat(ops, &mut state);
-            if orbit.empty(&state[self.paid_slot]) {
-                return Some(Ok(Some(Nat::from_u64(at as u64))));
+        let (mut st, mut prev_d, mut t, mut taken) =
+            (self.driver_init.to_vec(), None, Nat::ZERO, 0);
+        let dz = |a: &Nat, b: &Nat| SignedInt::from_nat(a).sub_ref(&SignedInt::from_nat(b));
+        while &t < horizon && taken < budget.min(32) {
+            let mut next = st.clone();
+            step_ops_nat(ops, &mut next);
+            taken += 1;
+            let nt = t.add_u64(1);
+            if orbit.empty(&next[self.paid_slot]) {
+                return Some(Ok(Some(nt)));
             }
+            let d: Vec<_> = next.iter().zip(&st).map(|(a, b)| dz(a, b)).collect();
+            if prev_d.as_ref() == Some(&d) {
+                let rem = horizon.sub_checked(&t).unwrap().sub_u64_checked(1);
+                if let Some(jump) = rem
+                    .filter(|x| !x.is_zero())
+                    .and_then(|mk| verify_linear_jump(ops, &st, &d, &mk))
+                {
+                    let inc = d[self.paid_slot].to_nat()?;
+                    if let Some(j) = orbit.stride_nat(&st[self.paid_slot], &inc, &Nat::ONE, &jump) {
+                        return Some(Ok(Some(t.add_ref(&j))));
+                    }
+                    t = t.add_ref(&jump);
+                    let jz = SignedInt::from_nat(&jump);
+                    for (sv, di) in st.iter_mut().zip(&d) {
+                        *sv = SignedInt::from_nat(sv).add_ref(&di.mul_ref(&jz)).to_nat()?;
+                    }
+                    prev_d = None;
+                    continue;
+                }
+            }
+            (prev_d, st, t) = (Some(d), next, nt);
         }
-        (horizon <= &Nat::from_u64(bound as u64)).then_some(Ok(None))
+        (&t == horizon).then_some(Ok(None))
     }
+}
+
+fn verify_linear_jump(ops: &[CompactOp], s: &[Nat], d: &[SignedInt], max_k: &Nat) -> Option<Nat> {
+    type Z = SignedInt;
+    let mut km = max_k.clone();
+    let mut cap = |a0: &Z, a1: &Z| -> Option<()> {
+        (!a0.is_negative()).then_some(())?;
+        if a1.is_negative() {
+            let b = a0.div_floor(&a1.neg_ref()).to_nat().unwrap();
+            (!b.is_zero()).then_some(())?;
+            km = km.min_ref(&b).clone();
+        }
+        Some(())
+    };
+    let mut cur: Vec<[Z; 2]> = s
+        .iter()
+        .zip(d)
+        .map(|(v, x)| [Z::from_nat(v), x.clone()])
+        .collect();
+    cur.iter().try_for_each(|[c0, c1]| cap(c0, c1))?;
+    for op in ops {
+        if op
+            .guard_slice()
+            .iter()
+            .any(|&g| cur[g as usize].iter().all(Z::is_zero))
+        {
+            continue;
+        }
+        for &g in op.guard_slice() {
+            let [g0, g1] = &cur[g as usize];
+            (!g0.is_zero()).then_some(())?;
+            cap(&g0.sub_ref(&Z::ONE), g1)?;
+        }
+        let [a0, a1] = if op.is_delta() {
+            let (a, b) = (op.sources[0] as usize, op.sources[1] as usize);
+            let (d0, d1) = (cur[a][0].sub_ref(&cur[b][0]), cur[a][1].sub_ref(&cur[b][1]));
+            let (lo, hi, c0, c1) = if d0.is_negative() {
+                (a, b, d0.neg_ref(), d1.neg_ref())
+            } else {
+                (b, a, d0, d1)
+            };
+            cap(&c0, &c1)?;
+            let m = core::mem::replace(&mut cur[lo], [Z::ZERO, Z::ZERO]);
+            cur[hi] = [cur[hi][0].sub_ref(&m[0]), cur[hi][1].sub_ref(&m[1])];
+            m
+        } else {
+            core::mem::replace(&mut cur[op.sources[0] as usize], [Z::ZERO, Z::ZERO])
+        };
+        for &t in op.target_slice() {
+            let c = &mut cur[t as usize];
+            *c = [c[0].add_ref(&a0), c[1].add_ref(&a1)];
+        }
+    }
+    let ok = cur
+        .iter()
+        .zip(s.iter().zip(d))
+        .all(|([c0, c1], (sv, dv))| c0 == &Z::from_nat(sv).add_ref(dv) && c1 == dv);
+    ok.then(|| km.add_u64(1))
 }
 
 /// Observe `stop_variable` inside an autonomous child using `ClockQuery` + cached `ChildOrbit`.
@@ -753,9 +804,8 @@ pub fn resolve_autonomous_child_stop(
     if !child.ports.consumes.contains(&(child_sv as u32)) {
         return Ok(Some(StopResult::Never));
     }
-    let limit = clock.ticks(pool, horizon)?;
-    if limit.is_zero() {
-        return Ok(Some(StopResult::Never));
+    if sub_in[child_sv].is_zero() {
+        return Ok(Some(StopResult::Found(Nat::ZERO)));
     }
     let mask = if child.width <= 64 {
         mask_from_nats(sub_in)
@@ -765,23 +815,25 @@ pub fn resolve_autonomous_child_stop(
     if child.width <= 24 && child.flat_ops().is_some() {
         // Orbits are purely support-mask-determined only when `child` has no delta subtractions;
         // when `child.has_deltas`, `(2, 1)` vs `(1, 1)` share the same support mask yet differ.
-        let orbit_opt = if !child.has_deltas {
+        let orb = if !child.has_deltas {
             pool.get_or_build_child_orbit(child.ir_hash, mask, child_sv, 4, || {
                 build_child_orbit(child, sub_in, child_sv)
             })
         } else {
             build_child_orbit(child, sub_in, child_sv)
         };
-        if let Some(ref orb) = orbit_opt {
-            if let Some(res) = clock.sample_orbit(orb, horizon) {
-                return Ok(Some(res?.map_or(StopResult::Never, StopResult::Found)));
-            }
+        if let Some(res) = orb.and_then(|o| clock.sample_orbit(&o, horizon)) {
+            return Ok(Some(res?.map_or(StopResult::Never, StopResult::Found)));
         }
+    }
+    let limit = clock.ticks(pool, horizon)?;
+    if limit.is_zero() {
+        return Ok(Some(StopResult::Never));
     }
     let absorbing = !child.ports.writes.contains(&(child_sv as u32))
         || child.flat_ops().is_some_and(|ops| {
-            !ops.iter()
-                .any(|op| op.target_slice().contains(&(child_sv as u32)))
+            ops.iter()
+                .all(|o| !o.target_slice().contains(&(child_sv as u32)))
         });
     if !child.has_deltas && !child.has_guards && !child.has_calls && child.width <= 64 {
         let mut sg = pool.get_or_build_support_for_d0(child);
@@ -820,14 +872,8 @@ pub fn resolve_autonomous_child_stop(
         if actual == wanted || absorbing {
             return Ok(Some(StopResult::Found(root)));
         }
-        cur_sub = eval_call_fast(
-            pool,
-            child,
-            &cur_sub,
-            &actual.sub_checked(&cur_tick).unwrap(),
-            None,
-        )?
-        .values;
+        let dt = actual.sub_checked(&cur_tick).unwrap();
+        cur_sub = eval_call_fast(pool, child, &cur_sub, &dt, None)?.values;
         if cur_sub[child_sv].is_zero() {
             return Ok(Some(StopResult::Found(root)));
         }
@@ -840,137 +886,97 @@ pub fn resolve_autonomous_child_stop(
 mod tests {
     use super::*;
     use crate::literal::eval_region_literal;
-    use blind_codec::{decode, Limits, Node, Row};
+    use blind_codec::{Limits, Node, Row};
     use blind_ir::lower_tree;
-
-    fn row(s: &[u32], g: &[u32], t: &[u32]) -> Row {
-        let sv = SmallVec::from_slice;
-        Row::new(sv(s), sv(g), sv(t))
-    }
-    fn op(s: &[u32], t: &[u32]) -> Node {
-        Node::Ordinary(row(s, &[], t))
-    }
-    fn nv(vs: &[u64]) -> Vec<Nat> {
-        vs.iter().map(|&v| Nat::from_u64(v)).collect()
-    }
-    fn fz(p: &mut Pool, ir: &RegionIr, i: &[u64], s: &Nat, sv: usize) -> StopResult {
-        p.evaluate(ir, &nv(i), s, Some(sv)).unwrap().first_zero
-    }
-    fn c1(body: Vec<Node>) -> std::sync::Arc<RegionIr> {
-        let h = row(&[0], &[], &[1]);
-        lower_tree(&[Node::Call { header: h, body }, op(&[1], &[0])]).unwrap()
-    }
-    fn chk(p: &mut Pool, ir: &RegionIr, i: &[u64], sv: usize) {
-        let iv = nv(i);
-        for t in [1u64, 3, 6].map(Nat::from_u64) {
-            let f = p.evaluate(ir, &iv, &t, Some(sv)).unwrap();
-            let l = eval_region_literal(ir, &iv, &t, Some(sv), &p.config().bit_budget).unwrap();
-            assert_eq!(f.steps, l.steps);
-            if matches!(l.first_zero, StopResult::Found(_)) {
-                assert_eq!(f.first_zero, l.first_zero);
-            }
-        }
-    }
 
     #[test]
     fn pay_ring_siblings_and_clock_stop_cases() {
-        let two96 = Nat::from_decimal_str("79228162514264337593543950336").unwrap();
-        let h19 = two96.add_u64(19);
-        let mut p = Pool::default();
-        let pid = Nat::from_decimal_str("404869981285672165").unwrap();
-        let ir = lower_tree(&decode(&pid, &Limits::default(), None).unwrap()).unwrap();
+        let sv = SmallVec::from_slice;
+        let nd = |s: &[u32], g: &[u32], t: &[u32]| Node::Ordinary(Row::new(sv(s), sv(g), sv(t)));
+        let op = |s: &[u32], t: &[u32]| nd(s, &[], t);
+        let cl = |t, g: &[u32], c: &[u32], body| Node::Call {
+            header: Row::new(sv(&[t]), sv(g), sv(c)),
+            body,
+        };
+        let nv = |vs: &[u64]| vs.iter().map(|&v| Nat::from_u64(v)).collect::<Vec<_>>();
+        let (two96, mut p) = (Nat::from_u128(1u128 << 96), Pool::default());
+        let (h19, sw) = (two96.add_u64(19), |a, b, c| {
+            vec![op(&[a], &[b]), op(&[c], &[a]), op(&[b], &[c])]
+        });
+        let fz = |p: &mut Pool, ir: &RegionIr, i: &[Nat], s: &Nat, v| {
+            p.evaluate(ir, i, s, Some(v)).unwrap().first_zero
+        };
+        let c1 = |body| lower_tree(&[cl(0, &[], &[1], body), op(&[1], &[0])]).unwrap();
+        let even = c1(sw(2, 3, 4));
+        let pref = c1(vec![op(&[2], &[3]), op(&[3], &[4]), op(&[4], &[3])]);
+        let b = p.config().bit_budget;
+        for (ir, iv) in [(&even, [2u64, 0, 1, 0, 0]), (&pref, [1, 0, 1, 0, 0])] {
+            for t in [1u64, 3, 6].map(Nat::from_u64) {
+                let (f, l) = (
+                    p.evaluate(ir, &nv(&iv), &t, Some(2)).unwrap(),
+                    eval_region_literal(ir, &nv(&iv), &t, Some(2), &b).unwrap(),
+                );
+                assert_eq!(f.steps, l.steps);
+                if matches!(l.first_zero, StopResult::Found(_)) {
+                    assert_eq!(f.first_zero, l.first_zero);
+                }
+            }
+        }
+        let pid404 = Nat::from_u64(404_869_981_285_672_165);
+        let ir = p.analyze(&pid404, &Limits::default(), None).unwrap();
         let inp = nv(&[16385, 0, 2, 0, 1, 1, 0]);
-        assert_eq!(
-            p.evaluate(&ir, &inp, &h19, None).unwrap().values,
-            p.evaluate(&ir, &inp, &h19, None).unwrap().values
-        );
-
+        let v1 = p.evaluate(&ir, &inp, &h19, None).unwrap().values;
+        assert_eq!(v1, p.evaluate(&ir, &inp, &h19, None).unwrap().values);
         let sib = lower_tree(&[
-            Node::Call {
-                header: row(&[0], &[], &[1]),
-                body: vec![op(&[2], &[4]), op(&[3], &[2]), op(&[4], &[3])],
-            },
+            cl(0, &[], &[1], sw(2, 4, 3)),
             op(&[1], &[0]),
-            Node::Call {
-                header: row(&[5], &[7], &[6]),
-                body: vec![op(&[7], &[8, 2])],
-            },
-            Node::Ordinary(row(&[8], &[5], &[7, 9])),
+            cl(5, &[7], &[6], vec![op(&[7], &[8, 2])]),
+            nd(&[8], &[5], &[7, 9]),
             op(&[6], &[5]),
         ])
         .unwrap();
         let s_in = nv(&[171, 4, 1, 0, 0, 3, 1, 2, 0, 0]);
         let s1 = p.evaluate(&sib, &s_in, &h19, Some(2)).unwrap();
+        assert_eq!(s1.first_zero, StopResult::Never);
         assert_eq!(
-            (&s1.first_zero, &s1.values),
-            (
-                &StopResult::Never,
-                &p.evaluate(&sib, &s_in, &h19, Some(2)).unwrap().values
-            )
+            s1.values,
+            p.evaluate(&sib, &s_in, &h19, Some(2)).unwrap().values
         );
-
-        let even = c1(vec![op(&[2], &[3]), op(&[4], &[2]), op(&[3], &[4])]);
-        chk(&mut p, &even, &[2, 0, 1, 0, 0], 2);
-        for (i, e) in [
-            ([2, 0, 1, 0, 0], StopResult::Never),
-            ([2, 0, 0, 0, 1], StopResult::Found(Nat::ZERO)),
-            ([1, 0, 1, 0, 0], StopResult::Found(Nat::ONE)),
+        for (r, i, e) in [
+            (&even, [2, 0, 1, 0, 0], StopResult::Never),
+            (&even, [2, 0, 0, 0, 1], StopResult::Found(Nat::ZERO)),
+            (&even, [1, 0, 1, 0, 0], StopResult::Found(Nat::ONE)),
+            (&pref, [1, 0, 1, 0, 0], StopResult::Found(Nat::ONE)),
         ] {
-            assert_eq!(fz(&mut p, &even, &i, &two96, 2), e);
+            assert_eq!(fz(&mut p, r, &nv(&i), &two96, 2), e);
         }
-
-        let pref = c1(vec![op(&[2], &[3]), op(&[3], &[4]), op(&[4], &[3])]);
-        chk(&mut p, &pref, &[1, 0, 1, 0, 0], 2);
-        assert_eq!(
-            fz(&mut p, &pref, &[1, 0, 1, 0, 0], &two96, 2),
-            StopResult::Found(Nat::ONE)
-        );
-
         let rec = lower_tree(&[
             op(&[0, 1], &[2, 3]),
-            Node::Call {
-                header: row(&[2], &[], &[4]),
-                body: vec![op(&[5], &[6]), op(&[7], &[5]), op(&[6], &[7])],
-            },
+            cl(2, &[], &[4], sw(5, 6, 7)),
             op(&[3], &[1]),
         ])
         .unwrap();
         let mut r_in = nv(&[0, 3, 0, 0, 9, 13, 0, 0]);
         r_in[0] = two96.add_ref(&two96).add_u64(1);
         assert_eq!(
-            p.evaluate(&rec, &r_in, &two96, Some(5)).unwrap().first_zero,
+            fz(&mut p, &rec, &r_in, &two96, 5),
             StopResult::Found(Nat::ONE)
         );
-
-        let a9671 = p
-            .analyze(
-                &Nat::from_u64(9671),
-                &Limits {
-                    max_depth: Some(1),
-                    ..Limits::default()
-                },
-                None,
-            )
-            .unwrap();
-        let a11607 = p
-            .analyze(
-                &Nat::from_u64(11607),
-                &Limits {
-                    max_depth: Some(2),
-                    ..Limits::default()
-                },
-                None,
-            )
-            .unwrap();
-        let r1 = p
-            .evaluate(&a9671, &nv(&[2, 0, 2, 2, 1]), &Nat::from_u64(73), Some(3))
-            .unwrap();
-        let r2 = p
-            .evaluate(&a11607, &nv(&[0, 1, 2, 1, 1]), &Nat::from_u64(19), Some(3))
-            .unwrap();
+        r_in[1] = Nat::from_u64(2);
+        let h_rec = two96.add_u64(1);
+        assert_eq!(fz(&mut p, &rec, &r_in, &h_rec, 5), StopResult::Found(h_rec));
+        let mut ev = |pid, d, iv: &[u64], s| {
+            let lim = Limits {
+                max_depth: Some(d),
+                ..Limits::default()
+            };
+            let r = p.analyze(&Nat::from_u64(pid), &lim, None).unwrap();
+            fz(&mut p, &r, &nv(iv), &Nat::from_u64(s), 3)
+        };
+        assert_eq!(ev(9671, 1, &[2, 0, 2, 2, 1], 73), StopResult::Never);
         assert_eq!(
-            (&r1.first_zero, &r2.first_zero),
-            (&StopResult::Never, &StopResult::Found(Nat::ONE))
+            ev(11607, 2, &[0, 1, 2, 1, 1], 19),
+            StopResult::Found(Nat::ONE)
         );
     }
 }

@@ -5,7 +5,8 @@ use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
 use blind_ir::{
     classify_l0_topology, find_synchronized_pair, has_finite_prefix_to_covered, lower_tree,
-    prune_dead_at_cut, prune_post_pass1, CompactOp, L0Topology, RegionIr, ResourceLoopKind,
+    prune_dead_at_cut, prune_post_pass1, CompactOp, L0Topology, RegionIr, RegionItem,
+    ResourceLoopKind,
 };
 use core::fmt;
 use rustc_hash::FxHashMap;
@@ -110,12 +111,53 @@ pub struct CensusReport {
     pub quotient: Option<QuotientSummary>,
 }
 
-fn hierarchy_slot(cls: HierarchyClass) -> usize {
+fn is_bounded_macro_l0(ir: &RegionIr) -> bool {
+    if !ir.has_calls || ir.width == 0 || ir.width > 128 {
+        return false;
+    }
+    let (mut events, mut calls, mut emitted) = (0usize, 0usize, 0usize);
+    for item in &ir.items {
+        match item {
+            RegionItem::FlatBlock(ops) => {
+                events += ops.len();
+                emitted += ops.len();
+            }
+            RegionItem::CallNode { child, .. } => {
+                let Some(ops) = child.flat_ops().filter(|_| !child.has_calls) else {
+                    return false;
+                };
+                if ops.len() != 1 {
+                    return false;
+                }
+                calls += 1;
+                events += 3;
+                emitted += 7;
+            }
+        }
+        if events > 256 || calls > 12 || emitted > 512 {
+            return false;
+        }
+    }
+    calls > 0
+}
+
+fn hierarchy_sub_slot(ir: &RegionIr, cls: HierarchyClass) -> usize {
     match cls {
         HierarchyClass::PureD0Tree => 0,
         HierarchyClass::AutonomousCalls => 1,
         HierarchyClass::ConstantTimerLinear => 2,
-        HierarchyClass::GeneralHierarchical => 3,
+        HierarchyClass::GeneralHierarchical if is_bounded_macro_l0(ir) => 3,
+        HierarchyClass::GeneralHierarchical => 4,
+    }
+}
+
+fn hierarchy_label_rank(label: &str) -> usize {
+    match label {
+        "PureD0Tree" => 0,
+        "AutonomousCalls" => 1,
+        "ConstantTimerLinear" => 2,
+        "BoundedMacroL0" => 3,
+        _ => 4,
     }
 }
 
@@ -155,9 +197,10 @@ pub fn classify_region_engine(ir: &RegionIr) -> EngineClass {
             ResourceLoopKind::Mixed => EngineClass::ResourceLoopMixed,
         },
         L0Topology::GeneralL0 => {
-            if is_synchronized_pair_covered(ops, ir.width) {
+            let pruned = prune_dead_at_cut(ops, ir.width);
+            if is_synchronized_pair_covered(&pruned, ir.width, pruned.len() < ops.len()) {
                 EngineClass::SynchronizedPairL0
-            } else if is_post_pass1_or_finite_prefix_covered(ops, ir.width) {
+            } else if is_post_pass1_or_finite_prefix_covered(&pruned, ir.width) {
                 EngineClass::PostPass1PrefixL0
             } else {
                 EngineClass::GeneralL0
@@ -166,33 +209,35 @@ pub fn classify_region_engine(ir: &RegionIr) -> EngineClass {
     }
 }
 
-fn is_post_pass1_or_finite_prefix_covered(ops: &[CompactOp], width: usize) -> bool {
-    let pruned = prune_dead_at_cut(ops, width);
-    if let Some(tail) = prune_post_pass1(&pruned, width) {
+fn is_post_pass1_or_finite_prefix_covered(pruned: &[CompactOp], width: usize) -> bool {
+    if let Some(tail) = prune_post_pass1(pruned, width) {
         if !matches!(classify_l0_topology(&tail, width), L0Topology::GeneralL0)
-            || is_synchronized_pair_covered(&tail, width)
+            || is_synchronized_pair_covered(&tail, width, true)
         {
             return true;
         }
     }
-    has_finite_prefix_to_covered(&pruned, width)
+    has_finite_prefix_to_covered(pruned, width)
 }
 
-fn is_synchronized_pair_covered(ops: &[CompactOp], width: usize) -> bool {
-    let mut cur = prune_dead_at_cut(ops, width);
+fn is_synchronized_pair_covered(ops: &[CompactOp], width: usize, mut recheck: bool) -> bool {
+    let mut cur_buf: Vec<CompactOp>;
+    let mut cur: &[CompactOp] = ops;
     loop {
-        match classify_l0_topology(&cur, width) {
-            L0Topology::PureD0
-            | L0Topology::Nonrenewable
-            | L0Topology::FiniteSupply { .. }
-            | L0Topology::ResourceLoop { .. } => return true,
-            L0Topology::GeneralL0 => {}
+        if recheck {
+            match classify_l0_topology(cur, width) {
+                L0Topology::PureD0
+                | L0Topology::Nonrenewable
+                | L0Topology::FiniteSupply { .. }
+                | L0Topology::ResourceLoop { .. } => return true,
+                L0Topology::GeneralL0 => {}
+            }
         }
-        let Some((u, v)) = find_synchronized_pair(&cur, width) else {
+        let Some((u, v)) = find_synchronized_pair(cur, width) else {
             return false;
         };
         let mut next = Vec::with_capacity(cur.len());
-        for &op in &cur {
+        for &op in cur {
             let mut g: SmallVec<[u32; 2]> = SmallVec::new();
             for &x in op.guard_slice() {
                 let y = if x == v { u } else { x };
@@ -218,7 +263,9 @@ fn is_synchronized_pair_covered(ops: &[CompactOp], width: usize) -> bool {
                 next.push(CompactOp::from_slices(op.src_slice(), &g, &t));
             }
         }
-        cur = prune_dead_at_cut(&next, width);
+        cur_buf = prune_dead_at_cut(&next, width);
+        cur = &cur_buf;
+        recheck = true;
     }
 }
 
@@ -261,8 +308,8 @@ fn guard_flow_quotient_hash(ir: &RegionIr) -> [u8; 16] {
 
 struct WorkerPartial {
     counts: BTreeMap<EngineClass, (u64, Vec<String>)>,
-    hier_counts: [u64; 4],
-    hier_samples: [Vec<String>; 4],
+    hier_counts: [u64; 5],
+    hier_samples: [Vec<String>; 5],
     total_decoded: u64,
     decode_errors: u64,
     d0_total: u64,
@@ -279,8 +326,8 @@ fn run_census_chunk(
     with_quotient: bool,
 ) -> WorkerPartial {
     let mut counts: BTreeMap<EngineClass, (u64, Vec<String>)> = BTreeMap::new();
-    let mut hier_counts = [0u64; 4];
-    let mut hier_samples: [Vec<String>; 4] = std::array::from_fn(|_| Vec::new());
+    let mut hier_counts = [0u64; 5];
+    let mut hier_samples: [Vec<String>; 5] = std::array::from_fn(|_| Vec::new());
     let mut total_decoded = 0u64;
     let mut decode_errors = 0u64;
     let mut d0_total = 0u64;
@@ -301,7 +348,7 @@ fn run_census_chunk(
                 }
                 if matches!(cls, EngineClass::Hierarchical(_)) {
                     let hcls = classify_hierarchy_kind(&ir);
-                    let slot = hierarchy_slot(hcls);
+                    let slot = hierarchy_sub_slot(&ir, hcls);
                     hier_counts[slot] += 1;
                     if hier_samples[slot].len() < sample_cap {
                         hier_samples[slot].push(pid.to_decimal_string());
@@ -428,8 +475,8 @@ pub fn run_census_with_options(
     };
 
     let mut counts: BTreeMap<EngineClass, (u64, Vec<String>)> = BTreeMap::new();
-    let mut hier_counts = [0u64; 4];
-    let mut hier_samples: [Vec<String>; 4] = std::array::from_fn(|_| Vec::new());
+    let mut hier_counts = [0u64; 5];
+    let mut hier_samples: [Vec<String>; 5] = std::array::from_fn(|_| Vec::new());
     let mut total_decoded = 0u64;
     let mut decode_errors = 0u64;
     let mut d0_total = 0u64;
@@ -448,7 +495,7 @@ pub fn run_census_with_options(
                 entry.1.extend(samples.into_iter().take(need));
             }
         }
-        for slot in 0..4 {
+        for slot in 0..5 {
             hier_counts[slot] += p.hier_counts[slot];
             if hier_samples[slot].len() < sample_cap {
                 let need = sample_cap - hier_samples[slot].len();
@@ -515,6 +562,7 @@ pub fn run_census_with_options(
             (HierarchyClass::PureD0Tree, "PureD0Tree"),
             (HierarchyClass::AutonomousCalls, "AutonomousCalls"),
             (HierarchyClass::ConstantTimerLinear, "ConstantTimerLinear"),
+            (HierarchyClass::GeneralHierarchical, "BoundedMacroL0"),
             (HierarchyClass::GeneralHierarchical, "GeneralHierarchical"),
         ];
         let mut list: Vec<HierarchyBreakdownStats> = variants
@@ -536,7 +584,7 @@ pub fn run_census_with_options(
         list.sort_by(|a, b| {
             b.count
                 .cmp(&a.count)
-                .then_with(|| hierarchy_slot(a.class).cmp(&hierarchy_slot(b.class)))
+                .then_with(|| hierarchy_label_rank(&a.label).cmp(&hierarchy_label_rank(&b.label)))
         });
         list
     };
@@ -629,7 +677,7 @@ mod tests {
             assert!(!c.samples.is_empty());
         }
 
-        let canon = run_census(&Nat::from_u64(1), 200, &Limits::default(), 3);
+        let canon = run_census(&Nat::from_u64(1), 1000, &Limits::default(), 3);
         let hier_class_sum: u64 = canon
             .classes
             .iter()
@@ -639,7 +687,20 @@ mod tests {
         assert!(hier_class_sum > 0);
         let hier_sub_sum: u64 = canon.hierarchy_breakdown.iter().map(|h| h.count).sum();
         assert_eq!(hier_sub_sum, hier_class_sum);
+        assert!(canon
+            .hierarchy_breakdown
+            .iter()
+            .any(|h| h.label == "BoundedMacroL0" && h.count > 0));
         assert!(canon.quotient.is_none());
+        for pid in [526u64, 528, 570] {
+            let nodes = decode(&Nat::from_u64(pid), &Limits::default(), None).unwrap();
+            let ir = lower_tree(&nodes).unwrap();
+            assert_eq!(
+                classify_hierarchy_kind(&ir),
+                HierarchyClass::GeneralHierarchical
+            );
+            assert!(is_bounded_macro_l0(&ir));
+        }
     }
 
     #[test]
