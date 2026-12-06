@@ -763,11 +763,16 @@ pub fn resolve_autonomous_child_stop(
         0
     };
     if child.width <= 24 && child.flat_ops().is_some() {
-        if let Some(ref orb) =
+        // Orbits are purely support-mask-determined only when `child` has no delta subtractions;
+        // when `child.has_deltas`, `(2, 1)` vs `(1, 1)` share the same support mask yet differ.
+        let orbit_opt = if !child.has_deltas {
             pool.get_or_build_child_orbit(child.ir_hash, mask, child_sv, 4, || {
                 build_child_orbit(child, sub_in, child_sv)
             })
-        {
+        } else {
+            build_child_orbit(child, sub_in, child_sv)
+        };
+        if let Some(ref orb) = orbit_opt {
             if let Some(res) = clock.sample_orbit(orb, horizon) {
                 return Ok(Some(res?.map_or(StopResult::Never, StopResult::Found)));
             }
@@ -935,6 +940,37 @@ mod tests {
         assert_eq!(
             p.evaluate(&rec, &r_in, &two96, Some(5)).unwrap().first_zero,
             StopResult::Found(Nat::ONE)
+        );
+
+        let a9671 = p
+            .analyze(
+                &Nat::from_u64(9671),
+                &Limits {
+                    max_depth: Some(1),
+                    ..Limits::default()
+                },
+                None,
+            )
+            .unwrap();
+        let a11607 = p
+            .analyze(
+                &Nat::from_u64(11607),
+                &Limits {
+                    max_depth: Some(2),
+                    ..Limits::default()
+                },
+                None,
+            )
+            .unwrap();
+        let r1 = p
+            .evaluate(&a9671, &nv(&[2, 0, 2, 2, 1]), &Nat::from_u64(73), Some(3))
+            .unwrap();
+        let r2 = p
+            .evaluate(&a11607, &nv(&[0, 1, 2, 1, 1]), &Nat::from_u64(19), Some(3))
+            .unwrap();
+        assert_eq!(
+            (&r1.first_zero, &r2.first_zero),
+            (&StopResult::Never, &StopResult::Found(Nat::ONE))
         );
     }
 }
