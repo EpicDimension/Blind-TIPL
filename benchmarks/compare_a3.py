@@ -183,6 +183,70 @@ def _clk_recharge_spec(n: int) -> dict[str, Any]:
     return {"pid": pid, "limits": None, "init": vals, "steps": n + 1, "stop": names.index(5)}
 
 
+def _copy_pair(src: int, first: int, second: int) -> tuple:
+    return ((src,), (), (first, second))
+
+
+def _fb_guard_cut_spec(n: int, *, large_interior: bool) -> dict[str, Any]:
+    guard_debit = (((2, 3), (), (4, 5)), _move(4, 3))
+    stock_debit = (((10, 11), (), (12, 13)), _move(12, 11))
+    clipped = (
+        ba.Call(((0,), (2,), (1,)), guard_debit),
+        _move(1, 8),
+        ba.Call(_move(8, 9), stock_debit),
+        _copy_pair(5, 2, 0),
+        _copy_pair(14, 0, 15),
+        _move(15, 14),
+    )
+    if large_interior:
+        entry = (n + 1, 0, n, 1, 0, 0, 0, 0, 0, 7, n * n, 1, 0, 3, 1, 0)
+        steps = n + 17
+    else:
+        entry = (n, 0, 2, 1, 0, 0, 0, 0, 0, 7, n, 1, 0, 3, 1, 0)
+        steps = n
+    pid, vals, names = _build_fixture(clipped, entry)
+    return {"pid": pid, "limits": None, "init": vals, "steps": steps, "stop": names.index(10)}
+
+
+def _fb_root_nested_spec(n: int) -> dict[str, Any]:
+    drift = (((2, 3), (), (4, 5)), _copy_pair(4, 2, 6), _move(5, 3))
+    variable = (
+        ba.Call(((0,), (), ()), drift),
+        _move(6, 0),
+        ((7,), (9,), (0, 8)),
+        _move(8, 7),
+        ((9, 10), (), (11,)),
+        _move(11, 10),
+    )
+    nested = (ba.Call(_move(16, 17), variable), _move(17, 18), _move(18, 16))
+    stock = 2 * n - 1
+    entry = (5, 0, 7, 1, 0, 0, 0, 1, 0, stock, 1, 0, 0, 0, 0, 0, 2, 0, 0)
+    pid, vals, names = _build_fixture(nested, entry)
+    return {"pid": pid, "limits": None, "init": vals, "steps": n + 21, "stop": names.index(9)}
+
+
+def _pos_fir_return_spec(h: int, steps: int) -> dict[str, Any]:
+    n = 4
+    rows: list[tuple] = [((0, 1), (), (2, 3))]
+
+    def allocate(count: int) -> tuple[int, ...]:
+        nonlocal n
+        out = tuple(range(n, n + count))
+        n += count
+        return out
+
+    upper, delayed = allocate(h), allocate(h + 1)
+    rows.append(((2,), (), (upper[0], delayed[0])))
+    lower = (3,) + allocate(h - 1)
+    for stages, target in ((upper, 0), (delayed, 0), (lower, 1)):
+        for j in range(len(stages) - 1, -1, -1):
+            rows.append(((stages[j],), (), (target if j + 1 == len(stages) else stages[j + 1],)))
+    entry = (2, 10031) + (1,) * (n - 2)
+    lim = ba.Limits(max_depth=0)
+    pid, vals, names = _build_fixture(tuple(rows), entry, limits=lim)
+    return {"pid": pid, "limits": "l0", "init": vals, "steps": steps, "stop": names.index(0)}
+
+
 def _frontier_slice_spec() -> dict[str, Any]:
     raw = (
         ((0, 1), (7,), (2, 3)),
@@ -220,10 +284,15 @@ CASES: tuple[BenchCase, ...] = (
     BenchCase("a3_hard", "pay_siblings", True, "pid"),
     BenchCase("a3_hard", "fb_variable_T2p64", True, "pid"),
     BenchCase("a3_hard", "fb_coupled_T1e6", False, "pid"),
+    BenchCase("a3_hard", "fb_guard_cut_returns_partial", True, "pid"),
+    BenchCase("a3_hard", "fb_large_interior_cut_replenish", True, "pid"),
+    BenchCase("a3_hard", "fb_root_samples_nested", True, "pid"),
     BenchCase("a3_hard", "clk_rearmed_T2p96", True, "pid"),
     BenchCase("a3_hard", "clk_recharge_T2p96", False, "pid"),
     BenchCase("a3_hard", "tanda4_alt_2p96", True, "pid"),
     BenchCase("a3_hard", "stop_dag_10279_T2p96", True, "pid"),
+    BenchCase("a3_hard", "stop_dag_1633_T2p96", True, "pid"),
+    BenchCase("a3_hard", "pos_fir_h4_T100", True, "pid"),
 )
 
 
@@ -292,6 +361,12 @@ def _resolve_spec(name: str) -> dict[str, Any]:
         return _fb_variable_spec(1 << 64)
     if name == "fb_coupled_T1e6":
         return _fb_coupled_spec(10**6)
+    if name == "fb_guard_cut_returns_partial":
+        return _fb_guard_cut_spec(1 << 96, large_interior=False)
+    if name == "fb_large_interior_cut_replenish":
+        return _fb_guard_cut_spec(1 << 96, large_interior=True)
+    if name == "fb_root_samples_nested":
+        return _fb_root_nested_spec(1 << 96)
     if name == "clk_rearmed_T2p96":
         return _clk_rearmed_spec(1 << 96)
     if name == "clk_recharge_T2p96":
@@ -313,6 +388,17 @@ def _resolve_spec(name: str) -> dict[str, Any]:
             "stop": 4,
             "fz_only": True,
         }
+    if name == "stop_dag_1633_T2p96":
+        return {
+            "pid": 1633003711143709914739201,
+            "limits": None,
+            "init": (64, 0, 1, 0, 0, 0, 1, 0, 0, 0),
+            "steps": 1 << 96,
+            "stop": 2,
+            "fz_only": True,
+        }
+    if name == "pos_fir_h4_T100":
+        return _pos_fir_return_spec(4, 100)
     raise KeyError(f"unknown benchmark case: {name}")
 
 

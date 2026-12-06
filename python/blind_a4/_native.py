@@ -166,8 +166,14 @@ class NativeLib:
         lib.blind_pool_save_disk.argtypes = [c_void_p, c_char_p]
         lib.blind_pool_save_disk.restype = c_void_p
 
+        lib.blind_pool_save_disk_ex.argtypes = [c_void_p, c_char_p, c_int]
+        lib.blind_pool_save_disk_ex.restype = c_void_p
+
         lib.blind_pool_load_disk.argtypes = [c_void_p, c_char_p]
         lib.blind_pool_load_disk.restype = c_void_p
+
+        lib.blind_pool_load_selected_disk.argtypes = [c_void_p, c_char_p, c_char_p]
+        lib.blind_pool_load_selected_disk.restype = c_void_p
 
         lib.blind_pool_attach_disk.argtypes = [c_void_p, c_char_p, c_u64_p]
         lib.blind_pool_attach_disk.restype = c_int
