@@ -29,6 +29,73 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
 .\target\release\blind.exe census --start 1 --count 1000000 --quotient
 ```
 
+## Verified v0.5.0 Gate 10 Census, Full Benchmarks & Blind-A3 v8 Comparison
+
+Measured on merged `master` (`blind.exe` release build + `python benchmarks/run.py --mode full` + `python benchmarks/compare_a3.py --mode full`):
+
+### 1M Censuses (`v0.5.0`)
+
+- **L0 `1..1,000,000` + Quotient:** `459.51 ms` (`2,176,231 PIDs/s`), `99.98%` covered (`242 GeneralL0`, `0.02%`), `PureD0Unguarded` `19.08x` (`32,629 -> 1,710`), `GuardFlowD0` ROBDD `1.95x` (`155,833 -> 80,045`).
+- **Canonical `1..1,000,000` + Quotient:** `374.70 ms` (`2,668,773 PIDs/s`), `99.9974%` covered (`26 GeneralL0`, `0.00%`; `414,333` Hierarchical), `PureD0Unguarded` `15.75x`, `GuardFlowD0` ROBDD `1.81x`.
+
+### North Star `benchmarks/run.py --mode full` vs v0.4.0 (`Geomean Speedup: 1.109x`)
+
+| Suite | Case | p50 (us) | p95 (us) | Speedup vs v0.4.0 | Extra |
+|---|---|---:|---:|---:|---|
+| d0_core | pid7_hot_stop | 2.30 | 3.70 | 1.00x | |
+| d0_core | fib_2x2_T200_bigint | 3.90 | 5.10 | **4.24x** | Power cache + single-pass bin FFI |
+| d0_core | guard_flow_cycle_T1e9 | 2.80 | 4.40 | 0.93x | |
+| d0_core | perm_12_cycle_T1e9 | 2.80 | 3.60 | 1.00x | |
+| d0_core | d0_scc_12var_T1e9 | 3.25 | 4.10 | **3.57x** | `MatrixPowerCache` |
+| l0_deltas | pid1771_T1e12_stop | 7.30 | 7.50 | 0.99x | |
+| l0_deltas | loops_1879_2402_2420_T500 | 21.90 | 22.70 | 1.00x | |
+| l0_deltas | quadratic_induction_T1e6 | 24.30 | 24.90 | 0.42x | |
+| l0_deltas | dormant_delta_d0_wake_T5183 | 268.90 | 417.40 | 0.98x | |
+| l0_deltas | dormant_delta_crt_1M_steps | 870.90 | 1084.80 | 1.05x | Multi-stage CRT relay |
+| hierarchy_xd | xd_divmod_1e9_7 | 14.55 | 16.00 | 1.01x | |
+| hierarchy_xd | script_arithmetic.xd | 217.30 | 314.90 | 0.99x | |
+| hierarchy_xd | xd_triangular_100k | 3.60 | 4.70 | **2.28x** | Cached hierarchy + bin FFI |
+| hierarchy_xd | xd_binomial_inv2_5e9 | 17.80 | 18.30 | 0.99x | |
+| hierarchy_xd | script_binomial_inverse.xd | 229.35 | 331.10 | 0.97x | |
+| hierarchy_xd | xd_stern_brocot_1e9_7 | 20.10 | 41.20 | 0.99x | |
+| hierarchy_xd | script_stern_brocot.xd | 198.65 | 340.60 | 1.00x | |
+| hierarchy_xd | script_counter_machine.xd | 179.05 | 189.90 | 0.99x | |
+| mnemotechnics | 50_pids_cold_cook_and_save | 22879.40 | 22879.40 | 1.00x | RAM=53.6 KiB, Disk=2.3 KiB, dRAM=+2.9 KiB |
+| mnemotechnics | 50_pids_warm_ram_eval | 198.10 | 239.20 | 1.00x | RAM=53.6 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_pids_sqlite_wal_reload_eval | 1466.90 | 1611.00 | 0.97x | RAM=53.6 KiB, Disk=2.3 KiB |
+| mnemotechnics | 50_plus_10_incremental_delta_save | 11930.00 | 12139.10 | 1.00x | RAM=53.6 KiB, Disk=2.3 KiB |
+| mnemotechnics | attached_wal_incremental_flush_10 | 9997.80 | 11122.00 | 1.00x | RAM=53.6 KiB, Disk=2.3 KiB |
+| throughput_corpus | 200_mixed_pids_analyze_eval_T5 | 665.20 | 1119.20 | 0.97x | RAM=224.8 KiB, **300,661 PIDs/s**, dRAM=-2.8 KiB |
+
+### Head-to-Head: Blind-A4 v0.5.0 vs Blind-A3 v8 (`compare_a3.py --mode full`, 22/22 Parity OK)
+
+Executed read-only against `C:\Users\bvidd\Documents\Claude\Source\Blind-A3` (`22/22` matched cases with `100%` exact parity; **Geometric mean speedup A4/A3: `1.82x`**):
+
+| Suite | Case | Blind-A4 p50 (us) | Blind-A3 p50 (us) | Speedup A4/A3 | Status |
+|---|---|---:|---:|---:|---|
+| core | pid7_T2_stop0 | 2.30 | 2.90 | 1.26x | parity OK |
+| core | v6_12var_T1_ones | 2.10 | 4.40 | 2.10x | parity OK |
+| core | fib_2x2_T200 | 3.80 | 3.40 | 0.89x | parity OK |
+| core | d0_scc_12var_T1e9 | 3.30 | 4.80 | 1.45x | parity OK |
+| core | unipotent_12var_T2p96 | 22.70 | 13.00 | 0.57x | parity OK |
+| core | unipotent_12var_T2p512 | 29.50 | 16.60 | 0.56x | parity OK |
+| core | pid1771_T1e12_stop2 | 6.90 | 31.20 | 4.52x | parity OK |
+| core | xd_divmod_1e9_7 | 15.00 | 112.70 | 7.51x | parity OK |
+| core | xd_stern_brocot_1e9_7 | 20.10 | 356.50 | **17.74x** | parity OK |
+| a3_hard | l0_18446744073689374622_T1e6 | 18.30 | 68.40 | 3.74x | parity OK |
+| a3_hard | l0_18446744073689374622_T1e18 | 27.80 | 73.60 | 2.65x | parity OK |
+| a3_hard | l0_frontier_slice_T1e6 | 2.80 | 0.90 | 0.32x | parity OK |
+| a3_hard | coexist_1039958 | 8.20 | 28.10 | 3.43x | parity OK |
+| a3_hard | coexist_5535814 | 4.70 | 23.60 | **5.02x** | parity OK |
+| a3_hard | pay_ring_T2p96 | 6.20 | 7.60 | 1.23x | parity OK |
+| a3_hard | pay_siblings | 9.70 | 10.40 | 1.07x | parity OK |
+| a3_hard | fb_variable_T2p64 | 77.80 | 160.60 | 2.06x | parity OK |
+| a3_hard | fb_coupled_T1e6 | 45.90 | 35.15 | 0.77x | parity OK |
+| a3_hard | clk_rearmed_T2p96 | 92.20 | 495.90 | **5.38x** | parity OK |
+| a3_hard | clk_recharge_T2p96 | 147.10 | 24.40 | 0.17x | parity OK |
+| a3_hard | tanda4_alt_2p96 | 23.70 | 115.80 | **4.89x** | parity OK |
+| a3_hard | stop_dag_10279_T2p96 | 23.20 | 37.65 | 1.62x | parity OK (`Found(1)`) |
+
 ## Verified v0.4.0 Gate 8 Census, Full Benchmarks & Blind-V3 Comparison
 
 Measured on merged `master` (`blind.exe` release build + `python benchmarks/run.py --mode full` + `python benchmarks/compare_v3.py --mode quick`):
