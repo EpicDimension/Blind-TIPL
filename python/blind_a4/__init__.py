@@ -698,6 +698,7 @@ class Pool:
         self._ref_bin_len = ctypes.byref(self._bin_len)
         self._meta_buf = BlindProgramMetaC()
         self._ref_meta = ctypes.byref(self._meta_buf)
+        self._attached_path: str | Path | None = None
 
     def _u64_buffers(self, width: int) -> tuple:
         if width <= 64:
@@ -777,21 +778,60 @@ class Pool:
         d.pop("ok", None)
         return d
 
-    def save(self, path: str | Path) -> dict:
+    def save(self, path: str | Path, full_sync: bool = False) -> dict:
         if not self._ptr:
             raise RuntimeError("Pool is closed")
-        ptr = self._nat.lib.blind_pool_save_disk(
-            self._ptr, str(path).encode("utf-8")
-        )
+        path_b = str(path).encode("utf-8")
+        if full_sync:
+            ptr = self._nat.lib.blind_pool_save_disk_ex(self._ptr, path_b, 1)
+        else:
+            ptr = self._nat.lib.blind_pool_save_disk(self._ptr, path_b)
         d = self._nat.take_json(ptr)
         d.pop("ok", None)
         return d
+
+    def save_disk(self, path: str | Path, full_sync: bool = False) -> dict:
+        return self.save(path, full_sync=full_sync)
 
     def load(self, path: str | Path) -> dict:
         if not self._ptr:
             raise RuntimeError("Pool is closed")
         ptr = self._nat.lib.blind_pool_load_disk(
             self._ptr, str(path).encode("utf-8")
+        )
+        d = self._nat.take_json(ptr)
+        d.pop("ok", None)
+        return d
+
+    def load_selected_disk(self, path: str | Path, requests) -> dict:
+        if not self._ptr:
+            raise RuntimeError("Pool is closed")
+        payload = []
+        for item in requests:
+            if isinstance(item, tuple) or isinstance(item, list):
+                if len(item) != 2:
+                    raise ValueError("each request must be pid or (pid, limits)")
+                raw_pid, lim = item
+            else:
+                raw_pid, lim = item, None
+            if isinstance(raw_pid, bool):
+                raise TypeError("pid must be an integer")
+            pid_i = op_index(raw_pid)
+            if pid_i < 1:
+                raise ValueError("pid must be >= 1")
+            if lim is not None and not isinstance(lim, Limits):
+                raise TypeError("limits must be Limits or None")
+            lim_obj = None if lim is None else {
+                "max_depth": lim.max_depth,
+                "max_deltas": lim.max_deltas,
+                "max_variables": lim.max_variables,
+                "max_children": lim.max_children,
+            }
+            payload.append({"pid": str(pid_i), "limits": lim_obj})
+        ptr = self._nat.lib.blind_pool_load_selected_disk(
+            self._ptr,
+            str(path).encode("utf-8"),
+            json.dumps(payload).encode("utf-8"),
         )
         d = self._nat.take_json(ptr)
         d.pop("ok", None)
@@ -808,11 +848,20 @@ class Pool:
         )
         if rc != 0:
             raise RuntimeError(f"failed to attach disk store '{path}' (code {rc})")
+        self._attached_path = path
         return int(out_loaded.value)
 
-    def flush_disk(self) -> int:
+    def flush_disk(self, full_sync: bool = False) -> int:
         if not self._ptr:
             raise RuntimeError("Pool is closed")
+        if full_sync:
+            if self._attached_path is None:
+                raise RuntimeError("no disk store attached to Pool")
+            ptr = self._nat.lib.blind_pool_save_disk_ex(
+                self._ptr, str(self._attached_path).encode("utf-8"), 1
+            )
+            d = self._nat.take_json(ptr)
+            return int(d["written"])
         out_written = ctypes.c_uint64(0)
         rc = self._nat.lib.blind_pool_flush_disk(
             self._ptr,

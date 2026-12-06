@@ -1,9 +1,13 @@
 use blind_bigint::Nat;
+use blind_codec::Limits;
 use blind_core::{EvalError, EvalResult, StopResult};
+use blind_store::{DiskStore, SyncMode};
+use core::ffi::c_char;
+use serde::Deserialize;
 use smallvec::SmallVec;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use crate::BlindPool;
+use crate::{err_json, read_cstr, to_c_string, BlindPool};
 
 const ERR_KIND_BUDGET: u8 = 1;
 const ERR_KIND_CODEC: u8 = 2;
@@ -303,12 +307,183 @@ pub unsafe extern "C" fn blind_pool_evaluate_batch_u64(
     .unwrap_or(-1)
 }
 
+#[derive(Deserialize, Default)]
+struct LimitsJsonReq {
+    max_depth: Option<u64>,
+    max_deltas: Option<u64>,
+    max_variables: Option<u64>,
+    max_children: Option<u64>,
+}
+
+impl LimitsJsonReq {
+    fn into_limits(self) -> Result<Limits, String> {
+        let lim = Limits {
+            max_depth: self.max_depth,
+            max_deltas: self.max_deltas,
+            max_variables: self.max_variables,
+            max_children: self.max_children,
+        };
+        lim.validate().map_err(|e| e.to_string())?;
+        Ok(lim)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PidAtomJson {
+    U64(u64),
+    Str(String),
+}
+
+impl PidAtomJson {
+    fn into_nat(self) -> Result<Nat, String> {
+        let nat = match self {
+            Self::U64(v) => Nat::from_u64(v),
+            Self::Str(s) => Nat::from_decimal_str(&s)?,
+        };
+        if nat.is_zero() {
+            return Err("pid must be >= 1".into());
+        }
+        Ok(nat)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SelectReqJson {
+    Obj {
+        pid: PidAtomJson,
+        #[serde(default)]
+        limits: Option<LimitsJsonReq>,
+    },
+    Pair(PidAtomJson, Option<LimitsJsonReq>),
+    Bare(PidAtomJson),
+}
+
+fn parse_select_requests(json_str: &str) -> Result<Vec<(Nat, Limits)>, String> {
+    let items: Vec<SelectReqJson> =
+        serde_json::from_str(json_str).map_err(|e| format!("invalid requests json: {e}"))?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let (pid_atom, lim_opt) = match item {
+            SelectReqJson::Obj { pid, limits } => (pid, limits),
+            SelectReqJson::Pair(pid, limits) => (pid, limits),
+            SelectReqJson::Bare(pid) => (pid, None),
+        };
+        let pid = pid_atom.into_nat()?;
+        let limits = match lim_opt {
+            Some(l) => l.into_limits()?,
+            None => Limits::default(),
+        };
+        out.push((pid, limits));
+    }
+    Ok(out)
+}
+
+/// Selectively hydrate ONLY the transitive closure of `pids_limits_json` from a SQLite WAL cache.
+///
+/// # Safety
+/// `pool_ptr` must be a valid `BlindPool` pointer and `db_path` / `pids_limits_json` must be valid
+/// null-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn blind_pool_load_selected_disk(
+    pool_ptr: *mut BlindPool,
+    db_path: *const c_char,
+    pids_limits_json: *const c_char,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        if pool_ptr.is_null() {
+            return err_json("null pool pointer");
+        }
+        let path = match read_cstr(db_path) {
+            Ok(s) => s,
+            Err(e) => return err_json(e),
+        };
+        let req_str = match read_cstr(pids_limits_json) {
+            Ok(s) => s,
+            Err(e) => return err_json(e),
+        };
+        let requests = match parse_select_requests(req_str) {
+            Ok(r) => r,
+            Err(e) => return err_json(e),
+        };
+        let bp = &mut *pool_ptr;
+        match DiskStore::open(path).and_then(|st| st.load_selected(&mut bp.pool, &requests)) {
+            Ok(st) => to_c_string(
+                serde_json::json!({
+                    "ok": true,
+                    "loaded": st.total_loaded(),
+                    "requested_pids": st.requested_pids,
+                    "matched_pids": st.matched_pids,
+                    "ir_loaded": st.ir_loaded,
+                    "summary_loaded": st.summary_loaded,
+                    "d0_links_loaded": st.d0_links_loaded,
+                    "matrix_loaded": st.matrix_loaded,
+                    "support_loaded": st.support_loaded,
+                    "entries_loaded": st.entries_loaded,
+                })
+                .to_string(),
+            ),
+            Err(e) => err_json(e),
+        }
+    }))
+    .unwrap_or_else(|_| err_json("panic in blind_pool_load_selected_disk"))
+}
+
+/// Incrementally persist dirty facts from `pool_ptr` to `db_path` with selectable `SyncMode`.
+/// `full_sync != 0` uses `SyncMode::Full` (`PRAGMA synchronous = FULL`), `0` uses `SyncMode::Normal`.
+///
+/// # Safety
+/// `pool_ptr` must be a valid `BlindPool` pointer and `db_path` must be a valid UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn blind_pool_save_disk_ex(
+    pool_ptr: *mut BlindPool,
+    db_path: *const c_char,
+    full_sync: i32,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        if pool_ptr.is_null() {
+            return err_json("null pool pointer");
+        }
+        let path = match read_cstr(db_path) {
+            Ok(s) => s,
+            Err(e) => return err_json(e),
+        };
+        let sync_mode = if full_sync != 0 {
+            SyncMode::Full
+        } else {
+            SyncMode::Normal
+        };
+        let bp = &mut *pool_ptr;
+        let res = DiskStore::open_with_sync(path, sync_mode).and_then(|mut st| {
+            let delta = st.save_pool_delta_stats(&mut bp.pool)?;
+            let ds = st.stats()?;
+            Ok((delta, ds))
+        });
+        match res {
+            Ok((delta, ds)) => to_c_string(
+                serde_json::json!({
+                    "ok": true,
+                    "written": delta.total_rows,
+                    "d0_entry_rows": delta.d0_entry_rows,
+                    "written_bytes": delta.written_bytes,
+                    "disk_payload_bytes": ds.total_payload_bytes,
+                    "sync_mode": if full_sync != 0 { "full" } else { "normal" },
+                })
+                .to_string(),
+            ),
+            Err(e) => err_json(e),
+        }
+    }))
+    .unwrap_or_else(|_| err_json("panic in blind_pool_save_disk_ex"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        blind_pool_analyze, blind_pool_analyze_u64, blind_pool_free, blind_pool_new,
-        BlindProgramMetaC,
+        blind_free_cstr, blind_pool_analyze, blind_pool_analyze_u64, blind_pool_free,
+        blind_pool_new, BlindProgramMetaC,
     };
     use std::ffi::CString;
 
@@ -498,6 +673,145 @@ mod tests {
             assert_eq!(b_stat, [STOP_STATUS_NEVER, STOP_STATUS_OVERFLOW]);
             assert_eq!(b_out[0], 32);
             blind_pool_free(pool);
+        }
+    }
+
+    #[test]
+    fn disk_save_ex_and_load_selected_roundtrip() {
+        use std::ffi::CStr;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("blind_a4_fast_sel_{stamp}.sqlite"));
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+
+        unsafe {
+            let p1 = blind_pool_new(0, 0);
+            let mut meta = BlindProgramMetaC {
+                program_id: 0,
+                ir_hash_lo: 0,
+                ir_hash_hi: 0,
+                width: 0,
+                depth: 0,
+                flags: 0,
+            };
+            assert_eq!(
+                blind_pool_analyze_u64(p1, 7, -1, -1, -1, -1, -1, &mut meta),
+                0
+            );
+            let id7 = meta.program_id;
+            let mut out_v = [0u64; 2];
+            let mut out_s = 0u64;
+            let mut out_st = 0i32;
+            let mut out_fz = 0u64;
+            assert_eq!(
+                crate::blind_pool_evaluate_u64(
+                    p1,
+                    id7,
+                    [3u64, 4].as_ptr(),
+                    2,
+                    10,
+                    0,
+                    out_v.as_mut_ptr(),
+                    &mut out_s,
+                    &mut out_st,
+                    &mut out_fz,
+                ),
+                0
+            );
+
+            assert_eq!(
+                blind_pool_analyze_u64(p1, 1771, 0, -1, -1, -1, -1, &mut meta),
+                0
+            );
+            assert_eq!(
+                blind_pool_analyze_u64(p1, 415, -1, -1, -1, -1, -1, &mut meta),
+                0
+            );
+
+            let save_ptr = blind_pool_save_disk_ex(p1, c_path.as_ptr(), 1);
+            let save_s = CStr::from_ptr(save_ptr).to_str().unwrap().to_owned();
+            blind_free_cstr(save_ptr);
+            let save_v: serde_json::Value = serde_json::from_str(&save_s).unwrap();
+            assert_eq!(save_v["ok"], true);
+            assert_eq!(save_v["sync_mode"], "full");
+            assert!(save_v["written"].as_u64().unwrap() >= 4);
+
+            // Repeat incremental save_disk_ex writes 0 rows.
+            let rep_ptr = blind_pool_save_disk_ex(p1, c_path.as_ptr(), 0);
+            let rep_s = CStr::from_ptr(rep_ptr).to_str().unwrap().to_owned();
+            blind_free_cstr(rep_ptr);
+            let rep_v: serde_json::Value = serde_json::from_str(&rep_s).unwrap();
+            assert_eq!(rep_v["written"], 0);
+            assert_eq!(rep_v["sync_mode"], "normal");
+            blind_pool_free(p1);
+
+            // Selectively load ONLY PID 7 (default limits) and PID 1771 (L0), leaving 415 unhydrated.
+            let p2 = blind_pool_new(0, 0);
+            let req_c =
+                CString::new(r#"[{"pid":"7","limits":null},["1771",{"max_depth":0}]]"#).unwrap();
+            let sel_ptr = blind_pool_load_selected_disk(p2, c_path.as_ptr(), req_c.as_ptr());
+            let sel_s = CStr::from_ptr(sel_ptr).to_str().unwrap().to_owned();
+            blind_free_cstr(sel_ptr);
+            let sel_v: serde_json::Value = serde_json::from_str(&sel_s).unwrap();
+            assert_eq!(sel_v["ok"], true);
+            assert_eq!(sel_v["requested_pids"], 2);
+            assert_eq!(sel_v["matched_pids"], 2);
+            assert!(sel_v["entries_loaded"].as_u64().unwrap() >= 1);
+
+            assert_eq!(
+                blind_pool_analyze_u64(p2, 7, -1, -1, -1, -1, -1, &mut meta),
+                0
+            );
+            assert_eq!(
+                crate::blind_pool_evaluate_u64(
+                    p2,
+                    meta.program_id,
+                    [3u64, 4].as_ptr(),
+                    2,
+                    10,
+                    0,
+                    out_v.as_mut_ptr(),
+                    &mut out_s,
+                    &mut out_st,
+                    &mut out_fz,
+                ),
+                0
+            );
+            assert_eq!(out_v, [0, 7]);
+            assert_eq!(out_s, 1);
+
+            assert_eq!(
+                blind_pool_analyze_u64(p2, 1771, 0, -1, -1, -1, -1, &mut meta),
+                0
+            );
+            let st_before_415 = (&*p2).pool.stats();
+            assert_eq!(st_before_415.ir_misses, 0);
+            assert_eq!(st_before_415.matrix_misses, 0);
+            assert_eq!(st_before_415.support_misses, 0);
+
+            // Unselected PID 415 triggers an IR miss when analyzed.
+            assert_eq!(
+                blind_pool_analyze_u64(p2, 415, -1, -1, -1, -1, -1, &mut meta),
+                0
+            );
+            assert_eq!((&*p2).pool.stats().ir_misses, 1);
+
+            // Invalid JSON or null pool cleanly returns {"ok":false,...}.
+            let bad_req = CString::new("not-json").unwrap();
+            let err_ptr = blind_pool_load_selected_disk(p2, c_path.as_ptr(), bad_req.as_ptr());
+            let err_s = CStr::from_ptr(err_ptr).to_str().unwrap().to_owned();
+            blind_free_cstr(err_ptr);
+            assert!(err_s.contains("\"ok\":false"));
+
+            blind_pool_free(p2);
+        }
+
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
         }
     }
 }
