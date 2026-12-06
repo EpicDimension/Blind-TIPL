@@ -2,8 +2,9 @@ use blind_bigint::Nat;
 use blind_codec::{decode, translate, Limits, Node};
 use blind_core::census::{run_census_with_options, QuotientClass};
 use blind_core::d0::{
-    compile_leaf_matrix, format_leaf_matrix, shortest_matrix_word, synthesize_leaf_matrix,
-    synthesize_matrix, MatrixSynthesis, NatMatrix,
+    canonical_search_matrix, canonical_search_signed, compile_leaf_matrix, format_leaf_matrix,
+    shortest_matrix_word, synthesize_leaf_matrix, synthesize_matrix, synthesize_signed_matrix,
+    MatrixSynthesis, NatMatrix,
 };
 use blind_core::{CensusReport, Pool, PoolConfig, StopResult};
 use blind_ir::{lower_tree, prune_dead_at_cut, CompactOp};
@@ -109,12 +110,16 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Synthesize a canonical D0 PID realizing an integer transition matrix
+    /// Synthesize a canonical D0/L0 PID realizing an integer transition matrix
     SynthMatrix {
         #[arg(long)]
         matrix: String,
         #[arg(long)]
         shortest: bool,
+        #[arg(long)]
+        signed: bool,
+        #[arg(long)]
+        canonical: bool,
         #[arg(long)]
         max_ops: Option<usize>,
         #[arg(long)]
@@ -315,23 +320,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::SynthMatrix {
             matrix,
             shortest,
+            signed,
+            canonical,
             max_ops,
             json,
         } => {
-            let mat = parse_matrix_literal(&matrix)?;
-            let syn = if shortest {
-                if let Some(s) = shortest_matrix_word(&mat, 200_000, max_ops) {
-                    s
+            let (n, tokens) = parse_matrix_tokens(&matrix, signed)?;
+            let (syn, mat_hash, limits, proved) = if signed {
+                let data = tokens
+                    .iter()
+                    .map(|t| t.parse::<i64>())
+                    .collect::<Result<Vec<_>, _>>()?;
+                if canonical {
+                    let res = canonical_search_signed(n, &data, max_ops, 200_000)?;
+                    (res.synthesis, None, Limits::l0(), Some(res.proved))
                 } else {
-                    synthesize_matrix(&mat, max_ops)?
+                    (
+                        synthesize_signed_matrix(n, &data, max_ops)?,
+                        None,
+                        Limits::l0(),
+                        None,
+                    )
                 }
             } else {
-                synthesize_matrix(&mat, max_ops)?
+                let data = tokens
+                    .iter()
+                    .map(|t| Nat::from_decimal_str(t))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mat = NatMatrix::from_dense(n, n, data);
+                if canonical {
+                    let res = canonical_search_matrix(&mat, max_ops, 200_000)?;
+                    (
+                        res.synthesis,
+                        Some(mat.hash.0),
+                        Limits::d0(),
+                        Some(res.proved),
+                    )
+                } else {
+                    let syn = if shortest {
+                        shortest_matrix_word(&mat, 200_000, max_ops)
+                    } else {
+                        None
+                    };
+                    let syn = match syn {
+                        Some(s) => s,
+                        None => synthesize_matrix(&mat, max_ops)?,
+                    };
+                    (syn, Some(mat.hash.0), Limits::d0(), None)
+                }
             };
             if json {
-                print_synth_json(&syn, &mat.hash.0);
+                print_synth_json(&syn, mat_hash.as_ref(), signed, proved);
             } else {
-                print_synth_text(&syn)?;
+                print_synth_text(&syn, &limits)?;
             }
         }
         Commands::LeafMatrix {
@@ -741,13 +782,16 @@ fn hex16(bytes: &[u8; 16]) -> String {
     s
 }
 
-fn parse_matrix_literal(input: &str) -> Result<NatMatrix, Box<dyn std::error::Error>> {
+fn parse_matrix_tokens(
+    input: &str,
+    signed: bool,
+) -> Result<(usize, Vec<String>), Box<dyn std::error::Error>> {
     let mut s = input.trim();
     s = s
         .strip_prefix('[')
         .ok_or("matrix must start with '['")?
         .trim_start();
-    let mut rows: Vec<Vec<Nat>> = Vec::new();
+    let mut rows: Vec<Vec<String>> = Vec::new();
     while !s.starts_with(']') {
         if !rows.is_empty() {
             s = s
@@ -767,11 +811,16 @@ fn parse_matrix_literal(input: &str) -> Result<NatMatrix, Box<dyn std::error::Er
                     .ok_or("expected ',' between entries")?
                     .trim_start();
             }
-            let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-            if end == 0 {
-                return Err("expected nonnegative integer in matrix".into());
+            let neg = signed && s.starts_with('-');
+            let body = if neg { &s[1..] } else { s };
+            let digits = body
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(body.len());
+            if digits == 0 {
+                return Err("expected integer in matrix".into());
             }
-            row.push(Nat::from_decimal_str(&s[..end])?);
+            let end = digits + usize::from(neg);
+            row.push(s[..end].to_string());
             s = s[end..].trim_start();
         }
         s = s.strip_prefix(']').ok_or("expected ']'")?.trim_start();
@@ -785,8 +834,7 @@ fn parse_matrix_literal(input: &str) -> Result<NatMatrix, Box<dyn std::error::Er
     if n == 0 || rows.iter().any(|r| r.len() != n) {
         return Err("matrix must be nonempty and square".into());
     }
-    let data: Vec<Nat> = rows.into_iter().flatten().collect();
-    Ok(NatMatrix::from_dense(n, n, data))
+    Ok((n, rows.into_iter().flatten().collect()))
 }
 
 fn format_ops_json(ops: &[CompactOp]) -> String {
@@ -804,24 +852,48 @@ fn format_ops_json(ops: &[CompactOp]) -> String {
         .join(", ")
 }
 
-fn print_synth_json(syn: &MatrixSynthesis, mat_hash: &[u8; 16]) {
+fn print_synth_json(
+    syn: &MatrixSynthesis,
+    mat_hash: Option<&[u8; 16]>,
+    signed: bool,
+    proved: Option<bool>,
+) {
     let idx: Vec<String> = syn.indexmap.iter().map(u32::to_string).collect();
     println!("{{");
     println!("  \"pid\": \"{}\",", syn.pid.to_decimal_string());
     println!("  \"width\": {},", syn.width);
     println!("  \"auxiliaries\": {},", syn.auxiliaries);
     println!("  \"indexmap\": [{}],", idx.join(", "));
-    println!("  \"ops\": [{}],", format_ops_json(&syn.ops));
-    println!("  \"matrix_hash\": \"{}\"", hex16(mat_hash));
+    let mut extras = Vec::new();
+    if let Some(h) = mat_hash {
+        extras.push(format!("  \"matrix_hash\": \"{}\"", hex16(h)));
+    }
+    if signed {
+        extras.push("  \"signed\": true,\n  \"limits\": \"l0\"".to_string());
+    }
+    if let Some(p) = proved {
+        extras.push(format!("  \"proved\": {p}"));
+    }
+    println!(
+        "  \"ops\": [{}]{}",
+        format_ops_json(&syn.ops),
+        if extras.is_empty() { "" } else { "," }
+    );
+    if !extras.is_empty() {
+        println!("{}", extras.join(",\n"));
+    }
     println!("}}");
 }
 
-fn print_synth_text(syn: &MatrixSynthesis) -> Result<(), Box<dyn std::error::Error>> {
+fn print_synth_text(
+    syn: &MatrixSynthesis,
+    limits: &Limits,
+) -> Result<(), Box<dyn std::error::Error>> {
     println!("pid: {}", syn.pid.to_decimal_string());
     println!("width: {} (auxiliaries: {})", syn.width, syn.auxiliaries);
     println!("indexmap: {:?}", syn.indexmap);
     println!("ops: {}", syn.ops.len());
-    let tree = decode(&syn.pid, &Limits::d0(), None)?;
+    let tree = decode(&syn.pid, limits, None)?;
     print!("{}", format_nodes(&tree, 0));
     Ok(())
 }

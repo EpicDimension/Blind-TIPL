@@ -1,15 +1,92 @@
-use blind_bigint::Nat;
+use blind_bigint::{Nat, SignedInt};
 use blind_ir::{CompactOp, Hasher128};
 use core::fmt::{self, Write as _};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
+use std::collections::BTreeMap;
 
+use crate::d0::leaf_synth::synthesize_leaf_matrix_impl;
 use crate::d0::matrix::{MatrixHash, NatMatrix};
-use crate::d0::synthesis::{
-    emit_col_binary_doubling, encode_synthesis, make_d0_op, matrix_scratch_needs,
-    synthesize_matrix, MatrixSynthesis,
-};
+use crate::d0::synthesis::{make_d0_op, nat_bit, MatrixSynthesis};
 use crate::types::EvalError;
+
+/// Inspect matrices to determine whether binary doubling (`s0, s1`) or fanout (`fan`) scratches are needed.
+pub(crate) fn matrix_scratch_needs(mats: &[&NatMatrix]) -> (bool, bool) {
+    let (mut need_doubling, mut need_fan) = (false, false);
+    for mat in mats {
+        for c in 0..mat.cols {
+            let mb = (0..mat.rows)
+                .map(|r| mat.get(r, c).bit_len() as usize)
+                .max()
+                .unwrap_or(0);
+            need_doubling |= mb >= 2;
+            for b in 0..mb {
+                let ones = (0..mat.rows)
+                    .filter(|&r| nat_bit(mat.get(r, c), b as u64))
+                    .count();
+                need_fan |= ones + if b + 1 < mb { 2 } else { 0 } >= 3;
+            }
+        }
+    }
+    (need_doubling, need_fan)
+}
+
+/// Destructively add `src` into every register in `dsts`, leaving `src == 0` and `fan == 0`.
+pub(crate) fn emit_fanout_move(ops: &mut Vec<CompactOp>, src: u32, dsts: &[u32], fan: Option<u32>) {
+    match dsts.len() {
+        0 => ops.push(make_d0_op(src, &[], &[])),
+        1 => ops.push(make_d0_op(src, &[], &[dsts[0]])),
+        2 => ops.push(make_d0_op(src, &[], &[dsts[0], dsts[1]])),
+        len => {
+            let (mut cur, mut alt) = (src, fan.expect("fan scratch required"));
+            for &d in &dsts[..len - 2] {
+                ops.push(make_d0_op(cur, &[], &[d, alt]));
+                core::mem::swap(&mut cur, &mut alt);
+            }
+            ops.push(make_d0_op(cur, &[], &[dsts[len - 2], dsts[len - 1]]));
+        }
+    }
+}
+
+/// Add `mat[:, col] * x[src]` into `dst_offset..dst_offset + mat.rows` via O(log M) binary doubling.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_col_binary_doubling(
+    ops: &mut Vec<CompactOp>,
+    src: u32,
+    mat: &NatMatrix,
+    col: usize,
+    dst_offset: u32,
+    s0: Option<u32>,
+    s1: Option<u32>,
+    fan: Option<u32>,
+) {
+    let mb = (0..mat.rows)
+        .map(|r| mat.get(r, col).bit_len() as usize)
+        .max()
+        .unwrap_or(0);
+    if mb == 0 {
+        ops.push(make_d0_op(src, &[], &[]));
+        return;
+    }
+    let mut targets = Vec::with_capacity(mat.rows + 2);
+    for b in 0..mb {
+        targets.clear();
+        for r in 0..mat.rows {
+            if nat_bit(mat.get(r, col), b as u64) {
+                targets.push(dst_offset + r as u32);
+            }
+        }
+        if b + 1 < mb {
+            let (r0, r1) = (s0.expect("s0"), s1.expect("s1"));
+            targets.extend([r0, r1]);
+            emit_fanout_move(ops, src, &targets, fan);
+            ops.push(make_d0_op(r0, &[], &[src]));
+            ops.push(make_d0_op(r1, &[], &[src]));
+        } else {
+            emit_fanout_move(ops, src, &targets, fan);
+        }
+    }
+}
 
 /// Deterministic 128-bit canonical hash of a reduced ordered [`LeafMatrix`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -609,7 +686,7 @@ pub fn parse_leaf_matrix(input: &str) -> Result<LeafMatrix, EvalError> {
     Ok(p.builder.canonicalize(root))
 }
 
-fn collect_topo_reachable(lm: &LeafMatrix) -> Result<Vec<usize>, EvalError> {
+pub(crate) fn collect_topo_reachable(lm: &LeafMatrix) -> Result<Vec<usize>, EvalError> {
     if lm.width == 0 || lm.root >= lm.nodes.len() {
         return Err(EvalError::InvalidInput(
             "invalid LeafMatrix root or width".to_string(),
@@ -662,87 +739,95 @@ pub fn synthesize_leaf_matrix(
     lm: &LeafMatrix,
     max_ops: Option<usize>,
 ) -> Result<MatrixSynthesis, EvalError> {
-    let topo = collect_topo_reachable(lm)?;
-    if let LeafNode::Leaf { mat, .. } = &lm.nodes[lm.root] {
-        return synthesize_matrix(mat, max_ops);
-    }
+    synthesize_leaf_matrix_impl(lm, max_ops)
+}
 
-    let n = lm.width;
-    let mut has_branch_var = vec![false; n];
-    let mut leaf_mats = Vec::new();
-    for &idx in &topo {
-        match &lm.nodes[idx] {
-            LeafNode::Branch { var, .. } => has_branch_var[*var as usize] = true,
-            LeafNode::Leaf { mat, .. } => leaf_mats.push(mat),
-        }
+pub(crate) fn abs_nat(v: &SignedInt) -> Nat {
+    if v.is_negative() {
+        v.neg_ref().to_nat().unwrap()
+    } else {
+        v.to_nat().unwrap()
     }
+}
 
-    let (need_doubling, need_fan) = matrix_scratch_needs(&leaf_mats);
-    let mut next_aux = n as u32;
-    let mut cond_var = vec![None; n];
-    for (v, slot) in cond_var.iter_mut().enumerate() {
-        if has_branch_var[v] {
-            *slot = Some(next_aux);
-            next_aux += 1;
-        }
-    }
-    let mut node_bank = vec![None; lm.nodes.len()];
-    for &idx in &topo {
-        node_bank[idx] = Some(next_aux);
-        next_aux += n as u32;
-    }
-    let alloc = |flag: bool, cur: &mut u32| -> Option<u32> {
-        flag.then(|| {
-            let v = *cur;
-            *cur += 1;
-            v
-        })
-    };
-    let s0 = alloc(need_doubling, &mut next_aux);
-    let s1 = alloc(need_doubling, &mut next_aux);
-    let fan = alloc(need_fan, &mut next_aux);
-    let total_width = next_aux as usize;
-
-    let mut ops = Vec::new();
-    for a in (n as u32)..next_aux {
-        ops.push(make_d0_op(a, &[], &[]));
-    }
-    let root_bank = node_bank[lm.root].unwrap();
-    for (k, cond_opt) in cond_var.iter().enumerate() {
-        let dst = root_bank + k as u32;
-        match cond_opt {
-            Some(c) => ops.push(make_d0_op(k as u32, &[], &[*c, dst])),
-            None => ops.push(make_d0_op(k as u32, &[], &[dst])),
-        }
-    }
-    for &idx in &topo {
-        let src_bank = node_bank[idx].unwrap();
-        match &lm.nodes[idx] {
-            LeafNode::Branch {
-                var,
-                if_zero,
-                if_pos,
-            } => {
-                let cond = cond_var[*var as usize].unwrap();
-                let (pos_bank, zero_bank) =
-                    (node_bank[*if_pos].unwrap(), node_bank[*if_zero].unwrap());
-                for k in 0..n as u32 {
-                    ops.push(make_d0_op(src_bank + k, &[cond], &[pos_bank + k]));
-                    ops.push(make_d0_op(src_bank + k, &[], &[zero_bank + k]));
+pub(crate) fn feasible_regions(mut cs: Vec<(Vec<SignedInt>, bool)>) -> bool {
+    loop {
+        let mut distinct: BTreeMap<Vec<SignedInt>, bool> = BTreeMap::new();
+        for (c, strict) in cs {
+            let g = c.iter().filter(|a| !a.is_zero()).fold(Nat::ZERO, |acc, a| {
+                if acc.is_zero() {
+                    abs_nat(a)
+                } else {
+                    acc.gcd(&abs_nat(a))
                 }
+            });
+            if g.is_zero() {
+                if strict {
+                    return false;
+                }
+                continue;
             }
-            LeafNode::Leaf { mat, .. } => {
-                for c in 0..n {
-                    emit_col_binary_doubling(&mut ops, src_bank + c as u32, mat, c, 0, s0, s1, fan);
-                }
+            let row = if g.is_one() {
+                c
+            } else {
+                let gs = SignedInt::from_nat(&g);
+                c.into_iter().map(|v| v.div_floor(&gs)).collect()
+            };
+            distinct
+                .entry(row)
+                .and_modify(|s| *s |= strict)
+                .or_insert(strict);
+        }
+        if distinct.is_empty() {
+            return true;
+        }
+        cs = distinct.into_iter().collect();
+        let col = (0..cs[0].0.len())
+            .min_by_key(|&j| {
+                cs.iter().filter(|(r, _)| r[j].is_positive()).count()
+                    * cs.iter().filter(|(r, _)| r[j].is_negative()).count()
+            })
+            .unwrap_or(0);
+        let (mut pos, mut neg, mut next) = (Vec::new(), Vec::new(), Vec::new());
+        for (mut r, strict) in cs {
+            let a = r.remove(col);
+            if a.is_zero() {
+                next.push((r, strict));
+            } else if a.is_positive() {
+                pos.push((r, strict, a));
+            } else {
+                neg.push((r, strict, a));
             }
         }
+        for (p, ps, pa) in &pos {
+            for (q, qs, qa) in &neg {
+                next.push((
+                    p.iter()
+                        .zip(q)
+                        .map(|(pj, qj)| pa.mul_ref(qj).sub_ref(&qa.mul_ref(pj)))
+                        .collect(),
+                    *ps || *qs,
+                ));
+            }
+        }
+        cs = next;
     }
-    for cond in cond_var.iter().flatten() {
-        ops.push(make_d0_op(*cond, &[], &[]));
-    }
+}
 
-    encode_synthesis(ops, n, total_width, max_ops)
+pub(crate) fn push_cone(
+    reg: &[(Vec<SignedInt>, bool)],
+    mut v: Vec<SignedInt>,
+    neg: bool,
+    strict: bool,
+) -> Option<Vec<(Vec<SignedInt>, bool)>> {
+    if neg {
+        for x in &mut v {
+            *x = x.neg_ref();
+        }
+    }
+    let mut out = reg.to_vec();
+    out.push((v, strict));
+    feasible_regions(out.clone()).then_some(out)
 }
 
 #[cfg(test)]
@@ -821,32 +906,25 @@ mod tests {
 
     #[test]
     fn closed_language_roundtrip_and_out_of_order_normalization() {
-        let ops = vec![
-            CompactOp::from_slices(&[0], &[1], &[2]),
-            CompactOp::from_slices(&[1], &[2], &[0]),
-        ];
-        let lm = compile_leaf_matrix(&ops, 3, 10).unwrap();
+        let lm = compile_leaf_matrix(
+            &[
+                CompactOp::from_slices(&[0], &[1], &[2]),
+                CompactOp::from_slices(&[1], &[2], &[0]),
+            ],
+            3,
+            10,
+        )
+        .unwrap();
         let parsed = parse_leaf_matrix(&format_leaf_matrix(&lm)).unwrap();
-        assert_eq!(parsed, lm);
-        assert_eq!(parsed.hash, lm.hash);
-
-        let lm_single =
-            compile_leaf_matrix(&[CompactOp::from_slices(&[0], &[], &[1])], 2, 10).unwrap();
-        assert_eq!(
-            parse_leaf_matrix(&format_leaf_matrix(&lm_single)).unwrap(),
-            lm_single
+        assert_eq!((&parsed, parsed.hash), (&lm, lm.hash));
+        let lm_s = compile_leaf_matrix(&[CompactOp::from_slices(&[0], &[], &[1])], 2, 10).unwrap();
+        assert_eq!(parse_leaf_matrix(&format_leaf_matrix(&lm_s)).unwrap(), lm_s);
+        let unord = "lm(width=2) { let A = [[1,0],[0,1]]; let B = [[0,2],[3,1]]; if v1 ? (if v0 ? B : B) : (if v0 ? A : A) }";
+        let (lm_u, lm_o) = (
+            parse_leaf_matrix(unord).unwrap(),
+            parse_leaf_matrix("lm(width=2) { if v1 ? [[0,2],[3,1]] : [[1,0],[0,1]] }").unwrap(),
         );
-
-        let unordered = "lm(width=2) {
-            let A = [[1, 0], [0, 1]];
-            let B = [[0, 2], [3, 1]];
-            if v1 ? (if v0 ? B : B) : (if v0 ? A : A)
-        }";
-        let ordered = "lm(width=2) { if v1 ? [[0,2],[3,1]] : [[1,0],[0,1]] }";
-        let lm_u = parse_leaf_matrix(unordered).unwrap();
-        let lm_o = parse_leaf_matrix(ordered).unwrap();
-        assert_eq!(lm_u, lm_o);
-        assert_eq!(lm_u.hash, lm_o.hash);
+        assert_eq!((&lm_u, lm_u.hash), (&lm_o, lm_o.hash));
         assert!(parse_leaf_matrix("lm(width=0) { [[1]] }").is_err());
         assert!(
             parse_leaf_matrix("lm(width=2) { if v2 ? [[1,0],[0,1]] : [[1,0],[0,1]] }").is_err()
@@ -855,15 +933,9 @@ mod tests {
 
     #[test]
     fn synthesize_leaf_matrix_matches_literal_across_all_masks() {
-        let spec = "lm(width=3) {
-            let Z = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-            let F = [[0, 1, 0], [1, 1, 0], [0, 0, 5]];
-            let G = [[2, 0, 10], [0, 3, 0], [1, 0, 1]];
-            if v0 ? (if v1 ? F : G) : (if v2 ? G : Z)
-        }";
+        let spec = "lm(width=3) { let Z = [[0,0,0],[0,0,0],[0,0,0]]; let F = [[0,1,0],[1,1,0],[0,0,5]]; let G = [[2,0,10],[0,3,0],[1,0,1]]; if v0 ? (if v1 ? F : G) : (if v2 ? G : Z) }";
         let lm = parse_leaf_matrix(spec).unwrap();
         verify_leaf_synthesis(&lm, &synthesize_leaf_matrix(&lm, None).unwrap());
-
         let ops = vec![
             CompactOp::from_slices(&[0], &[1], &[2]),
             CompactOp::from_slices(&[1], &[2], &[0]),
@@ -871,7 +943,6 @@ mod tests {
         ];
         let lm2 = compile_leaf_matrix(&ops, 4, 10).unwrap();
         verify_leaf_synthesis(&lm2, &synthesize_leaf_matrix(&lm2, None).unwrap());
-
         let lm1 = parse_leaf_matrix("lm(width=2) { [[0, 100], [1, 1]] }").unwrap();
         verify_leaf_synthesis(&lm1, &synthesize_leaf_matrix(&lm1, None).unwrap());
     }

@@ -1,9 +1,9 @@
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
 use blind_core::d0::{
-    compile_leaf_matrix, format_leaf_matrix, parse_leaf_matrix, shortest_matrix_word,
-    synthesize_leaf_matrix, synthesize_matrix, LeafMatrixHash, MatrixHash, MatrixSynthesis,
-    NatMatrix,
+    canonical_search_matrix, canonical_search_signed, compile_leaf_matrix, format_leaf_matrix,
+    parse_leaf_matrix, shortest_matrix_word, synthesize_leaf_matrix, synthesize_matrix,
+    synthesize_signed_matrix, LeafMatrixHash, MatrixHash, MatrixSynthesis, NatMatrix,
 };
 use blind_ir::{lower_tree, prune_dead_at_cut, CompactOp};
 use core::ffi::{c_char, c_int};
@@ -16,6 +16,7 @@ pub type PoolHandle = BlindPool;
 
 const MAX_FFI_LEAF_REL_VARS: usize = 12;
 const SHORTEST_MAX_STATES: usize = 200_000;
+const CANONICAL_MAX_BRANCHES: usize = 200_000;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -125,6 +126,126 @@ fn parse_matrix_json(s: &str) -> Result<NatMatrix, String> {
         }
     }
     Ok(NatMatrix::from_dense(n, n, data))
+}
+
+fn parse_signed_matrix_json(s: &str) -> Result<(usize, Vec<i64>), String> {
+    let rows: Vec<Vec<i64>> =
+        serde_json::from_str(s).map_err(|e| format!("invalid signed matrix json: {e}"))?;
+    let n = rows.len();
+    if n == 0 {
+        return Err("matrix must be nonempty".to_string());
+    }
+    let mut data = Vec::with_capacity(n * n);
+    for (r_idx, row) in rows.into_iter().enumerate() {
+        if row.len() != n {
+            return Err(format!(
+                "matrix must be square ({n}x{n}), row {r_idx} has length {}",
+                row.len()
+            ));
+        }
+        data.extend(row);
+    }
+    Ok((n, data))
+}
+
+unsafe fn run_matrix_ffi(
+    out_json: *mut *mut c_char,
+    panic_msg: &str,
+    work: impl FnOnce() -> Result<serde_json::Value, String>,
+) -> c_int {
+    if out_json.is_null() {
+        return -1;
+    }
+    *out_json = core::ptr::null_mut();
+    catch_unwind(AssertUnwindSafe(|| match work() {
+        Ok(val) => {
+            *out_json = to_c_string(val.to_string());
+            0
+        }
+        Err(e) => {
+            *out_json = err_json(e);
+            -1
+        }
+    }))
+    .unwrap_or_else(|_| {
+        *out_json = err_json(panic_msg);
+        -1
+    })
+}
+
+/// Synthesize a D0 PID realizing a JSON square matrix, optionally proving/searching canonical PID.
+///
+/// # Safety
+/// `matrix_json` must be a valid null-terminated UTF-8 C string, and `out_json` must be a
+/// non-null writable pointer. When `*out_json` is non-null, caller must free it with `blind_free_cstr`.
+#[no_mangle]
+pub unsafe extern "C" fn blind_synthesize_matrix(
+    matrix_json: *const c_char,
+    canonical: u8,
+    out_json: *mut *mut c_char,
+) -> c_int {
+    run_matrix_ffi(out_json, "panic in blind_synthesize_matrix", || {
+        let s = read_cstr(matrix_json)?;
+        let mat = parse_matrix_json(s)?;
+        let (syn, proved, branches) = if canonical != 0 {
+            let res = canonical_search_matrix(&mat, None, CANONICAL_MAX_BRANCHES)
+                .map_err(|e| e.to_string())?;
+            (res.synthesis, res.proved, Some(res.branches))
+        } else {
+            (
+                synthesize_matrix(&mat, None).map_err(|e| e.to_string())?,
+                false,
+                None,
+            )
+        };
+        let mut val = synthesis_json_fields(&syn);
+        val["ok"] = serde_json::json!(true);
+        val["matrix_hash"] = serde_json::json!(hex16(&mat.hash.0));
+        val["canonical"] = serde_json::json!(canonical != 0);
+        val["proved"] = serde_json::json!(proved);
+        if let Some(b) = branches {
+            val["branches"] = serde_json::json!(b);
+        }
+        Ok(val)
+    })
+}
+
+/// Synthesize an L0 PID realizing exact 1-step `max(0, A*x)` for a signed `i64` JSON square matrix.
+///
+/// # Safety
+/// `matrix_json` must be a valid null-terminated UTF-8 C string, and `out_json` must be a
+/// non-null writable pointer. When `*out_json` is non-null, caller must free it with `blind_free_cstr`.
+#[no_mangle]
+pub unsafe extern "C" fn blind_synthesize_signed_matrix(
+    matrix_json: *const c_char,
+    canonical: u8,
+    out_json: *mut *mut c_char,
+) -> c_int {
+    run_matrix_ffi(out_json, "panic in blind_synthesize_signed_matrix", || {
+        let s = read_cstr(matrix_json)?;
+        let (n, data) = parse_signed_matrix_json(s)?;
+        let (syn, proved, branches) = if canonical != 0 {
+            let res = canonical_search_signed(n, &data, None, CANONICAL_MAX_BRANCHES)
+                .map_err(|e| e.to_string())?;
+            (res.synthesis, res.proved, Some(res.branches))
+        } else {
+            (
+                synthesize_signed_matrix(n, &data, None).map_err(|e| e.to_string())?,
+                false,
+                None,
+            )
+        };
+        let mut val = synthesis_json_fields(&syn);
+        val["ok"] = serde_json::json!(true);
+        val["signed"] = serde_json::json!(true);
+        val["limits"] = serde_json::json!("l0");
+        val["canonical"] = serde_json::json!(canonical != 0);
+        val["proved"] = serde_json::json!(proved);
+        if let Some(b) = branches {
+            val["branches"] = serde_json::json!(b);
+        }
+        Ok(val)
+    })
 }
 
 /// Synthesize a canonical D0 PID realizing a JSON square matrix of nonnegative integers.
@@ -489,6 +610,49 @@ mod tests {
             blind_free_cstr(rev_pid);
             assert_eq!(got, "7");
             blind_pool_free(pool);
+
+            let nat_c = CString::new("[[0,1],[1,1]]").unwrap();
+            assert_eq!(blind_synthesize_matrix(nat_c.as_ptr(), 0, &mut out), 0);
+            let vn0 = take_and_free(out);
+            assert_eq!(
+                (vn0["ok"].as_bool(), vn0["canonical"].as_bool()),
+                (Some(true), Some(false))
+            );
+
+            assert_eq!(blind_synthesize_matrix(nat_c.as_ptr(), 1, &mut out), 0);
+            let vn1 = take_and_free(out);
+            assert_eq!(
+                (vn1["ok"].as_bool(), vn1["canonical"].as_bool()),
+                (Some(true), Some(true))
+            );
+            assert!(vn1["branches"].as_u64().is_some());
+
+            let diff_c = CString::new("[[1,-1],[-1,1]]").unwrap();
+            assert_eq!(
+                blind_synthesize_signed_matrix(diff_c.as_ptr(), 1, &mut out),
+                0
+            );
+            let vs1 = take_and_free(out);
+            assert_eq!(
+                (
+                    vs1["ok"].as_bool(),
+                    vs1["signed"].as_bool(),
+                    vs1["limits"].as_str(),
+                    vs1["proved"].as_bool(),
+                    vs1["auxiliaries"].as_u64()
+                ),
+                (Some(true), Some(true), Some("l0"), Some(true), Some(0))
+            );
+            assert_eq!(vs1["ops"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                blind_synthesize_signed_matrix(diff_c.as_ptr(), 0, &mut out),
+                0
+            );
+            let vs0 = take_and_free(out);
+            assert_eq!(
+                (vs0["ok"].as_bool(), vs0["canonical"].as_bool()),
+                (Some(true), Some(false))
+            );
         }
     }
 }
