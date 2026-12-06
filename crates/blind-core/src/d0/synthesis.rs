@@ -1,13 +1,14 @@
-use blind_bigint::Nat;
+use blind_bigint::{Nat, SignedInt};
 use blind_codec::{encode, CodecError, Limits, Node, Row};
 use blind_ir::CompactOp;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::d0::matrix::NatMatrix;
 use crate::types::EvalError;
 
-/// Synthesized D0 program realizing a target matrix or leaf-matrix on `0..n`.
+/// Synthesized D0/L0 program realizing a target matrix or leaf-matrix on `0..n`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixSynthesis {
     pub ops: Vec<CompactOp>,
@@ -19,563 +20,928 @@ pub struct MatrixSynthesis {
 
 #[inline]
 pub(crate) fn make_d0_op(src: u32, guards: &[u32], targets: &[u32]) -> CompactOp {
-    debug_assert!(guards.len() <= 2);
-    debug_assert!(targets.len() <= 2);
-    let mut g = SmallVec::<[u32; 2]>::from_slice(guards);
-    let mut t = SmallVec::<[u32; 2]>::from_slice(targets);
-    if g.len() == 2 && g[0] > g[1] {
-        g.swap(0, 1);
-    }
-    if t.len() == 2 && t[0] > t[1] {
-        t.swap(0, 1);
-    }
-    CompactOp::from_slices(&[src], &g, &t)
+    make_l0_op(&[src], guards, targets)
 }
 
 #[inline]
-fn nat_bit(v: &Nat, bit: u64) -> bool {
+pub(crate) fn make_l0_op(srcs: &[u32], guards: &[u32], targets: &[u32]) -> CompactOp {
+    debug_assert!(!srcs.is_empty() && srcs.len() <= 2 && guards.len() <= 2 && targets.len() <= 2);
+    let sort2 = |xs: &[u32]| {
+        let mut v = SmallVec::<[u32; 2]>::from_slice(xs);
+        if v.len() == 2 && v[0] > v[1] {
+            v.swap(0, 1);
+        }
+        v
+    };
+    CompactOp::from_slices(&sort2(srcs), &sort2(guards), &sort2(targets))
+}
+
+#[inline]
+pub(crate) fn nat_bit(v: &Nat, bit: u64) -> bool {
     match v {
         Nat::Small(x) => bit < 64 && ((*x >> bit) & 1) != 0,
         Nat::Big(b) => b.bit(bit),
     }
 }
 
-/// Inspect matrices to determine whether binary doubling (`s0, s1`) or fanout (`fan`) scratches are needed.
-pub(crate) fn matrix_scratch_needs(mats: &[&NatMatrix]) -> (bool, bool) {
-    let mut need_doubling = false;
-    let mut need_fan = false;
-    for mat in mats {
-        for c in 0..mat.cols {
-            let max_bit = (0..mat.rows)
-                .map(|r| mat.get(r, c).bit_len() as usize)
-                .max()
-                .unwrap_or(0);
-            if max_bit >= 2 {
-                need_doubling = true;
-            }
-            for b in 0..max_bit {
-                let ones = (0..mat.rows)
-                    .filter(|&r| nat_bit(mat.get(r, c), b as u64))
-                    .count();
-                let extra = if b + 1 < max_bit { 2 } else { 0 };
-                if ones + extra >= 3 {
-                    need_fan = true;
-                }
-            }
-        }
-    }
-    (need_doubling, need_fan)
-}
-
-/// Destructively add `src` into every register in `dsts`, leaving `src == 0` and `fan == 0`.
-pub(crate) fn emit_fanout_move(
-    ops: &mut Vec<CompactOp>,
-    src: u32,
-    dsts: &[u32],
-    fan_scratch: Option<u32>,
-) {
-    match dsts.len() {
-        0 => ops.push(make_d0_op(src, &[], &[])),
-        1 => ops.push(make_d0_op(src, &[], &[dsts[0]])),
-        2 => ops.push(make_d0_op(src, &[], &[dsts[0], dsts[1]])),
-        len => {
-            let fan = fan_scratch.expect("fan scratch required for >= 3 targets");
-            let mut cur = src;
-            let mut alt = fan;
-            for &d in &dsts[..len - 2] {
-                ops.push(make_d0_op(cur, &[], &[d, alt]));
-                core::mem::swap(&mut cur, &mut alt);
-            }
-            ops.push(make_d0_op(cur, &[], &[dsts[len - 2], dsts[len - 1]]));
-        }
+#[inline]
+fn nat_shr1(v: &Nat) -> Nat {
+    match v {
+        Nat::Small(x) => Nat::Small(x >> 1),
+        Nat::Big(_) => v.div_rem_u64(2).0,
     }
 }
 
-/// Add `mat[:, col] * x[src]` into `dst_offset..dst_offset + mat.rows` via O(log M) binary doubling.
-/// Leaves `src == 0`, `s0 == 0`, `s1 == 0`, and `fan == 0`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_col_binary_doubling(
-    ops: &mut Vec<CompactOp>,
-    src: u32,
-    mat: &NatMatrix,
-    col: usize,
-    dst_offset: u32,
-    s0: Option<u32>,
-    s1: Option<u32>,
-    fan: Option<u32>,
-) {
-    let max_bit = (0..mat.rows)
-        .map(|r| mat.get(r, col).bit_len() as usize)
-        .max()
-        .unwrap_or(0);
-    if max_bit == 0 {
-        ops.push(make_d0_op(src, &[], &[]));
-        return;
+pub(crate) fn encode_with_slots(
+    ops: Vec<CompactOp>,
+    slots: &[u32],
+    width: usize,
+    max_ops: Option<usize>,
+    limits: &Limits,
+) -> Result<MatrixSynthesis, EvalError> {
+    if max_ops.is_some_and(|l| ops.len() > l) {
+        return Err(EvalError::Codec(CodecError::InstructionLimitExceeded));
     }
-
-    let mut targets = Vec::with_capacity(mat.rows + 2);
-    for b in 0..max_bit {
-        targets.clear();
-        for r in 0..mat.rows {
-            if nat_bit(mat.get(r, col), b as u64) {
-                targets.push(dst_offset + r as u32);
-            }
-        }
-        let has_next = b + 1 < max_bit;
-        if has_next {
-            let r0 = s0.expect("doubling scratch s0 required");
-            let r1 = s1.expect("doubling scratch s1 required");
-            targets.push(r0);
-            targets.push(r1);
-            emit_fanout_move(ops, src, &targets, fan);
-            ops.push(make_d0_op(r0, &[], &[src]));
-            ops.push(make_d0_op(r1, &[], &[src]));
-        } else {
-            emit_fanout_move(ops, src, &targets, fan);
-        }
+    if ops.is_empty() {
+        return Err(EvalError::InvalidInput(
+            "synthesized program must be nonempty".into(),
+        ));
     }
+    let nodes: Vec<Node> = ops
+        .iter()
+        .map(|o| Node::Ordinary(Row::new(o.src_slice(), o.guard_slice(), o.target_slice())))
+        .collect();
+    let (pid, order) = encode(&nodes, limits)?;
+    let mut indexmap = Vec::with_capacity(slots.len());
+    for &s in slots {
+        let pos = order
+            .iter()
+            .position(|&o| o == s)
+            .ok_or_else(|| EvalError::InvalidInput(format!("coord {s} missing")))?;
+        indexmap.push(pos as u32);
+    }
+    Ok(MatrixSynthesis {
+        ops,
+        pid,
+        width,
+        auxiliaries: width - slots.len(),
+        indexmap,
+    })
 }
 
-/// Encode D0 ops into `MatrixSynthesis`, enforcing `max_ops` and building `indexmap` for `0..principal_dim`.
 pub(crate) fn encode_synthesis(
     ops: Vec<CompactOp>,
     principal_dim: usize,
     width: usize,
     max_ops: Option<usize>,
 ) -> Result<MatrixSynthesis, EvalError> {
-    if let Some(limit) = max_ops {
-        if ops.len() > limit {
-            return Err(EvalError::Codec(CodecError::InstructionLimitExceeded));
-        }
-    }
-    if ops.is_empty() {
-        return Err(EvalError::InvalidInput(
-            "synthesized D0 program must be nonempty".to_string(),
-        ));
-    }
+    let slots: SmallVec<[u32; 16]> = (0..principal_dim as u32).collect();
+    encode_with_slots(ops, &slots, width, max_ops, &Limits::d0())
+}
 
-    let nodes: Vec<Node> = ops
-        .iter()
-        .map(|op| {
-            Node::Ordinary(Row::new(
-                SmallVec::from_slice(op.src_slice()),
-                SmallVec::from_slice(op.guard_slice()),
-                SmallVec::from_slice(op.target_slice()),
-            ))
+struct Builder {
+    n: usize,
+    ops: Vec<CompactOp>,
+    pool: Vec<u32>,
+    work: FxHashSet<u32>,
+    next_aux: u32,
+}
+
+impl Builder {
+    fn take(&mut self) -> u32 {
+        self.pool.pop().unwrap_or_else(|| {
+            self.next_aux += 1;
+            self.next_aux - 1
         })
-        .collect();
-    let (pid, label_order) = encode(&nodes, &Limits::d0())?;
-    let mut indexmap = Vec::with_capacity(principal_dim);
-    for k in 0..principal_dim {
-        let pos = label_order
-            .iter()
-            .position(|&orig| orig == k as u32)
-            .ok_or_else(|| {
-                EvalError::InvalidInput(format!("principal coordinate {k} missing from PID"))
-            })?;
-        indexmap.push(pos as u32);
     }
-
-    Ok(MatrixSynthesis {
-        ops,
-        pid,
-        width,
-        auxiliaries: width - principal_dim,
-        indexmap,
-    })
-}
-
-/// Synthesize an exact D0 program realizing `diag(mat, 0_aux)` on `0..n` using O(log M) binary doubling.
-pub fn synthesize_matrix(
-    mat: &NatMatrix,
-    max_ops: Option<usize>,
-) -> Result<MatrixSynthesis, EvalError> {
-    if mat.rows != mat.cols || mat.rows == 0 {
-        return Err(EvalError::InvalidInput(format!(
-            "synthesize_matrix requires nonempty square matrix, got {}x{}",
-            mat.rows, mat.cols
-        )));
-    }
-    let n = mat.rows;
-
-    if mat.is_zero() {
-        let ops: Vec<CompactOp> = (0..n).map(|k| make_d0_op(k as u32, &[], &[])).collect();
-        return encode_synthesis(ops, n, n, max_ops);
-    }
-
-    if mat.is_identity() {
-        let aux = n as u32;
-        let mut ops = Vec::with_capacity(1 + 2 * n);
-        ops.push(make_d0_op(aux, &[], &[]));
-        for k in 0..n {
-            let ku = k as u32;
-            ops.push(make_d0_op(ku, &[], &[aux]));
-            ops.push(make_d0_op(aux, &[], &[ku]));
-        }
-        return encode_synthesis(ops, n, n + 1, max_ops);
-    }
-
-    let (need_doubling, need_fan) = matrix_scratch_needs(&[mat]);
-    let mut next_aux = n as u32;
-    let mut col_banks = vec![None; n];
-    for (c, slot) in col_banks.iter_mut().enumerate() {
-        if (0..n).any(|r| !mat.get(r, c).is_zero()) {
-            *slot = Some(next_aux);
-            next_aux += 1;
-        }
-    }
-    let s0 = need_doubling.then(|| {
-        let v = next_aux;
-        next_aux += 1;
-        v
-    });
-    let s1 = need_doubling.then(|| {
-        let v = next_aux;
-        next_aux += 1;
-        v
-    });
-    let fan = need_fan.then(|| {
-        let v = next_aux;
-        next_aux += 1;
-        v
-    });
-    let total_width = next_aux as usize;
-
-    let mut ops = Vec::new();
-    // Clear all auxiliaries so arbitrary initial values in n..total_width are erased.
-    for a in (n as u32)..next_aux {
-        ops.push(make_d0_op(a, &[], &[]));
-    }
-    // Move inputs out of 0..n into banks (or erase zero columns).
-    for (c, bank_opt) in col_banks.iter().enumerate() {
-        match bank_opt {
-            Some(bank) => ops.push(make_d0_op(c as u32, &[], &[*bank])),
-            None => ops.push(make_d0_op(c as u32, &[], &[])),
-        }
-    }
-    // Accumulate each nonzero column into 0..n via binary doubling.
-    for (c, bank_opt) in col_banks.iter().enumerate() {
-        if let Some(bank) = *bank_opt {
-            emit_col_binary_doubling(&mut ops, bank, mat, c, 0, s0, s1, fan);
-        }
-    }
-
-    encode_synthesis(ops, n, total_width, max_ops)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct FlatMat4([u128; 16]);
-
-struct BfsNode {
-    state: FlatMat4,
-    parent: usize,
-    op: CompactOp,
-    depth: usize,
-}
-
-fn generate_unguarded_ops(n: usize) -> Vec<CompactOp> {
-    let mut ops = Vec::new();
-    for s in 0..n {
-        let su = s as u32;
-        ops.push(make_d0_op(su, &[], &[]));
-        for d in 0..n {
-            if d != s {
-                ops.push(make_d0_op(su, &[], &[d as u32]));
+    fn emit(&mut self, srcs: &[u32], dsts: &[u32]) {
+        self.ops.push(make_l0_op(srcs, &[], dsts));
+        for &v in srcs {
+            if self.work.remove(&v) {
+                self.pool.push(v);
             }
         }
-        for d1 in 0..n {
-            if d1 == s {
-                continue;
+    }
+    fn distribute(&mut self, mut src: u32, mut dsts: Vec<u32>) {
+        if dsts.len() < 2 {
+            self.emit(&[src], &dsts);
+            return;
+        }
+        let last = dsts.len() - 1;
+        if let Some(other) = dsts.iter().position(|&d| d != dsts[last]) {
+            dsts.swap(other, last - 1);
+        }
+        let mut j = 0;
+        while j < last - 1 || (j == last - 1 && dsts[j] == dsts[last]) {
+            let carry = self.take();
+            self.work.insert(carry);
+            self.emit(&[src], &[dsts[j], carry]);
+            j += 1;
+            src = carry;
+        }
+        self.emit(&[src], &dsts[j..]);
+    }
+    fn scaled(&mut self, mut src: u32, terms: Vec<(u32, Nat)>) {
+        if terms.is_empty() {
+            self.emit(&[src], &[]);
+            return;
+        }
+        let mut sum = terms.iter().fold(Nat::ZERO, |a, (_, v)| a.add_ref(v));
+        let (mut levels, mut weights) = (Vec::new(), terms.clone());
+        while !weights.is_empty() {
+            let direct = if weights.len() > 1 {
+                sum.sub_u64_checked(1).unwrap_or(Nat::ZERO)
+            } else {
+                sum.clone()
+            };
+            let odds: Vec<u32> = weights
+                .iter()
+                .filter(|(_, v)| nat_bit(v, 0))
+                .map(|&(d, _)| d)
+                .collect();
+            sum = nat_shr1(&sum.sub_u64_checked(odds.len() as u64).unwrap_or(Nat::ZERO));
+            levels.push((direct, odds, false));
+            if sum.is_zero() {
+                break;
             }
-            for d2 in (d1 + 1)..n {
-                if d2 != s {
-                    ops.push(make_d0_op(su, &[], &[d1 as u32, d2 as u32]));
+            weights.retain_mut(|(_, v)| {
+                *v = nat_shr1(v);
+                !v.is_zero()
+            });
+        }
+        let mut best = levels.last().unwrap().0.clone();
+        for k in (0..levels.len().saturating_sub(1)).rev() {
+            let fork = best.add_u64(levels[k].1.len() as u64 + 2);
+            levels[k].2 = fork < levels[k].0;
+            best = if levels[k].2 {
+                fork
+            } else {
+                levels[k].0.clone()
+            };
+        }
+        for (k, (_, odds, double)) in levels.iter().enumerate() {
+            if !double {
+                let mut list = Vec::new();
+                for (dest, v) in &terms {
+                    let sh = (0..k).fold(v.clone(), |acc, _| nat_shr1(&acc));
+                    list.extend(core::iter::repeat_n(*dest, sh.to_usize().unwrap_or(0)));
+                }
+                self.distribute(src, list);
+                return;
+            }
+            let (l, r) = (self.take(), self.take());
+            self.work.extend([l, r]);
+            let mut dsts = odds.clone();
+            dsts.extend([l, r]);
+            self.distribute(src, dsts);
+            self.emit(&[l], &[r]);
+            src = r;
+        }
+    }
+    fn construct(
+        &mut self,
+        base: &[Vec<SignedInt>],
+        order: &[usize],
+        fold_cols: bool,
+        fold_rows: bool,
+    ) {
+        let n = self.n;
+        let (mut m, mut equal) = (base.to_vec(), vec![Vec::new(); n]);
+        if fold_rows {
+            let mut reps: BTreeMap<Vec<SignedInt>, usize> = BTreeMap::new();
+            for &i in order {
+                if m[i].iter().all(SignedInt::is_zero) {
+                    continue;
+                }
+                if let Some(&rep) = reps.get(&m[i]) {
+                    equal[rep].push(i);
+                    m[i].fill(SignedInt::ZERO);
+                } else {
+                    reps.insert(m[i].clone(), i);
                 }
             }
         }
-    }
-    ops
-}
-
-fn apply_op_flat4(cur: &FlatMat4, op: &CompactOp, n: usize) -> Option<FlatMat4> {
-    let s = op.sources[0] as usize;
-    let s_off = s * n;
-    if (0..n).all(|c| cur.0[s_off + c] == 0) {
-        return None;
-    }
-    let mut next = *cur;
-    for &d in op.target_slice() {
-        let d_off = (d as usize) * n;
-        for c in 0..n {
-            next.0[d_off + c] = next.0[d_off + c].checked_add(cur.0[s_off + c])?;
+        if fold_cols {
+            let mut reps = BTreeMap::new();
+            for &j in order {
+                let col: Vec<_> = (0..n).map(|r| m[r][j].clone()).collect();
+                if col.iter().all(SignedInt::is_zero) {
+                    continue;
+                }
+                if let Some(&rep) = reps.get(&col) {
+                    self.emit(&[j as u32], &[rep as u32]);
+                    for row in &mut m {
+                        row[j] = SignedInt::ZERO;
+                    }
+                } else {
+                    reps.insert(col, j);
+                }
+            }
+        }
+        let (mut mate, mut by_row) = (vec![None; n], BTreeMap::<Vec<SignedInt>, Vec<usize>>::new());
+        for &i in order {
+            if !m[i].iter().any(SignedInt::is_negative) || !m[i].iter().any(SignedInt::is_positive)
+            {
+                continue;
+            }
+            let opp: Vec<_> = m[i].iter().map(SignedInt::neg_ref).collect();
+            if let Some(j) = by_row.get_mut(&opp).and_then(Vec::pop) {
+                (mate[i], mate[j]) = (Some(j), Some(i));
+            } else {
+                by_row.entry(m[i].clone()).or_default().push(i);
+            }
+        }
+        let (mut ready, mut pending, mut negative) = (vec![false; n], vec![None; n], vec![None; n]);
+        for &j in order {
+            let (mut terms, existed) = (Vec::new(), pending[j].is_some());
+            for &i in order {
+                let v = &m[i][j];
+                if v.is_positive() {
+                    let dst = if ready[i] {
+                        i as u32
+                    } else {
+                        *pending[i].get_or_insert_with(|| self.take())
+                    };
+                    terms.push((dst, v.to_nat().unwrap()));
+                } else if v.is_negative() && mate[i].is_none() {
+                    let nr = *negative[i].get_or_insert_with(|| self.take());
+                    terms.push((nr, v.neg_ref().to_nat().unwrap()));
+                }
+            }
+            let diag1 =
+                terms.len() == 1 && m[j][j] == SignedInt::ONE && pending[j] == Some(terms[0].0);
+            if diag1 && !existed {
+                pending[j] = None;
+            } else if !diag1 {
+                self.scaled(j as u32, terms);
+            }
+            ready[j] = true;
+            if let Some(p) = pending[j].take() {
+                self.emit(&[p], &[j as u32]);
+                self.pool.push(p);
+            }
+        }
+        for &i in order {
+            if let Some(mi) = mate[i].filter(|&mi| mi > i) {
+                self.emit(&[i as u32, mi as u32], &[]);
+            }
+            if let Some(neg) = negative[i].take() {
+                self.emit(&[i as u32, neg], &[]);
+                self.emit(&[neg], &[]);
+                self.pool.push(neg);
+            }
+            if !equal[i].is_empty() {
+                let last = self.take();
+                let mut dsts: Vec<u32> = equal[i].iter().map(|&j| j as u32).collect();
+                dsts.push(last);
+                self.distribute(i as u32, dsts);
+                self.emit(&[last], &[i as u32]);
+                self.pool.push(last);
+            }
         }
     }
-    for c in 0..n {
-        next.0[s_off + c] = 0;
-    }
-    Some(next)
 }
 
-fn ensure_all_principal_touched(ops: &mut Vec<CompactOp>, mat: &NatMatrix, n: usize) {
-    let mut touched = [false; 4];
-    for op in ops.iter() {
+fn coalesce_ops(n: usize, ops: &[CompactOp]) -> Vec<CompactOp> {
+    let (mut live, mut places, mut result) = (
+        (0..n as u32).collect::<FxHashSet<_>>(),
+        FxHashMap::default(),
+        Vec::new(),
+    );
+    let place = |pl: &FxHashMap<u32, u32>, v: u32| pl.get(&v).copied().unwrap_or(v);
+    for op in ops {
+        let (srcs, tgts) = (op.src_slice(), op.target_slice());
+        if srcs.iter().any(|v| !live.contains(v)) {
+            continue;
+        }
+        let from: SmallVec<[u32; 2]> = srcs.iter().map(|&v| place(&places, v)).collect();
+        let to: SmallVec<[u32; 2]> = tgts.iter().map(|&v| place(&places, v)).collect();
+        if srcs.len() == 1 && tgts.len() == 1 && !live.contains(&tgts[0]) {
+            places.insert(srcs[0], to[0]);
+            places.insert(tgts[0], from[0]);
+        } else {
+            result.push(make_l0_op(&from, &[], &to));
+        }
+        if srcs.len() == 1 {
+            live.remove(&srcs[0]);
+        }
+        live.extend(tgts.iter().copied());
+    }
+    let (mut occupied, mut moves, mut used) = (
+        FxHashSet::default(),
+        FxHashMap::default(),
+        (0..n as u32).collect::<FxHashSet<_>>(),
+    );
+    for op in &result {
+        used.extend(op.src_slice().iter().chain(op.target_slice()).copied());
+    }
+    for k in 0..n as u32 {
+        if live.contains(&k) {
+            let c = place(&places, k);
+            occupied.insert(c);
+            used.insert(c);
+            if c != k {
+                moves.insert(k, c);
+            }
+        }
+    }
+    let mut temp = None;
+    while !moves.is_empty() {
+        let ready: Vec<_> = moves
+            .iter()
+            .filter(|(d, _)| !occupied.contains(d))
+            .map(|(&d, &s)| (d, s))
+            .collect();
+        if !ready.is_empty() {
+            for (dest, src) in ready {
+                result.push(make_l0_op(&[src], &[], &[dest]));
+                occupied.remove(&src);
+                occupied.insert(dest);
+                moves.remove(&dest);
+            }
+            continue;
+        }
+        let t = *temp.get_or_insert_with(|| {
+            used.iter()
+                .filter(|&&v| (v as usize) >= n && !occupied.contains(&v))
+                .min()
+                .copied()
+                .unwrap_or_else(|| (n as u32..).find(|v| !used.contains(v)).unwrap())
+        });
+        let (&dest, &src) = moves.iter().min_by_key(|(&d, _)| d).unwrap();
+        result.push(make_l0_op(&[src], &[], &[t]));
+        occupied.remove(&src);
+        occupied.insert(t);
+        moves.insert(dest, t);
+    }
+    result
+}
+
+fn active_block(a: &[Vec<SignedInt>]) -> Vec<usize> {
+    (0..a.len())
+        .filter(|&i| {
+            (0..a.len()).any(|j| {
+                a[i][j]
+                    != if i == j {
+                        SignedInt::ONE
+                    } else {
+                        SignedInt::ZERO
+                    }
+            }) || (0..a.len()).any(|r| r != i && !a[r][i].is_zero())
+        })
+        .collect()
+}
+
+fn symbolic_short_candidates(a: &[Vec<SignedInt>], block: &[usize], out: &mut Vec<Vec<CompactOp>>) {
+    let (k, eight) = (block.len(), SignedInt::from_i64(8));
+    if k == 0
+        || k > 4
+        || block.iter().any(|&i| {
+            block
+                .iter()
+                .any(|&j| a[i][j].is_negative() || a[i][j] > eight)
+        })
+    {
+        return;
+    }
+    let aux_count = if k <= 2 { 2 } else { 1 };
+    let names: Vec<u32> = block
+        .iter()
+        .map(|&i| i as u32)
+        .chain((0..aux_count).map(|j| (a.len() + j) as u32))
+        .collect();
+    let (mut st, mut wanted) = (vec![0u32; k + aux_count], vec![0u32; k + aux_count]);
+    for i in 0..k {
+        st[i] = 1u32 << (4 * i);
+        wanted[i] = block.iter().enumerate().fold(0u32, |acc, (p, &j)| {
+            acc + ((a[block[i]][j].to_nat().unwrap().to_u64().unwrap() as u32) << (4 * p))
+        });
+    }
+    fn walk(
+        left: usize,
+        names: &[u32],
+        st: &mut [u32],
+        wanted: &[u32],
+        path: &mut Vec<CompactOp>,
+        found: &mut Vec<Vec<CompactOp>>,
+    ) {
+        if found.len() >= 32 {
+            return;
+        }
+        if left == 0 {
+            if st == wanted {
+                found.push(path.clone());
+            }
+            return;
+        }
+        for s in 0..names.len() {
+            let val = st[s];
+            if val == 0 || found.len() >= 32 {
+                continue;
+            }
+            st[s] = 0;
+            for d in 0..=names.len() {
+                if d == s {
+                    continue;
+                }
+                if d < names.len() {
+                    st[d] += val;
+                }
+                let t1: &[u32] = if d == names.len() { &[] } else { &[names[d]] };
+                path.push(make_l0_op(&[names[s]], &[], t1));
+                walk(left - 1, names, st, wanted, path, found);
+                path.pop();
+                if d < names.len() {
+                    for e in (d + 1)..names.len() {
+                        if e != s && found.len() < 32 {
+                            st[e] += val;
+                            path.push(make_l0_op(&[names[s]], &[], &[names[d], names[e]]));
+                            walk(left - 1, names, st, wanted, path, found);
+                            path.pop();
+                            st[e] -= val;
+                        }
+                    }
+                    st[d] -= val;
+                }
+            }
+            st[s] = val;
+        }
+    }
+    let (mut path, mut found) = (Vec::new(), Vec::new());
+    for depth in 1..=(if k < 4 { 3 } else { 2 }) {
+        walk(depth, &names, &mut st, &wanted, &mut path, &mut found);
+        if !found.is_empty() {
+            break;
+        }
+    }
+    out.extend(found);
+}
+
+fn generate_orders(a: &[Vec<SignedInt>]) -> Vec<Vec<usize>> {
+    let (n, indices): (_, Vec<usize>) = (a.len(), (0..a.len()).collect());
+    let (mut seen, mut orders) = (FxHashSet::default(), Vec::new());
+    let mut add = |ord: Vec<usize>| {
+        if seen.insert(ord.clone()) {
+            orders.push(ord);
+        }
+    };
+    add(indices.clone());
+    add(indices.iter().copied().rev().collect());
+    let mut block = active_block(a);
+    if block.len() <= 3 {
+        let rest: Vec<usize> = indices.into_iter().filter(|i| !block.contains(i)).collect();
+        fn perm(k: usize, b: &mut [usize], rest: &[usize], add: &mut impl FnMut(Vec<usize>)) {
+            if k == b.len() {
+                add([b, rest].concat());
+                return;
+            }
+            for i in k..b.len() {
+                b.swap(k, i);
+                perm(k + 1, b, rest, add);
+                b.swap(k, i);
+            }
+        }
+        perm(0, &mut block, &rest, &mut add);
+    } else {
+        let (mut waiting, mut ordered): (FxHashSet<usize>, _) =
+            (indices.into_iter().collect(), Vec::with_capacity(n));
+        while !waiting.is_empty() {
+            let mut cand: Vec<usize> = waiting.iter().copied().collect();
+            cand.sort_unstable();
+            let best = *cand
+                .iter()
+                .max_by_key(|&&i| {
+                    cand.iter()
+                        .filter(|&&j| j != i)
+                        .map(|&j| i64::from(!a[i][j].is_zero()) - i64::from(!a[j][i].is_zero()))
+                        .sum::<i64>()
+                })
+                .unwrap();
+            waiting.remove(&best);
+            ordered.push(best);
+        }
+        add(ordered);
+    }
+    orders
+}
+
+pub(crate) fn raw_matrix_candidates(
+    n: usize,
+    data: &[SignedInt],
+    allow_symbolic: bool,
+) -> Vec<Vec<CompactOp>> {
+    let mut a: Vec<Vec<SignedInt>> = (0..n).map(|r| data[r * n..(r + 1) * n].to_vec()).collect();
+    for row in &mut a {
+        if !row.iter().any(SignedInt::is_positive) {
+            row.fill(SignedInt::ZERO);
+        }
+    }
+    let (mut sr, mut sc) = (BTreeSet::new(), BTreeSet::new());
+    let dup_rows = a
+        .iter()
+        .any(|r| !r.iter().all(SignedInt::is_zero) && !sr.insert(r.as_slice()));
+    let dup_cols = (0..n).any(|j| {
+        let c: Vec<_> = (0..n).map(|r| a[r][j].clone()).collect();
+        !c.iter().all(SignedInt::is_zero) && !sc.insert(c)
+    });
+    let (mut seen_b, mut candidates) = (FxHashSet::default(), Vec::new());
+    let mut keep = |ops: Vec<CompactOp>| {
+        if seen_b.insert(ops.clone()) {
+            candidates.push(ops);
+        }
+    };
+    for order in &generate_orders(&a) {
+        for &fc in &[false, true][..1 + usize::from(dup_cols)] {
+            for &fr in &[false, true][..1 + usize::from(dup_rows)] {
+                let mut b = Builder {
+                    n,
+                    ops: Vec::new(),
+                    pool: Vec::new(),
+                    work: FxHashSet::default(),
+                    next_aux: n as u32,
+                };
+                b.construct(&a, order, fc, fr);
+                keep(coalesce_ops(n, &b.ops));
+                keep(b.ops);
+            }
+        }
+    }
+    if allow_symbolic {
+        let mut sym = Vec::new();
+        symbolic_short_candidates(&a, &active_block(&a), &mut sym);
+        for ops in sym {
+            keep(ops);
+        }
+    }
+    candidates.sort_by_key(Vec::len);
+    candidates
+}
+
+pub(crate) fn finalize_ops_with_clear_and_pad(
+    ops: &[CompactOp],
+    n: usize,
+) -> (Vec<CompactOp>, usize) {
+    let (mut used_aux, mut touched) = (Vec::new(), vec![false; n]);
+    for op in ops {
         for &v in op
             .src_slice()
             .iter()
             .chain(op.guard_slice())
             .chain(op.target_slice())
         {
-            touched[v as usize] = true;
+            if (v as usize) < n {
+                touched[v as usize] = true;
+            } else if !used_aux.contains(&v) {
+                used_aux.push(v);
+            }
         }
     }
-    if (0..n).all(|k| touched[k]) {
-        return;
-    }
-    // At least one row of `mat` is zero because `ops` is nonempty; use it as scratch.
-    let zero_row = (0..n)
-        .find(|&r| (0..n).all(|c| mat.get(r, c).is_zero()))
-        .expect("nonempty 0-aux D0 matrix must have a zero row");
-    let z = zero_row as u32;
-    for (k, &is_touched) in touched.iter().enumerate().take(n) {
-        if !is_touched {
-            let ku = k as u32;
-            ops.push(make_d0_op(ku, &[], &[z]));
-            ops.push(make_d0_op(z, &[], &[ku]));
-        }
-    }
+    used_aux.sort_unstable();
+    let aux_remap: FxHashMap<u32, u32> = used_aux
+        .iter()
+        .enumerate()
+        .map(|(i, &o)| (o, (n + i) as u32))
+        .collect();
+    let untouched: Vec<u32> = (0..n).filter(|&k| !touched[k]).map(|k| k as u32).collect();
+    let num_aux = used_aux.len().max(usize::from(!untouched.is_empty()));
+    let width = n + num_aux;
+    let mut out: Vec<CompactOp> = ((n as u32)..(width as u32))
+        .map(|a| make_d0_op(a, &[], &[]))
+        .collect();
+    out.extend(
+        untouched
+            .chunks(2)
+            .map(|chunk| make_d0_op(n as u32, &[], chunk)),
+    );
+    let remap = |xs: &[u32]| {
+        xs.iter()
+            .map(|&v| aux_remap.get(&v).copied().unwrap_or(v))
+            .collect::<SmallVec<[u32; 2]>>()
+    };
+    out.extend(ops.iter().map(|op| {
+        make_l0_op(
+            &remap(op.src_slice()),
+            &remap(op.guard_slice()),
+            &remap(op.target_slice()),
+        )
+    }));
+    (out, width)
 }
 
-/// Exact fixed-dimension BFS (`0` auxiliaries, `1 <= n <= 4`) finding a shortest unguarded D0 word.
+fn select_best_candidate(
+    n: usize,
+    data: &[SignedInt],
+    max_ops: Option<usize>,
+    limits: &Limits,
+    allow_sym: bool,
+) -> Result<MatrixSynthesis, EvalError> {
+    let finalized: Vec<_> = raw_matrix_candidates(n, data, allow_sym)
+        .into_iter()
+        .map(|c| finalize_ops_with_clear_and_pad(&c, n))
+        .collect();
+    let min_len = finalized
+        .iter()
+        .map(|(ops, _)| ops.len())
+        .min()
+        .unwrap_or(usize::MAX);
+    let slots: SmallVec<[u32; 16]> = (0..n as u32).collect();
+    let mut best: Option<MatrixSynthesis> = None;
+    for (ops, width) in finalized {
+        if max_ops.is_some_and(|l| ops.len() > l) || ops.len() > min_len + 4 {
+            continue;
+        }
+        if let Ok(syn) = encode_with_slots(ops, &slots, width, max_ops, limits) {
+            if best.as_ref().is_none_or(|b| {
+                syn.pid < b.pid || (syn.pid == b.pid && syn.ops.len() < b.ops.len())
+            }) {
+                best = Some(syn);
+            }
+        }
+    }
+    best.ok_or(EvalError::Codec(CodecError::InstructionLimitExceeded))
+}
+
+pub fn synthesize_matrix(
+    mat: &NatMatrix,
+    max_ops: Option<usize>,
+) -> Result<MatrixSynthesis, EvalError> {
+    if mat.rows != mat.cols || mat.rows == 0 {
+        return Err(EvalError::InvalidInput(format!(
+            "bad shape {}x{}",
+            mat.rows, mat.cols
+        )));
+    }
+    select_best_candidate(
+        mat.rows,
+        &mat.data.iter().map(SignedInt::from_nat).collect::<Vec<_>>(),
+        max_ops,
+        &Limits::d0(),
+        true,
+    )
+}
+
+pub fn synthesize_signed_matrix(
+    n: usize,
+    data: &[i64],
+    max_ops: Option<usize>,
+) -> Result<MatrixSynthesis, EvalError> {
+    if n == 0 || data.len() != n * n {
+        return Err(EvalError::InvalidInput(format!(
+            "bad signed n={n} len={}",
+            data.len()
+        )));
+    }
+    select_best_candidate(
+        n,
+        &data
+            .iter()
+            .copied()
+            .map(SignedInt::from_i64)
+            .collect::<Vec<_>>(),
+        max_ops,
+        &Limits::l0(),
+        false,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct FlatMat4([u128; 16]);
+
 #[must_use]
 pub fn shortest_matrix_word(
     mat: &NatMatrix,
     max_states: usize,
     max_len: Option<usize>,
 ) -> Option<MatrixSynthesis> {
-    if mat.rows != mat.cols || mat.rows == 0 || mat.rows > 4 {
-        return None;
-    }
-    if max_states == 0 || max_len == Some(0) {
-        return None;
-    }
     let n = mat.rows;
-    let all_rows_nonzero = (0..n).all(|r| (0..n).any(|c| !mat.get(r, c).is_zero()));
-    if all_rows_nonzero {
+    if mat.rows != mat.cols
+        || n == 0
+        || n > 4
+        || max_states == 0
+        || max_len == Some(0)
+        || (0..n).all(|r| (0..n).any(|c| !mat.get(r, c).is_zero()))
+    {
         return None;
     }
-
     let mut target = FlatMat4([0u128; 16]);
-    for r in 0..n {
-        for c in 0..n {
+    for (r, row) in (0..n).map(|r| (r, 0..n)) {
+        for c in row {
             target.0[r * n + c] = mat.get(r, c).to_u128()?;
         }
     }
-
     if n == 1 {
-        let ops = vec![make_d0_op(0, &[], &[])];
-        return encode_synthesis(ops, 1, 1, max_len).ok();
+        return encode_synthesis(vec![make_d0_op(0, &[], &[])], 1, 1, max_len).ok();
     }
-
     let mut init = FlatMat4([0u128; 16]);
     for i in 0..n {
         init.0[i * n + i] = 1;
     }
-
-    let actions = generate_unguarded_ops(n);
-    let mut nodes = Vec::with_capacity(max_states.min(1024));
-    nodes.push(BfsNode {
-        state: init,
-        parent: usize::MAX,
-        op: make_d0_op(0, &[], &[]),
-        depth: 0,
-    });
-    let mut visited: FxHashMap<FlatMat4, usize> = FxHashMap::default();
-    visited.insert(init, 0);
-
-    let mut head = 0usize;
-    while head < nodes.len() {
-        let cur_depth = nodes[head].depth;
-        if max_len.is_some_and(|ml| cur_depth >= ml) {
+    let mut actions = Vec::new();
+    for s in 0..n as u32 {
+        actions.push(make_d0_op(s, &[], &[]));
+        for d in 0..n as u32 {
+            if d == s {
+                continue;
+            }
+            actions.push(make_d0_op(s, &[], &[d]));
+            for e in (d + 1)..n as u32 {
+                if e != s {
+                    actions.push(make_d0_op(s, &[], &[d, e]));
+                }
+            }
+        }
+    }
+    let mut visited = FxHashMap::default();
+    visited.insert(init, 0usize);
+    let mut nodes = vec![(init, usize::MAX, actions[0], 0usize)];
+    let mut head = 0;
+    while let Some(&(cur, _, _, depth)) = nodes.get(head) {
+        if max_len.is_some_and(|ml| depth >= ml) {
             head += 1;
             continue;
         }
-        let cur_state = nodes[head].state;
-        for &op in &actions {
-            let Some(next_state) = apply_op_flat4(&cur_state, &op, n) else {
+        'op: for &op in &actions {
+            let s_off = (op.sources[0] as usize) * n;
+            if (0..n).all(|c| cur.0[s_off + c] == 0) {
                 continue;
-            };
-            if next_state == target {
-                let mut ops = vec![op];
-                let mut p = head;
+            }
+            let mut next = cur;
+            for &d in op.target_slice() {
+                for c in 0..n {
+                    let Some(v) = next.0[(d as usize) * n + c].checked_add(cur.0[s_off + c]) else {
+                        continue 'op;
+                    };
+                    next.0[(d as usize) * n + c] = v;
+                }
+            }
+            next.0[s_off..s_off + n].fill(0);
+            if next == target {
+                let (mut ops, mut p) = (vec![op], head);
                 while p != 0 && p != usize::MAX {
-                    ops.push(nodes[p].op);
-                    p = nodes[p].parent;
+                    ops.push(nodes[p].2);
+                    p = nodes[p].1;
                 }
                 ops.reverse();
-                ensure_all_principal_touched(&mut ops, mat, n);
+                let mut touched = [false; 4];
+                for op in &ops {
+                    touched[op.sources[0] as usize] = true;
+                    for &d in op.target_slice() {
+                        touched[d as usize] = true;
+                    }
+                }
+                if let Some(z) = (0..n).find(|&r| (0..n).all(|c| mat.get(r, c).is_zero())) {
+                    for (k, &is_t) in touched.iter().enumerate().take(n) {
+                        if !is_t {
+                            ops.push(make_d0_op(k as u32, &[], &[z as u32]));
+                            ops.push(make_d0_op(z as u32, &[], &[k as u32]));
+                        }
+                    }
+                }
                 return encode_synthesis(ops, n, n, max_len).ok();
             }
-            if visited.contains_key(&next_state) {
-                continue;
+            if let std::collections::hash_map::Entry::Vacant(e) = visited.entry(next) {
+                if nodes.len() >= max_states {
+                    return None;
+                }
+                e.insert(nodes.len());
+                nodes.push((next, head, op, depth + 1));
             }
-            if nodes.len() >= max_states {
-                return None;
-            }
-            let next_idx = nodes.len();
-            visited.insert(next_state, next_idx);
-            nodes.push(BfsNode {
-                state: next_state,
-                parent: head,
-                op,
-                depth: cur_depth + 1,
-            });
         }
         head += 1;
     }
-
     None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::literal::eval_region_literal;
     use blind_bigint::BitBudget;
     use blind_codec::decode;
     use blind_ir::lower_tree;
 
-    use crate::literal::eval_region_literal;
-
-    fn mat_from_u64(n: usize, entries: &[u64]) -> NatMatrix {
-        NatMatrix::from_dense(n, n, entries.iter().copied().map(Nat::from_u64).collect())
+    fn mat_u64(n: usize, e: &[u64]) -> NatMatrix {
+        NatMatrix::from_dense(n, n, e.iter().copied().map(Nat::from_u64).collect())
     }
-
-    fn verify_synthesis(mat: &NatMatrix, syn: &MatrixSynthesis, inputs: &[&[u64]]) {
-        let n = mat.rows;
-        assert_eq!(syn.indexmap.len(), n);
-        assert_eq!(syn.width, n + syn.auxiliaries);
-
-        // 1. Verify flat matrix compilation equals diag(mat, 0_aux).
-        let compiled = NatMatrix::from_d0_ops(&syn.ops, syn.width);
-        for r in 0..syn.width {
-            for c in 0..syn.width {
-                let expected = if r < n && c < n {
-                    mat.get(r, c).clone()
-                } else {
-                    Nat::ZERO
-                };
-                assert_eq!(
-                    compiled.get(r, c),
-                    &expected,
-                    "compiled mismatch at ({r}, {c})"
-                );
-            }
+    fn check_eval(n: usize, syn: &MatrixSynthesis, lim: &Limits, inp: &[u64], exp: &[Nat]) {
+        let ir = lower_tree(&decode(&syn.pid, lim, None).unwrap()).unwrap();
+        let mut st = vec![Nat::from_u64(77); syn.width];
+        for k in 0..n {
+            st[syn.indexmap[k] as usize] = Nat::from_u64(inp[k]);
         }
-
-        // 2. Verify decoded PID matches literal evaluator even with nonzero garbage in auxiliaries.
-        let tree = decode(&syn.pid, &Limits::d0(), None).unwrap();
-        let ir = lower_tree(&tree).unwrap();
-        assert_eq!(ir.width, syn.width);
-        let budget = BitBudget::default();
-
+        let res = eval_region_literal(&ir, &st, &Nat::ONE, None, &BitBudget::default()).unwrap();
+        for (k, e) in exp.iter().enumerate() {
+            assert_eq!(&res.values[syn.indexmap[k] as usize], e);
+        }
+        assert!(res
+            .values
+            .iter()
+            .enumerate()
+            .all(|(v, val)| { syn.indexmap.contains(&(v as u32)) || val.is_zero() }));
+    }
+    fn verify_nat(mat: &NatMatrix, syn: &MatrixSynthesis, inputs: &[&[u64]]) {
+        let (n, budget) = (mat.rows, BitBudget::default());
+        assert_eq!((syn.indexmap.len(), syn.width), (n, n + syn.auxiliaries));
+        let compiled = NatMatrix::from_d0_ops(&syn.ops, syn.width);
+        for (r, c) in (0..syn.width).flat_map(|r| (0..syn.width).map(move |c| (r, c))) {
+            let want = if r < n && c < n {
+                mat.get(r, c)
+            } else {
+                &Nat::ZERO
+            };
+            assert_eq!(compiled.get(r, c), want);
+        }
         for &inp in inputs {
-            assert_eq!(inp.len(), n);
-            let x_nat: Vec<Nat> = inp.iter().copied().map(Nat::from_u64).collect();
-            let expected_out = mat.mul_vec(&x_nat, &budget).unwrap();
-
-            let mut state = vec![Nat::from_u64(77); syn.width];
-            for k in 0..n {
-                state[syn.indexmap[k] as usize] = x_nat[k].clone();
-            }
-            let res = eval_region_literal(&ir, &state, &Nat::ONE, None, &budget).unwrap();
-            for k in 0..n {
-                assert_eq!(
-                    res.values[syn.indexmap[k] as usize], expected_out[k],
-                    "PID eval output mismatch at coord {k} for input {inp:?}"
-                );
-            }
-            // All auxiliaries must be zeroed at the end.
-            for (v_idx, val) in res.values.iter().enumerate() {
-                if !syn.indexmap.contains(&(v_idx as u32)) {
-                    assert!(val.is_zero(), "auxiliary {v_idx} not zeroed: {val}");
-                }
-            }
+            let x: Vec<Nat> = inp.iter().copied().map(Nat::from_u64).collect();
+            let exp = mat.mul_vec(&x, &budget).unwrap();
+            check_eval(n, syn, &Limits::d0(), inp, &exp);
+        }
+    }
+    fn verify_signed(n: usize, d: &[i64], syn: &MatrixSynthesis, inputs: &[&[u64]]) {
+        for &inp in inputs {
+            let exp: Vec<Nat> = (0..n)
+                .map(|r| {
+                    let s: i128 = (0..n)
+                        .map(|c| (d[r * n + c] as i128) * (inp[c] as i128))
+                        .sum();
+                    Nat::from_u128(s.max(0) as u128)
+                })
+                .collect();
+            check_eval(n, syn, &Limits::l0(), inp, &exp);
         }
     }
 
     #[test]
-    fn synthesize_zero_identity_perm_fib_and_large_coeff() {
-        // Zero 3x3
+    fn synthesize_natural_1x1_to_5x5_dp_coalescing_and_folding() {
         let z3 = NatMatrix::zeros(3, 3);
-        let syn_z = synthesize_matrix(&z3, None).unwrap();
-        assert_eq!(syn_z.auxiliaries, 0);
-        verify_synthesis(&z3, &syn_z, &[&[0, 0, 0], &[5, 9, 13]]);
-
-        // Identity 1x1 and 3x3
-        for n in [1, 3] {
+        let sz = synthesize_matrix(&z3, None).unwrap();
+        assert_eq!(sz.auxiliaries, 0);
+        verify_nat(&z3, &sz, &[&[0, 0, 0], &[5, 9, 13]]);
+        for n in 1..=5 {
             let id = NatMatrix::identity(n);
-            let syn_id = synthesize_matrix(&id, None).unwrap();
-            let sample: Vec<u64> = (1..=n as u64).map(|k| k * 7).collect();
-            verify_synthesis(&id, &syn_id, &[&sample]);
+            let s: Vec<u64> = (1..=n as u64).map(|k| k * 7).collect();
+            verify_nat(&id, &synthesize_matrix(&id, None).unwrap(), &[&s]);
         }
-
-        // Permutation 3x3: [x2, x0, x1]
-        let perm = mat_from_u64(3, &[0, 0, 1, 1, 0, 0, 0, 1, 0]);
-        let syn_perm = synthesize_matrix(&perm, None).unwrap();
-        verify_synthesis(&perm, &syn_perm, &[&[11, 22, 33], &[0, 5, 0]]);
-
-        // Fibonacci 2x2: [[0, 1], [1, 1]]
-        let fib = mat_from_u64(2, &[0, 1, 1, 1]);
-        let syn_fib = synthesize_matrix(&fib, None).unwrap();
-        verify_synthesis(&fib, &syn_fib, &[&[0, 1], &[5, 8], &[100, 200]]);
-
-        // Large entry M[0,1] = 1_000_000 in O(log M) ops
-        let big = mat_from_u64(2, &[1, 1_000_000, 0, 1]);
-        let syn_big = synthesize_matrix(&big, Some(150)).unwrap();
-        assert!(
-            syn_big.ops.len() < 100,
-            "too many ops: {}",
-            syn_big.ops.len()
-        );
-        verify_synthesis(&big, &syn_big, &[&[3, 7], &[0, 1]]);
-
-        // Dense 4x4 with mixed large/small entries (exercises fanout >= 3 targets + doubling)
-        let m4 = mat_from_u64(
-            4,
+        let d4 = mat_u64(4, &[2, 2, 1, 0, 2, 2, 1, 0, 0, 0, 3, 1, 0, 0, 3, 1]);
+        let m4 = mat_u64(4, &[7, 13, 0, 255, 7, 0, 9, 127, 7, 5, 3, 63, 7, 1, 1, 31]);
+        let m5 = mat_u64(
+            5,
             &[
-                7, 13, 0, 255, //
-                7, 0, 9, 127, //
-                7, 5, 3, 63, //
-                7, 1, 1, 31, //
+                0, 3, 0, 1, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 5, 0, 3, 0, 1, 0, 2, 0, 4, 0, 1,
             ],
         );
-        let syn_m4 = synthesize_matrix(&m4, None).unwrap();
-        verify_synthesis(&m4, &syn_m4, &[&[1, 2, 3, 4], &[10, 0, 5, 2]]);
+        for (m, inps) in [
+            (&d4, &[&[1u64, 2, 3, 4][..], &[5, 0, 7, 2]][..]),
+            (&m4, &[&[1, 2, 3, 4], &[10, 0, 5, 2]]),
+            (&m5, &[&[1, 2, 3, 4, 5], &[0, 7, 0, 9, 2]]),
+        ] {
+            verify_nat(m, &synthesize_matrix(m, None).unwrap(), inps);
+        }
+        let big = mat_u64(2, &[1, 1_000_000, 0, 1]);
+        let sb = synthesize_matrix(&big, Some(150)).unwrap();
+        assert!(sb.ops.len() < 100);
+        verify_nat(&big, &sb, &[&[3, 7], &[0, 1]]);
+    }
+
+    #[test]
+    fn synthesize_signed_1x1_to_5x5_parity_with_dirty_aux() {
+        let diff2 = [1, -1, -1, 1];
+        let syn2 = synthesize_signed_matrix(2, &diff2, None).unwrap();
+        assert_eq!((syn2.auxiliaries, syn2.ops.len()), (0, 1));
+        verify_signed(2, &diff2, &syn2, &[&[0, 0], &[5, 3], &[2, 9]]);
+        let s3 = [2, -1, 0, -2, 1, 3, 0, -1, -4];
+        let s4 = [3, -2, 1, 0, -3, 2, -1, 0, 1, 1, -2, 4, 0, -1, 2, -1];
+        let s5 = [
+            1, -1, 0, 2, 0, -1, 1, 0, -2, 0, 0, 2, 3, -1, 1, 0, 0, -3, 1, 2, -1, -2, 0, 0, -1,
+        ];
+        type SignedCase<'a> = (usize, &'a [i64], &'a [&'a [u64]]);
+        let cases: &[SignedCase<'_>] = &[
+            (1, &[-3], &[&[0], &[5]]),
+            (3, &s3, &[&[1, 2, 3], &[5, 1, 0]]),
+            (4, &s4, &[&[2, 3, 1, 5], &[7, 1, 4, 0]]),
+            (5, &s5, &[&[4, 2, 1, 3, 5]]),
+        ];
+        for &(n, d, inps) in cases {
+            verify_signed(n, d, &synthesize_signed_matrix(n, d, None).unwrap(), inps);
+        }
     }
 
     #[test]
     fn shortest_matrix_word_finds_exact_minimal_words() {
-        // Impossible when all rows are nonzero
-        let fib2 = mat_from_u64(2, &[0, 1, 1, 1]);
-        assert!(shortest_matrix_word(&fib2, 1000, None).is_none());
-
-        // Fibonacci 3x3 with zero row 2: [[0,1,0],[1,1,1],[0,0,0]] in 3 ops
-        let fib3 = mat_from_u64(3, &[0, 1, 0, 1, 1, 1, 0, 0, 0]);
-        let syn_fib3 = shortest_matrix_word(&fib3, 10_000, Some(5)).unwrap();
-        assert_eq!(syn_fib3.auxiliaries, 0);
-        assert_eq!(syn_fib3.ops.len(), 3);
-        verify_synthesis(&fib3, &syn_fib3, &[&[3, 5, 0], &[1, 1, 2]]);
-
-        // 3x3 swap of coords 0 and 1 using zero row 2: [[0,1,0],[1,0,0],[0,0,0]] in 4 ops
-        let swap3 = mat_from_u64(3, &[0, 1, 0, 1, 0, 0, 0, 0, 0]);
-        let syn_swap = shortest_matrix_word(&swap3, 10_000, Some(6)).unwrap();
-        assert_eq!(syn_swap.auxiliaries, 0);
-        assert_eq!(syn_swap.ops.len(), 4);
-        verify_synthesis(&swap3, &syn_swap, &[&[10, 20, 99]]);
-
-        // Untouched coordinate gets repaired cleanly when max_len allows
-        let partial = mat_from_u64(3, &[0, 0, 0, 1, 1, 0, 0, 0, 1]);
-        let syn_partial = shortest_matrix_word(&partial, 5_000, None).unwrap();
-        assert_eq!(syn_partial.auxiliaries, 0);
-        verify_synthesis(&partial, &syn_partial, &[&[4, 7, 19]]);
+        assert!(shortest_matrix_word(&mat_u64(2, &[0, 1, 1, 1]), 1000, None).is_none());
+        let fib3 = mat_u64(3, &[0, 1, 0, 1, 1, 1, 0, 0, 0]);
+        let swap3 = mat_u64(3, &[0, 1, 0, 1, 0, 0, 0, 0, 0]);
+        let p = mat_u64(3, &[0, 0, 0, 1, 1, 0, 0, 0, 1]);
+        let sf = shortest_matrix_word(&fib3, 10_000, Some(5)).unwrap();
+        let ss = shortest_matrix_word(&swap3, 10_000, Some(6)).unwrap();
+        assert_eq!((sf.auxiliaries, sf.ops.len()), (0, 3));
+        assert_eq!((ss.auxiliaries, ss.ops.len()), (0, 4));
+        verify_nat(&fib3, &sf, &[&[3, 5, 0], &[1, 1, 2]]);
+        verify_nat(&swap3, &ss, &[&[10, 20, 99]]);
+        verify_nat(
+            &p,
+            &shortest_matrix_word(&p, 5_000, None).unwrap(),
+            &[&[4, 7, 19]],
+        );
     }
 }
