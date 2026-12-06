@@ -10,6 +10,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub mod fast;
+pub use fast::*;
 pub mod synth;
 pub use synth::*;
 
