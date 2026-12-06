@@ -257,9 +257,14 @@ def _encode_square_matrix(matrix, allow_negative: bool = False) -> list[list[str
             if isinstance(entry, bool):
                 raise TypeError("matrix entries must be integers")
             iv = op_index(entry)
-            if not allow_negative and iv < 0:
-                raise ValueError("matrix entries must be nonnegative")
-            encoded_row.append(str(iv))
+            if allow_negative:
+                if iv < -_I64_MAX - 1 or iv > _I64_MAX:
+                    raise ValueError("signed matrix entry must fit in i64")
+                encoded_row.append(iv)
+            else:
+                if iv < 0:
+                    raise ValueError("matrix entries must be nonnegative")
+                encoded_row.append(str(iv))
         payload.append(encoded_row)
     return payload
 

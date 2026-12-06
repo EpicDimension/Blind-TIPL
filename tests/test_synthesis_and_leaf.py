@@ -367,7 +367,16 @@ class SynthesisAndLeafTests(unittest.TestCase):
 
         syn_can = ba.synthesize_matrix([[0, 1], [1, 1]], canonical=True)
         self.assertTrue(syn_can["canonical"])
-        self.assertEqual(syn_can["width"], 2)
+        self.assertEqual(syn_can["width"], 2 + syn_can["auxiliaries"])
+        with ba.Pool() as pool:
+            ap = pool.analyze(syn_can["pid"], limits=ba.Limits(max_deltas=0))
+            imap = syn_can["indexmap"]
+            for a, b in ((0, 0), (1, 1), (2, 5)):
+                state = [0] * syn_can["width"]
+                state[imap[0]] = a
+                state[imap[1]] = b
+                out = ap.evaluate(state, steps=1)
+                self.assertEqual([out.values[imap[0]], out.values[imap[1]]], [b, a + b])
 
 
 if __name__ == "__main__":
