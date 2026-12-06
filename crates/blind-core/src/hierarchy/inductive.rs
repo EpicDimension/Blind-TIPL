@@ -32,14 +32,7 @@ pub fn eval_region_inductive(
     stop_variable: Option<usize>,
     budget: &BitBudget,
 ) -> Result<EvalResult, EvalError> {
-    let sv = stop_variable;
-    if let Some(res) = lower::try_eval_lowered(pool, region, initial, steps, sv, budget)? {
-        return Ok(res);
-    }
-    if let Some(res) = feedback::early(pool, region, initial, steps, sv, budget)? {
-        return Ok(res);
-    }
-    eval_region_inductive_inner(pool, region, initial, steps, sv, budget)
+    eval_region_inductive_inner(pool, region, initial, steps, stop_variable, budget)
 }
 
 pub(crate) fn eval_region_inductive_inner(
@@ -177,6 +170,17 @@ pub(crate) fn eval_region_inductive_inner(
             state = samples.pop().unwrap();
             if !rem.is_zero() {
                 let sv = stop_variable;
+                if stall_count == 0 {
+                    if let Some(mut res) =
+                        lower::try_eval_lowered(pool, region, &state, &rem, sv, budget)?
+                    {
+                        res.steps = done.add_ref(&res.steps);
+                        if let StopResult::Found(t) | StopResult::UpTo(t) = &mut res.first_zero {
+                            *t = done.add_ref(t);
+                        }
+                        return Ok(res);
+                    }
+                }
                 if let Some((res, done_all)) =
                     feedback::step(pool, region, &mut state, &mut done, &mut rem, sv, budget)?
                 {
