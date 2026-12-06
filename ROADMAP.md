@@ -57,11 +57,19 @@ Each phase is gated on 100% differential oracle verification and `docs/BENCHMARK
 
 ---
 
-## Phase 9+ — Open Frontiers for Future Contributors & AI Models (v0.6+)
+## Phase 9 — L0 Bounds & Finite Returns, Matrix/ROBDD Synthesis & Selective WAL Audit (Completed in v0.6.0)
+See [`docs/adr/0009-l0-bounds-returns-and-matrix-synthesis.md`](docs/adr/0009-l0-bounds-returns-and-matrix-synthesis.md).
+- **L0 Bounds, `P`-Saturation, `PositiveFIR` & Finite Returns (`l0/{bounds,positive_fir,returns,returns_loops}.rs`)**: compact integer CSP flow/core bounds (`TotalFlow`/`CoreBounded`) + topological `P`-saturation for sound `StopResult::Never` promotion, `PositiveFirClock` + geometric/nilpotent/`FunctionalCrossing` shortcuts lifting the `width <= 16` reservoir doubling wall, and finite-returns loops (`Comparable`, single-lag `Monomial`, `Euclid`).
+- **Hierarchy & Census Improvements (`hierarchy/{inductive,clocks}.rs`, `census.rs`)**: reordered lowering/feedback checks after degree-2 symbolic induction (`quadratic_induction_T1e6` `24.60 -> 10.20 us`), $O(1)$ `SignedInt::div_floor` linear jump + orbit stride in `clocks.rs` (`clk_recharge_T2p96` `146.10 -> 18.20 us`), and `BoundedMacroL0` census separation (`66,418` PIDs = `16.03%` of Hierarchical in 1M).
+- **`matrix.html`-Grade D0 & ROBDD Synthesis (`d0/{synthesis,synth_search,leaf_matrix,leaf_synth}.rs`, `blind-ffi/src/synth.rs`, `blind-cli`)**: DP fanout-vs-doubling, register coalescing, signed-delta synthesis (`synthesize_signed_matrix`), canonical branch-and-bound PID search with Fibonacci bounds + radix-$B$ `guardMaskBank` verification, `guardDirectly` / `routeProgram` hoisting, and CLI `--signed` / `--canonical`.
+- **Selective Disk Hydration, `SyncMode::Full` Audit & A3 Parity (`blind-ffi/src/fast.rs`, `blind-store/tests/wal_crash_audit.rs`, `benchmarks/compare_a3.py`)**: `Pool.load_selected_disk`, `full_sync=True` (`SyncMode::Full`) WAL crash/rollback & 0-miss/0-waste byte-accounting verification, and 22/22 `Blind-A3` differential parity.
 
-Future work should pick **one** high-leverage frontier at a time and clear the ROI gate in `AGENTS.md`:
+---
 
-1. **Cross-Depth `ChildSummary` Algebra:** Extend `ChildSummary` beyond `PureD0` to closed-form guarded/affine summaries reusable across `L1 -> L2+` call graphs.
-2. **SIMD / Bit-Packed Support & Matrix Kernels:** AVX2/NEON bitset support orbits and small-matrix matvec kernels for `W <= 64`.
-3. **Parallel Component & Independent-Group Execution:** Lock-free / concurrent shared `Pool` (read-mostly interned `Arc` tables) so independent groups execute in parallel without discarding learned facts.
-4. **Optional GMP Backend & `wasm32` Target:** Compile `blind-core` to `wasm32` (browser OPFS) or optionally link GMP behind a Cargo feature flag for multi-million-bit arithmetic.
+## Waves 13–16 — Master Execution Plan to `v1.0.0`
+
+The unified, empirically grounded engineering plan for Waves 13–16 lives in [`docs/ROADMAP_WAVES_13_16.md`](docs/ROADMAP_WAVES_13_16.md):
+- **Wave 13 (`v0.7.0`) — Native Speed Bridge & Full WAL v5 Persistence:** PyO3 `crates/blind-py` (`abi3-py310`, `maturin`), SQLite `SCHEMA_VERSION = 5` (`MatrixPowerCache`, `first_zero`, `LeafMatrix`/`GuardFlowPlan` via `GuardKey::Leaf`, `HierEntry` `hier_entries`), `DiskWindow` (`64`-PID WAL window + auto-truncate), and persistent `blind repl --batch --db`.
+- **Wave 14 (`v0.8.0`) — Hierarchy L2+/L3+ & Quotient-Indexed Subtree Reuse:** Alpha-quotient `ChildSummary` / `HierEntry` reuse across `PureD0Tree`, `GuardedD0`, and `AffineDelta`, degree `1..=4` L2+ symbolic composition + period `2..=8` `STOP` (`l2_compose.rs`), and `_Ordered` interacting non-identical siblings (`siblings.rs`).
+- **Wave 15 (`v0.9.0`) — L0 32-bit/64-bit Frontier Push:** Rank-4 non-coexistence fixed point & prefix peeling (`blind-ir/src/coexistence.rs`), `RATE`/`LADDER` & finite-quotient cycle bounds (`l0/bounds.rs`), generalized gap-signed pair-phase compression (`l0/pair_phases.rs`), and `ResourceLoopMixed` phase-projected `(M, B)` semigroup (`l0/res_fast.rs`).
+- **Wave 16 (`v1.0.0`) — 100k+ DB Audit, `blind ui` & Multi-OS Packaging:** 100,000-PID SQLite v5 crash/scale audit (`scale_100k.rs`), zero-bloat loopback `blind ui` Matrix→PID editor (`ui.rs` + `ui.html`), `wasm32-unknown-unknown` CI check, and multi-OS `abi3` wheels + CLI binaries.
