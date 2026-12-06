@@ -353,6 +353,22 @@ class SynthesisAndLeafTests(unittest.TestCase):
         syn_pid = int(dl["synthesis"]["pid"])
         self.assertEqual(ba.synthesize_leaf_matrix(dl["formatted"])["pid"], syn_pid)
 
+    def test_synthesize_signed_matrix_and_canonical_guard_directly(self) -> None:
+        d0 = ba.Limits(max_depth=0)
+        syn_sig = ba.synthesize_signed_matrix([[1, -1], [-1, 1]], canonical=True)
+        self.assertTrue(syn_sig["signed"])
+        self.assertTrue(syn_sig["canonical"])
+        self.assertTrue(syn_sig["proved"])
+        self.assertEqual(syn_sig["limits"], "l0")
+        with ba.Pool() as pool:
+            ap = pool.analyze(syn_sig["pid"], limits=d0)
+            for a, b in ((0, 0), (5, 2), (2, 5), (7, 7)):
+                self.assertEqual(ap.apply([a, b], steps=1), (max(0, a - b), max(0, b - a)))
+
+        syn_can = ba.synthesize_matrix([[0, 1], [1, 1]], canonical=True)
+        self.assertTrue(syn_can["canonical"])
+        self.assertEqual(syn_can["width"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

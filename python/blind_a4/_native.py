@@ -200,6 +200,12 @@ class NativeLib:
         lib.blind_synth_matrix_json.argtypes = [c_char_p, c_u8, c_void_p_p]
         lib.blind_synth_matrix_json.restype = c_int
 
+        lib.blind_synthesize_matrix.argtypes = [c_char_p, c_u8, c_void_p_p]
+        lib.blind_synthesize_matrix.restype = c_int
+
+        lib.blind_synthesize_signed_matrix.argtypes = [c_char_p, c_u8, c_void_p_p]
+        lib.blind_synthesize_signed_matrix.restype = c_int
+
         lib.blind_leaf_matrix_json.argtypes = [
             c_char_p,
             ctypes.POINTER(BlindLimitsC),

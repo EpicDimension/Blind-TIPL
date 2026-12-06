@@ -242,7 +242,7 @@ def _take_out_json(nat, rc: int, out_ptr: ctypes.c_void_p) -> dict:
     raise RuntimeError(f"native FFI call failed (code {rc})")
 
 
-def synthesize_matrix(matrix, shortest: bool = False) -> dict:
+def _encode_square_matrix(matrix, allow_negative: bool = False) -> list[list[str]]:
     rows = list(matrix)
     n = len(rows)
     if n == 0:
@@ -257,16 +257,39 @@ def synthesize_matrix(matrix, shortest: bool = False) -> dict:
             if isinstance(entry, bool):
                 raise TypeError("matrix entries must be integers")
             iv = op_index(entry)
-            if iv < 0:
+            if not allow_negative and iv < 0:
                 raise ValueError("matrix entries must be nonnegative")
             encoded_row.append(str(iv))
         payload.append(encoded_row)
+    return payload
 
+
+def synthesize_matrix(matrix, shortest: bool = False, canonical: bool = False) -> dict:
+    payload = _encode_square_matrix(matrix, allow_negative=False)
     nat = get_native()
     out_ptr = ctypes.c_void_p(0)
-    rc = nat.lib.blind_synth_matrix_json(
+    if canonical:
+        rc = nat.lib.blind_synthesize_matrix(
+            json.dumps(payload).encode("utf-8"), 1, ctypes.byref(out_ptr)
+        )
+    else:
+        rc = nat.lib.blind_synth_matrix_json(
+            json.dumps(payload).encode("utf-8"),
+            1 if shortest else 0,
+            ctypes.byref(out_ptr),
+        )
+    d = _take_out_json(nat, rc, out_ptr)
+    d["pid"] = int(d["pid"])
+    return d
+
+
+def synthesize_signed_matrix(matrix, canonical: bool = False) -> dict:
+    payload = _encode_square_matrix(matrix, allow_negative=True)
+    nat = get_native()
+    out_ptr = ctypes.c_void_p(0)
+    rc = nat.lib.blind_synthesize_signed_matrix(
         json.dumps(payload).encode("utf-8"),
-        1 if shortest else 0,
+        1 if canonical else 0,
         ctypes.byref(out_ptr),
     )
     d = _take_out_json(nat, rc, out_ptr)
@@ -928,5 +951,6 @@ __all__ = [
     "leaf_matrix",
     "synthesize_leaf_matrix",
     "synthesize_matrix",
+    "synthesize_signed_matrix",
     "translate",
 ]
