@@ -48,9 +48,16 @@ Each phase is gated on 100% differential oracle verification and `docs/BENCHMARK
 - **ROBDD `Pool` Sharing, SQLite v3 `reverse_pids` & Synthesis Surfaces (`pool.rs`, `blind-store`, `blind-ffi/src/synth.rs`, `blind-cli`, `blind_a4`)**: `GuardKey::Leaf(LeafMatrixHash)` sharing across guarded D0 PIDs, `SCHEMA_VERSION = 3` `reverse_pids` (`MatrixHash` / `LeafMatrixHash -> min PID`), CLI `synth-matrix` / `leaf-matrix`, FFI `blind_*_matrix_json` / `blind_pool_lookup_reverse_pid`, and Python `synthesize_matrix` / `leaf_matrix` / `synthesize_leaf_matrix` / `Pool.lookup_*_pid`.
 - **L0 Cross-Pass Pruning, Frontier Linear Resolve, Guarded Hierarchy Dispatch & Multi-Stage CRT `RelayStack`**: cross-pass `post_pass1_mz_inv` / `prune_post_pass1` (`PostPass1PrefixL0`), `resolve_unguarded_linear_pass` (resolving PID `196501` and `32b`/`64b` frontier cases), `strip_readonly_guards` / `is_parametric_guard_covered`, dead-call pruning & depth-2+ `PureD0Tree` folding, `step_flat_delta_call_symbolic` (`526`/`528`/`570`), hierarchical `RelayStack` multi-stage CRT pulse relay compression, and multi-threaded `1M+` census with `--quotient` compression metrics.
 
+## Phase 8 — D0 Power Cache, SQLite WAL v4, Binary BigInt FFI, Projected Hierarchy & Compiler Hardening (Completed in v0.5.0)
+- **D0 Algebraic Powering & $O(\log N)$ Pool LRU (`d0/power.rs`, `pool/{mod.rs, evict.rs}`)**: `UnipotentPlan` exact binomial powering $(I+N)^T v$ (`T = 2^96+31337`, `2^512+7`), generalized `CayleyHamiltonPlan` up to $n \le 16$, `PreparedMatrix` active-coordinate reduction, `TransientPeelPlan` prefix/suffix peeling, `MatrixPowerCache` ($M^{2^k}$ ladders + materialized products), and `EvictHeap` $O(\log N)$ LRU eviction.
+- **SQLite WAL v4 Incremental `d0_entries` & BFS `load_selected` (`blind-store`)**: `SCHEMA_VERSION = 4` adds `d0_entries` (`SLOT_SUPPORT_ORBIT`, `SLOT_FIRST_ZERO`, `SLOT_LEAF_OR_GUARD`) for append-only incremental orbit/stop persistence, v3→v4 matrix codec migration, and transitive-closure `DiskStore::load_selected`.
+- **Single-Pass Binary BigInt FFI (`blind-ffi/src/fast.rs`, `python/blind_a4/`)**: `blind_pool_evaluate_bin`, `blind_free_bytes`, and `blind_pool_evaluate_batch_u64` (`evaluate_batch` / `apply_batch`), cached per-width `u64` scratch buffers, and adaptive `_prefer_bin_steps` BigInt routing.
+- **Projected Hierarchy, Feedback Coupling & Date-Only `STOP` (`hierarchy/`)**: coupled feedback projection across child calls, bounded-call macro lowering to flat L0, `activation_bound` arrival/recharge `Never` certification, backward `date_slice` isolation for `stop_variable` queries, and cached payment/clock calendars.
+- **`.xd` Compiler Anti-DoS Hardening & `optimize=True/False` Parity (`python/blind_a4/compiler/`)**: chunked bounded import reads (`read_source`), `_SOURCE_CHARS_PER_STATEMENT`, `remaining_chars`, `remaining_statements`, `read_program` instruction budgets, `_preflight_lowering` AST size checks, and explicit `optimize=False` execution parity.
+
 ---
 
-## Phase 8+ — Open Frontiers for Future Contributors & AI Models (v0.5+)
+## Phase 9+ — Open Frontiers for Future Contributors & AI Models (v0.6+)
 
 Future work should pick **one** high-leverage frontier at a time and clear the ROI gate in `AGENTS.md`:
 

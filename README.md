@@ -11,15 +11,17 @@ Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter
 ## Architecture (5 Clean Layers)
 
 ```text
-  .xd Direct RPN PID Interpreter / Python API / Benchmarks  (python/blind_a4)
-                       │  C ABI (cdylib + ctypes, zero pipe/JSON IPC tax)
+  Hardened .xd RPN Interpreter / Python Binary+Batch FFI / Benchmarks (python/blind_a4)
+                       │  C ABI (u64 fast path + single-pass binary BigInt + batch)
                        ▼
   [5] blind-cli & blind-ffi   ── REPL, batch/eval, parallel quotient census,
-                                 synth-matrix, leaf-matrix, stable C ABI
-  [4] blind-store             ── Versioned SQLite WAL v3 (pid_index + reverse_pids + delta saves + LRU)
+                                 synth-matrix, leaf-matrix, binary BigInt & batch C ABI
+  [4] blind-store             ── Versioned SQLite WAL v4 (pid_index + reverse_pids +
+                                 incremental d0_entries + BFS load_selected + LRU)
   [3] blind-core              ── Collaborative L0 phase + pair contraction + cross-pass/linear resolve,
-                                 D0 matrix/SCC/GuardFlow/CRT RelayStack/ROBDD LeafMatrix + synthesis,
-                                 L1 (M, B) lifting, depth-2+ folding & guarded flat-delta dispatch
+                                 D0 unipotent/CH-16/power cache/SCC/GuardFlow/CRT RelayStack/ROBDD LeafMatrix,
+                                 Projected hierarchy (feedback, bounded macro lowering, clocks, date-only STOP),
+                                 O(log N) EvictHeap LRU Pool
   [2] blind-ir                ── Canonical RegionIr + IrHash + dead-at-cut/post-pass1 + reservoir closure
   [1] blind-codec + bigint    ── Immutable pid-tree-v1 bijection + SmallNat (u64 inline -> BigUint)
 ```
@@ -66,7 +68,7 @@ python benchmarks/run.py --mode quick --save benchmarks/results/latest.json
 python benchmarks/run.py --mode quick --compare benchmarks/results/latest.json
 ```
 
-In Python, `blind_a4.census(..., threads=..., quotient=True)` runs the parallel structural census and ROBDD quotient analysis, `blind_a4.synthesize_matrix` / `blind_a4.leaf_matrix` / `blind_a4.synthesize_leaf_matrix` expose matrix & ROBDD synthesis, and `Pool.attach_disk(path)` / `Pool.flush_disk()` / `Pool.lookup_matrix_pid(hash)` / `Pool.lookup_leaf_matrix_pid(hash)` / `Pool.prune_disk(path, max_bytes)` manage persistent v3 WAL sessions.
+In Python, `blind_a4.census(..., threads=..., quotient=True)` runs the parallel structural census and ROBDD quotient analysis, `blind_a4.synthesize_matrix` / `blind_a4.leaf_matrix` / `blind_a4.synthesize_leaf_matrix` expose matrix & ROBDD synthesis, `AnalyzedProgram.evaluate_batch` / `apply_batch` batch evaluations across the C ABI (with automatic single-pass binary BigInt fallback), and `Pool.attach_disk(path)` / `Pool.flush_disk()` / `Pool.lookup_matrix_pid(hash)` / `Pool.lookup_leaf_matrix_pid(hash)` / `Pool.prune_disk(path, max_bytes)` manage persistent v4 WAL sessions with incremental `d0_entries`.
 
 ## Contributing & AI Benchmark Rules
 
