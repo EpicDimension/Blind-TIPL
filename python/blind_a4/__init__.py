@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import struct
 from dataclasses import dataclass
 from operator import index as op_index
 from pathlib import Path
@@ -14,6 +15,8 @@ FORMAT_ID = "pid-tree-v1"
 DEFAULT_MAX_INSTRUCTIONS = 100_000
 _U64_MAX = (1 << 64) - 1
 _I64_MAX = (1 << 63) - 1
+_PACK_U32 = struct.Struct("<I").pack
+_UNPACK_U32 = struct.Struct("<I").unpack_from
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,6 +337,10 @@ class AnalyzedProgram:
         "has_deltas",
         "has_guards",
         "has_calls",
+        "_in_buf",
+        "_out_buf",
+        "_prefer_bin_steps",
+        "_needs_bigint",
     )
 
     def __init__(self, pool: Pool, meta: dict) -> None:
@@ -347,6 +354,9 @@ class AnalyzedProgram:
         self.has_deltas: bool = meta["has_deltas"]
         self.has_guards: bool = meta["has_guards"]
         self.has_calls: bool = meta["has_calls"]
+        self._in_buf, self._out_buf = pool._u64_buffers(self.width)
+        self._prefer_bin_steps: int | None = None
+        self._needs_bigint: bool = False
 
     @classmethod
     def _from_meta_c(cls, pool: Pool, meta: BlindProgramMetaC) -> AnalyzedProgram:
@@ -362,6 +372,9 @@ class AnalyzedProgram:
         obj.has_deltas = bool(flags & 1)
         obj.has_guards = bool(flags & 2)
         obj.has_calls = bool(flags & 4)
+        obj._in_buf, obj._out_buf = pool._u64_buffers(obj.width)
+        obj._prefer_bin_steps = None
+        obj._needs_bigint = False
         return obj
 
     @property
@@ -371,6 +384,82 @@ class AnalyzedProgram:
                 self._ir_hash_lo.to_bytes(8, "little") + self._ir_hash_hi.to_bytes(8, "little")
             ).hex()
         return self._ir_hash_str
+
+    def _eval_bin(self, vals, steps_i: int, sv: int, want_result: bool):
+        pool = self._pool
+        ptr = pool._ptr
+        if not ptr:
+            raise RuntimeError("Pool is closed")
+
+        parts: list[bytes] = []
+        if steps_i:
+            sb = steps_i.to_bytes((steps_i.bit_length() + 7) >> 3, "little")
+            parts.append(_PACK_U32(len(sb)))
+            parts.append(sb)
+        else:
+            parts.append(b"\x00\x00\x00\x00")
+        parts.append(_PACK_U32(len(vals)))
+        for v in vals:
+            if v:
+                vb = v.to_bytes((v.bit_length() + 7) >> 3, "little")
+                parts.append(_PACK_U32(len(vb)))
+                parts.append(vb)
+            else:
+                parts.append(b"\x00\x00\x00\x00")
+        req = b"".join(parts)
+
+        raw_ptr = pool._eval_bin_fn(
+            ptr,
+            self.program_id,
+            req,
+            len(req),
+            sv,
+            pool._ref_bin_len,
+        )
+        raw = pool._nat.take_bytes(raw_ptr, pool._bin_len.value)
+        ok = raw[0]
+        kind = raw[1]
+        term = bool(raw[2])
+        mv = memoryview(raw)
+        pos = 3
+        if ok == 0:
+            msg_len = _UNPACK_U32(mv, pos)[0]
+            pos += 4
+            raise ValueError(raw[pos : pos + msg_len].decode("utf-8", errors="replace"))
+
+        steps_len = _UNPACK_U32(mv, pos)[0]
+        pos += 4
+        res_steps = int.from_bytes(mv[pos : pos + steps_len], "little") if want_result and steps_len else 0
+        pos += steps_len
+
+        fz_len = _UNPACK_U32(mv, pos)[0]
+        pos += 4
+        if want_result:
+            if kind == 0:
+                fz = StopResult("found", int.from_bytes(mv[pos : pos + fz_len], "little") if fz_len else 0)
+            elif kind == 1:
+                fz = StopResult("up_to", int.from_bytes(mv[pos : pos + fz_len], "little") if fz_len else 0)
+            else:
+                fz = StopResult("never", None)
+        pos += fz_len
+
+        width = _UNPACK_U32(mv, pos)[0]
+        pos += 4
+        vals_out: list[int] = []
+        for _ in range(width):
+            vlen = _UNPACK_U32(mv, pos)[0]
+            pos += 4
+            vals_out.append(int.from_bytes(mv[pos : pos + vlen], "little") if vlen else 0)
+            pos += vlen
+        out_vals = tuple(vals_out)
+        if not want_result:
+            return out_vals
+        return EvalResult(
+            values=out_vals,
+            steps=res_steps,
+            first_zero=fz,
+            terminated=term,
+        )
 
     def _eval_impl(self, values, steps, stop_variable, want_result: bool):
         sv = (
@@ -384,10 +473,20 @@ class AnalyzedProgram:
         n = self.width
         pool = self._pool
         ptr = pool._ptr
-        overflowed = False
+        if not ptr:
+            raise RuntimeError("Pool is closed")
 
-        if ptr and n <= 64 and len(values) == n:
-            in_buf = pool._in_buf
+        steps_i = steps if type(steps) is int else op_index(steps)
+        if steps_i < 0:
+            raise ValueError("steps must be >= 0")
+
+        prefer_bin = self._prefer_bin_steps
+        if (
+            len(values) == n
+            and steps_i <= _U64_MAX
+            and (prefer_bin is None or steps_i < prefer_bin)
+        ):
+            in_buf = self._in_buf
             fits = True
             for i, raw_v in enumerate(values):
                 v = raw_v if type(raw_v) is int else op_index(raw_v)
@@ -398,115 +497,49 @@ class AnalyzedProgram:
                     break
                 in_buf[i] = v
             if fits:
-                steps_i = steps if type(steps) is int else op_index(steps)
-                if steps_i < 0:
-                    raise ValueError("steps must be >= 0")
-                if steps_i <= _U64_MAX:
-                    out_buf = pool._out_buf
-                    rc = pool._eval_u64_fn(
-                        ptr,
-                        self.program_id,
-                        in_buf,
-                        n,
-                        steps_i,
-                        sv,
-                        out_buf,
-                        pool._ref_steps,
-                        pool._ref_status,
-                        pool._ref_fz,
+                out_buf = self._out_buf
+                rc = pool._eval_u64_fn(
+                    ptr,
+                    self.program_id,
+                    in_buf,
+                    n,
+                    steps_i,
+                    sv,
+                    out_buf,
+                    pool._ref_steps,
+                    pool._ref_status,
+                    pool._ref_fz,
+                )
+                if rc == 0:
+                    out_vals = tuple(out_buf[:n])
+                    if not want_result:
+                        return out_vals
+                    st = int(pool._out_status.value)
+                    fz_val = int(pool._out_fz.value)
+                    if st == 0:
+                        fz = StopResult("found", fz_val)
+                    elif st == 1:
+                        fz = StopResult("up_to", fz_val)
+                    else:
+                        fz = StopResult("never", None)
+                    return EvalResult(
+                        values=out_vals,
+                        steps=int(pool._out_steps.value),
+                        first_zero=fz,
+                        terminated=(st == 0 and fz_val <= steps_i),
                     )
-                    if rc == 0:
-                        out_vals = tuple(out_buf[:n])
-                        if not want_result:
-                            return out_vals
-                        st = int(pool._out_status.value)
-                        fz_val = int(pool._out_fz.value)
-                        if st == 0:
-                            fz = StopResult("found", fz_val)
-                        elif st == 1:
-                            fz = StopResult("up_to", fz_val)
-                        else:
-                            fz = StopResult("never", None)
-                        return EvalResult(
-                            values=out_vals,
-                            steps=int(pool._out_steps.value),
-                            first_zero=fz,
-                            terminated=(st == 0 and fz_val <= steps_i),
-                        )
-                    if rc == 1:
-                        overflowed = True
+                if rc == 1:
+                    self._needs_bigint = True
+                    if prefer_bin is None or steps_i < prefer_bin:
+                        self._prefer_bin_steps = steps_i
 
-        vals = tuple(op_index(v) for v in values)
+        vals = tuple(v if type(v) is int else op_index(v) for v in values)
         if len(vals) != n:
             raise ValueError(f"expected {n} values, got {len(vals)}")
         for v in vals:
             if v < 0:
                 raise ValueError("state values must be nonnegative")
-        steps_i = op_index(steps)
-        if steps_i < 0:
-            raise ValueError("steps must be >= 0")
-
-        nat = get_native()
-        # Zero-JSON fast path when width > 64 and everything fits in u64.
-        if not overflowed and steps_i <= _U64_MAX and all(v <= _U64_MAX for v in vals):
-            in_arr = (ctypes.c_uint64 * max(n, 1))(*vals) if n > 0 else (ctypes.c_uint64 * 1)(0)
-            out_arr = (ctypes.c_uint64 * max(n, 1))()
-            out_steps = ctypes.c_uint64(0)
-            out_status = ctypes.c_int32(0)
-            out_fz = ctypes.c_uint64(0)
-            rc = nat.lib.blind_pool_evaluate_u64(
-                self._pool._ptr,
-                self.program_id,
-                in_arr,
-                n,
-                steps_i,
-                sv,
-                out_arr,
-                ctypes.byref(out_steps),
-                ctypes.byref(out_status),
-                ctypes.byref(out_fz),
-            )
-            if rc == 0:
-                out_vals = tuple(int(out_arr[i]) for i in range(n))
-                if not want_result:
-                    return out_vals
-                st = out_status.value
-                if st == 0:
-                    fz = StopResult("found", int(out_fz.value))
-                elif st == 1:
-                    fz = StopResult("up_to", int(out_fz.value))
-                else:
-                    fz = StopResult("never", None)
-                return EvalResult(
-                    values=out_vals,
-                    steps=int(out_steps.value),
-                    first_zero=fz,
-                    terminated=(st == 0 and int(out_fz.value) <= steps_i),
-                )
-
-        in_json = json.dumps([str(v) for v in vals]).encode("utf-8")
-        ptr_json = nat.lib.blind_pool_evaluate_json(
-            self._pool._ptr,
-            self.program_id,
-            in_json,
-            str(steps_i).encode("ascii"),
-            sv,
-        )
-        resp = nat.take_json(ptr_json)
-        out_vals = tuple(int(v) for v in resp["values"])
-        if not want_result:
-            return out_vals
-        fz_raw = resp["first_zero"]
-        fz = StopResult(
-            resp["first_zero_kind"],
-            None if fz_raw is None else int(fz_raw),
-        )
-        return EvalResult(
-            values=out_vals,
-            steps=int(resp["steps"]),
-            first_zero=fz,
-            terminated=bool(resp["terminated"]),
-        )
+        return self._eval_bin(vals, steps_i, sv, want_result)
 
     def evaluate(
         self,
@@ -521,6 +554,116 @@ class AnalyzedProgram:
 
     def first_zero_until(self, values, steps: int, stop_variable: int) -> StopResult:
         return self.evaluate(values, steps=steps, stop_variable=stop_variable).first_zero
+
+    def evaluate_batch(self, queries) -> list[EvalResult]:
+        items = list(queries)
+        if not items:
+            return []
+        pool = self._pool
+        ptr = pool._ptr
+        if not ptr:
+            raise RuntimeError("Pool is closed")
+
+        n = self.width
+        parsed: list[tuple[tuple[int, ...], int, int]] = []
+        all_u64 = True
+        max_steps = 0
+        for q in items:
+            if len(q) == 2:
+                raw_vals, raw_steps = q
+                raw_sv = None
+            elif len(q) == 3:
+                raw_vals, raw_steps, raw_sv = q
+            else:
+                raise ValueError("each batch query must be (values, steps[, stop_variable])")
+            sv = -1 if raw_sv is None else (raw_sv if type(raw_sv) is int else op_index(raw_sv))
+            if raw_sv is not None and not (0 <= sv < n):
+                raise ValueError("stop_variable out of range")
+            vals = tuple(v if type(v) is int else op_index(v) for v in raw_vals)
+            if len(vals) != n:
+                raise ValueError(f"expected {n} values, got {len(vals)}")
+            for v in vals:
+                if v < 0:
+                    raise ValueError("state values must be nonnegative")
+                if v > _U64_MAX:
+                    all_u64 = False
+            st_i = raw_steps if type(raw_steps) is int else op_index(raw_steps)
+            if st_i < 0:
+                raise ValueError("steps must be >= 0")
+            if st_i > _U64_MAX:
+                all_u64 = False
+            elif st_i > max_steps:
+                max_steps = st_i
+            parsed.append((vals, st_i, sv))
+
+        prefer_bin = self._prefer_bin_steps
+        if not all_u64 or (prefer_bin is not None and max_steps >= prefer_bin):
+            return [self._eval_bin(vals, st_i, sv, True) for vals, st_i, sv in parsed]
+
+        count = len(parsed)
+        in_arr = (ctypes.c_uint64 * max(count * n, 1))()
+        steps_arr = (ctypes.c_uint64 * count)()
+        sv_arr = (ctypes.c_int64 * count)()
+        out_arr = (ctypes.c_uint64 * max(count * n, 1))()
+        out_steps = (ctypes.c_uint64 * count)()
+        out_status = (ctypes.c_int32 * count)()
+        out_fz = (ctypes.c_uint64 * count)()
+        for i, (vals, st_i, sv) in enumerate(parsed):
+            base = i * n
+            for j, v in enumerate(vals):
+                in_arr[base + j] = v
+            steps_arr[i] = st_i
+            sv_arr[i] = sv
+
+        rc = pool._eval_batch_u64_fn(
+            ptr,
+            self.program_id,
+            count,
+            in_arr,
+            n,
+            steps_arr,
+            sv_arr,
+            out_arr,
+            out_steps,
+            out_status,
+            out_fz,
+        )
+        if rc < 0:
+            return [self._eval_bin(vals, st_i, sv, True) for vals, st_i, sv in parsed]
+
+        results: list[EvalResult] = []
+        for i, (vals, st_i, sv) in enumerate(parsed):
+            st = int(out_status[i])
+            if st == 3:
+                self._needs_bigint = True
+                if self._prefer_bin_steps is None or st_i < self._prefer_bin_steps:
+                    self._prefer_bin_steps = st_i
+                results.append(self._eval_bin(vals, st_i, sv, True))
+                continue
+            fz_val = int(out_fz[i])
+            if st == 0:
+                fz = StopResult("found", fz_val)
+            elif st == 1:
+                fz = StopResult("up_to", fz_val)
+            else:
+                fz = StopResult("never", None)
+            base = i * n
+            results.append(
+                EvalResult(
+                    values=tuple(out_arr[base : base + n]),
+                    steps=int(out_steps[i]),
+                    first_zero=fz,
+                    terminated=(st == 0 and fz_val <= st_i),
+                )
+            )
+        return results
+
+    def apply_batch(self, states, steps: int = 1) -> list[tuple[int, ...]]:
+        if isinstance(steps, int):
+            queries = [(s, steps) for s in states]
+        else:
+            queries = list(zip(states, steps, strict=True))
+        return [r.values for r in self.evaluate_batch(queries)]
 
 
 class Pool:
@@ -540,16 +683,31 @@ class Pool:
         self._nat = nat
         self._analyze_u64_fn = nat.lib.blind_pool_analyze_u64
         self._eval_u64_fn = nat.lib.blind_pool_evaluate_u64
+        self._eval_bin_fn = nat.lib.blind_pool_evaluate_bin
+        self._eval_batch_u64_fn = nat.lib.blind_pool_evaluate_batch_u64
         self._in_buf = (ctypes.c_uint64 * 64)()
         self._out_buf = (ctypes.c_uint64 * 64)()
+        self._wide_bufs: dict[int, tuple] = {}
         self._out_steps = ctypes.c_uint64(0)
         self._out_status = ctypes.c_int32(0)
         self._out_fz = ctypes.c_uint64(0)
         self._ref_steps = ctypes.byref(self._out_steps)
         self._ref_status = ctypes.byref(self._out_status)
         self._ref_fz = ctypes.byref(self._out_fz)
+        self._bin_len = ctypes.c_size_t(0)
+        self._ref_bin_len = ctypes.byref(self._bin_len)
         self._meta_buf = BlindProgramMetaC()
         self._ref_meta = ctypes.byref(self._meta_buf)
+
+    def _u64_buffers(self, width: int) -> tuple:
+        if width <= 64:
+            return self._in_buf, self._out_buf
+        pair = self._wide_bufs.get(width)
+        if pair is None:
+            arr_t = ctypes.c_uint64 * width
+            pair = (arr_t(), arr_t())
+            self._wide_bufs[width] = pair
+        return pair
 
     def close(self) -> None:
         if self._ptr:

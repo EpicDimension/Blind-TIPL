@@ -75,13 +75,18 @@ class NativeLib:
         c_int = ctypes.c_int
         c_usize = ctypes.c_size_t
         c_u64_p = ctypes.POINTER(c_u64)
+        c_i64_p = ctypes.POINTER(c_i64)
         c_i32_p = ctypes.POINTER(c_i32)
+        c_usize_p = ctypes.POINTER(c_usize)
         c_void_p_p = ctypes.POINTER(c_void_p)
         c_u8 = ctypes.c_uint8
 
         # Memory freeing returns raw pointer via c_void_p so ctypes does not auto-convert to bytes.
         lib.blind_free_cstr.argtypes = [c_void_p]
         lib.blind_free_cstr.restype = None
+
+        lib.blind_free_bytes.argtypes = [c_void_p, c_usize]
+        lib.blind_free_bytes.restype = None
 
         lib.blind_pool_new.argtypes = [c_u64, c_u64]
         lib.blind_pool_new.restype = c_void_p
@@ -129,6 +134,31 @@ class NativeLib:
             c_u64_p,
         ]
         lib.blind_pool_evaluate_u64.restype = c_i32
+
+        lib.blind_pool_evaluate_bin.argtypes = [
+            c_void_p,
+            c_u64,
+            c_char_p,
+            c_usize,
+            c_i64,
+            c_usize_p,
+        ]
+        lib.blind_pool_evaluate_bin.restype = c_void_p
+
+        lib.blind_pool_evaluate_batch_u64.argtypes = [
+            c_void_p,
+            c_u64,
+            c_usize,
+            c_u64_p,
+            c_usize,
+            c_u64_p,
+            c_i64_p,
+            c_u64_p,
+            c_u64_p,
+            c_i32_p,
+            c_u64_p,
+        ]
+        lib.blind_pool_evaluate_batch_u64.restype = c_i32
 
         lib.blind_pool_stats_json.argtypes = [c_void_p]
         lib.blind_pool_stats_json.restype = c_void_p
@@ -186,6 +216,14 @@ class NativeLib:
             return raw.decode("utf-8")
         finally:
             self.lib.blind_free_cstr(ptr)
+
+    def take_bytes(self, ptr: int, length: int) -> bytes:
+        if not ptr:
+            raise RuntimeError("native FFI returned null byte buffer")
+        try:
+            return ctypes.string_at(ptr, length)
+        finally:
+            self.lib.blind_free_bytes(ptr, length)
 
     def take_json(self, ptr: int) -> dict:
         data = json.loads(self.take_cstr(ptr))
