@@ -716,3 +716,159 @@ fn finite_returns_comparable_monomial_euclid_and_budget() {
         "must reject before matrix alloc: {err:?}"
     );
 }
+
+#[test]
+fn finite_returns_comparable_positive_gap_accumulation_parity() {
+    let ub = BitBudget::unbounded();
+    // Exact pos_fir_h4 program (width = 16): (0,1)->(2,3); (2)->(4,8); upper/delayed->0; lower->1.
+    let h = 4usize;
+    let mut n = 4usize;
+    let mut fir_ops = vec![op(&[0, 1], &[], &[2, 3])];
+    let upper: Vec<usize> = (n..n + h).collect();
+    n += h;
+    let delayed: Vec<usize> = (n..n + h + 1).collect();
+    n += h + 1;
+    fir_ops.push(op(&[2], &[], &[upper[0] as u32, delayed[0] as u32]));
+    let mut lower = vec![3usize];
+    lower.extend(n..n + h - 1);
+    n += h - 1;
+    assert_eq!(n, 16);
+    for (stages, target) in [(&upper, 0u32), (&delayed, 0u32), (&lower, 1u32)] {
+        for j in (0..stages.len()).rev() {
+            let dst = if j + 1 == stages.len() {
+                target
+            } else {
+                stages[j + 1] as u32
+            };
+            fir_ops.push(op(&[stages[j] as u32], &[], &[dst]));
+        }
+    }
+
+    let mut init_flip = vec![1u64; n];
+    init_flip[0] = 2;
+    init_flip[1] = 10031;
+    for t in [48u64, 49, 50, 100] {
+        let fr = try_eval_finite_returns(
+            &fir_ops,
+            n,
+            &nats(&init_flip),
+            &Nat::from_u64(t),
+            Some(0),
+            &ub,
+        )
+        .unwrap()
+        .expect("pos_fir_h4 try_comp must handle flip");
+        assert_eval_parity(
+            &fir_ops,
+            n,
+            &init_flip,
+            t,
+            Some(0),
+            &fr,
+            &format!("pos_fir_h4_direct_t{t}"),
+        );
+        let col = eval_l0_collaborative(
+            &fir_ops,
+            n,
+            &nats(&init_flip),
+            &Nat::from_u64(t),
+            Some(0),
+            &ub,
+            true,
+        )
+        .unwrap();
+        assert_eval_parity(
+            &fir_ops,
+            n,
+            &init_flip,
+            t,
+            Some(0),
+            &col,
+            &format!("pos_fir_h4_collab_t{t}"),
+        );
+        if t == 50 {
+            assert_eq!(col.values[0], Nat::from_u64(7303));
+        }
+        if t == 100 {
+            assert_eq!(col.values[0], Nat::from_u64(133_087));
+        }
+    }
+
+    let mut init_pos = vec![1u64; n];
+    init_pos[0] = 100;
+    init_pos[1] = 10;
+    for t in [30u64, 80] {
+        let fr = try_eval_finite_returns(
+            &fir_ops,
+            n,
+            &nats(&init_pos),
+            &Nat::from_u64(t),
+            Some(0),
+            &ub,
+        )
+        .unwrap()
+        .expect("pos_fir_h4 sgn>0");
+        assert_eval_parity(
+            &fir_ops,
+            n,
+            &init_pos,
+            t,
+            Some(0),
+            &fr,
+            &format!("pos_fir_h4_pos_t{t}"),
+        );
+    }
+
+    // 2-bank comparable system: bank 0 starts in sgn > 0 while bank 1 starts in sgn < 0.
+    let two_bank_ops = vec![
+        op(&[0, 1], &[], &[4]),
+        op(&[5], &[], &[0]),
+        op(&[4], &[], &[0, 5]),
+        op(&[2, 3], &[], &[6]),
+        op(&[9], &[], &[2]),
+        op(&[8], &[], &[3]),
+        op(&[7], &[], &[2, 9]),
+        op(&[6], &[], &[7, 8]),
+    ];
+    let two_init = [50u64, 2, 1, 40, 1, 1, 1, 1, 1, 1];
+    for t in [10u64, 30, 80] {
+        let fr = try_eval_finite_returns(
+            &two_bank_ops,
+            10,
+            &nats(&two_init),
+            &Nat::from_u64(t),
+            Some(3),
+            &ub,
+        )
+        .unwrap()
+        .expect("2-bank mixed sign try_comp");
+        assert_eval_parity(
+            &two_bank_ops,
+            10,
+            &two_init,
+            t,
+            Some(3),
+            &fr,
+            &format!("two_bank_mixed_direct_t{t}"),
+        );
+        let col = eval_l0_collaborative(
+            &two_bank_ops,
+            10,
+            &nats(&two_init),
+            &Nat::from_u64(t),
+            Some(3),
+            &ub,
+            true,
+        )
+        .unwrap();
+        assert_eval_parity(
+            &two_bank_ops,
+            10,
+            &two_init,
+            t,
+            Some(3),
+            &col,
+            &format!("two_bank_mixed_collab_t{t}"),
+        );
+    }
+}

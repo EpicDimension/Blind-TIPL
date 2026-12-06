@@ -3,7 +3,9 @@ use blind_ir::CompactOp;
 
 use crate::d0::{MaskKey, NatMatrix, SupportGraph, SupportMatrix};
 use crate::l0::bounds::mk_eval;
-use crate::l0::positive_fir::{try_shortcut_reservoir_step, ReservoirShortcutOutcome as Rso};
+use crate::l0::positive_fir::{
+    pow_reservoir_step, try_shortcut_reservoir_step, ReservoirShortcutOutcome as Rso,
+};
 use crate::literal::check_state_budget;
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -408,20 +410,24 @@ fn try_comp(
             let (nm, m_step, d_step, lg) = mode_edge(ctx.ops, w, &ori, &gam, lag, &sgn, mask);
             if nm == mask {
                 let (mut avail, mut rows, mut idx) = (Vec::new(), Vec::new(), Vec::new());
+                let (mut pos_rows, mut pos_idx) = (Vec::new(), Vec::new());
                 for j in 0..cnt {
-                    let f =
-                        if !gam[j].iter().any(|ch| ch.iter().any(|c| !c.is_zero())) || sgn[j] > 0 {
-                            Nat::ZERO
-                        } else if sgn[j] == 0 {
-                            Nat::ONE
-                        } else {
-                            tn(&gaps[j].neg_ref())
-                        };
-                    if !f.is_zero() {
-                        avail.push(sub1(&f));
-                        rows.push(d_step[j].clone());
-                        idx.push(j);
+                    if !gam[j].iter().any(|ch| ch.iter().any(|c| !c.is_zero())) {
+                        continue;
                     }
+                    if sgn[j] > 0 {
+                        pos_rows.push(d_step[j].clone());
+                        pos_idx.push(j);
+                        continue;
+                    }
+                    let f = if sgn[j] == 0 {
+                        Nat::ONE
+                    } else {
+                        tn(&gaps[j].neg_ref())
+                    };
+                    avail.push(sub1(&f));
+                    rows.push(d_step[j].clone());
+                    idx.push(j);
                 }
                 let (mut sg, key) = (
                     SupportGraph::new(SupportMatrix::from_nat_matrix(&m_step)),
@@ -441,12 +447,27 @@ fn try_comp(
                     });
                 let jump = if rows.is_empty() {
                     let dt = sv_hit.as_ref().map_or_else(|| rem.clone(), Clone::clone);
-                    Some((
-                        m_step.apply_power(&enc, &dt, ctx.bgt)?,
-                        Vec::new(),
-                        dt,
-                        sv_hit.is_some(),
-                    ))
+                    if dt.is_zero() {
+                        None
+                    } else if pos_rows.is_empty() {
+                        Some((
+                            m_step.apply_power(&enc, &dt, ctx.bgt)?,
+                            Vec::new(),
+                            Vec::new(),
+                            dt,
+                            sv_hit.is_some(),
+                        ))
+                    } else {
+                        let (nu_s, pos_debs) = pow_reservoir_step(
+                            m_step.clone(),
+                            pos_rows.clone(),
+                            &enc,
+                            &dt,
+                            None,
+                            ctx.bgt,
+                        )?;
+                        Some((nu_s, Vec::new(), pos_debs, dt, sv_hit.is_some()))
+                    }
                 } else {
                     try_shortcut_reservoir_step(
                         &m_step,
@@ -458,22 +479,42 @@ fn try_comp(
                         sv_hit.as_ref(),
                         ctx.bgt,
                     )?
-                    .map(|o| match o {
-                        Rso::Stopped {
-                            next_u,
-                            next_debits,
-                            steps,
-                        } => (next_u, next_debits, steps, true),
-                        Rso::Jumped {
-                            next_u,
-                            debits,
-                            steps,
-                        } => (next_u, debits, steps, false),
+                    .map(|o| {
+                        let (nu_s, debs, dt, stp) = match o {
+                            Rso::Stopped {
+                                next_u,
+                                next_debits,
+                                steps,
+                            } => (next_u, next_debits, steps, true),
+                            Rso::Jumped {
+                                next_u,
+                                debits,
+                                steps,
+                            } => (next_u, debits, steps, false),
+                        };
+                        let pos_debs = if !dt.is_zero() && !pos_rows.is_empty() {
+                            pow_reservoir_step(
+                                m_step.clone(),
+                                pos_rows.clone(),
+                                &enc,
+                                &dt,
+                                None,
+                                ctx.bgt,
+                            )?
+                            .1
+                        } else {
+                            Vec::new()
+                        };
+                        Ok::<_, EvalError>((nu_s, debs, pos_debs, dt, stp))
                     })
+                    .transpose()?
                 };
-                if let Some((nu_s, debs, dt, stp)) = jump.filter(|(_, _, dt, _)| !dt.is_zero()) {
+                if let Some((nu_s, debs, pos_debs, dt, stp)) =
+                    jump.filter(|(_, _, _, dt, _)| !dt.is_zero())
+                {
                     idx.iter()
                         .zip(&debs)
+                        .chain(pos_idx.iter().zip(&pos_debs))
                         .for_each(|(&j, d)| gaps[j] = gaps[j].add_ref(&si(d)));
                     vals = nu_s[..w].to_vec();
                     shift_gaps(&mut vals, &gaps, &ori, true);
