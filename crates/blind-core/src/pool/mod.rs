@@ -1,40 +1,26 @@
+mod evict;
+
 use blind_bigint::Nat;
 pub use blind_codec::Limits;
 use blind_codec::{decode, encode};
-use blind_ir::{
-    decompose_region, lower_tree, CompactOp, ComponentPart, IrHash, RegionDecomposition, RegionIr,
-};
+use blind_ir::{decompose_region, lower_tree, CompactOp, IrHash, RegionDecomposition, RegionIr};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 use crate::d0::{
-    compile_leaf_matrix, GuardFlowPlan, LeafMatrix, LeafMatrixHash, LeafNode, MaskKey, MatrixHash,
-    NatMatrix, SupportGraph, SupportHash, SupportMatrix,
+    compile_leaf_matrix, GuardFlowPlan, LeafMatrix, LeafMatrixHash, MaskKey, MatrixHash,
+    MatrixPowerCache, NatMatrix, SupportGraph, SupportHash, SupportMatrix,
 };
 use crate::hierarchy::eval_region_with_pool;
 use crate::hierarchy::summary::{build_child_summary, ChildSummary};
 use crate::types::{EvalError, EvalResult, PoolConfig, PoolStats, StopResult};
 
+use evict::{
+    decomp_approx_bytes, get_or_insert_guard, leaf_matrix_approx_bytes, update_min_pid, CacheEntry,
+    CachedDecomp, EvictHeap, EvictKey, GuardKey,
+};
+
 const MAX_LEAF_REL_VARS: usize = 8;
-
-#[derive(Clone, Debug)]
-enum CachedDecomp {
-    Singleton,
-    Multi(Arc<RegionDecomposition>),
-}
-
-#[derive(Clone, Debug)]
-struct CacheEntry<T> {
-    value: T,
-    bytes: usize,
-    last_used: u64,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum GuardKey {
-    Leaf(LeafMatrixHash),
-    Ir(IrHash),
-}
 
 /// Content-addressed interning & LRU memory-governed execution Pool.
 pub struct Pool {
@@ -42,6 +28,8 @@ pub struct Pool {
     clock: u64,
     tracked_bytes: usize,
     stats: PoolStats,
+    evict_heap: EvictHeap,
+    power_cache: MatrixPowerCache,
     pid_index: FxHashMap<(Nat, Limits), IrHash>,
     ir_cache: FxHashMap<IrHash, CacheEntry<Arc<RegionIr>>>,
     decomp_cache: FxHashMap<IrHash, CacheEntry<CachedDecomp>>,
@@ -81,6 +69,8 @@ impl Pool {
             clock: 0,
             tracked_bytes: 0,
             stats,
+            evict_heap: EvictHeap::default(),
+            power_cache: MatrixPowerCache::default(),
             pid_index: FxHashMap::default(),
             ir_cache: FxHashMap::default(),
             decomp_cache: FxHashMap::default(),
@@ -106,6 +96,11 @@ impl Pool {
     #[must_use]
     pub const fn config(&self) -> PoolConfig {
         self.config
+    }
+
+    #[must_use]
+    pub const fn power_cache(&self) -> &MatrixPowerCache {
+        &self.power_cache
     }
 
     #[must_use]
@@ -139,8 +134,10 @@ impl Pool {
             let now = self.tick();
             if let Some(entry) = self.ir_cache.get_mut(&hash) {
                 entry.last_used = now;
+                let ir = Arc::clone(&entry.value);
                 self.stats.ir_hits += 1;
-                return Ok(Arc::clone(&entry.value));
+                self.record_touch(now, EvictKey::Ir(hash));
+                return Ok(ir);
             }
         }
         self.stats.ir_misses += 1;
@@ -195,7 +192,9 @@ impl Pool {
     ) -> Option<LeafMatrixHash> {
         if let Some(entry) = self.leaf_matrices.get_mut(&ir_hash) {
             entry.last_used = now;
-            return Some(entry.value.hash);
+            let h = entry.value.hash;
+            self.record_touch(now, EvictKey::LeafMatrix(ir_hash));
+            return Some(h);
         }
         let lm = compile_leaf_matrix(ops, width, MAX_LEAF_REL_VARS)?;
         let h = lm.hash;
@@ -209,6 +208,7 @@ impl Pool {
                 last_used: now,
             },
         );
+        self.record_touch(now, EvictKey::LeafMatrix(ir_hash));
         Some(h)
     }
 
@@ -217,6 +217,7 @@ impl Pool {
         let now = self.tick();
         if let Some(entry) = self.ir_cache.get_mut(&hash) {
             entry.last_used = now;
+            self.record_touch(now, EvictKey::Ir(hash));
             return hash;
         }
         let bytes = ir.approx_bytes();
@@ -230,6 +231,7 @@ impl Pool {
             },
         );
         self.dirty_irs.insert(hash);
+        self.record_touch(now, EvictKey::Ir(hash));
         hash
     }
 
@@ -241,8 +243,10 @@ impl Pool {
         let now = self.tick();
         let mat_arc = if let Some(entry) = self.matrix_cache.get_mut(&mhash) {
             entry.last_used = now;
+            let arc = Arc::clone(&entry.value);
             self.stats.matrix_hits += 1;
-            Arc::clone(&entry.value)
+            self.record_touch(now, EvictKey::Matrix(mhash));
+            arc
         } else {
             self.stats.matrix_misses += 1;
             let bytes = mat.approx_bytes();
@@ -257,6 +261,7 @@ impl Pool {
                 },
             );
             self.dirty_matrices.insert(mhash);
+            self.record_touch(now, EvictKey::Matrix(mhash));
             arc
         };
 
@@ -265,6 +270,7 @@ impl Pool {
         if let Some(entry) = self.support_cache.get_mut(&shash) {
             entry.last_used = now;
             self.stats.support_hits += 1;
+            self.record_touch(now, EvictKey::Support(shash));
         } else {
             self.stats.support_misses += 1;
             let sgraph = SupportGraph::new(smat);
@@ -279,100 +285,10 @@ impl Pool {
                 },
             );
             self.dirty_supports.insert(shash);
+            self.record_touch(now, EvictKey::Support(shash));
         }
 
         (mhash, shash, mat_arc)
-    }
-
-    pub fn insert_loaded_ir(&mut self, ir: Arc<RegionIr>) {
-        let (h, b) = (ir.ir_hash, ir.approx_bytes());
-        if insert_cold(
-            &mut self.ir_cache,
-            h,
-            ir,
-            b,
-            &mut self.clock,
-            &mut self.tracked_bytes,
-        ) {
-            self.stats.disk_loads += 1;
-        }
-    }
-
-    pub fn insert_loaded_d0_link(
-        &mut self,
-        ir_hash: IrHash,
-        mat_hash: MatrixHash,
-        sup_hash: SupportHash,
-    ) {
-        if self
-            .d0_ir_to_pair
-            .insert(ir_hash, (mat_hash, sup_hash))
-            .is_none()
-        {
-            self.stats.disk_loads += 1;
-        }
-    }
-
-    /// Insert a persisted `(pid, limits) -> ir_hash` mapping loaded from disk without dirtying.
-    pub fn insert_loaded_pid_index(&mut self, pid: Nat, limits: Limits, ir_hash: IrHash) {
-        if self.pid_index.insert((pid, limits), ir_hash).is_none() {
-            self.stats.disk_loads += 1;
-        }
-    }
-
-    pub fn insert_loaded_matrix(&mut self, mat: NatMatrix) {
-        let (h, b) = (mat.hash, mat.approx_bytes());
-        if insert_cold(
-            &mut self.matrix_cache,
-            h,
-            Arc::new(mat),
-            b,
-            &mut self.clock,
-            &mut self.tracked_bytes,
-        ) {
-            self.stats.disk_loads += 1;
-        }
-    }
-
-    pub fn insert_loaded_support(&mut self, graph: SupportGraph) {
-        let (h, b) = (graph.matrix.hash, graph.approx_bytes());
-        if insert_cold(
-            &mut self.support_cache,
-            h,
-            graph,
-            b,
-            &mut self.clock,
-            &mut self.tracked_bytes,
-        ) {
-            self.stats.disk_loads += 1;
-        }
-    }
-
-    pub fn insert_loaded_summary(&mut self, ir_hash: IrHash, summary: ChildSummary) {
-        let b = summary.approx_bytes();
-        if insert_cold(
-            &mut self.child_summaries,
-            ir_hash,
-            summary,
-            b,
-            &mut self.clock,
-            &mut self.tracked_bytes,
-        ) {
-            self.stats.disk_loads += 1;
-        }
-    }
-
-    /// Insert a persisted reverse `(kind, hash) -> min_pid` mapping loaded from disk
-    /// without marking it dirty.
-    pub fn insert_loaded_reverse_pid(&mut self, kind: u8, hash: [u8; 16], min_pid: Nat) {
-        let changed = match kind {
-            1 => update_min_pid(&mut self.reverse_matrix_pids, MatrixHash(hash), &min_pid),
-            2 => update_min_pid(&mut self.reverse_leaf_pids, LeafMatrixHash(hash), &min_pid),
-            _ => false,
-        };
-        if changed {
-            self.stats.disk_loads += 1;
-        }
     }
 
     #[must_use]
@@ -400,10 +316,12 @@ impl Pool {
         let now = self.tick();
         if let Some(entry) = self.decomp_cache.get_mut(&hash) {
             entry.last_used = now;
-            return match &entry.value {
+            let res = match &entry.value {
                 CachedDecomp::Singleton => None,
                 CachedDecomp::Multi(d) => Some(Arc::clone(d)),
             };
+            self.record_touch(now, EvictKey::Decomp(hash));
+            return res;
         }
         let decomp = decompose_region(region);
         if decomp.parts.len() <= 1 && decomp.write_only_sinks.is_empty() {
@@ -416,6 +334,7 @@ impl Pool {
                     last_used: now,
                 },
             );
+            self.record_touch(now, EvictKey::Decomp(hash));
             self.enforce_budget();
             return None;
         }
@@ -430,6 +349,7 @@ impl Pool {
                 last_used: now,
             },
         );
+        self.record_touch(now, EvictKey::Decomp(hash));
         self.enforce_budget();
         Some(decomp)
     }
@@ -551,6 +471,7 @@ impl Pool {
         if let Some(entry) = self.child_summaries.get_mut(&ir_hash) {
             entry.last_used = now;
             self.stats.summary_hits += 1;
+            self.record_touch(now, EvictKey::Summary(ir_hash));
             return;
         }
         let _ = self.build_and_insert_child_summary(region, now);
@@ -561,8 +482,10 @@ impl Pool {
         let now = self.tick();
         if let Some(entry) = self.child_summaries.get_mut(&ir_hash) {
             entry.last_used = now;
+            let val = entry.value.clone();
             self.stats.summary_hits += 1;
-            return entry.value.clone();
+            self.record_touch(now, EvictKey::Summary(ir_hash));
+            return val;
         }
         self.build_and_insert_child_summary(region, now)
     }
@@ -595,8 +518,22 @@ impl Pool {
             },
         );
         self.dirty_summaries.insert(ir_hash);
+        self.record_touch(now, EvictKey::Summary(ir_hash));
         self.enforce_budget();
         summary
+    }
+
+    #[inline]
+    pub fn eval_d0_cached(
+        &mut self,
+        ir_hash: IrHash,
+        ops: &[CompactOp],
+        width: usize,
+        initial: &[Nat],
+        steps: &Nat,
+        stop_variable: Option<usize>,
+    ) -> Result<EvalResult, EvalError> {
+        self.eval_pure_d0_cached(ir_hash, ops, width, initial, steps, stop_variable)
     }
 
     pub fn eval_pure_d0_cached(
@@ -623,8 +560,6 @@ impl Pool {
             }
         }
 
-        let budget = self.config.bit_budget;
-
         if let Some(sv) = stop_variable {
             if !self.matrix_cache.contains_key(&mhash) || !self.support_cache.contains_key(&shash) {
                 let mat = NatMatrix::from_d0_ops(ops, width);
@@ -634,10 +569,12 @@ impl Pool {
                 if let Some(me) = self.matrix_cache.get_mut(&mhash) {
                     me.last_used = now;
                     self.stats.matrix_hits += 1;
+                    self.record_touch(now, EvictKey::Matrix(mhash));
                 }
                 if let Some(se) = self.support_cache.get_mut(&shash) {
                     se.last_used = now;
                     self.stats.support_hits += 1;
+                    self.record_touch(now, EvictKey::Support(shash));
                 }
             }
             let mat = Arc::clone(&self.matrix_cache[&mhash].value);
@@ -657,7 +594,7 @@ impl Pool {
                 StopResult::Found(t) if &t <= steps => (t.clone(), StopResult::Found(t), true),
                 known => (steps.clone(), known, false),
             };
-            let values = mat.apply_power(initial, &t_eval, &budget)?;
+            let values = self.run_power_cached(&mat, initial, &t_eval)?;
             return Ok(EvalResult {
                 values,
                 steps: t_eval,
@@ -669,20 +606,50 @@ impl Pool {
         let now = self.tick();
         let mat = if let Some(me) = self.matrix_cache.get_mut(&mhash) {
             me.last_used = now;
+            let arc = Arc::clone(&me.value);
             self.stats.matrix_hits += 1;
-            Arc::clone(&me.value)
+            self.record_touch(now, EvictKey::Matrix(mhash));
+            arc
         } else {
             let mat = NatMatrix::from_d0_ops(ops, width);
             self.intern_matrix_and_support(mat).2
         };
 
-        let values = mat.apply_power(initial, steps, &budget)?;
+        let values = self.run_power_cached(&mat, initial, steps)?;
         Ok(EvalResult {
             values,
             steps: steps.clone(),
             first_zero: StopResult::Never,
             terminated: false,
         })
+    }
+
+    fn run_power_cached(
+        &mut self,
+        mat: &NatMatrix,
+        initial: &[Nat],
+        steps: &Nat,
+    ) -> Result<Vec<Nat>, EvalError> {
+        let now = self.tick();
+        let (values, touches) = match self.power_cache.eval_power(
+            mat,
+            initial,
+            steps,
+            &self.config.bit_budget,
+            self.config.max_ram_bytes,
+            now,
+            &mut self.tracked_bytes,
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                self.rebuild_evict_heap();
+                self.enforce_budget();
+                return Err(err);
+            }
+        };
+        self.record_power_touches(&touches);
+        self.enforce_budget();
+        Ok(values)
     }
 
     pub fn eval_guard_flow(
@@ -723,6 +690,7 @@ impl Pool {
             self.tracked_bytes = self.tracked_bytes.saturating_sub(old_bytes) + entry.bytes;
             r
         };
+        self.record_touch(now, EvictKey::GuardFlow(key));
         self.enforce_budget();
         Ok(res)
     }
@@ -737,186 +705,26 @@ impl Pool {
     ) -> Result<EvalResult, EvalError> {
         eval_region_with_pool(self, region, initial, steps, stop_variable)
     }
-
-    /// Evict cold LRU entries until `tracked_bytes <= config.max_ram_bytes`.
-    #[inline]
-    pub fn enforce_budget(&mut self) {
-        if self.tracked_bytes <= self.config.max_ram_bytes {
-            return;
-        }
-        self.enforce_budget_slow();
-    }
-
-    fn enforce_budget_slow(&mut self) {
-        while self.tracked_bytes > self.config.max_ram_bytes {
-            // Find globally oldest entry across caches.
-            #[derive(Clone, Copy)]
-            enum Victim {
-                Matrix(MatrixHash),
-                Support(SupportHash),
-                LeafMatrix(IrHash),
-                GuardFlow(GuardKey),
-                Summary(IrHash),
-                Decomp(IrHash),
-                Ir(IrHash),
-            }
-
-            let mut best: Option<(u64, Victim)> = None;
-            macro_rules! scan {
-                ($map:expr, $ctor:path) => {
-                    for (&h, e) in &$map {
-                        if best.is_none_or(|(t, _)| e.last_used < t) {
-                            best = Some((e.last_used, $ctor(h)));
-                        }
-                    }
-                };
-            }
-            scan!(self.guard_flows, Victim::GuardFlow);
-            scan!(self.leaf_matrices, Victim::LeafMatrix);
-            scan!(self.support_cache, Victim::Support);
-            scan!(self.matrix_cache, Victim::Matrix);
-            scan!(self.child_summaries, Victim::Summary);
-            scan!(self.decomp_cache, Victim::Decomp);
-            scan!(self.ir_cache, Victim::Ir);
-
-            let Some((_, victim)) = best else {
-                break;
-            };
-            let removed_bytes = match victim {
-                Victim::Matrix(h) => {
-                    self.dirty_matrices.remove(&h);
-                    self.matrix_cache.remove(&h).map_or(0, |e| e.bytes)
-                }
-                Victim::Support(h) => {
-                    self.dirty_supports.remove(&h);
-                    self.support_cache.remove(&h).map_or(0, |e| e.bytes)
-                }
-                Victim::LeafMatrix(h) => self.leaf_matrices.remove(&h).map_or(0, |e| e.bytes),
-                Victim::GuardFlow(h) => self.guard_flows.remove(&h).map_or(0, |e| e.bytes),
-                Victim::Summary(h) => {
-                    self.dirty_summaries.remove(&h);
-                    self.child_summaries.remove(&h).map_or(0, |e| e.bytes)
-                }
-                Victim::Decomp(h) => self.decomp_cache.remove(&h).map_or(0, |e| e.bytes),
-                Victim::Ir(h) => {
-                    self.pid_index.retain(|_, v| *v != h);
-                    self.dirty_pid_index
-                        .retain(|k| self.pid_index.contains_key(k));
-                    self.dirty_irs.remove(&h);
-                    self.ir_cache.remove(&h).map_or(0, |e| e.bytes)
-                }
-            };
-            self.tracked_bytes = self.tracked_bytes.saturating_sub(removed_bytes);
-            self.stats.evictions += 1;
-        }
-    }
-}
-
-fn insert_cold<K: Eq + core::hash::Hash, V>(
-    map: &mut FxHashMap<K, CacheEntry<V>>,
-    key: K,
-    value: V,
-    bytes: usize,
-    clock: &mut u64,
-    tracked_bytes: &mut usize,
-) -> bool {
-    if map.contains_key(&key) {
-        return false;
-    }
-    *clock = clock.wrapping_add(1);
-    *tracked_bytes += bytes;
-    map.insert(
-        key,
-        CacheEntry {
-            value,
-            bytes,
-            last_used: *clock,
-        },
-    );
-    true
-}
-
-fn update_min_pid<K: Eq + core::hash::Hash>(
-    map: &mut FxHashMap<K, Nat>,
-    key: K,
-    pid: &Nat,
-) -> bool {
-    match map.get_mut(&key) {
-        Some(existing) if pid < existing => {
-            *existing = pid.clone();
-            true
-        }
-        Some(_) => false,
-        None => {
-            map.insert(key, pid.clone());
-            true
-        }
-    }
-}
-
-fn get_or_insert_guard<'a, K: Eq + core::hash::Hash>(
-    map: &'a mut FxHashMap<K, CacheEntry<GuardFlowPlan>>,
-    key: K,
-    (ops, width, now): (&[CompactOp], usize, u64),
-    (tracked_bytes, stats): (&mut usize, &mut PoolStats),
-) -> &'a mut CacheEntry<GuardFlowPlan> {
-    if map.contains_key(&key) {
-        stats.guard_face_hits += 1;
-        return map.get_mut(&key).unwrap();
-    }
-    stats.guard_face_misses += 1;
-    let gf = GuardFlowPlan::new(ops.to_vec(), width);
-    let bytes = gf.approx_bytes();
-    *tracked_bytes += bytes;
-    map.entry(key).or_insert(CacheEntry {
-        value: gf,
-        bytes,
-        last_used: now,
-    })
-}
-
-fn leaf_matrix_approx_bytes(lm: &LeafMatrix) -> usize {
-    let mut total =
-        core::mem::size_of::<LeafMatrix>() + lm.nodes.capacity() * core::mem::size_of::<LeafNode>();
-    for node in &lm.nodes {
-        if let LeafNode::Leaf { mat, .. } = node {
-            total += mat.approx_bytes();
-        }
-    }
-    total
-}
-
-fn decomp_approx_bytes(d: &RegionDecomposition) -> usize {
-    let mut total = core::mem::size_of::<RegionDecomposition>()
-        + d.parts.capacity() * core::mem::size_of::<ComponentPart>()
-        + (d.untouched_vars.capacity() + d.write_only_sinks.capacity()) * 4;
-    for part in &d.parts {
-        total += (part.local_to_parent.capacity() + part.additive_local_sinks.capacity()) * 4
-            + part.region.approx_bytes();
-    }
-    total
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use blind_codec::Limits;
+    use blind_ir::region_from_flat_ops;
 
     #[test]
     fn decomp_cache_reuses_and_evicts_under_budget() {
-        use blind_ir::region_from_flat_ops;
         let mut pool = Pool::new(PoolConfig {
             max_ram_bytes: 2048,
             ..PoolConfig::default()
         });
-        // Singleton region returns None without duplicating RegionIr in decomp_cache.
         let ir = pool
             .analyze(&Nat::from_u64(1771), &Limits::l0(), None)
             .unwrap();
         assert!(pool.get_or_decompose(&ir).is_none());
         assert!(pool.get_or_decompose(&ir).is_none());
 
-        // Multi-component region caches and shares Arc<RegionDecomposition>.
         let multi = region_from_flat_ops(
             vec![
                 CompactOp::from_slices(&[0], &[], &[1]),
@@ -990,5 +798,124 @@ mod tests {
             pool.lookup_leaf_matrix_pid(&lm_b.hash),
             Some(&pid_b.min(pid_a))
         );
+    }
+
+    #[test]
+    fn eval_d0_cached_warms_fib_scc_and_unipotent_12var() {
+        let mut pool = Pool::default();
+        let fib_ir = region_from_flat_ops(
+            vec![
+                CompactOp::from_slices(&[0], &[], &[1, 2]),
+                CompactOp::from_slices(&[1], &[], &[0]),
+                CompactOp::from_slices(&[2], &[], &[1]),
+            ],
+            3,
+        );
+        let (x_fib, t200) = ([Nat::ONE, Nat::ONE, Nat::ZERO], Nat::from_u64(200));
+        let r1 = pool.evaluate(&fib_ir, &x_fib, &t200, None).unwrap();
+        let r2 = pool.evaluate(&fib_ir, &x_fib, &t200, None).unwrap();
+        let mat_fib = NatMatrix::from_d0_ops(fib_ir.flat_ops().unwrap(), 3);
+        let exp_fib = mat_fib
+            .apply_binary_power_vec(&x_fib, &t200, &pool.config().bit_budget)
+            .unwrap();
+        assert_eq!((&r1.values, &r1.values), (&r2.values, &exp_fib));
+        assert!(pool.power_cache().product_hits >= 1);
+
+        let mut scc_ops = Vec::new();
+        for blk in 0..3u32 {
+            let b = blk * 4;
+            scc_ops.push(CompactOp::from_slices(&[b], &[], &[b + 2]));
+            scc_ops.push(CompactOp::from_slices(&[b + 1], &[], &[b + 3]));
+            scc_ops.push(CompactOp::from_slices(&[b + 2], &[], &[b + 1]));
+            let mut dst = vec![b];
+            if blk < 2 {
+                dst.push(b + 4);
+            }
+            scc_ops.push(CompactOp::from_slices(&[b + 3], &[], &dst));
+        }
+        let scc_ir = region_from_flat_ops(scc_ops, 12);
+        let mut xs = vec![Nat::ZERO; 12];
+        (xs[0], xs[4], xs[8]) = (Nat::from_u64(2), Nat::ONE, Nat::from_u64(3));
+        let t1e9 = Nat::from_u64(1_000_000_000);
+        let s1 = pool.evaluate(&scc_ir, &xs, &t1e9, None).unwrap();
+        let hits_before = pool.power_cache().product_hits;
+        let s2 = pool.evaluate(&scc_ir, &xs, &t1e9, None).unwrap();
+        let mat_scc = NatMatrix::from_d0_ops(scc_ir.flat_ops().unwrap(), 12);
+        let exp_scc = mat_scc
+            .apply_binary_power_vec(&xs, &t1e9, &pool.config().bit_budget)
+            .unwrap();
+        assert_eq!(
+            (&s1.values, &s1.values, pool.power_cache().product_hits),
+            (&s2.values, &exp_scc, hits_before + 1)
+        );
+
+        let mut uni_ops = Vec::new();
+        for i in (0..12u32).rev() {
+            uni_ops.push(CompactOp::from_slices(&[i], &[], &[12]));
+            if i + 1 < 12 {
+                uni_ops.push(CompactOp::from_slices(&[12], &[], &[i, i + 1]));
+            } else {
+                uni_ops.push(CompactOp::from_slices(&[12], &[], &[i]));
+            }
+        }
+        let uni_ir = region_from_flat_ops(uni_ops, 13);
+        let mut xu: Vec<Nat> = (1..=12).map(Nat::from_u64).collect();
+        xu.push(Nat::ZERO);
+        let p2 = |k| {
+            Nat::from_u64(2)
+                .pow_u64_budget(k, &pool.config().bit_budget)
+                .unwrap()
+        };
+        let (t96, t512) = (p2(96).add_u64(31337), p2(512).add_u64(7));
+        let ph_before = pool.power_cache().plan_hits;
+        let u96 = pool.evaluate(&uni_ir, &xu, &t96, None).unwrap();
+        let u512 = pool.evaluate(&uni_ir, &xu, &t512, None).unwrap();
+        assert!(pool.power_cache().plan_hits > ph_before);
+        assert_eq!(
+            (&u96.values[0], &u96.values[1]),
+            (&Nat::ONE, &t96.add_u64(2))
+        );
+        assert_eq!(
+            (&u512.values[0], &u512.values[1]),
+            (&Nat::ONE, &t512.add_u64(2))
+        );
+        assert!(u512.values[11].bit_len() > 2500);
+    }
+
+    #[test]
+    fn tight_ram_indexed_heap_evicts_lru_and_recooks() {
+        let mut pool = Pool::new(PoolConfig {
+            max_ram_bytes: 2048,
+            ..PoolConfig::default()
+        });
+        let hot_ir = region_from_flat_ops(
+            vec![
+                CompactOp::from_slices(&[0], &[], &[1, 2]),
+                CompactOp::from_slices(&[1], &[], &[0]),
+                CompactOp::from_slices(&[2], &[], &[1]),
+            ],
+            3,
+        );
+        let (hot_x, t50) = ([Nat::ONE, Nat::ONE, Nat::ZERO], Nat::from_u64(50));
+        let expected = pool.evaluate(&hot_ir, &hot_x, &t50, None).unwrap().values;
+        for step in 0..40u32 {
+            let (a, b) = (1 + (step % 7), 1 + ((step / 7) % 6));
+            let cold = region_from_flat_ops(
+                vec![
+                    CompactOp::from_slices(&[0], &[], &[a]),
+                    CompactOp::from_slices(&[a], &[], &[8]),
+                    CompactOp::from_slices(&[b], &[], &[0]),
+                ],
+                9,
+            );
+            let _ = pool.evaluate(&cold, &[Nat::ONE; 9], &t50, None).unwrap();
+            assert_eq!(
+                pool.evaluate(&hot_ir, &hot_x, &t50, None).unwrap().values,
+                expected
+            );
+            assert!(pool.stats().tracked_bytes <= 2048);
+        }
+        assert!(pool.stats().evictions > 0);
+        assert!(pool.evict_heap.len() <= pool.live_cache_entries() * 2 + 64);
     }
 }
