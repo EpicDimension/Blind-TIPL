@@ -1,4 +1,4 @@
-use blind_bigint::{BitBudget, Nat, SignedInt};
+use blind_bigint::{BitBudget, LimitError, Nat, SignedInt};
 use blind_ir::{CompactOp, Hasher128};
 use core::fmt;
 
@@ -300,11 +300,15 @@ impl NatMatrix {
         Some(targets)
     }
 
-    /// Apply `M^T * x` using the 4 clean power engines:
+    /// Apply `M^T * x` using the exact D0 power engines:
     /// 1) Zero/Identity/small-T matvec,
     /// 2) Functional graph cycle decomposition in O(n log T),
-    /// 3) Cayley-Hamilton minimal polynomial for small cores (n <= 4),
-    /// 4) Binary matrix exponentiation.
+    /// 3) Exact unipotent binomial solver `(I + N)^T * x`,
+    /// 4) Active-coordinate reduction (`PreparedMatrix`),
+    /// 5) Transient zero-axis core peeling (`n > 4`),
+    /// 6) SCC / sparse CSR decomposition (`n > 4`),
+    /// 7) Cayley-Hamilton minimal polynomial (`2 <= n <= 16`, heuristic-guarded),
+    /// 8) Binary matrix exponentiation.
     pub fn apply_power(
         &self,
         x: &[Nat],
@@ -339,13 +343,23 @@ impl NatMatrix {
             return apply_functional_power(&edges, x, steps, budget);
         }
 
+        // Engine 2.5: Exact unipotent binomial solver (I + N)^T * x.
+        if let Some(res) = crate::d0::power::try_apply_unipotent_power(self, x, steps, budget)? {
+            return Ok(res);
+        }
+
+        // Engine 2.75: Active-coordinate reduction (strip dead zero row+col variables).
+        if let Some(prep) = crate::d0::power::PreparedMatrix::from_matrix(self) {
+            return prep.apply_with(x, |core, sub_x| core.apply_power(sub_x, steps, budget));
+        }
+
         // Engine 3: Cayley-Hamilton for small cores (2 <= n <= 4).
         if (2..=4).contains(&self.rows) {
-            return self.apply_cayley_hamilton(x, steps, budget);
+            return crate::d0::power::apply_cayley_hamilton(self, x, steps, budget);
         }
 
         // Engine 3.5: Transient zero-row and zero-column core peeling for n > 4.
-        if let Some(peeled) = self.try_peel_core_power(x, steps, budget)? {
+        if let Some(peeled) = try_peel_core_power(self, x, steps, budget)? {
             return Ok(peeled);
         }
 
@@ -354,6 +368,17 @@ impl NatMatrix {
             if let Some(scc_res) = crate::d0::scc::try_apply_scc_power(self, x, steps, budget)? {
                 return Ok(scc_res);
             }
+        }
+
+        // Engine 3.9: Cayley-Hamilton for medium matrices (5 <= n <= 16) under heuristic.
+        if (5..=16).contains(&self.rows)
+            && crate::d0::power::should_use_cayley_hamilton(
+                self.rows,
+                steps,
+                crate::d0::power::max_entry_bits(self),
+            )
+        {
+            return crate::d0::power::apply_cayley_hamilton(self, x, steps, budget);
         }
 
         // Engine 4: Binary exponentiation M^T * x via M^{2^k} applied to vector.
@@ -372,70 +397,24 @@ impl NatMatrix {
         Self::from_dense(m, m, data)
     }
 
-    /// Peel permanently-zero rows (after `row_depth` steps) and write-only sink columns
-    /// (last `col_depth` steps) to reduce `n > 4` matrices down to their recurrent core.
-    fn try_peel_core_power(
-        &self,
-        x: &[Nat],
-        steps: &Nat,
-        budget: &BitBudget,
-    ) -> Result<Option<Vec<Nat>>, EvalError> {
-        let n = self.rows;
-        let (perm_zero, row_depth) = peel_zero_axes(n, |r, c| self.get(r, c).is_zero());
-
-        if row_depth == 0 {
-            let (dead_col, col_depth) = peel_zero_axes(n, |c, r| self.get(r, c).is_zero());
-            if col_depth == 0 {
-                return Ok(None);
-            }
-            return apply_with_col_peel(self, x, steps, &dead_col, col_depth, budget);
+    pub(crate) fn submatrix_rows(&self, rows: &[usize]) -> Self {
+        let mut data = Vec::with_capacity(rows.len() * self.cols);
+        for &r in rows {
+            let row_start = r * self.cols;
+            data.extend_from_slice(&self.data[row_start..row_start + self.cols]);
         }
+        Self::from_dense(rows.len(), self.cols, data)
+    }
 
-        if let Some(t) = steps.to_u64() {
-            if t <= row_depth as u64 {
-                if t <= 64 {
-                    let mut cur = x.to_vec();
-                    for _ in 0..t {
-                        cur = self.mul_vec(&cur, budget)?;
-                    }
-                    return Ok(Some(cur));
-                }
-                return Ok(None);
+    pub(crate) fn submatrix_cols(&self, cols: &[usize]) -> Self {
+        let mut data = Vec::with_capacity(self.rows * cols.len());
+        for r in 0..self.rows {
+            let row_start = r * self.cols;
+            for &c in cols {
+                data.push(self.data[row_start + c].clone());
             }
         }
-
-        let mut cur = x.to_vec();
-        for _ in 0..row_depth {
-            cur = self.mul_vec(&cur, budget)?;
-        }
-        let alive: Vec<usize> = (0..n).filter(|&i| !perm_zero[i]).collect();
-        if alive.is_empty() {
-            return Ok(Some(vec![Nat::ZERO; n]));
-        }
-
-        let rem = steps.sub_u64_checked(row_depth as u64).unwrap();
-        let sub_m = self.submatrix(&alive);
-        let sub_x: Vec<Nat> = alive.iter().map(|&i| cur[i].clone()).collect();
-        let (dead_col, col_depth) = peel_zero_axes(sub_m.rows, |c, r| sub_m.get(r, c).is_zero());
-        let sub_res = if col_depth == 0 {
-            sub_m.apply_power(&sub_x, &rem, budget)?
-        } else if let Some(res) =
-            apply_with_col_peel(&sub_m, &sub_x, &rem, &dead_col, col_depth, budget)?
-        {
-            res
-        } else if let Some(edges) = sub_m.as_functional_graph() {
-            apply_functional_power(&edges, &sub_x, &rem, budget)?
-        } else if (2..=4).contains(&sub_m.rows) {
-            sub_m.apply_cayley_hamilton(&sub_x, &rem, budget)?
-        } else {
-            sub_m.apply_binary_power_vec(&sub_x, &rem, budget)?
-        };
-
-        let mut out = vec![Nat::ZERO; n];
-        for (&orig_idx, val) in alive.iter().zip(sub_res) {
-            out[orig_idx] = val;
-        }
-        Ok(Some(out))
+        Self::from_dense(self.rows, cols.len(), data)
     }
 
     /// Compute `M^T` explicitly (capped by `BitBudget`).
@@ -487,50 +466,10 @@ impl NatMatrix {
         }
         Ok(cur)
     }
-
-    /// Exact Cayley-Hamilton power for 2 <= n <= 4 using Faddeev-LeVerrier characteristic polynomial:
-    /// p(t) = t^n + c_{n-1} t^{n-1} + ... + c_0, computing t^T mod p(t) in O(n^2 log T).
-    fn apply_cayley_hamilton(
-        &self,
-        x: &[Nat],
-        steps: &Nat,
-        budget: &BitBudget,
-    ) -> Result<Vec<Nat>, EvalError> {
-        let n = self.rows;
-        // Convert M to SignedInt once (n <= 4 => <= 16 elements).
-        let m: Vec<SignedInt> = self.data.iter().map(SignedInt::from_nat).collect();
-        let char_poly = faddeev_leverrier_char_poly(&m, n);
-        // char_poly is [c_0, c_1, ..., c_{n-1}, 1] (degree n monic).
-        let coeffs = poly_pow_mod_t(steps, &char_poly, n, budget)?;
-
-        // Evaluate sum_{k=0..n} coeffs[k] * (M^k * x) in SignedInt, returning nonnegative Nat.
-        let mut basis_vecs: Vec<Vec<Nat>> = Vec::with_capacity(n);
-        basis_vecs.push(x.to_vec());
-        for k in 1..n {
-            basis_vecs.push(self.mul_vec(&basis_vecs[k - 1], budget)?);
-        }
-
-        let mut out = vec![Nat::ZERO; n];
-        for r in 0..n {
-            let mut sum = SignedInt::ZERO;
-            for k in 0..n {
-                if !coeffs[k].is_zero() && !basis_vecs[k][r].is_zero() {
-                    let term = coeffs[k].mul_ref(&SignedInt::from_nat(&basis_vecs[k][r]));
-                    sum = sum.add_ref(&term);
-                }
-            }
-            let nat = sum
-                .to_nat()
-                .expect("Cayley-Hamilton combination of nonnegative M^k x must be nonnegative");
-            budget.check_value_bits(nat.bit_len())?;
-            out[r] = nat;
-        }
-        Ok(out)
-    }
 }
 
 /// Functional graph evaluation `M^T * x` in `O(n log T)` without matrix multiplications.
-fn apply_functional_power(
+pub(crate) fn apply_functional_power(
     edges: &[Option<(usize, &Nat)>],
     x: &[Nat],
     steps: &Nat,
@@ -641,41 +580,93 @@ fn apply_functional_power(
     Ok(out)
 }
 
-fn faddeev_leverrier_char_poly(m: &[SignedInt], n: usize) -> Vec<SignedInt> {
-    // Returns [c_0, c_1, ..., c_{n-1}, 1] where p(t) = det(tI - M).
-    let mut c = vec![SignedInt::ZERO; n + 1];
-    c[n] = SignedInt::ONE;
-    let mut b = vec![SignedInt::ZERO; n * n];
-    for i in 0..n {
-        b[i * n + i] = SignedInt::ONE;
-    }
+#[inline]
+pub(crate) const fn u128_bit_len(v: u128) -> u64 {
+    (128 - v.leading_zeros()) as u64
+}
 
+#[inline]
+pub(crate) fn step_mul_vec(
+    m: &NatMatrix,
+    x: &[Nat],
+    steps: usize,
+    b: &BitBudget,
+) -> Result<Vec<Nat>, EvalError> {
+    let mut cur = x.to_vec();
+    for _ in 0..steps {
+        cur = m.mul_vec(&cur, b)?;
+    }
+    Ok(cur)
+}
+
+#[inline]
+pub(crate) fn scatter_vec(width: usize, indices: &[usize], vals: Vec<Nat>) -> Vec<Nat> {
+    let mut out = vec![Nat::ZERO; width];
+    for (&idx, v) in indices.iter().zip(vals) {
+        out[idx] = v;
+    }
+    out
+}
+
+pub(crate) fn peel_zero_axes(
+    m: usize,
+    is_zero: impl Fn(usize, usize) -> bool,
+) -> (Vec<bool>, usize) {
+    let (mut dead, mut depth) = (vec![false; m], 0usize);
+    loop {
+        let layer: Vec<usize> = (0..m)
+            .filter(|&a| !dead[a] && (0..m).all(|b| dead[b] || is_zero(a, b)))
+            .collect();
+        if layer.is_empty() {
+            return (dead, depth);
+        }
+        layer.into_iter().for_each(|a| dead[a] = true);
+        depth += 1;
+    }
+}
+
+fn try_peel_core_power(
+    mat: &NatMatrix,
+    x: &[Nat],
+    steps: &Nat,
+    budget: &BitBudget,
+) -> Result<Option<Vec<Nat>>, EvalError> {
+    let Some(plan) = crate::d0::power::TransientPeelPlan::detect(mat, budget, false) else {
+        return Ok(None);
+    };
+    plan.apply_with(mat, x, steps, budget, |core, cx, csteps| {
+        core.apply_power(cx, csteps, budget)
+    })
+}
+
+pub(crate) fn faddeev_leverrier_char_poly(m: &[SignedInt], n: usize) -> Vec<SignedInt> {
+    let (mut c, mut b) = (vec![SignedInt::ZERO; n + 1], vec![SignedInt::ZERO; n * n]);
+    c[n] = SignedInt::ONE;
+    (0..n).for_each(|i| b[i * n + i] = SignedInt::ONE);
     for k in 1..=n {
-        // M * B_{k-1}
         let mut mb = vec![SignedInt::ZERO; n * n];
         for r in 0..n {
-            for col in 0..n {
-                let mut s = SignedInt::ZERO;
-                for t in 0..n {
-                    s = s.add_ref(&m[r * n + t].mul_ref(&b[t * n + col]));
+            for t in 0..n {
+                let mrt = &m[r * n + t];
+                if mrt.is_zero() {
+                    continue;
                 }
-                mb[r * n + col] = s;
+                for col in 0..n {
+                    let btc = &b[t * n + col];
+                    if !btc.is_zero() {
+                        mb[r * n + col] = mb[r * n + col].add_ref(&mrt.mul_ref(btc));
+                    }
+                }
             }
         }
-        let mut tr = SignedInt::ZERO;
-        for i in 0..n {
-            tr = tr.add_ref(&mb[i * n + i]);
-        }
-        let ck = tr
+        let ck = (0..n)
+            .fold(SignedInt::ZERO, |acc, i| acc.add_ref(&mb[i * n + i]))
             .neg_ref()
             .div_exact(k as u64)
-            .expect("exact Faddeev trace");
+            .expect("exact trace");
         c[n - k] = ck.clone();
         if k < n {
-            // B_k = M*B_{k-1} + c_{n-k} * I
-            for i in 0..n {
-                mb[i * n + i] = mb[i * n + i].add_ref(&ck);
-            }
+            (0..n).for_each(|i| mb[i * n + i] = mb[i * n + i].add_ref(&ck));
             b = mb;
         }
     }
@@ -690,133 +681,114 @@ fn poly_mul_mod(
     budget: &BitBudget,
 ) -> Result<Vec<SignedInt>, EvalError> {
     let mut prod = vec![SignedInt::ZERO; 2 * n];
-    for (i, ai) in a.iter().enumerate() {
-        if ai.is_zero() {
-            continue;
-        }
-        for (j, bj) in b.iter().enumerate() {
-            if !bj.is_zero() {
-                prod[i + j] = prod[i + j].add_ref(&ai.mul_ref(bj));
-            }
+    for (i, ai) in a.iter().enumerate().filter(|(_, v)| !v.is_zero()) {
+        for (j, bj) in b.iter().enumerate().filter(|(_, v)| !v.is_zero()) {
+            prod[i + j] = prod[i + j].add_ref(&ai.mul_ref(bj));
         }
     }
-    // Reduce degrees >= n using t^n = -sum_{i=0..n-1} char_poly[i] * t^i.
     for deg in (n..prod.len()).rev() {
         let lead = core::mem::replace(&mut prod[deg], SignedInt::ZERO);
-        if lead.is_zero() {
-            continue;
-        }
-        for i in 0..n {
-            if !char_poly[i].is_zero() {
-                prod[deg - n + i] = prod[deg - n + i].sub_ref(&lead.mul_ref(&char_poly[i]));
+        if !lead.is_zero() {
+            for i in 0..n {
+                if !char_poly[i].is_zero() {
+                    prod[deg - n + i] = prod[deg - n + i].sub_ref(&lead.mul_ref(&char_poly[i]));
+                }
             }
         }
     }
     prod.truncate(n);
     if let Some(limit) = budget.max_value_bits {
-        // Only check bit growth against generous multiple during polynomial reduction
-        // (intermediate cancellations happen in characteristic polynomials).
-        let cap = limit.saturating_mul(4);
+        let cap = if n > 4 {
+            limit.saturating_mul(8).max(256)
+        } else {
+            limit.saturating_mul(4)
+        };
         for v in &prod {
             let bits = v.to_bigint().bits();
             if bits > cap {
-                return Err(EvalError::Budget(
-                    blind_bigint::LimitError::ValueBitsExceeded { bits, limit },
-                ));
+                return Err(EvalError::Budget(LimitError::ValueBitsExceeded {
+                    bits,
+                    limit,
+                }));
             }
         }
     }
     Ok(prod)
 }
 
-fn poly_pow_mod_t(
+pub(crate) fn poly_pow_mod_t(
     steps: &Nat,
     char_poly: &[SignedInt],
     n: usize,
+    ladder: &mut Vec<Vec<SignedInt>>,
     budget: &BitBudget,
 ) -> Result<Vec<SignedInt>, EvalError> {
-    let mut acc = vec![SignedInt::ZERO; n];
-    acc[0] = SignedInt::ONE;
-    let mut base = vec![SignedInt::ZERO; n];
-    base[1] = SignedInt::ONE; // t
-
+    if let Some(t) = steps.to_u64().filter(|&t| (t as usize) < n) {
+        let mut unit = vec![SignedInt::ZERO; n];
+        unit[t as usize] = SignedInt::ONE;
+        return Ok(unit);
+    }
+    let total_bits = steps.bit_len() as usize;
+    while ladder.len() < total_bits {
+        let sq = poly_mul_mod(
+            ladder.last().unwrap(),
+            ladder.last().unwrap(),
+            char_poly,
+            n,
+            budget,
+        )?;
+        ladder.push(sq);
+    }
     let bytes = steps.to_le_bytes();
-    let total_bits = steps.bit_len();
-    for bit_idx in 0..total_bits {
-        let byte = bytes[(bit_idx / 8) as usize];
-        if ((byte >> (bit_idx % 8)) & 1) == 1 {
-            acc = poly_mul_mod(&acc, &base, char_poly, n, budget)?;
-        }
-        if bit_idx + 1 < total_bits {
-            base = poly_mul_mod(&base, &base, char_poly, n, budget)?;
+    let mut acc: Option<Vec<SignedInt>> = None;
+    for (bit_idx, pow_poly) in ladder.iter().enumerate().take(total_bits) {
+        if ((bytes[bit_idx / 8] >> (bit_idx % 8)) & 1) == 1 {
+            acc = Some(match acc {
+                None => pow_poly.clone(),
+                Some(cur) => poly_mul_mod(&cur, pow_poly, char_poly, n, budget)?,
+            });
         }
     }
-    Ok(acc)
+    Ok(acc.unwrap_or_else(|| {
+        let mut one = vec![SignedInt::ZERO; n];
+        one[0] = SignedInt::ONE;
+        one
+    }))
 }
 
-#[inline]
-pub(crate) const fn u128_bit_len(v: u128) -> u64 {
-    (128 - v.leading_zeros()) as u64
-}
-
-fn peel_zero_axes(m: usize, is_zero: impl Fn(usize, usize) -> bool) -> (Vec<bool>, usize) {
-    let mut dead = vec![false; m];
-    let mut depth = 0usize;
-    loop {
-        let mut layer = Vec::new();
-        for (a, &da) in dead.iter().enumerate() {
-            if !da && (0..m).all(|b| dead[b] || is_zero(a, b)) {
-                layer.push(a);
-            }
-        }
-        if layer.is_empty() {
-            break;
-        }
-        for a in layer {
-            dead[a] = true;
-        }
-        depth += 1;
-    }
-    (dead, depth)
-}
-
-fn apply_with_col_peel(
+pub(crate) fn combine_cayley_vec(
     mat: &NatMatrix,
     x: &[Nat],
     steps: &Nat,
-    dead_col: &[bool],
-    col_depth: usize,
+    coeffs: &[SignedInt],
     budget: &BitBudget,
-) -> Result<Option<Vec<Nat>>, EvalError> {
-    let m = mat.rows;
-    let core: Vec<usize> = (0..m).filter(|&i| !dead_col[i]).collect();
-    if let Some(t) = steps.to_u64() {
-        if t <= col_depth as u64 {
-            if t <= 64 {
-                let mut cur = x.to_vec();
-                for _ in 0..t {
-                    cur = mat.mul_vec(&cur, budget)?;
+) -> Result<Vec<Nat>, EvalError> {
+    let n = mat.rows;
+    let max_k = steps.to_u64().map_or(n - 1, |t| (t as usize).min(n - 1));
+    let mut basis_vecs = Vec::with_capacity(max_k + 1);
+    basis_vecs.push(x.to_vec());
+    for k in 1..=max_k {
+        basis_vecs.push(mat.mul_vec(&basis_vecs[k - 1], budget)?);
+    }
+    let mut out = vec![Nat::ZERO; n];
+    for (r, out_r) in out.iter_mut().enumerate() {
+        let sum = basis_vecs
+            .iter()
+            .enumerate()
+            .fold(SignedInt::ZERO, |acc, (k, bv)| {
+                if !coeffs[k].is_zero() && !bv[r].is_zero() {
+                    acc.add_ref(&coeffs[k].mul_ref(&SignedInt::from_nat(&bv[r])))
+                } else {
+                    acc
                 }
-                return Ok(Some(cur));
-            }
-            return Ok(None);
-        }
+            });
+        let nat = sum
+            .to_nat()
+            .expect("Cayley-Hamilton output must be nonnegative");
+        budget.check_value_bits(nat.bit_len())?;
+        *out_r = nat;
     }
-    if core.is_empty() {
-        return Ok(Some(vec![Nat::ZERO; m]));
-    }
-    let core_steps = steps.sub_u64_checked(col_depth as u64).unwrap();
-    let core_m = mat.submatrix(&core);
-    let core_x: Vec<Nat> = core.iter().map(|&i| x[i].clone()).collect();
-    let core_res = core_m.apply_power(&core_x, &core_steps, budget)?;
-    let mut y = vec![Nat::ZERO; m];
-    for (&orig_idx, val) in core.iter().zip(core_res) {
-        y[orig_idx] = val;
-    }
-    for _ in 0..col_depth {
-        y = mat.mul_vec(&y, budget)?;
-    }
-    Ok(Some(y))
+    Ok(out)
 }
 
 #[cfg(test)]
