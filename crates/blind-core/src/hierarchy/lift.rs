@@ -269,10 +269,12 @@ fn try_eval_l1_inner(
         .collect();
     if active.is_empty() {
         let fz = if let Some(sv) = stop {
-            let mut sg = SupportGraph::new(SupportMatrix::from_nat_matrix(&mat));
+            let (_, sh, _) = pool.intern_matrix_and_support(mat.clone());
+            let mut sg = pool.get_support(&sh).unwrap().clone();
             match sg.first_zero(&MaskKey::from_state(initial), sv) {
                 StopResult::Found(t) if &t <= steps => {
-                    return Ok(Some(found_res(mat.apply_power(initial, &t, &b)?, t)))
+                    let vals = pool.eval_matrix_power_cached(&mat, initial, &t)?;
+                    return Ok(Some(found_res(vals, t)));
                 }
                 known => known,
             }
@@ -280,7 +282,7 @@ fn try_eval_l1_inner(
             StopResult::Never
         };
         return Ok(Some(EvalResult {
-            values: mat.apply_power(initial, steps, &b)?,
+            values: pool.eval_matrix_power_cached(&mat, initial, steps)?,
             steps: steps.clone(),
             first_zero: fz,
             terminated: false,
