@@ -1,4 +1,4 @@
-mod evict;
+pub(crate) mod evict;
 
 use blind_bigint::Nat;
 pub use blind_codec::Limits;
@@ -14,6 +14,7 @@ use crate::d0::{
 use crate::hierarchy::eval_region_with_pool;
 use crate::hierarchy::summary::{build_child_summary, ChildSummary};
 use crate::types::{EvalError, EvalResult, PoolConfig, PoolStats, StopResult};
+use evict::HierEntry;
 
 use evict::{
     decomp_approx_bytes, get_or_insert_guard, leaf_matrix_approx_bytes, update_min_pid, CacheEntry,
@@ -38,6 +39,7 @@ pub struct Pool {
     leaf_matrices: FxHashMap<IrHash, CacheEntry<LeafMatrix>>,
     guard_flows: FxHashMap<GuardKey, CacheEntry<GuardFlowPlan>>,
     child_summaries: FxHashMap<IrHash, CacheEntry<ChildSummary>>,
+    hier_cache: FxHashMap<IrHash, CacheEntry<HierEntry>>,
     d0_ir_to_pair: FxHashMap<IrHash, (MatrixHash, SupportHash)>,
     ir_min_pid: FxHashMap<IrHash, Nat>,
     reverse_matrix_pids: FxHashMap<MatrixHash, Nat>,
@@ -79,6 +81,7 @@ impl Pool {
             leaf_matrices: FxHashMap::default(),
             guard_flows: FxHashMap::default(),
             child_summaries: FxHashMap::default(),
+            hier_cache: FxHashMap::default(),
             d0_ir_to_pair: FxHashMap::default(),
             ir_min_pid: FxHashMap::default(),
             reverse_matrix_pids: FxHashMap::default(),
@@ -652,6 +655,27 @@ impl Pool {
         Ok(values)
     }
 
+    pub(crate) fn eval_matrix_power_cached(
+        &mut self,
+        mat: &NatMatrix,
+        initial: &[Nat],
+        steps: &Nat,
+    ) -> Result<Vec<Nat>, EvalError> {
+        self.run_power_cached(mat, initial, steps)
+    }
+
+    pub(crate) fn get_or_build_support_for_d0(&mut self, region: &RegionIr) -> SupportGraph {
+        if let Some(ops) = region.flat_ops() {
+            let mat = NatMatrix::from_d0_ops(ops, region.width);
+            let (_, sh, _) = self.intern_matrix_and_support(mat);
+            self.enforce_budget();
+            return self.support_cache[&sh].value.clone();
+        }
+        SupportGraph::new(SupportMatrix::from_nat_matrix(&NatMatrix::identity(
+            region.width,
+        )))
+    }
+
     pub fn eval_guard_flow(
         &mut self,
         ir_hash: IrHash,
@@ -704,6 +728,17 @@ impl Pool {
         stop_variable: Option<usize>,
     ) -> Result<EvalResult, EvalError> {
         eval_region_with_pool(self, region, initial, steps, stop_variable)
+    }
+
+    /// Evaluate only the earliest zero-crossing date of `stop_variable` on `region`.
+    pub fn first_zero_until(
+        &mut self,
+        region: &RegionIr,
+        initial: &[Nat],
+        steps: &Nat,
+        stop_variable: usize,
+    ) -> Result<StopResult, EvalError> {
+        crate::hierarchy::stop::first_zero_until(self, region, initial, steps, stop_variable)
     }
 }
 
