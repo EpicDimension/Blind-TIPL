@@ -316,12 +316,13 @@ class HierarchyAndA3ParityTests(unittest.TestCase):
 
             with closing(sqlite3.connect(db_path)) as conn:
                 ver = conn.execute("PRAGMA user_version").fetchone()[0]
-                self.assertEqual(ver, 4)
+                self.assertEqual(ver, 5)
                 tables = {
                     row[0]
                     for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
                 }
                 self.assertIn("d0_entries", tables)
+                self.assertIn("hier_entries", tables)
                 self.assertIn("pid_index", tables)
 
             with ba.Pool(max_value_bits=1 << 20) as p2:
