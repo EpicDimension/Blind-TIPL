@@ -318,6 +318,8 @@ fn eval_cut(
     )
 }
 
+type PayStopRes = (Option<Nat>, bool, Option<(Nat, Vec<Nat>)>);
+
 fn sample_payload_stop(
     pool: &mut Pool,
     pay: &Payload,
@@ -326,16 +328,16 @@ fn sample_payload_stop(
     prefix: &Nat,
     stop: usize,
     absorbing: bool,
-) -> Result<Option<(Option<Nat>, bool)>, EvalError> {
+) -> Result<Option<PayStopRes>, EvalError> {
     if prefix.is_zero() {
-        return Ok(Some((None, false)));
+        return Ok(Some((None, false, None)));
     }
     let Some(lsv) = pay.local_of(stop) else {
-        return Ok(Some((None, true)));
+        return Ok(Some((None, true, None)));
     };
     let entry = pay.entry(st);
     if entry[lsv].is_zero() {
-        return Ok(Some((Some(Nat::ZERO), false)));
+        return Ok(Some((Some(Nat::ZERO), false, Some((Nat::ZERO, entry)))));
     }
     if !absorbing && pay.region.width <= 24 {
         let orb = if !pay.region.has_deltas {
@@ -349,19 +351,19 @@ fn sample_payload_stop(
         } else {
             build_child_orbit(&pay.region, &entry, lsv)
         };
-        if let Some(hit) = orb.and_then(|o| clk.sampled(&o, prefix)) {
-            return Ok(Some(hit));
+        if let Some((hit, never)) = orb.and_then(|o| clk.sampled(&o, prefix)) {
+            return Ok(Some((hit, never, None)));
         }
     }
     let limit = clk.ticks(prefix);
     if limit.is_zero() {
-        return Ok(Some((None, false)));
+        return Ok(Some((None, false, Some((Nat::ZERO, entry)))));
     }
     let (mut prior, mut tick, mut cur) = (Nat::ZERO, Nat::ZERO, entry);
     for _ in 0..5 {
         let rem = limit.sub_checked(&tick).unwrap();
         if rem.is_zero() {
-            return Ok(Some((None, false)));
+            return Ok(Some((None, false, Some((tick, cur)))));
         }
         let res = match eval_call_fast(pool, &pay.region, &cur, &rem, Some(lsv)) {
             Ok(r) => r,
@@ -372,23 +374,27 @@ fn sample_payload_stop(
             return Ok(Some((
                 None,
                 matches!(res.first_zero, StopResult::Never) && tick.is_zero(),
+                Some((limit, res.values)),
             )));
         }
         let wanted = tick.add_ref(&res.steps);
         let Some(root) = clk.first(&wanted, prefix, &prior, Some(&limit)) else {
-            return Ok(Some((None, false)));
+            return Ok(Some((None, false, None)));
         };
         let actual = clk.ticks(&root);
-        if absorbing || actual == wanted {
-            return Ok(Some((Some(root), false)));
+        if actual == wanted {
+            return Ok(Some((Some(root), false, Some((actual, res.values)))));
+        }
+        if absorbing {
+            return Ok(Some((Some(root), false, None)));
         }
         let dt = actual.sub_checked(&tick).unwrap();
         cur = eval_call_fast(pool, &pay.region, &cur, &dt, None)?.values;
         if cur[lsv].is_zero() {
-            return Ok(Some((Some(root), false)));
+            return Ok(Some((Some(root), false, Some((actual, cur)))));
         }
         if actual == limit {
-            return Ok(Some((None, false)));
+            return Ok(Some((None, false, Some((limit, cur)))));
         }
         (prior, tick) = (root, actual);
     }
@@ -456,6 +462,7 @@ pub(crate) fn try_run_split(
             CutOutcome::Cut(c) => (c.sub_u64_checked(1).unwrap(), true),
         };
         let mut found = false;
+        let mut cached_pay: Option<(usize, Nat, Vec<Nat>)> = None;
         if let (Some(stop), false) = (sv, prefix.is_zero()) {
             if let Some(oi) = plan
                 .payloads
@@ -463,7 +470,7 @@ pub(crate) fn try_run_split(
                 .position(|p| ((p.sources >> stop) & 1) != 0)
             {
                 let abs = ((plan.payloads[oi].targets >> stop) & 1) == 0;
-                let Some((hit, _)) = sample_payload_stop(
+                let Some((hit, _, eval_cache)) = sample_payload_stop(
                     pool,
                     &plan.payloads[oi],
                     &clocks[oi],
@@ -475,6 +482,9 @@ pub(crate) fn try_run_split(
                 else {
                     break;
                 };
+                if let Some((ct, cv)) = eval_cache {
+                    cached_pay = Some((oi, ct, cv));
+                }
                 if let Some(d) = hit.filter(|d| d <= &prefix) {
                     (prefix, found) = (d, true);
                 }
@@ -513,12 +523,15 @@ pub(crate) fn try_run_split(
                         .expect("nonneg split")
                 })
                 .collect();
-            for (pay, clk) in plan.payloads.iter().zip(&clocks) {
+            for (pi, (pay, clk)) in plan.payloads.iter().zip(&clocks).enumerate() {
                 let ticks = clk.ticks(&prefix);
                 if !ticks.is_zero() {
                     let entry = pay.entry(&cur);
-                    let res = eval_call_fast(pool, &pay.region, &entry, &ticks, None)?;
-                    for ((&v, val), start) in pay.coords.iter().zip(res.values).zip(entry.iter()) {
+                    let vals = match &cached_pay {
+                        Some((ci, ct, cv)) if *ci == pi && ct == &ticks => cv.clone(),
+                        _ => eval_call_fast(pool, &pay.region, &entry, &ticks, None)?.values,
+                    };
+                    for ((&v, val), start) in pay.coords.iter().zip(vals).zip(entry.iter()) {
                         if ((pay.writes >> v) & 1) != 0 {
                             if ((plan.shared >> v) & 1) != 0 {
                                 out[v].add_assign_owned(

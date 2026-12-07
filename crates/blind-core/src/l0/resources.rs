@@ -403,6 +403,67 @@ fn try_eval_short_u64_loop(
     Ok(Some(unfinished_res(vals, steps.clone(), stop_variable)))
 }
 
+fn apply_power_linear_fast(
+    m_mat: &NatMatrix,
+    u0: &[Nat],
+    u1: &[Nat],
+    k: &Nat,
+    budget: &BitBudget,
+) -> Result<Vec<Nat>, EvalError> {
+    if k.is_zero() {
+        return Ok(u0.to_vec());
+    }
+    if u1 == u0 || k.is_one() {
+        return Ok(u1.to_vec());
+    }
+    if let Some(du) = u1
+        .iter()
+        .zip(u0)
+        .map(|(b, a)| b.sub_checked(a))
+        .collect::<Option<Vec<Nat>>>()
+    {
+        if m_mat.mul_vec(&du, budget)? == du {
+            let mut out = Vec::with_capacity(u0.len());
+            for (a, d) in u0.iter().zip(&du) {
+                let val = if d.is_zero() {
+                    a.clone()
+                } else {
+                    a.add_ref(&k.checked_mul_budget(d, budget)?)
+                };
+                budget.check_value_bits(val.bit_len())?;
+                out.push(val);
+            }
+            return Ok(out);
+        }
+    }
+    let u2 = m_mat.mul_vec(u1, budget)?;
+    if u2 == u1 {
+        return Ok(u1.to_vec());
+    }
+    if let Some(du) = u2
+        .iter()
+        .zip(u1)
+        .map(|(b, a)| b.sub_checked(a))
+        .collect::<Option<Vec<Nat>>>()
+    {
+        if m_mat.mul_vec(&du, budget)? == du {
+            let km1 = k.sub_u64_checked(1).unwrap();
+            let mut out = Vec::with_capacity(u1.len());
+            for (a, d) in u1.iter().zip(&du) {
+                let val = if d.is_zero() {
+                    a.clone()
+                } else {
+                    a.add_ref(&km1.checked_mul_budget(d, budget)?)
+                };
+                budget.check_value_bits(val.bit_len())?;
+                out.push(val);
+            }
+            return Ok(out);
+        }
+    }
+    m_mat.apply_power(u0, k, budget)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn try_eval_reservoir_semigroup(
     ops: &[CompactOp],
@@ -566,7 +627,7 @@ fn try_eval_reservoir_semigroup(
                 .zip(&max_deb_stop)
                 .all(|(d, c)| t.mul_ref(d) <= *c)
             {
-                let mut next_u = m_mat.apply_power(&u_state, &t, budget)?;
+                let mut next_u = apply_power_linear_fast(&m_mat, &u_state, &u1, &t, budget)?;
                 for (r, &f) in res_vars.iter().enumerate() {
                     next_u[f] = state[f].sub_checked(&t.mul_ref(&one_pass_deb[r])).unwrap();
                 }
@@ -581,7 +642,7 @@ fn try_eval_reservoir_semigroup(
             .fold(rem.clone(), Ord::min);
         if !min_q.is_zero() {
             if u1 != u_state {
-                let next_u = m_mat.apply_power(&u_state, &min_q, budget)?;
+                let next_u = apply_power_linear_fast(&m_mat, &u_state, &u1, &min_q, budget)?;
                 for (i, val) in next_u.into_iter().enumerate().filter(|(i, _)| !is_res[*i]) {
                     state[i] = val;
                 }
