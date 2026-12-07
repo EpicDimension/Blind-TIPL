@@ -108,6 +108,46 @@ pub struct PortSignature {
     pub writes: Vec<u32>,
     /// Variables that are written (targets/counters) and NEVER read or consumed.
     pub write_only: Vec<u32>,
+    /// Inline bitmasks valid whenever `width <= 64` (zero when `width > 64`).
+    pub reads_mask: u64,
+    pub consumes_mask: u64,
+    pub writes_mask: u64,
+    pub write_only_mask: u64,
+}
+
+impl PortSignature {
+    #[must_use]
+    pub fn from_vecs(
+        width: usize,
+        reads: Vec<u32>,
+        consumes: Vec<u32>,
+        writes: Vec<u32>,
+        write_only: Vec<u32>,
+    ) -> Self {
+        let to_mask = |v: &[u32]| -> u64 {
+            if width <= 64 {
+                v.iter().fold(0u64, |m, &x| m | (1u64 << x))
+            } else {
+                0
+            }
+        };
+        let (reads_mask, consumes_mask, writes_mask, write_only_mask) = (
+            to_mask(&reads),
+            to_mask(&consumes),
+            to_mask(&writes),
+            to_mask(&write_only),
+        );
+        Self {
+            reads,
+            consumes,
+            writes,
+            write_only,
+            reads_mask,
+            consumes_mask,
+            writes_mask,
+            write_only_mask,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -31,7 +31,103 @@ fn canonical_op(row: &Row) -> CompactOp {
     }
 }
 
+#[inline]
+fn mask_to_vec(mut mask: u64) -> Vec<u32> {
+    if mask == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(mask.count_ones() as usize);
+    while mask != 0 {
+        out.push(mask.trailing_zeros());
+        mask &= mask - 1;
+    }
+    out
+}
+
 fn compute_ports(width: usize, items: &[RegionItem]) -> PortSignature {
+    if width <= 64 {
+        let (mut rm, mut cm, mut wm) = (0u64, 0u64, 0u64);
+        for item in items {
+            match item {
+                RegionItem::FlatBlock(ops) => {
+                    for op in ops {
+                        for &v in op.src_slice() {
+                            let b = 1u64 << v;
+                            rm |= b;
+                            cm |= b;
+                            wm |= b;
+                        }
+                        for &v in op.guard_slice() {
+                            rm |= 1u64 << v;
+                        }
+                        for &v in op.target_slice() {
+                            wm |= 1u64 << v;
+                        }
+                    }
+                }
+                RegionItem::CallNode {
+                    timer,
+                    guard,
+                    counter,
+                    child,
+                    local_to_parent,
+                } => {
+                    let tb = 1u64 << *timer;
+                    rm |= tb;
+                    cm |= tb;
+                    wm |= tb;
+                    if let Some(g) = *guard {
+                        rm |= 1u64 << g;
+                    }
+                    if let Some(c) = *counter {
+                        wm |= 1u64 << c;
+                    }
+                    if child.width <= 64 {
+                        let mut m = child.ports.reads_mask;
+                        while m != 0 {
+                            let lv = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            rm |= 1u64 << local_to_parent[lv];
+                        }
+                        let mut m = child.ports.consumes_mask;
+                        while m != 0 {
+                            let lv = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            cm |= 1u64 << local_to_parent[lv];
+                        }
+                        let mut m = child.ports.writes_mask;
+                        while m != 0 {
+                            let lv = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            wm |= 1u64 << local_to_parent[lv];
+                        }
+                    } else {
+                        for &lv in &child.ports.reads {
+                            rm |= 1u64 << local_to_parent[lv as usize];
+                        }
+                        for &lv in &child.ports.consumes {
+                            cm |= 1u64 << local_to_parent[lv as usize];
+                        }
+                        for &lv in &child.ports.writes {
+                            wm |= 1u64 << local_to_parent[lv as usize];
+                        }
+                    }
+                }
+            }
+        }
+        let wom = wm & !rm;
+        return PortSignature {
+            reads: mask_to_vec(rm),
+            consumes: mask_to_vec(cm),
+            writes: mask_to_vec(wm),
+            write_only: mask_to_vec(wom),
+            reads_mask: rm,
+            consumes_mask: cm,
+            writes_mask: wm,
+            write_only_mask: wom,
+        };
+    }
+
     let mut reads = vec![false; width];
     let mut consumes = vec![false; width];
     let mut writes = vec![false; width];
@@ -100,11 +196,19 @@ fn compute_ports(width: usize, items: &[RegionItem]) -> PortSignature {
             }
         }
     }
+    read_vec.shrink_to_fit();
+    consume_vec.shrink_to_fit();
+    write_vec.shrink_to_fit();
+    write_only_vec.shrink_to_fit();
     PortSignature {
         reads: read_vec,
         consumes: consume_vec,
         writes: write_vec,
         write_only: write_only_vec,
+        reads_mask: 0,
+        consumes_mask: 0,
+        writes_mask: 0,
+        write_only_mask: 0,
     }
 }
 
@@ -246,8 +350,13 @@ fn lower_normalized(nodes: &[Node]) -> Result<Arc<RegionIr>, CodecError> {
         return Err(CodecError::InvalidTree("empty body".to_string()));
     }
     let mut max_var: u32 = 0;
-    let mut items: Vec<RegionItem> = Vec::new();
-    let mut current_flat: Vec<CompactOp> = Vec::new();
+    let is_flat_only = nodes.iter().all(|n| matches!(n, Node::Ordinary(_)));
+    let mut items: Vec<RegionItem> = Vec::with_capacity(1);
+    let mut current_flat: Vec<CompactOp> = if is_flat_only {
+        Vec::with_capacity(nodes.len())
+    } else {
+        Vec::new()
+    };
     let mut has_deltas = false;
     let mut has_guards = false;
     let mut has_calls = false;
@@ -273,6 +382,7 @@ fn lower_normalized(nodes: &[Node]) -> Result<Arc<RegionIr>, CodecError> {
             Node::Call { header, body } => {
                 header.validate_disjoint()?;
                 if !current_flat.is_empty() {
+                    current_flat.shrink_to_fit();
                     items.push(RegionItem::FlatBlock(core::mem::take(&mut current_flat)));
                 }
                 has_calls = true;
@@ -306,6 +416,7 @@ fn lower_normalized(nodes: &[Node]) -> Result<Arc<RegionIr>, CodecError> {
                 has_deltas |= child.has_deltas;
                 has_guards |= child.has_guards;
                 max_child_depth = max_child_depth.max(child.depth + 1);
+                local_to_parent.shrink_to_fit();
 
                 items.push(RegionItem::CallNode {
                     timer,
@@ -318,8 +429,10 @@ fn lower_normalized(nodes: &[Node]) -> Result<Arc<RegionIr>, CodecError> {
         }
     }
     if !current_flat.is_empty() {
+        current_flat.shrink_to_fit();
         items.push(RegionItem::FlatBlock(current_flat));
     }
+    items.shrink_to_fit();
 
     let width = max_var as usize;
     let depth = max_child_depth;
@@ -337,8 +450,77 @@ fn lower_normalized(nodes: &[Node]) -> Result<Arc<RegionIr>, CodecError> {
     }))
 }
 
+/// Zero-allocation fast check whether `nodes` already uses canonical `0..width` variable labels
+/// (`width <= 64`) with valid disjoint roles and no blocked ancestor-control accesses.
+fn check_canonical_identity_u64(nodes: &[Node], blocked: u64, next_var: &mut u32) -> Option<bool> {
+    for node in nodes {
+        match node {
+            Node::Ordinary(row) => {
+                let mut row_mask = 0u64;
+                for &v in row
+                    .sources
+                    .iter()
+                    .chain(row.guards.iter())
+                    .chain(row.targets.iter())
+                {
+                    if v >= 64 {
+                        return None;
+                    }
+                    let bit = 1u64 << v;
+                    if (row_mask & bit) != 0 || (blocked & bit) != 0 {
+                        return None;
+                    }
+                    row_mask |= bit;
+                    if v > *next_var {
+                        return Some(false);
+                    }
+                    if v == *next_var {
+                        *next_var += 1;
+                    }
+                }
+            }
+            Node::Call { header, body } => {
+                let mut row_mask = 0u64;
+                let mut child_blocked = blocked;
+                for &v in header
+                    .sources
+                    .iter()
+                    .chain(header.guards.iter())
+                    .chain(header.targets.iter())
+                {
+                    if v >= 64 {
+                        return None;
+                    }
+                    let bit = 1u64 << v;
+                    if (row_mask & bit) != 0 || (blocked & bit) != 0 {
+                        return None;
+                    }
+                    row_mask |= bit;
+                    if v > *next_var {
+                        return Some(false);
+                    }
+                    if v == *next_var {
+                        *next_var += 1;
+                    }
+                }
+                for &v in header.sources.iter().chain(header.targets.iter()) {
+                    child_blocked |= 1u64 << v;
+                }
+                if !check_canonical_identity_u64(body, child_blocked, next_var)? {
+                    return Some(false);
+                }
+            }
+        }
+    }
+    Some(true)
+}
+
 /// Lower a decoded AST into a canonical `RegionIr`.
 pub fn lower_tree(nodes: &[Node]) -> Result<Arc<RegionIr>, CodecError> {
+    let mut next_var = 0u32;
+    if check_canonical_identity_u64(nodes, 0, &mut next_var) == Some(true) {
+        return lower_normalized(nodes);
+    }
     let mut map = FxHashMap::default();
     let mut order = Vec::new();
     collect_parent_vars_in_order(nodes, &BTreeSet::new(), &mut map, &mut order)?;
@@ -353,7 +535,8 @@ pub fn lower_tree(nodes: &[Node]) -> Result<Arc<RegionIr>, CodecError> {
 
 /// Wrap a normalized flat instruction slice into a canonical `RegionIr`.
 #[must_use]
-pub fn region_from_flat_ops(ops: Vec<CompactOp>, width: usize) -> Arc<RegionIr> {
+pub fn region_from_flat_ops(mut ops: Vec<CompactOp>, width: usize) -> Arc<RegionIr> {
+    ops.shrink_to_fit();
     let has_deltas = ops.iter().any(CompactOp::is_delta);
     let has_guards = ops.iter().any(|op| op.nguard > 0);
     let items = vec![RegionItem::FlatBlock(ops)];
