@@ -581,7 +581,8 @@ pub fn try_eval_partial_autonomous(
         match resolve_autonomous_child_stop(pool, &clk, child, &sub(pm, l2p), csv, steps)? {
             Some(StopResult::Found(t)) => (t.clone(), Some((StopResult::Found(t), true))),
             Some(StopResult::Never) => (steps.clone(), Some((StopResult::Never, false))),
-            Some(StopResult::UpTo(_)) | None => return Ok(None),
+            Some(StopResult::UpTo(h)) => (steps.clone(), Some((StopResult::UpTo(h), false))),
+            None => return Ok(None),
         }
     } else {
         (steps.clone(), None)

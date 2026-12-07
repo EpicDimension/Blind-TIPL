@@ -611,15 +611,14 @@ fn eval_semigroup(
     let avail: Vec<Nat> = res
         .iter()
         .map(|&f| {
-            let v = &state[f];
             if stop == Some(f) {
-                v.sub_u64_checked(1).unwrap()
+                state[f].sub_u64_checked(1).unwrap()
             } else {
-                v.clone()
+                state[f].clone()
             }
         })
         .collect();
-
+    let mut sv_u_never = false;
     if u1.as_slice() == u0 {
         if deb1.iter().all(Nat::is_zero) {
             return Ok(Some(EvalResult {
@@ -641,17 +640,16 @@ fn eval_semigroup(
                     state[f].sub_assign_ref(&mq.mul_ref(&deb1[r]));
                 }
             }
-            done = done.add_ref(&mq);
-            rem = rem.sub_checked(&mq).unwrap();
+            (done, rem) = (done.add_ref(&mq), rem.sub_checked(&mq).unwrap());
         }
     } else {
         let mut eff_rem = rem.clone();
-        if let Some(sv) = stop {
+        if let Some(sv) = stop.filter(|sv| !res.contains(sv)) {
             let mut sg = SupportGraph::new(SupportMatrix::from_nat_matrix(m_mat));
-            if !res.contains(&sv) {
-                if let StopResult::Found(t) = sg.first_zero(&MaskKey::from_state(u0), sv) {
-                    eff_rem = eff_rem.min_ref(&t).clone();
-                }
+            match sg.first_zero(&MaskKey::from_state(u0), sv) {
+                StopResult::Found(t) => eff_rem = eff_rem.min_ref(&t).clone(),
+                StopResult::Never => sv_u_never = true,
+                StopResult::UpTo(_) => {}
             }
         }
         let dim = w + nr;
@@ -734,10 +732,18 @@ fn eval_semigroup(
             }
         }
     }
+    let all_deb_zero = deb_rows.iter().all(|r| r.iter().all(Nat::is_zero));
+    let fz = match stop {
+        None => StopResult::Never,
+        Some(sv) if all_deb_zero && (res.contains(&sv) || u1.as_slice() == u0 || sv_u_never) => {
+            StopResult::Never
+        }
+        Some(_) => StopResult::UpTo(done.clone()),
+    };
     Ok(Some(EvalResult {
         values: state,
-        steps: done.clone(),
-        first_zero: stop.map_or(StopResult::Never, |_| StopResult::UpTo(done)),
+        steps: done,
+        first_zero: fz,
         terminated: false,
     }))
 }

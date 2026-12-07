@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 
 use super::{add_row, clr, flat_to_mat, mk_res, shift_res, PairPhasePlan};
 use crate::d0::{MaskKey, NatMatrix};
+use crate::l0::bounds::try_prove_never_after_horizon;
 use crate::l0::dynamic::eval_l0_dynamic;
 use crate::l0::positive_fir::{add_deb_mul, ceil_div_nat, pow_reservoir_step, sq_md, step_md};
 use crate::literal::check_state_budget;
@@ -623,17 +624,24 @@ pub fn try_eval_generalized_pair_phases(
     let finish = |vs: &mut Vec<Nat>,
                   md: &[u8],
                   st: Nat,
-                  hit: bool|
+                  hit: Option<bool>|
      -> Result<Option<EvalResult>, EvalError> {
         plan.unpack(md, vs);
         check_state_budget(vs, bgt)?;
-        Ok(Some(mk_res(vs.clone(), st, sv, Some(hit))))
+        let h = if hit == Some(false)
+            && sv.is_some_and(|s| try_prove_never_after_horizon(ops, w, vs, s, bgt))
+        {
+            None
+        } else {
+            hit
+        };
+        Ok(Some(mk_res(vs.clone(), st, sv, h)))
     };
 
     while !rem.is_zero() {
         let obs = sv.and_then(|s| plan.visible(&mode, s));
         if obs.is_some_and(|o| vals[o].is_zero()) {
-            return finish(&mut vals, &mode, elapsed, true);
+            return finish(&mut vals, &mode, elapsed, Some(true));
         }
         if iters >= 1024 {
             plan.unpack(&mode, &mut vals);
@@ -674,9 +682,35 @@ pub fn try_eval_generalized_pair_phases(
         let has_z = z.as_ref().is_some_and(|t| t <= &rem);
         let lim = if has_z { z.as_ref().unwrap() } else { &rem };
         let Some(ev) = ph.event(&ctx, &rt, &vals, lim, &cap)? else {
+            let proven_never = !has_z
+                && sv.is_some()
+                && z.is_none()
+                && rt.1.as_ref().is_some_and(|cyc| {
+                    let pre = Nat::from_u64(rt.0.len() as u64);
+                    if rem < pre {
+                        return false;
+                    }
+                    let Ok(st) = ph.shadow(&ctx, &rt, &vals, &pre, Some(&cap)) else {
+                        return false;
+                    };
+                    let Ok(op) = ph.block(&ctx, cyc) else {
+                        return false;
+                    };
+                    step_md(&op.mat, &op.debit, &st.0, Some(&cap))
+                        .1
+                        .iter()
+                        .all(Nat::is_zero)
+                });
             let cnt = if has_z { z.unwrap() } else { rem };
             let mut nv = ap_sh(&ctx, ph, &rt, &vals, &cnt)?;
-            return finish(&mut nv, &mode, elapsed.add_ref(&cnt), has_z);
+            let outcome = if has_z {
+                Some(true)
+            } else if proven_never {
+                None
+            } else {
+                Some(false)
+            };
+            return finish(&mut nv, &mode, elapsed.add_ref(&cnt), outcome);
         };
         let safe = ev.sub_u64_checked(1).unwrap();
         if !safe.is_zero() {
@@ -692,5 +726,5 @@ pub fn try_eval_generalized_pair_phases(
     let hit = sv
         .and_then(|s| plan.visible(&mode, s))
         .is_some_and(|o| vals[o].is_zero());
-    finish(&mut vals, &mode, elapsed, hit)
+    finish(&mut vals, &mode, elapsed, Some(hit))
 }
