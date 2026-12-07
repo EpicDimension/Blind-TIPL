@@ -1,5 +1,7 @@
-use blind_core::d0::{GuardFlowPlan, LeafMatrix, MaskKey, NatMatrix, SupportGraph, SupportHash};
-use blind_core::StopResult;
+use blind_core::d0::{
+    GuardFlowPlan, LeafMatrix, MaskKey, MatrixHash, NatMatrix, SupportGraph, SupportHash,
+};
+use blind_core::{Pool, StopResult};
 use blind_ir::{CompactOp, IrHash};
 use rusqlite::{params, OptionalExtension, Transaction};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -20,8 +22,8 @@ pub const SLOT_FIRST_ZERO: i64 = 6;
 /// `d0_entries.slot` for `LeafMatrix` ROBDD / `GuardFlowPlan` snapshots.
 pub const SLOT_LEAF_OR_GUARD: i64 = 80;
 
-const ENTRY_KEY_LEAF_MATRIX: &[u8] = b"leaf_matrix";
-const ENTRY_KEY_GUARD_FLOW: &[u8] = b"guard_flow";
+pub(crate) const ENTRY_KEY_LEAF_MATRIX: &[u8] = b"leaf_matrix";
+pub(crate) const ENTRY_KEY_GUARD_FLOW: &[u8] = b"gf";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DeltaSaveStats {
@@ -35,6 +37,8 @@ pub(crate) struct EntryTracker {
     known_supports: FxHashSet<SupportHash>,
     known_orbits: FxHashMap<SupportHash, FxHashSet<MaskKey>>,
     known_first_zero: FxHashMap<([u8; 16], MaskKey, usize), Vec<u8>>,
+    pub(crate) known_power_products: FxHashSet<(MatrixHash, blind_bigint::Nat)>,
+    pub(crate) known_power_plan_sigs: FxHashMap<MatrixHash, (usize, usize)>,
 }
 
 impl EntryTracker {
@@ -42,6 +46,8 @@ impl EntryTracker {
         self.known_supports.clear();
         self.known_orbits.clear();
         self.known_first_zero.clear();
+        self.known_power_products.clear();
+        self.known_power_plan_sigs.clear();
     }
 
     pub(crate) fn record_loaded_support(&mut self, sh: SupportHash, sg: &SupportGraph) {
@@ -52,6 +58,13 @@ impl EntryTracker {
             set.insert(k.clone());
         }
     }
+}
+
+fn guard_owner(kind: u8, hash: &[u8; 16]) -> [u8; 17] {
+    let mut owner = [0u8; 17];
+    owner[0] = kind;
+    owner[1..17].copy_from_slice(hash);
+    owner
 }
 
 fn ensure_support_tracked(
@@ -86,7 +99,7 @@ fn ensure_support_tracked(
             tracker.known_supports.insert(sh);
             tracker.known_orbits.entry(sh).or_default();
         }
-        Some(blob) => {
+        Some(_blob) => {
             tracker.known_supports.insert(sh);
             let known = tracker.known_orbits.entry(sh).or_default();
             let mut stmt = tx.prepare_cached(
@@ -98,10 +111,15 @@ fn ensure_support_tracked(
                 let mask = decode_mask(&kb).map_err(StoreError::Decode)?;
                 known.insert(mask);
             }
-            // Seed any inline nodes present in legacy v3 `supports.orbits_blob`.
-            let legacy = decode_support(sh, &blob).map_err(StoreError::Decode)?;
-            for k in legacy.nodes.keys() {
-                known.insert(k.clone());
+            let mut fz_stmt = tx.prepare_cached(
+                "SELECT entry_key, value FROM d0_entries WHERE owner = ?1 AND slot = ?2",
+            )?;
+            let mut fz_rows = fz_stmt.query(params![sh.0.as_slice(), SLOT_FIRST_ZERO])?;
+            while let Some(row) = fz_rows.next()? {
+                let kb: Vec<u8> = row.get(0)?;
+                let vb: Vec<u8> = row.get(1)?;
+                let (mask, sv) = decode_first_zero_key(&kb).map_err(StoreError::Decode)?;
+                tracker.known_first_zero.insert((sh.0, mask, sv), vb);
             }
         }
     }
@@ -143,6 +161,25 @@ pub(crate) fn write_support_rows_incremental<'a>(
             stats.written_bytes += key.len() + val.len();
             known.insert(mask.clone());
         }
+        for ((mask, sv), res) in sg.first_zero_entries() {
+            let val = encode_stop_result(res);
+            let cache_key = (sh.0, mask.clone(), *sv);
+            if tracker.known_first_zero.get(&cache_key) == Some(&val) {
+                continue;
+            }
+            let key = encode_first_zero_key(mask, *sv);
+            stmt.execute(params![
+                sh.0.as_slice(),
+                SLOT_FIRST_ZERO,
+                key.as_slice(),
+                val.as_slice(),
+                now
+            ])?;
+            stats.total_rows += 1;
+            stats.d0_entry_rows += 1;
+            stats.written_bytes += key.len() + val.len();
+            tracker.known_first_zero.insert(cache_key, val);
+        }
     }
     Ok(stats)
 }
@@ -172,6 +209,23 @@ pub(crate) fn hydrate_support_with_entries(
     }
 
     reconstruct_support_cycles(&mut sg)?;
+
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT entry_key, value FROM d0_entries WHERE owner = ?1 AND slot = ?2",
+        )?;
+        let mut rows = stmt.query(params![sh.0.as_slice(), SLOT_FIRST_ZERO])?;
+        while let Some(row) = rows.next()? {
+            let kb: Vec<u8> = row.get(0)?;
+            let vb: Vec<u8> = row.get(1)?;
+            let (mask, sv) = decode_first_zero_key(&kb).map_err(StoreError::Decode)?;
+            let res = decode_stop_result(&vb).map_err(StoreError::Decode)?;
+            sg.insert_loaded_first_zero(mask.clone(), sv, res);
+            tracker.known_first_zero.insert((sh.0, mask, sv), vb);
+            entry_count += 1;
+        }
+    }
+
     tracker.record_loaded_support(sh, &sg);
     Ok((sg, entry_count))
 }
@@ -231,6 +285,152 @@ fn reconstruct_support_cycles(sg: &mut SupportGraph) -> Result<(), StoreError> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn write_leaf_and_guard_rows<'a, 'b>(
+    tx: &Transaction<'_>,
+    now: i64,
+    leaves: impl Iterator<Item = (&'a IrHash, &'a LeafMatrix)>,
+    guards: impl Iterator<Item = (u8, [u8; 16], &'b GuardFlowPlan)>,
+) -> Result<DeltaSaveStats, StoreError> {
+    let mut stats = DeltaSaveStats::default();
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO d0_entries (owner, slot, entry_key, value, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(owner, slot, entry_key) DO UPDATE SET
+             value = excluded.value,
+             updated_at = excluded.updated_at",
+    )?;
+    for (ih, lm) in leaves {
+        let val = encode_leaf_matrix(lm);
+        stmt.execute(params![
+            ih.0.as_slice(),
+            SLOT_LEAF_OR_GUARD,
+            ENTRY_KEY_LEAF_MATRIX,
+            val.as_slice(),
+            now
+        ])?;
+        stats.total_rows += 1;
+        stats.d0_entry_rows += 1;
+        stats.written_bytes += ENTRY_KEY_LEAF_MATRIX.len() + val.len();
+    }
+    for (kind, hash, plan) in guards {
+        let owner = guard_owner(kind, &hash);
+        let val = encode_guard_flow_snapshot(&GuardFlowSnapshot::from_plan(plan));
+        stmt.execute(params![
+            owner.as_slice(),
+            SLOT_LEAF_OR_GUARD,
+            ENTRY_KEY_GUARD_FLOW,
+            val.as_slice(),
+            now
+        ])?;
+        stats.total_rows += 1;
+        stats.d0_entry_rows += 1;
+        stats.written_bytes += ENTRY_KEY_GUARD_FLOW.len() + val.len();
+    }
+    Ok(stats)
+}
+
+pub(crate) fn load_slot80_for_ir(
+    conn: &rusqlite::Connection,
+    pool: &mut Pool,
+    ir_hash: &IrHash,
+) -> Result<usize, StoreError> {
+    let mut loaded = 0usize;
+    let mut stmt_read = conn.prepare_cached(
+        "SELECT value FROM d0_entries WHERE owner = ?1 AND slot = ?2 AND entry_key = ?3",
+    )?;
+    if let Some(lm_blob) = stmt_read
+        .query_row(
+            params![
+                ir_hash.0.as_slice(),
+                SLOT_LEAF_OR_GUARD,
+                ENTRY_KEY_LEAF_MATRIX
+            ],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()?
+    {
+        let lm = decode_leaf_matrix(&lm_blob).map_err(StoreError::Decode)?;
+        let lm_hash = lm.hash;
+        pool.insert_loaded_leaf_matrix(*ir_hash, lm);
+        loaded += 1;
+
+        let min_pid: Option<String> = conn
+            .prepare_cached("SELECT min_pid_dec FROM reverse_pids WHERE kind = 2 AND hash = ?1")?
+            .query_row([lm_hash.0.as_slice()], |r| r.get(0))
+            .optional()?;
+        if let Some(pid_dec) = min_pid {
+            let pid = blind_bigint::Nat::from_decimal_str(&pid_dec).map_err(StoreError::Decode)?;
+            pool.insert_loaded_reverse_pid(2, lm_hash.0, pid);
+        }
+
+        let owner_leaf = guard_owner(1, &lm_hash.0);
+        if let Some(gf_blob) = stmt_read
+            .query_row(
+                params![
+                    owner_leaf.as_slice(),
+                    SLOT_LEAF_OR_GUARD,
+                    ENTRY_KEY_GUARD_FLOW
+                ],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+        {
+            let snap = decode_guard_flow_snapshot(&gf_blob).map_err(StoreError::Decode)?;
+            pool.insert_loaded_guard_flow(1, lm_hash.0, snap.into_plan());
+            loaded += 1;
+        }
+    }
+
+    let owner_ir = guard_owner(2, &ir_hash.0);
+    if let Some(gf_blob) = stmt_read
+        .query_row(
+            params![
+                owner_ir.as_slice(),
+                SLOT_LEAF_OR_GUARD,
+                ENTRY_KEY_GUARD_FLOW
+            ],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()?
+    {
+        let snap = decode_guard_flow_snapshot(&gf_blob).map_err(StoreError::Decode)?;
+        pool.insert_loaded_guard_flow(2, ir_hash.0, snap.into_plan());
+        loaded += 1;
+    }
+
+    Ok(loaded)
+}
+
+pub(crate) fn load_all_slot80(
+    conn: &rusqlite::Connection,
+    pool: &mut Pool,
+) -> Result<usize, StoreError> {
+    let mut loaded = 0usize;
+    let mut stmt = conn.prepare(
+        "SELECT owner, entry_key, value FROM d0_entries WHERE slot = ?1 ORDER BY updated_at DESC",
+    )?;
+    let mut rows = stmt.query([SLOT_LEAF_OR_GUARD])?;
+    while let Some(row) = rows.next()? {
+        let owner: Vec<u8> = row.get(0)?;
+        let key: Vec<u8> = row.get(1)?;
+        let val: Vec<u8> = row.get(2)?;
+        if key == ENTRY_KEY_LEAF_MATRIX && owner.len() == 16 {
+            let mut h = [0u8; 16];
+            h.copy_from_slice(&owner);
+            let lm = decode_leaf_matrix(&val).map_err(StoreError::Decode)?;
+            pool.insert_loaded_leaf_matrix(IrHash(h), lm);
+            loaded += 1;
+        } else if key == ENTRY_KEY_GUARD_FLOW && owner.len() == 17 {
+            let mut h = [0u8; 16];
+            h.copy_from_slice(&owner[1..17]);
+            let snap = decode_guard_flow_snapshot(&val).map_err(StoreError::Decode)?;
+            pool.insert_loaded_guard_flow(owner[0], h, snap.into_plan());
+            loaded += 1;
+        }
+    }
+    Ok(loaded)
 }
 
 impl DiskStore {
@@ -346,34 +546,55 @@ impl DiskStore {
         lm: &LeafMatrix,
     ) -> Result<DeltaSaveStats, StoreError> {
         let val = encode_leaf_matrix(lm);
-        self.upsert_slot80(ir_hash, ENTRY_KEY_LEAF_MATRIX, &val)
+        self.upsert_slot80(&ir_hash.0, ENTRY_KEY_LEAF_MATRIX, &val)
     }
 
     /// Load a persisted `LeafMatrix` ROBDD from `d0_entries` (`slot=80`).
     pub fn load_leaf_matrix(&self, ir_hash: &IrHash) -> Result<Option<LeafMatrix>, StoreError> {
-        let Some(vb) = self.read_slot80(ir_hash, ENTRY_KEY_LEAF_MATRIX)? else {
+        let Some(vb) = self.read_slot80(&ir_hash.0, ENTRY_KEY_LEAF_MATRIX)? else {
             return Ok(None);
         };
         Ok(Some(decode_leaf_matrix(&vb).map_err(StoreError::Decode)?))
     }
 
-    /// Persist a `GuardFlowPlan` snapshot into `d0_entries` (`slot=80`).
+    /// Persist a `GuardFlowPlan` snapshot into `d0_entries` (`slot=80`, keyed by `IrHash`).
     pub fn save_guard_flow_snapshot(
         &mut self,
         ir_hash: &IrHash,
         plan: &GuardFlowPlan,
     ) -> Result<DeltaSaveStats, StoreError> {
-        let snap = GuardFlowSnapshot::from_plan(plan);
-        let val = encode_guard_flow_snapshot(&snap);
-        self.upsert_slot80(ir_hash, ENTRY_KEY_GUARD_FLOW, &val)
+        self.save_guard_flow_by_key(2, &ir_hash.0, plan)
     }
 
-    /// Load a persisted `GuardFlowPlan` snapshot from `d0_entries` (`slot=80`).
+    /// Load a persisted `GuardFlowPlan` snapshot from `d0_entries` (`slot=80`, keyed by `IrHash`).
     pub fn load_guard_flow_snapshot(
         &self,
         ir_hash: &IrHash,
     ) -> Result<Option<GuardFlowPlan>, StoreError> {
-        let Some(vb) = self.read_slot80(ir_hash, ENTRY_KEY_GUARD_FLOW)? else {
+        self.load_guard_flow_by_key(2, &ir_hash.0)
+    }
+
+    /// Persist a `GuardFlowPlan` snapshot into `d0_entries` (`slot=80`) keyed by `(kind_tag || hash16)`.
+    pub fn save_guard_flow_by_key(
+        &mut self,
+        kind: u8,
+        hash: &[u8; 16],
+        plan: &GuardFlowPlan,
+    ) -> Result<DeltaSaveStats, StoreError> {
+        let snap = GuardFlowSnapshot::from_plan(plan);
+        let val = encode_guard_flow_snapshot(&snap);
+        let owner = guard_owner(kind, hash);
+        self.upsert_slot80(&owner, ENTRY_KEY_GUARD_FLOW, &val)
+    }
+
+    /// Load a `GuardFlowPlan` snapshot from `d0_entries` (`slot=80`) keyed by `(kind_tag || hash16)`.
+    pub fn load_guard_flow_by_key(
+        &self,
+        kind: u8,
+        hash: &[u8; 16],
+    ) -> Result<Option<GuardFlowPlan>, StoreError> {
+        let owner = guard_owner(kind, hash);
+        let Some(vb) = self.read_slot80(&owner, ENTRY_KEY_GUARD_FLOW)? else {
             return Ok(None);
         };
         let snap = decode_guard_flow_snapshot(&vb).map_err(StoreError::Decode)?;
@@ -382,7 +603,7 @@ impl DiskStore {
 
     fn upsert_slot80(
         &mut self,
-        ir_hash: &IrHash,
+        owner: &[u8],
         entry_key: &[u8],
         val: &[u8],
     ) -> Result<DeltaSaveStats, StoreError> {
@@ -390,7 +611,7 @@ impl DiskStore {
             .conn
             .query_row(
                 "SELECT value FROM d0_entries WHERE owner = ?1 AND slot = ?2 AND entry_key = ?3",
-                params![ir_hash.0.as_slice(), SLOT_LEAF_OR_GUARD, entry_key],
+                params![owner, SLOT_LEAF_OR_GUARD, entry_key],
                 |r| r.get(0),
             )
             .optional()?;
@@ -404,13 +625,7 @@ impl DiskStore {
              ON CONFLICT(owner, slot, entry_key) DO UPDATE SET
                  value = excluded.value,
                  updated_at = excluded.updated_at",
-            params![
-                ir_hash.0.as_slice(),
-                SLOT_LEAF_OR_GUARD,
-                entry_key,
-                val,
-                now
-            ],
+            params![owner, SLOT_LEAF_OR_GUARD, entry_key, val, now],
         )?;
         Ok(DeltaSaveStats {
             total_rows: 1,
@@ -419,16 +634,12 @@ impl DiskStore {
         })
     }
 
-    fn read_slot80(
-        &self,
-        ir_hash: &IrHash,
-        entry_key: &[u8],
-    ) -> Result<Option<Vec<u8>>, StoreError> {
+    fn read_slot80(&self, owner: &[u8], entry_key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
         let val: Option<Vec<u8>> = self
             .conn
             .query_row(
                 "SELECT value FROM d0_entries WHERE owner = ?1 AND slot = ?2 AND entry_key = ?3",
-                params![ir_hash.0.as_slice(), SLOT_LEAF_OR_GUARD, entry_key],
+                params![owner, SLOT_LEAF_OR_GUARD, entry_key],
                 |r| r.get(0),
             )
             .optional()?;

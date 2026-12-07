@@ -1,4 +1,10 @@
 pub(crate) mod evict;
+mod persist;
+
+pub use evict::{
+    CachedCalendar, CachedChildOrbit, ChildOrbit, ChildPayment, CompiledCalendar, HierEntry,
+    PayItem, PayOp, PaymentCacheEntry, PaymentShape,
+};
 
 use blind_bigint::Nat;
 pub use blind_codec::Limits;
@@ -14,11 +20,10 @@ use crate::d0::{
 use crate::hierarchy::eval_region_with_pool;
 use crate::hierarchy::summary::{build_child_summary, ChildSummary};
 use crate::types::{EvalError, EvalResult, PoolConfig, PoolStats, StopResult};
-use evict::HierEntry;
 
 use evict::{
-    decomp_approx_bytes, get_or_insert_guard, leaf_matrix_approx_bytes, update_min_pid, CacheEntry,
-    CachedDecomp, EvictHeap, EvictKey, GuardKey,
+    decomp_approx_bytes, get_or_insert_guard, update_min_pid, CacheEntry, CachedDecomp, EvictHeap,
+    EvictKey, GuardKey,
 };
 
 const MAX_LEAF_REL_VARS: usize = 8;
@@ -51,6 +56,13 @@ pub struct Pool {
     dirty_d0_links: FxHashSet<IrHash>,
     dirty_pid_index: FxHashSet<(Nat, Limits)>,
     dirty_reverse_pids: FxHashSet<(u8, [u8; 16])>,
+    dirty_power_plans: FxHashSet<MatrixHash>,
+    dirty_power_products: FxHashSet<(MatrixHash, Nat)>,
+    dirty_leaf_matrices: FxHashSet<IrHash>,
+    dirty_guard_flows: FxHashSet<GuardKey>,
+    clean_hier_fps: FxHashMap<IrHash, u64>,
+    first_zero_hits: u64,
+    first_zero_misses: u64,
 }
 
 impl Default for Pool {
@@ -93,6 +105,13 @@ impl Pool {
             dirty_d0_links: FxHashSet::default(),
             dirty_pid_index: FxHashSet::default(),
             dirty_reverse_pids: FxHashSet::default(),
+            dirty_power_plans: FxHashSet::default(),
+            dirty_power_products: FxHashSet::default(),
+            dirty_leaf_matrices: FxHashSet::default(),
+            dirty_guard_flows: FxHashSet::default(),
+            clean_hier_fps: FxHashMap::default(),
+            first_zero_hits: 0,
+            first_zero_misses: 0,
         }
     }
 
@@ -201,17 +220,7 @@ impl Pool {
         }
         let lm = compile_leaf_matrix(ops, width, MAX_LEAF_REL_VARS)?;
         let h = lm.hash;
-        let bytes = leaf_matrix_approx_bytes(&lm);
-        self.tracked_bytes += bytes;
-        self.leaf_matrices.insert(
-            ir_hash,
-            CacheEntry {
-                value: lm,
-                bytes,
-                last_used: now,
-            },
-        );
-        self.record_touch(now, EvictKey::LeafMatrix(ir_hash));
+        self.insert_compiled_leaf_matrix(ir_hash, lm, now);
         Some(h)
     }
 
@@ -369,104 +378,6 @@ impl Pool {
         self.d0_ir_to_pair.get(hash)
     }
 
-    #[must_use]
-    pub const fn pid_index(&self) -> &FxHashMap<(Nat, Limits), IrHash> {
-        &self.pid_index
-    }
-
-    pub fn ir_entries(&self) -> impl Iterator<Item = (&IrHash, &Arc<RegionIr>)> {
-        self.ir_cache.iter().map(|(h, e)| (h, &e.value))
-    }
-
-    pub fn matrix_entries(&self) -> impl Iterator<Item = (&MatrixHash, &Arc<NatMatrix>)> {
-        self.matrix_cache.iter().map(|(h, e)| (h, &e.value))
-    }
-
-    pub fn support_entries(&self) -> impl Iterator<Item = (&SupportHash, &SupportGraph)> {
-        self.support_cache.iter().map(|(h, e)| (h, &e.value))
-    }
-
-    pub fn summary_entries(&self) -> impl Iterator<Item = (&IrHash, &ChildSummary)> {
-        self.child_summaries.iter().map(|(h, e)| (h, &e.value))
-    }
-
-    pub fn d0_links(&self) -> impl Iterator<Item = (&IrHash, &(MatrixHash, SupportHash))> {
-        self.d0_ir_to_pair.iter()
-    }
-
-    pub fn pid_index_entries(&self) -> impl Iterator<Item = (&(Nat, Limits), &IrHash)> {
-        self.pid_index.iter()
-    }
-
-    pub fn dirty_ir_hashes(&self) -> impl Iterator<Item = &IrHash> {
-        self.dirty_irs.iter()
-    }
-
-    pub fn dirty_matrix_hashes(&self) -> impl Iterator<Item = &MatrixHash> {
-        self.dirty_matrices.iter()
-    }
-
-    pub fn dirty_support_hashes(&self) -> impl Iterator<Item = &SupportHash> {
-        self.dirty_supports.iter()
-    }
-
-    pub fn dirty_summary_hashes(&self) -> impl Iterator<Item = &IrHash> {
-        self.dirty_summaries.iter()
-    }
-
-    pub fn dirty_d0_link_hashes(&self) -> impl Iterator<Item = &IrHash> {
-        self.dirty_d0_links.iter()
-    }
-
-    pub fn dirty_pid_index_entries(&self) -> impl Iterator<Item = (&(Nat, Limits), &IrHash)> {
-        self.dirty_pid_index
-            .iter()
-            .filter_map(|key| self.pid_index.get(key).map(|hash| (key, hash)))
-    }
-
-    pub fn reverse_pid_entries(&self) -> impl Iterator<Item = (u8, [u8; 16], &Nat)> {
-        self.reverse_matrix_pids
-            .iter()
-            .map(|(h, p)| (1u8, h.0, p))
-            .chain(self.reverse_leaf_pids.iter().map(|(h, p)| (2u8, h.0, p)))
-    }
-
-    pub fn dirty_reverse_pid_entries(&self) -> impl Iterator<Item = (u8, [u8; 16], &Nat)> {
-        self.dirty_reverse_pids.iter().filter_map(|&(kind, hash)| {
-            let pid = match kind {
-                1 => self.reverse_matrix_pids.get(&MatrixHash(hash)),
-                2 => self.reverse_leaf_pids.get(&LeafMatrixHash(hash)),
-                _ => None,
-            }?;
-            Some((kind, hash, pid))
-        })
-    }
-
-    #[must_use]
-    pub fn has_dirty(&self) -> bool {
-        !(self.dirty_irs.is_empty()
-            && self.dirty_matrices.is_empty()
-            && self.dirty_supports.is_empty()
-            && self.dirty_summaries.is_empty()
-            && self.dirty_d0_links.is_empty()
-            && self.dirty_pid_index.is_empty()
-            && self.dirty_reverse_pids.is_empty())
-    }
-
-    pub fn clear_dirty(&mut self) {
-        self.dirty_irs.clear();
-        self.dirty_matrices.clear();
-        self.dirty_supports.clear();
-        self.dirty_summaries.clear();
-        self.dirty_d0_links.clear();
-        self.dirty_pid_index.clear();
-        self.dirty_reverse_pids.clear();
-    }
-
-    pub fn note_disk_save(&mut self, count: u64) {
-        self.stats.disk_saves += count;
-    }
-
     /// Ensure a `ChildSummary` is cached for `region` without cloning it on hits.
     pub fn warm_child_summary(&mut self, region: &RegionIr) {
         let ir_hash = region.ir_hash;
@@ -583,13 +494,24 @@ impl Pool {
             let mat = Arc::clone(&self.matrix_cache[&mhash].value);
             let start_mask = MaskKey::from_state(initial);
             let sentry = self.support_cache.get_mut(&shash).unwrap();
+            let (fz_h0, fz_m0) = (sentry.value.first_zero_hits, sentry.value.first_zero_misses);
+            let old_nodes_len = sentry.value.nodes.len();
+            let old_fz_len = sentry.value.first_zeros.len();
             let old_bytes = sentry.bytes;
             let stop_res = sentry.value.first_zero(&start_mask, sv);
             let new_bytes = sentry.value.approx_bytes();
             sentry.bytes = new_bytes;
-            if new_bytes != old_bytes {
+            let d_hits = sentry.value.first_zero_hits - fz_h0;
+            let d_misses = sentry.value.first_zero_misses - fz_m0;
+            let dirty = new_bytes != old_bytes
+                || sentry.value.nodes.len() != old_nodes_len
+                || sentry.value.first_zeros.len() != old_fz_len
+                || !sentry.value.dirty_first_zeros.is_empty();
+            if dirty {
                 self.dirty_supports.insert(shash);
             }
+            self.first_zero_hits += d_hits;
+            self.first_zero_misses += d_misses;
             self.tracked_bytes = self.tracked_bytes.saturating_sub(old_bytes) + new_bytes;
             self.enforce_budget();
 
@@ -634,6 +556,11 @@ impl Pool {
         steps: &Nat,
     ) -> Result<Vec<Nat>, EvalError> {
         let now = self.tick();
+        let had_prod = self
+            .power_cache
+            .products
+            .contains_key(&(mat.hash, steps.clone()));
+        let prev_plan_sig = self.power_plan_sig(&mat.hash);
         let (values, touches) = match self.power_cache.eval_power(
             mat,
             initial,
@@ -650,6 +577,7 @@ impl Pool {
                 return Err(err);
             }
         };
+        self.note_power_mutations(mat.hash, steps, had_prod, prev_plan_sig);
         self.record_power_touches(&touches);
         self.enforce_budget();
         Ok(values)
@@ -698,6 +626,8 @@ impl Pool {
         } else {
             GuardKey::Ir(ir_hash)
         };
+        let gf_misses_before = self.stats.guard_face_misses;
+        let prev_gf_sig = self.guard_flow_sig(&key);
         let res = {
             let entry = get_or_insert_guard(
                 &mut self.guard_flows,
@@ -714,6 +644,7 @@ impl Pool {
             self.tracked_bytes = self.tracked_bytes.saturating_sub(old_bytes) + entry.bytes;
             r
         };
+        self.note_guard_flow_mutation(key, gf_misses_before, prev_gf_sig);
         self.record_touch(now, EvictKey::GuardFlow(key));
         self.enforce_budget();
         Ok(res)
