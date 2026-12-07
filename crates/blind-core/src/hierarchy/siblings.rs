@@ -1,11 +1,13 @@
 use blind_bigint::{Nat, SignedInt};
-use blind_ir::{region_from_flat_ops, CompactOp, RegionIr, RegionItem};
+use blind_codec::{Node, Row};
+use blind_ir::{lower_tree, region_from_flat_ops, CompactOp, RegionIr, RegionItem};
 use rustc_hash::FxHashMap;
-use smallvec::SmallVec;
+use smallvec::{smallvec, SmallVec};
 use std::sync::Arc;
 
 use crate::hierarchy::lift::has_no_duplicates;
-use crate::hierarchy::{eval_call_fast, eval_region_with_pool};
+use crate::hierarchy::macro_lower::try_macro_lower_child_flat_direct;
+use crate::hierarchy::{eval_call_fast, eval_region_with_pool, region_to_nodes_intern};
 use crate::literal::{check_state_budget, step_ops_nat};
 use crate::pool::Pool;
 use crate::types::{EvalError, EvalResult, StopResult};
@@ -308,7 +310,7 @@ impl<'a> Ord<'a> {
 
     fn mac(&self, p: &mut Pool, e: &[Nat], s: &Sched, k: &Nat, sv: Option<usize>) -> OptRes {
         let is_flat = self.4.iter().all(|m| m.2.is_some());
-        let Some(rem) = (is_flat && !s.1.is_empty())
+        let Some(rem) = (!s.1.is_empty())
             .then(|| k.sub_u64_checked(s.0.len() as u64))
             .flatten()
         else {
@@ -318,28 +320,83 @@ impl<'a> Ord<'a> {
         if rounds < Nat::from_u64(2) {
             return Ok(None);
         }
-        let (w, mon, mut ops, mut has_op) = (self.0.len(), sv.is_some(), Vec::new(), false);
+        let (w, mon, mut has_op) = (self.0.len(), sv.is_some(), false);
         let (alive, tmp) = (w as u32, (w + 1) as u32);
-        for qs in &s.1 {
-            for (_, _, fl, pi) in &self.4 {
-                let (Some(f), Some(q)) = (fl, qs[*pi].to_usize()) else {
-                    return Ok(None);
-                };
-                if ops.len().saturating_add(f.len().saturating_mul(q)) > 256 {
-                    return Ok(None);
+        let (macro_ir, macro_ord): (Arc<RegionIr>, Option<Vec<u32>>) = if is_flat {
+            let mut ops = Vec::new();
+            for qs in &s.1 {
+                for (_, _, fl, pi) in &self.4 {
+                    let (Some(f), Some(q)) = (fl, qs[*pi].to_usize()) else {
+                        return Ok(None);
+                    };
+                    if ops.len().saturating_add(f.len().saturating_mul(q)) > 256 {
+                        return Ok(None);
+                    }
+                    (0..q).for_each(|_| ops.extend_from_slice(f));
+                    has_op |= q > 0 && !f.is_empty();
                 }
-                (0..q).for_each(|_| ops.extend_from_slice(f));
-                has_op |= q > 0 && !f.is_empty();
+                if let Some(sc) = sv {
+                    ops.push(CompactOp::from_slices(&[alive], &[sc as u32], &[tmp]));
+                    ops.push(CompactOp::from_slices(&[alive], &[], &[]));
+                    ops.push(CompactOp::from_slices(&[tmp], &[], &[alive]));
+                }
             }
-            if let Some(sc) = sv {
-                ops.push(CompactOp::from_slices(&[alive], &[sc as u32], &[tmp]));
-                ops.push(CompactOp::from_slices(&[alive], &[], &[]));
-                ops.push(CompactOp::from_slices(&[tmp], &[], &[alive]));
+            if ops.len() > 256 {
+                return Ok(None);
             }
-        }
-        if ops.len() > 256 {
-            return Ok(None);
-        }
+            (region_from_flat_ops(ops, if mon { w + 2 } else { w }), None)
+        } else {
+            let mut nodes: Vec<Node> = Vec::new();
+            for qs in &s.1 {
+                for (ch, l2c, _, pi) in &self.4 {
+                    let Some(q) = qs[*pi].to_usize().filter(|&q| q <= 16) else {
+                        return Ok(None);
+                    };
+                    for _ in 0..q {
+                        let sub = region_to_nodes_intern(ch, &mut |lv| l2c[lv as usize]);
+                        if nodes.len().saturating_add(sub.len()) > 256 {
+                            return Ok(None);
+                        }
+                        has_op |= !sub.is_empty();
+                        nodes.extend(sub);
+                    }
+                }
+                if let Some(sc) = sv {
+                    nodes.push(Node::Ordinary(Row::new(
+                        smallvec![alive],
+                        smallvec![sc as u32],
+                        smallvec![tmp],
+                    )));
+                    nodes.push(Node::Ordinary(Row::new(
+                        smallvec![alive],
+                        SmallVec::new(),
+                        SmallVec::new(),
+                    )));
+                    nodes.push(Node::Ordinary(Row::new(
+                        smallvec![tmp],
+                        SmallVec::new(),
+                        smallvec![alive],
+                    )));
+                }
+            }
+            if nodes.is_empty() || nodes.len() > 256 {
+                return Ok(None);
+            }
+            let Ok(ir) = lower_tree(&nodes) else {
+                return Ok(None);
+            };
+            let mut ord = Vec::with_capacity(ir.width);
+            crate::hierarchy::stop::collect_node_order(
+                &nodes,
+                &Default::default(),
+                &mut Default::default(),
+                &mut ord,
+            );
+            if ord.len() != ir.width {
+                return Ok(None);
+            }
+            (ir, Some(ord))
+        };
         let mut st = e.to_vec();
         let found = |t: Nat, v: Vec<Nat>| Ok(Some((Some(StopResult::Found(t)), v)));
         for (at, qs) in s.0.iter().enumerate() {
@@ -351,11 +408,28 @@ impl<'a> Ord<'a> {
         if !has_op {
             return Ok(Some((sv.map(|_| StopResult::Never), st)));
         }
-        let macro_ir = region_from_flat_ops(ops, if mon { w + 2 } else { w });
-        let mut min = st.clone();
+        let mut full_min = st.clone();
         if mon {
-            min.extend([Nat::ONE, Nat::ZERO]);
+            full_min.extend([Nat::ONE, Nat::ZERO]);
         }
+        let (min, m_sv) = match &macro_ord {
+            Some(ord) => {
+                let m: Vec<Nat> = ord.iter().map(|&v| full_min[v as usize].clone()).collect();
+                let lsv = sv.and_then(|_| ord.iter().position(|&v| v == alive));
+                (m, lsv)
+            }
+            None => (full_min, sv.map(|_| w)),
+        };
+        let scatter = |vals: &[Nat], cur: &mut [Nat]| match &macro_ord {
+            Some(ord) => {
+                for (li, &ov) in ord.iter().enumerate() {
+                    if (ov as usize) < w {
+                        cur[ov as usize] = vals[li].clone();
+                    }
+                }
+            }
+            None => cur.clone_from_slice(&vals[..w]),
+        };
         let run_m = |p: &mut Pool, n: &Nat, stop| match eval_region_with_pool(
             p, &macro_ir, &min, n, stop,
         ) {
@@ -363,7 +437,7 @@ impl<'a> Ord<'a> {
             Err(EvalError::Budget(_)) => Ok(None),
             Err(err) => Err(err),
         };
-        let Some(res) = run_m(p, &rounds, sv.map(|_| w))? else {
+        let Some(res) = run_m(p, &rounds, m_sv)? else {
             return Ok(None);
         };
         let (pref, c_n) = (Nat::from_u64(s.0.len() as u64), Nat::from_u64(cyc_len));
@@ -375,12 +449,12 @@ impl<'a> Ord<'a> {
                     let Some(r) = run_m(p, &bef, None)? else {
                         return Ok(None);
                     };
-                    st = r.values[..w].to_vec();
+                    scatter(&r.values, &mut st);
                 }
                 (&s.1[..], pref.add_ref(&bef.mul_ref(&c_n)), None)
             }
             StopResult::Never | StopResult::UpTo(_) => {
-                st = res.values[..w].to_vec();
+                scatter(&res.values, &mut st);
                 let sr = if matches!(res.first_zero, StopResult::Never) {
                     StopResult::Never
                 } else {
@@ -527,8 +601,7 @@ pub fn try_eval_coupled_siblings(
         for &i in &ms {
             let (ch, l2p, _, _, _) = calls[i];
             let l2c: Vec<u32> = l2p.iter().map(|&pv| pos(pv)).collect();
-            let flat = ch
-                .flat_ops()
+            let flat = try_macro_lower_child_flat_direct(ch)
                 .map(|o| o.iter().map(|x| x.remap(&l2c)).collect());
             mems.push((ch, l2c, flat, i));
         }

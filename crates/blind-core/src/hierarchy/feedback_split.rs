@@ -7,6 +7,8 @@ use rustc_hash::FxHashMap;
 use super::feedback_clock::{affine_core, CoreCall, CoreOp, PaidClock};
 use super::l2_compose::{poly_sv_check, Z};
 use crate::hierarchy::clocks::build_child_orbit;
+use crate::hierarchy::lift::has_no_duplicates;
+use crate::hierarchy::macro_lower::try_macro_lower_child_flat_direct;
 use crate::hierarchy::{eval_call_fast, step_region_with_pool};
 use crate::l0::dynamic::NewtonPoly;
 use crate::literal::check_state_budget;
@@ -66,12 +68,71 @@ struct SplitPlan {
     clip: Option<(usize, usize)>,
 }
 
+fn reg_footprints(reg: &RegionIr, map: &[u32]) -> (u128, u128, u128) {
+    let (mut s, mut r, mut t) = (0u128, 0u128, 0u128);
+    for item in &reg.items {
+        match item {
+            RegionItem::FlatBlock(ops) => {
+                for op in ops {
+                    let sm = op
+                        .src_slice()
+                        .iter()
+                        .fold(0u128, |m, &v| m | (1u128 << map[v as usize]));
+                    s |= sm;
+                    r |= sm
+                        | op.guard_slice()
+                            .iter()
+                            .fold(0u128, |m, &v| m | (1u128 << map[v as usize]));
+                    t |= op
+                        .target_slice()
+                        .iter()
+                        .fold(0u128, |m, &v| m | (1u128 << map[v as usize]));
+                }
+            }
+            RegionItem::CallNode {
+                timer,
+                guard,
+                counter,
+                child,
+                local_to_parent,
+            } => {
+                let tb = 1u128 << map[*timer as usize];
+                s |= tb;
+                r |= tb | guard.map_or(0, |g| 1u128 << map[g as usize]);
+                t |= counter.map_or(0, |c| 1u128 << map[c as usize]);
+                let sub: Vec<u32> = local_to_parent.iter().map(|&v| map[v as usize]).collect();
+                let (cs, cr, ct) = reg_footprints(child, &sub);
+                (s, r, t) = (s | cs, r | cr, t | ct);
+            }
+        }
+    }
+    (s, r, t)
+}
+
+enum RawBody {
+    Flat(Vec<CompactOp>),
+    Opaque {
+        child: Arc<RegionIr>,
+        coords: Vec<usize>,
+        ports: (u128, u128, u128),
+    },
+}
+
 struct RawCall {
     item_idx: usize,
     timer: u32,
     guard: Option<u32>,
     counter: Option<u32>,
-    body: Vec<CompactOp>,
+    body: RawBody,
+}
+
+impl RawCall {
+    fn ports(&self) -> (u128, u128, u128) {
+        match &self.body {
+            RawBody::Flat(ops) => footprints(ops),
+            RawBody::Opaque { ports, .. } => *ports,
+        }
+    }
 }
 
 fn compile_plan(
@@ -91,7 +152,11 @@ fn compile_plan(
         .iter()
         .enumerate()
         .flat_map(|(ci, c)| {
-            c.body.iter().map(move |&op| {
+            let slice: &[CompactOp] = match &c.body {
+                RawBody::Flat(ops) => ops,
+                RawBody::Opaque { .. } => &[],
+            };
+            slice.iter().map(move |&op| {
                 let s = mask_of(op.src_slice());
                 (
                     ci,
@@ -114,8 +179,14 @@ fn compile_plan(
             break;
         }
     }
+    let has_opaque = calls
+        .iter()
+        .any(|c| matches!(c.body, RawBody::Opaque { .. }));
     let ret_cnt = tagged.iter().filter(|r| r.4).count();
-    if (clipped & (cr | cw)) != 0 || ret_cnt == 0 || (ret_cnt == tagged.len() && (cw & !cr) == 0) {
+    if (clipped & (cr | cw)) != 0
+        || (ret_cnt == 0 && !has_opaque)
+        || (!has_opaque && ret_cnt == tagged.len() && (cw & !cr) == 0)
+    {
         return None;
     }
     let (mut cb, mut rb) = (vec![Vec::new(); calls.len()], vec![Vec::new(); calls.len()]);
@@ -168,6 +239,35 @@ fn compile_plan(
             calls: indices,
             sources: src,
             targets: tgt,
+            writes: wr,
+        });
+    }
+    for (ci, c) in calls.iter().enumerate() {
+        let RawBody::Opaque {
+            child,
+            coords,
+            ports: (src, rd, tgt),
+        } = &c.body
+        else {
+            continue;
+        };
+        let wr = src | tgt;
+        if (ar & wr) != 0 || (aw & rd) != 0 {
+            return None;
+        }
+        (shared, ar, aw) = (shared | (aw & wr), ar | rd, aw | wr);
+        if (src & clipped) != 0 {
+            if c.guard != clip {
+                return None;
+            }
+            clip_owner = Some((clip.unwrap() as usize, payloads.len()));
+        }
+        payloads.push(Payload {
+            region: Arc::clone(child),
+            coords: coords.clone(),
+            calls: vec![ci],
+            sources: *src,
+            targets: *tgt,
             writes: wr,
         });
     }
@@ -230,15 +330,35 @@ fn profile_split(region: &RegionIr) -> Option<SplitPlan> {
                 child,
                 local_to_parent,
             } => {
-                let ops = child.flat_ops()?;
-                rows += ops.len();
-                calls.push(RawCall {
-                    item_idx,
-                    timer: *timer,
-                    guard: *guard,
-                    counter: *counter,
-                    body: ops.iter().map(|op| op.remap(local_to_parent)).collect(),
-                });
+                if let Some(ops) = try_macro_lower_child_flat_direct(child) {
+                    rows += ops.len();
+                    calls.push(RawCall {
+                        item_idx,
+                        timer: *timer,
+                        guard: *guard,
+                        counter: *counter,
+                        body: RawBody::Flat(
+                            ops.iter().map(|op| op.remap(local_to_parent)).collect(),
+                        ),
+                    });
+                } else {
+                    if !has_no_duplicates(local_to_parent) {
+                        return None;
+                    }
+                    rows += 1;
+                    let ports = reg_footprints(child, local_to_parent);
+                    calls.push(RawCall {
+                        item_idx,
+                        timer: *timer,
+                        guard: *guard,
+                        counter: *counter,
+                        body: RawBody::Opaque {
+                            child: Arc::clone(child),
+                            coords: local_to_parent.iter().map(|&v| v as usize).collect(),
+                            ports,
+                        },
+                    });
+                }
             }
         }
         if calls.len() > MAX_CALLS || rows > MAX_ROWS {
@@ -248,7 +368,7 @@ fn profile_split(region: &RegionIr) -> Option<SplitPlan> {
     if calls.is_empty() {
         return None;
     }
-    let ports: Vec<_> = calls.iter().map(|c| footprints(&c.body)).collect();
+    let ports: Vec<_> = calls.iter().map(RawCall::ports).collect();
     let guards: Vec<_> = calls
         .iter()
         .enumerate()

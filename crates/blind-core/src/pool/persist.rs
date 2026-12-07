@@ -234,6 +234,9 @@ impl Pool {
 
     pub fn dirty_hier_entries(&self) -> impl Iterator<Item = (&IrHash, &HierEntry)> {
         self.hier_cache.iter().filter_map(|(h, e)| {
+            if !self.is_canonical_ir(h) {
+                return None;
+            }
             let fp = hier_fingerprint(&e.value);
             (self.clean_hier_fps.get(h) != Some(&fp)).then_some((h, &e.value))
         })
@@ -293,6 +296,7 @@ impl Pool {
 
     /// Insert a persisted `LeafMatrix` ROBDD (`slot=80`) without marking it dirty.
     pub fn insert_loaded_leaf_matrix(&mut self, ir_hash: IrHash, lm: LeafMatrix) {
+        self.canonical_irs.insert(ir_hash);
         let b = leaf_matrix_approx_bytes(&lm);
         if let Some(ts) = insert_cold(
             &mut self.leaf_matrices,
@@ -330,6 +334,7 @@ impl Pool {
 
     /// Insert a persisted `HierEntry` (`hier_entries` `slot=100..103`) without marking it dirty.
     pub fn insert_loaded_hier_entry(&mut self, ir_hash: IrHash, entry: HierEntry) {
+        self.canonical_irs.insert(ir_hash);
         let fp = hier_fingerprint(&entry);
         let b = entry.approx_bytes();
         if let Some(ts) = insert_cold(
@@ -362,7 +367,9 @@ impl Pool {
                 last_used: now,
             },
         );
-        self.dirty_leaf_matrices.insert(ir_hash);
+        if self.is_canonical_ir(&ir_hash) {
+            self.dirty_leaf_matrices.insert(ir_hash);
+        }
         self.record_touch(now, EvictKey::LeafMatrix(ir_hash));
     }
 
@@ -410,6 +417,13 @@ impl Pool {
         misses_before: u64,
         prev_sig: Option<(usize, usize, usize)>,
     ) {
+        let allow_dirty = match key {
+            GuardKey::Leaf(_) => true,
+            GuardKey::Ir(ih) => self.is_canonical_ir(&ih),
+        };
+        if !allow_dirty {
+            return;
+        }
         let new_sig = self.guard_flow_sig(&key);
         if self.stats.guard_face_misses > misses_before
             || (new_sig.is_some() && new_sig != prev_sig)
@@ -479,7 +493,9 @@ impl Pool {
         self.dirty_guard_flows.clear();
         self.clean_hier_fps.clear();
         for (&ih, e) in &self.hier_cache {
-            self.clean_hier_fps.insert(ih, hier_fingerprint(&e.value));
+            if self.is_canonical_ir(&ih) {
+                self.clean_hier_fps.insert(ih, hier_fingerprint(&e.value));
+            }
         }
     }
 

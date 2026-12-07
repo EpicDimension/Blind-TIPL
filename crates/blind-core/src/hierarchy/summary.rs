@@ -619,6 +619,65 @@ pub fn compile_guard_face_and_next(
     (next, mat)
 }
 
+/// Compute the exact `b_nat`-pass linear transition matrix for a flat `GuardedD0` body `ops`
+/// given constant `sub_vals` on all `guard_relevant_mask` coordinates, returning `(mat, rel_vars)`
+/// so callers (e.g. `lift.rs`) can certify invariance of `rel_vars` via `verify_timers`.
+pub(crate) fn eval_guarded_d0_const_matrix(
+    ops: &[CompactOp],
+    width: usize,
+    sub_vals: &[Option<Nat>],
+    b_nat: &Nat,
+    budget: &BitBudget,
+) -> Option<(NatMatrix, Vec<(usize, Nat)>)> {
+    if b_nat.is_zero() {
+        return Some((NatMatrix::identity(width), Vec::new()));
+    }
+    let rel = guard_relevant_mask(ops, width, None);
+    let mut cur_mask = MaskKey::zeros(width);
+    let mut rel_consts = Vec::new();
+    for (i, ov) in sub_vals.iter().enumerate().take(width) {
+        if rel.test(i) {
+            let v = ov.as_ref()?.clone();
+            if !v.is_zero() {
+                cur_mask.set(i);
+            }
+            rel_consts.push((i, v));
+        }
+    }
+    let mut hist: Vec<(MaskKey, NatMatrix)> = Vec::new();
+    let mut visited: FxHashMap<MaskKey, usize> = FxHashMap::default();
+    let mut rem = b_nat.clone();
+    let mul_seq = |ms: &[(MaskKey, NatMatrix)]| {
+        ms.iter().try_fold(NatMatrix::identity(width), |a, (_, m)| {
+            m.mul_mat(&a, budget).ok()
+        })
+    };
+    while !rem.is_zero() {
+        if let Some(&cs) = visited.get(&cur_mask) {
+            let clen = hist.len() - cs;
+            let mut acc = mul_seq(&hist)?;
+            let cm = mul_seq(&hist[cs..])?;
+            let (laps, tail) = rem.div_rem_u64(clen as u64);
+            if !laps.is_zero() {
+                acc = cm.pow(&laps, budget).ok()?.mul_mat(&acc, budget).ok()?;
+            }
+            for (_, m) in &hist[cs..cs + tail as usize] {
+                acc = m.mul_mat(&acc, budget).ok()?;
+            }
+            return Some((acc, rel_consts));
+        }
+        if visited.len() >= 64 {
+            return None;
+        }
+        visited.insert(cur_mask.clone(), hist.len());
+        let (nm, fm) = compile_guard_face_and_next(ops, width, &cur_mask, &rel);
+        hist.push((cur_mask, fm));
+        cur_mask = nm;
+        rem = rem.sub_u64_checked(1).unwrap();
+    }
+    Some((mul_seq(&hist)?, rel_consts))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn eval_guarded_d0_const_timer(
     pool: &mut Pool,

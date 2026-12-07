@@ -1,3 +1,4 @@
+pub mod call_split;
 pub mod clocks;
 pub mod inductive;
 pub mod lift;
@@ -89,6 +90,7 @@ pub fn eval_region_with_pool(
         if decomp.parts.len() <= 1 && decomp.write_only_sinks.is_empty() {
             eval_single_component(pool, region, initial, steps, stop_variable)
         } else {
+            pool.register_canonical_decomp(&region.ir_hash, &decomp);
             eval_decomposed(pool, &decomp, initial, steps, stop_variable, &budget)
         }
     } else if let Some(decomp) = pool.get_or_decompose(region) {
@@ -272,6 +274,19 @@ fn eval_single_component(
         return eval_flat_cached(pool, region, ops, initial, steps, stop_variable);
     }
     if region.has_calls && steps.to_u64().is_none_or(|t| t >= 4) {
+        if pool.has_flat_lower_plan(region.ir_hash) {
+            if let Some(res) = macro_lower::try_eval_macro_lowered(
+                pool,
+                region,
+                initial,
+                steps,
+                stop_variable,
+                &budget,
+                true,
+            )? {
+                return Ok(res);
+            }
+        }
         if let Some(res) =
             clocks::try_eval_payment_calendar(pool, region, initial, steps, stop_variable)?
         {
@@ -461,66 +476,7 @@ pub fn step_region_with_pool(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn eval_pure_d0_tree_const_timer(
-    pool: &Pool,
-    child: &RegionIr,
-    sub_in: &[crate::l0::NewtonPoly],
-    b_nat: &Nat,
-    guard_local: Option<usize>,
-    k_safe: &mut Option<Nat>,
-    cap: &Nat,
-    deg: usize,
-) -> Option<(Vec<crate::l0::NewtonPoly>, Nat)> {
-    let b = &pool.config().bit_budget;
-    if sub_in.iter().any(|p| p.c[0].is_negative()) {
-        return None;
-    }
-    let vals: Vec<Option<Nat>> = sub_in
-        .iter()
-        .map(|p| {
-            p.c[1..]
-                .iter()
-                .all(blind_bigint::SignedInt::is_zero)
-                .then(|| p.c[0].to_nat().unwrap())
-        })
-        .collect();
-    if let Some(gl) = guard_local {
-        let (m1, _, timers1) = lift::build_tree_pass(child, &vals, b).ok()??;
-        let exec = if b_nat.is_one() {
-            Nat::ONE
-        } else {
-            if !lift::verify_timers(&timers1, &m1, &vals, b).ok()? {
-                return None;
-            }
-            let mut sg =
-                crate::d0::SupportGraph::new(crate::d0::SupportMatrix::from_nat_matrix(&m1));
-            let mut mask = crate::d0::MaskKey::zeros(child.width);
-            for (li, p) in sub_in.iter().enumerate() {
-                if p.c[0].is_positive() {
-                    mask.set(li);
-                }
-            }
-            let z = match sg.first_zero(&mask, gl) {
-                StopResult::Found(z) if &z < b_nat => z,
-                _ => b_nat.clone(),
-            };
-            for p in sub_in {
-                if &z != b_nat || p.c[0].is_positive() {
-                    summary::shrink_horizon(k_safe, p, cap);
-                }
-            }
-            z
-        };
-        let mpow = m1.pow(&exec, b).ok()?;
-        return Some((summary::apply_nat_matrix_to_polys(&mpow, sub_in, deg), exec));
-    }
-    let (mpow, _) = lift::eval_pure_d0_tree_matrix(child, &vals, b_nat, b, 0).ok()??;
-    Some((
-        summary::apply_nat_matrix_to_polys(&mpow, sub_in, deg),
-        b_nat.clone(),
-    ))
-}
+pub(crate) use summary::quotient::eval_pure_d0_tree_const_timer;
 
 struct StrippedCall<'a>(&'a RegionIr, &'a [u32], usize);
 

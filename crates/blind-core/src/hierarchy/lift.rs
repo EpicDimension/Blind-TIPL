@@ -3,6 +3,8 @@ use blind_ir::{CompactOp, RegionIr, RegionItem};
 use rustc_hash::FxHashSet;
 
 use crate::d0::{MaskKey, NatMatrix, SupportGraph, SupportMatrix};
+use crate::hierarchy::macro_lower::try_macro_lower_child_flat_direct;
+use crate::hierarchy::summary::eval_guarded_d0_const_matrix;
 use crate::hierarchy::{inductive, step_region_with_pool};
 use crate::literal::check_state_budget;
 use crate::pool::Pool;
@@ -119,7 +121,7 @@ pub fn classify_hierarchy_kind(region: &RegionIr) -> HierarchyClass {
                     && (!op.is_delta()
                         || is_res[op.sources[0] as usize] != is_res[op.sources[1] as usize])
             }),
-            RegionItem::CallNode { .. } => call_ok(it, &wr),
+            RegionItem::CallNode { .. } => call_ok(it, &wr, false),
         });
     if ctl {
         HierarchyClass::ConstantTimerLinear
@@ -170,35 +172,32 @@ fn call_wiring_ok(t: u32, c: Option<u32>, l2p: &[u32]) -> bool {
     !l2p.contains(&t) && c.is_none_or(|cv| !l2p.contains(&cv) && cv != t) && has_no_duplicates(l2p)
 }
 
-fn child_tree_ok(region: &RegionIr) -> bool {
-    !region.has_deltas
-        && !region.has_guards
-        && region.items.iter().all(|it| match it {
-            RegionItem::FlatBlock(_) => true,
-            RegionItem::CallNode {
-                timer,
-                guard,
-                counter,
-                child,
-                local_to_parent: l2p,
-            } => guard.is_none() && call_wiring_ok(*timer, *counter, l2p) && child_tree_ok(child),
-        })
+fn child_tree_ok(r: &RegionIr, guarded: bool) -> bool {
+    (guarded
+        && try_macro_lower_child_flat_direct(r)
+            .is_some_and(|ops| !ops.iter().any(CompactOp::is_delta)))
+        || (!r.has_deltas
+            && !r.has_guards
+            && r.items.iter().all(|it| match it {
+                RegionItem::FlatBlock(_) => true,
+                RegionItem::CallNode {
+                    timer: t,
+                    guard: g,
+                    counter: c,
+                    child,
+                    local_to_parent: l,
+                } => g.is_none() && call_wiring_ok(*t, *c, l) && child_tree_ok(child, guarded),
+            }))
 }
 
-fn call_ok(item: &RegionItem, wr: &[bool]) -> bool {
-    let RegionItem::CallNode {
-        timer,
-        guard,
-        counter,
-        child,
-        local_to_parent: l2p,
-    } = item
-    else {
-        return false;
-    };
-    guard.is_none_or(|gv| !wr[gv as usize])
-        && child_tree_ok(child)
-        && call_wiring_ok(*timer, *counter, l2p)
+fn call_ok(item: &RegionItem, wr: &[bool], guarded: bool) -> bool {
+    matches!(
+        item,
+        RegionItem::CallNode { timer: t, guard: g, counter: c, child, local_to_parent: l }
+            if g.is_none_or(|gv| !wr[gv as usize])
+                && child_tree_ok(child, guarded)
+                && call_wiring_ok(*t, *c, l)
+    )
 }
 
 /// Lift L1 `ResourceLoop` (or non-autonomous `PureD0Tree`) with constant-refilled or
@@ -401,13 +400,13 @@ fn build_model_inner(
                 local_to_parent: l2p,
             } => {
                 if let Some((initial, wr, _, _)) = l1 {
-                    if !call_ok(item, wr) {
+                    if !call_ok(item, wr, true) {
                         return Ok(None);
                     }
                     if guard.is_some_and(|g| initial[g as usize].is_zero()) {
                         continue;
                     }
-                } else if guard.is_some() || child.has_deltas || child.has_guards {
+                } else if guard.is_some() || !child_tree_ok(child, true) {
                     return Ok(None);
                 }
                 let t = *timer as usize;
@@ -419,9 +418,11 @@ fn build_model_inner(
                 if t_row.iter().all(Nat::is_zero) {
                     continue;
                 }
-                if !child
-                    .flat_ops()
-                    .is_some_and(|ops| NatMatrix::from_d0_ops(ops, child.width).is_identity())
+                if !(!child.has_deltas
+                    && !child.has_guards
+                    && child
+                        .flat_ops()
+                        .is_some_and(|ops| NatMatrix::from_d0_ops(ops, child.width).is_identity()))
                 {
                     timers.push((t_row.clone(), b_val.clone()));
                     if !b_val.is_zero() {
@@ -507,12 +508,35 @@ pub(crate) fn eval_pure_d0_tree_matrix(
     if b_nat.is_zero() {
         return Ok(Some((NatMatrix::identity(region.width), Vec::new())));
     }
-    if depth > 6 || region.has_deltas || region.has_guards {
+    if depth > 6 {
         return Ok(None);
     }
-    if let Some(ops) = region.flat_ops() {
-        let m = NatMatrix::from_d0_ops(ops, region.width).pow(b_nat, b)?;
-        return Ok(Some((m, Vec::new())));
+    if let Some(ops) =
+        try_macro_lower_child_flat_direct(region).filter(|ops| !ops.iter().any(CompactOp::is_delta))
+    {
+        if !ops.iter().any(|o| o.nguard > 0) {
+            return Ok(Some((
+                NatMatrix::from_d0_ops(&ops, region.width).pow(b_nat, b)?,
+                Vec::new(),
+            )));
+        }
+        let Some((m, rel_consts)) =
+            eval_guarded_d0_const_matrix(&ops, region.width, vals, b_nat, b)
+        else {
+            return Ok(None);
+        };
+        let t_rows = rel_consts
+            .into_iter()
+            .map(|(li, v)| {
+                let mut row = vec![Nat::ZERO; region.width];
+                row[li] = Nat::ONE;
+                (row, v)
+            })
+            .collect();
+        return Ok(Some((m, t_rows)));
+    }
+    if region.has_deltas || region.has_guards {
+        return Ok(None);
     }
     let Some((m1, _, mut timers1)) = build_model_inner(region, vals, None, b, depth)? else {
         return Ok(None);

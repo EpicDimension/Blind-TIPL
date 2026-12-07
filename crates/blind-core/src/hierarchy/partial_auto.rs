@@ -8,7 +8,7 @@ use smallvec::{smallvec, SmallVec};
 use crate::d0::NatMatrix;
 use crate::hierarchy::clocks::{resolve_autonomous_child_stop, ClockQuery};
 use crate::hierarchy::lift::{collect_item_vars, compute_written_vars, has_no_duplicates};
-use crate::hierarchy::macro_lower::{certify_flat_callee_bound, eval_flat_ephemeral};
+use crate::hierarchy::macro_lower::certify_flat_callee_bound;
 use crate::hierarchy::{
     eval_call_fast, eval_region_with_pool, region_to_nodes_intern, remap_sorted_op,
     step_region_with_pool, DriverBuilder,
@@ -91,7 +91,7 @@ pub fn certify_idempotent_call(
 }
 
 /// Evaluate a `CallNode` child in `O(1)` passes whenever statically Simon-idempotent
-/// (`f^{k+1} = f^k`) or hitting a concrete fixed point `f(s) == s` within a small prefix.
+/// (`f^{k+1} = f^k`).
 pub fn try_eval_idempotent_call(
     pool: &mut Pool,
     child: &RegionIr,
@@ -102,29 +102,23 @@ pub fn try_eval_idempotent_call(
     if passes.to_u64().is_some_and(|t| t <= 2) {
         return Ok(None);
     }
-    let (cert, check_fp) = match certify_idempotent_call(child, guard_local) {
-        Some(c) => (Some(c), false),
-        None if child.has_calls && passes.to_u64().is_none_or(|t| t >= 16) => (None, true),
-        None => return Ok(None),
+    let Some(cert) = certify_idempotent_call(child, guard_local) else {
+        return Ok(None);
     };
     if guard_local.is_some_and(|gl| sub_in[gl].is_zero()) {
         return Ok(Some(res_found(sub_in.to_vec(), Nat::ZERO)));
     }
     let (budget, mut st) = (pool.config().bit_budget, sub_in.to_vec());
-    let limit = cert.map_or(MAX_IDEM_K as u64 + 1, |c| c.k as u64);
+    let limit = cert.k as u64;
     let cap = limit.min(passes.to_u64().unwrap_or(limit));
     for t in 1..=cap {
-        let prev = check_fp.then(|| st.clone());
         step_region_with_pool(pool, child, &mut st)?;
         check_state_budget(&st, &budget)?;
         if guard_local.is_some_and(|gl| st[gl].is_zero()) {
             return Ok(Some(res_found(st, Nat::from_u64(t))));
         }
-        if prev.as_ref().is_some_and(|p| *p == st) {
-            return Ok(Some(res_never(st, passes.clone())));
-        }
     }
-    Ok(cert.map(|_| res_never(st, passes.clone())))
+    Ok(Some(res_never(st, passes.clone())))
 }
 
 /// Static predicate: `true` iff every `CallNode` in `region` has a Simon-idempotent callee.
@@ -229,11 +223,69 @@ pub fn is_partial_auto_extractable(region: &RegionIr) -> bool {
     })
 }
 
-struct PeeledCall<'a> {
-    child: &'a RegionIr,
-    l2p: &'a [u32],
+#[derive(Clone, Debug)]
+struct PeeledMeta {
+    item_idx: usize,
     acc: usize,
     additive: SmallVec<[usize; 4]>,
+}
+
+#[derive(Clone, Debug)]
+struct CompiledPartialAuto {
+    drv_ir: Option<Arc<RegionIr>>,
+    drv_ord: Option<Vec<u32>>,
+    lsv: Option<usize>,
+    slot_to_parent: Vec<Option<u32>>,
+    reused_counter_slots: Vec<bool>,
+    any_sh: bool,
+    stop_in: Option<(usize, usize)>,
+    peeled: Vec<PeeledMeta>,
+}
+
+type PartialAutoKey = (u64, u64, Option<usize>);
+
+/// RAM-only cached static analysis and compiled `PartialAutoPlan` variants per `IrHash`.
+#[derive(Clone, Debug)]
+pub(crate) struct PartialAutoCacheEntry {
+    written: Vec<bool>,
+    is_wo: Vec<bool>,
+    has_prod: Vec<bool>,
+    has_cons: Vec<bool>,
+    ivs: Vec<Vec<bool>>,
+    has_unrefilled_timer: bool,
+    variants: SmallVec<[(PartialAutoKey, Option<CompiledPartialAuto>); 4]>,
+}
+
+impl PartialAutoCacheEntry {
+    fn build(region: &RegionIr) -> Self {
+        let w = region.width;
+        let written = compute_written_vars(region);
+        let mut is_wo = vec![false; w];
+        region
+            .ports
+            .write_only
+            .iter()
+            .for_each(|&v| is_wo[v as usize] = true);
+        let (mut has_prod, mut has_cons) = (vec![false; w], vec![false; w]);
+        mark_prod_cons(region, &|v| v, &mut has_prod, &mut has_cons);
+        let ivs = region
+            .items
+            .iter()
+            .map(|it| collect_item_vars(it, w))
+            .collect();
+        let has_unrefilled_timer = region.items.iter().any(
+            |it| matches!(it, RegionItem::CallNode { timer, .. } if !has_prod[*timer as usize]),
+        );
+        Self {
+            written,
+            is_wo,
+            has_prod,
+            has_cons,
+            ivs,
+            has_unrefilled_timer,
+            variants: SmallVec::new(),
+        }
+    }
 }
 
 fn push_drv_op(
@@ -254,47 +306,17 @@ fn push_drv_op(
     }
 }
 
-/// Partial autonomous call extraction: peels autonomous `CallNode`s off mixed feedback components
-/// even when sharing pure `write_only` sinks or carrying non-consumed monotonic guards.
-pub fn try_eval_partial_autonomous(
-    pool: &mut Pool,
+fn compile_partial_auto_plan(
     region: &RegionIr,
-    initial: &[Nat],
-    steps: &Nat,
+    st: &PartialAutoCacheEntry,
+    dead: &[bool],
+    g_true: &[bool],
     stop_variable: Option<usize>,
-) -> Result<Option<EvalResult>, EvalError> {
-    if !region.has_calls
-        || steps.to_u64().is_some_and(|t| t < 8)
-        || stop_variable.is_some_and(|sv| initial[sv].is_zero())
-    {
-        return Ok(None);
-    }
+) -> Option<CompiledPartialAuto> {
     let (w, n) = (region.width, region.items.len());
-    let written = compute_written_vars(region);
-    let mut is_wo = vec![false; w];
-    region
-        .ports
-        .write_only
-        .iter()
-        .for_each(|&v| is_wo[v as usize] = true);
-    let (mut has_prod, mut has_cons) = (vec![false; w], vec![false; w]);
-    mark_prod_cons(region, &|v| v, &mut has_prod, &mut has_cons);
-    let ivs: Vec<_> = region
-        .items
-        .iter()
-        .map(|it| collect_item_vars(it, w))
-        .collect();
-    let (mut dead, mut g_true, mut peel) = (vec![false; n], vec![false; n], vec![false; n]);
-    for (idx, item) in region.items.iter().enumerate() {
-        if let RegionItem::CallNode {
-            guard: Some(gv), ..
-        } = item
-        {
-            dead[idx] = !has_prod[*gv as usize] && initial[*gv as usize].is_zero();
-            g_true[idx] = !has_cons[*gv as usize] && !initial[*gv as usize].is_zero();
-        }
-    }
-    let excl = |idx: usize, v: u32| (0..n).all(|j| j == idx || dead[j] || !ivs[j][v as usize]);
+    let zeros = vec![Nat::ZERO; w];
+    let mut peel = vec![false; n];
+    let excl = |idx: usize, v: u32| (0..n).all(|j| j == idx || dead[j] || !st.ivs[j][v as usize]);
     let (mut any_peel, mut any_dead, mut rem_calls) = (false, false, false);
     let mut stop_in: Option<(usize, usize)> = None;
     for (idx, item) in region.items.iter().enumerate() {
@@ -313,7 +335,7 @@ pub fn try_eval_partial_autonomous(
             continue;
         }
         let svp = stop_variable
-            .filter(|&sv| !is_wo[sv])
+            .filter(|&sv| !st.is_wo[sv])
             .and_then(|sv| l2p.iter().position(|&p| p == sv as u32));
         let ok = (guard.is_none() || g_true[idx])
             && !l2p.contains(timer)
@@ -321,7 +343,7 @@ pub fn try_eval_partial_autonomous(
             && has_no_duplicates(l2p)
             && l2p
                 .iter()
-                .all(|&pv| !written[pv as usize] || is_wo[pv as usize] || excl(idx, pv));
+                .all(|&pv| !st.written[pv as usize] || st.is_wo[pv as usize] || excl(idx, pv));
         if ok && (svp.is_none() || stop_in.is_none()) {
             if let Some(csv) = svp {
                 stop_in = Some((idx, csv));
@@ -332,7 +354,7 @@ pub fn try_eval_partial_autonomous(
         }
     }
     if !any_peel && !any_dead {
-        return Ok(None);
+        return None;
     }
     let (mut b, mut peeled) = (DriverBuilder::new(w), Vec::new());
     let (mut any_sh, mut fops, mut tnodes) = (false, Vec::new(), Vec::new());
@@ -340,7 +362,7 @@ pub fn try_eval_partial_autonomous(
         match item {
             RegionItem::FlatBlock(ops) => {
                 for op in ops {
-                    let m = remap_sorted_op(op, &mut b, initial);
+                    let m = remap_sorted_op(op, &mut b, &zeros);
                     push_drv_op(
                         rem_calls,
                         &mut tnodes,
@@ -359,13 +381,13 @@ pub fn try_eval_partial_autonomous(
                 local_to_parent: l2p,
             } if !dead[idx] => {
                 if peel[idx] {
-                    let ts = b.intern(*timer, initial, false);
+                    let ts = b.intern(*timer, &zeros, false);
                     let (tgts, acc): (SmallVec<[u32; 2]>, usize) = if let Some(cv) = *counter {
                         if excl(idx, cv) && stop_variable != Some(cv as usize) {
-                            let cs = b.intern(cv, initial, true);
+                            let cs = b.intern(cv, &zeros, true);
                             (smallvec![cs], cs as usize)
                         } else {
-                            let (cs, sh) = (b.intern(cv, initial, false), b.alloc_shadow());
+                            let (cs, sh) = (b.intern(cv, &zeros, false), b.alloc_shadow());
                             (smallvec![cs, sh], sh as usize)
                         }
                     } else {
@@ -381,23 +403,22 @@ pub fn try_eval_partial_autonomous(
                         .iter()
                         .enumerate()
                         .filter_map(|(li, &pv)| {
-                            (is_wo[pv as usize] && !excl(idx, pv)).then_some(li)
+                            (st.is_wo[pv as usize] && !excl(idx, pv)).then_some(li)
                         })
                         .collect();
-                    peeled.push(PeeledCall {
-                        child,
-                        l2p,
+                    peeled.push(PeeledMeta {
+                        item_idx: idx,
                         acc,
                         additive,
                     });
                 } else {
-                    let tv = b.intern(*timer, initial, false);
+                    let tv = b.intern(*timer, &zeros, false);
                     let mut oi = |o: Option<u32>| -> SmallVec<[u32; 2]> {
-                        o.map(|x| b.intern(x, initial, false)).into_iter().collect()
+                        o.map(|x| b.intern(x, &zeros, false)).into_iter().collect()
                     };
                     let (gv, cv) = (oi(guard.filter(|_| !g_true[idx])), oi(*counter));
                     let body = region_to_nodes_intern(child, &mut |lv| {
-                        b.intern(l2p[lv as usize], initial, false)
+                        b.intern(l2p[lv as usize], &zeros, false)
                     });
                     tnodes.push(Node::Call {
                         header: Row::new(smallvec![tv], gv, cv),
@@ -409,16 +430,23 @@ pub fn try_eval_partial_autonomous(
         }
     }
     if !rem_calls && fops.is_empty() && peeled.is_empty() {
-        return Ok(Some(res_never(initial.to_vec(), steps.clone())));
+        return Some(CompiledPartialAuto {
+            drv_ir: None,
+            drv_ord: None,
+            lsv: None,
+            slot_to_parent: Vec::new(),
+            reused_counter_slots: Vec::new(),
+            any_sh: false,
+            stop_in: None,
+            peeled: Vec::new(),
+        });
     }
     let sv_non_wo = stop_in
         .is_none()
-        .then(|| stop_variable.filter(|&sv| !is_wo[sv]))
+        .then(|| stop_variable.filter(|&sv| !st.is_wo[sv]))
         .flatten();
     let (drv_ir, lsv, drv_ord) = if rem_calls {
-        let Ok(ir) = lower_tree(&tnodes) else {
-            return Ok(None);
-        };
+        let ir = lower_tree(&tnodes).ok()?;
         let mut ord = Vec::with_capacity(ir.width);
         crate::hierarchy::stop::collect_node_order(
             &tnodes,
@@ -427,46 +455,130 @@ pub fn try_eval_partial_autonomous(
             &mut ord,
         );
         if ir.width != b.slot_to_parent.len() || ord.len() != ir.width {
-            return Ok(None);
+            return None;
         }
         let lsv = sv_non_wo
             .and_then(|sv| b.p2l[sv])
             .and_then(|bs| ord.iter().position(|&x| x == bs));
         (ir, lsv, Some(ord))
     } else {
-        let lsv = sv_non_wo.map(|sv| b.intern(sv as u32, initial, false) as usize);
+        let lsv = sv_non_wo.map(|sv| b.intern(sv as u32, &zeros, false) as usize);
         (
             region_from_flat_ops(fops, b.slot_to_parent.len()),
             lsv,
             None,
         )
     };
-    let drv_init: Vec<Nat> = drv_ord.as_ref().map_or_else(
-        || b.init.clone(),
-        |o| o.iter().map(|&s| b.init[s as usize].clone()).collect(),
+    Some(CompiledPartialAuto {
+        drv_ir: Some(drv_ir),
+        drv_ord,
+        lsv,
+        slot_to_parent: b.slot_to_parent,
+        reused_counter_slots: b.reused_counter_slots,
+        any_sh,
+        stop_in,
+        peeled,
+    })
+}
+
+/// Partial autonomous call extraction: peels autonomous `CallNode`s off mixed feedback components
+/// even when sharing pure `write_only` sinks or carrying non-consumed monotonic guards.
+pub fn try_eval_partial_autonomous(
+    pool: &mut Pool,
+    region: &RegionIr,
+    initial: &[Nat],
+    steps: &Nat,
+    stop_variable: Option<usize>,
+) -> Result<Option<EvalResult>, EvalError> {
+    if !region.has_calls
+        || steps.to_u64().is_some_and(|t| t < 8)
+        || stop_variable.is_some_and(|sv| initial[sv].is_zero())
+    {
+        return Ok(None);
+    }
+    let n = region.items.len();
+    let plan = pool.with_partial_auto_cache(
+        region.ir_hash,
+        || PartialAutoCacheEntry::build(region),
+        |entry| {
+            let (mut dead, mut g_true) = (vec![false; n], vec![false; n]);
+            let (mut d_mask, mut g_mask) = (0u64, 0u64);
+            for (idx, item) in region.items.iter().enumerate() {
+                if let RegionItem::CallNode {
+                    guard: Some(gv), ..
+                } = item
+                {
+                    let d = !entry.has_prod[*gv as usize] && initial[*gv as usize].is_zero();
+                    let gt = !entry.has_cons[*gv as usize] && !initial[*gv as usize].is_zero();
+                    (dead[idx], g_true[idx]) = (d, gt);
+                    if idx < 64 {
+                        if d {
+                            d_mask |= 1u64 << idx;
+                        }
+                        if gt {
+                            g_mask |= 1u64 << idx;
+                        }
+                    }
+                }
+            }
+            if n <= 64 {
+                let key = (d_mask, g_mask, stop_variable);
+                if let Some((_, hit)) = entry.variants.iter().find(|(k, _)| *k == key) {
+                    return hit.clone();
+                }
+                let built = compile_partial_auto_plan(region, entry, &dead, &g_true, stop_variable);
+                if entry.variants.len() < 8 {
+                    entry.variants.push((key, built.clone()));
+                }
+                built
+            } else {
+                compile_partial_auto_plan(region, entry, &dead, &g_true, stop_variable)
+            }
+        },
+    );
+    let Some(plan) = plan else {
+        return Ok(None);
+    };
+    let Some(drv_ir) = plan.drv_ir else {
+        return Ok(Some(res_never(initial.to_vec(), steps.clone())));
+    };
+    let slot_val = |slot: usize| -> Nat {
+        match plan.slot_to_parent[slot] {
+            Some(pv) if !plan.reused_counter_slots[slot] => initial[pv as usize].clone(),
+            _ => Nat::ZERO,
+        }
+    };
+    let drv_init: Vec<Nat> = plan.drv_ord.as_ref().map_or_else(
+        || (0..plan.slot_to_parent.len()).map(slot_val).collect(),
+        |o| o.iter().map(|&s| slot_val(s as usize)).collect(),
     );
     let s2d = |bs: usize| {
-        drv_ord
+        plan.drv_ord
             .as_ref()
             .map_or(bs, |o| o.iter().position(|&x| x as usize == bs).unwrap())
     };
-    let sub = |pc: &PeeledCall<'_>| -> Vec<Nat> {
-        let mut v: Vec<Nat> = pc
-            .l2p
-            .iter()
-            .map(|&pv| initial[pv as usize].clone())
-            .collect();
-        pc.additive.iter().for_each(|&li| v[li] = Nat::ZERO);
+    let get_call = |pm: &PeeledMeta| match &region.items[pm.item_idx] {
+        RegionItem::CallNode {
+            child,
+            local_to_parent,
+            ..
+        } => (child.as_ref(), local_to_parent.as_slice()),
+        _ => unreachable!(),
+    };
+    let sub = |pm: &PeeledMeta, l2p: &[u32]| -> Vec<Nat> {
+        let mut v: Vec<Nat> = l2p.iter().map(|&pv| initial[pv as usize].clone()).collect();
+        pm.additive.iter().for_each(|&li| v[li] = Nat::ZERO);
         v
     };
-    let (eff, ov) = if let Some((pi, csv)) = stop_in {
-        let pc = &peeled[pi];
+    let (eff, ov) = if let Some((pi, csv)) = plan.stop_in {
+        let pm = &plan.peeled[pi];
+        let (child, l2p) = get_call(pm);
         let clk = ClockQuery {
             driver_region: &drv_ir,
             driver_init: &drv_init,
-            paid_slot: s2d(pc.acc),
+            paid_slot: s2d(pm.acc),
         };
-        match resolve_autonomous_child_stop(pool, &clk, pc.child, &sub(pc), csv, steps)? {
+        match resolve_autonomous_child_stop(pool, &clk, child, &sub(pm, l2p), csv, steps)? {
             Some(StopResult::Found(t)) => (t.clone(), Some((StopResult::Found(t), true))),
             Some(StopResult::Never) => (steps.clone(), Some((StopResult::Never, false))),
             Some(StopResult::UpTo(_)) | None => return Ok(None),
@@ -474,29 +586,16 @@ pub fn try_eval_partial_autonomous(
     } else {
         (steps.clone(), None)
     };
-    let dr_res = if !rem_calls {
-        eval_flat_ephemeral(
-            &drv_ir,
-            &drv_init,
-            &eff,
-            lsv,
-            &pool.config().bit_budget,
-            pool.config().enable_dynamic_induction,
-        )
-    } else {
-        let mut tmp = Pool::new(pool.config());
-        eval_region_with_pool(&mut tmp, &drv_ir, &drv_init, &eff, lsv)
-    };
-    let dr = match dr_res {
+    let dr = match eval_region_with_pool(pool, &drv_ir, &drv_init, &eff, plan.lsv) {
         Ok(res) => res,
-        Err(EvalError::Budget(_)) if any_sh => return Ok(None),
+        Err(EvalError::Budget(_)) if plan.any_sh => return Ok(None),
         Err(e) => return Err(e),
     };
     let (budget, mut out) = (pool.config().bit_budget, initial.to_vec());
     for (di, val) in dr.values.iter().enumerate() {
-        let slot = drv_ord.as_ref().map_or(di, |o| o[di] as usize);
-        if let Some(pv) = b.slot_to_parent[slot] {
-            if b.reused_counter_slots[slot] {
+        let slot = plan.drv_ord.as_ref().map_or(di, |o| o[di] as usize);
+        if let Some(pv) = plan.slot_to_parent[slot] {
+            if plan.reused_counter_slots[slot] {
                 out[pv as usize].add_assign_owned(val);
                 budget.check_value_bits(out[pv as usize].bit_len())?;
             } else {
@@ -504,14 +603,15 @@ pub fn try_eval_partial_autonomous(
             }
         }
     }
-    for pc in &peeled {
-        let pay = &dr.values[s2d(pc.acc)];
+    for pm in &plan.peeled {
+        let pay = &dr.values[s2d(pm.acc)];
         if pay.is_zero() {
             continue;
         }
-        let cres = eval_call_fast(pool, pc.child, &sub(pc), pay, None)?;
-        for (li, &pv) in pc.l2p.iter().enumerate() {
-            if pc.additive.contains(&li) {
+        let (child, l2p) = get_call(pm);
+        let cres = eval_call_fast(pool, child, &sub(pm, l2p), pay, None)?;
+        for (li, &pv) in l2p.iter().enumerate() {
+            if pm.additive.contains(&li) {
                 out[pv as usize].add_assign_owned(&cres.values[li]);
                 budget.check_value_bits(out[pv as usize].bit_len())?;
             } else {
@@ -522,7 +622,7 @@ pub fn try_eval_partial_autonomous(
     }
     let (first_zero, terminated) = if let Some(x) = ov {
         x
-    } else if stop_variable.is_some() && lsv.is_none() {
+    } else if stop_variable.is_some() && plan.lsv.is_none() {
         (StopResult::Never, false)
     } else if !dr.terminated && matches!(dr.first_zero, StopResult::Found(_)) {
         (StopResult::UpTo(dr.steps.clone()), false)
@@ -677,19 +777,7 @@ fn eval_pruned_tail(
     };
     let sub_in: Vec<Nat> = ord.iter().map(|&pv| st[pv as usize].clone()).collect();
     let lsv = sv.and_then(|s| ord.iter().position(|&pv| pv as usize == s));
-    let tail = if res_ir.flat_ops().is_some() {
-        eval_flat_ephemeral(
-            &res_ir,
-            &sub_in,
-            rem,
-            lsv,
-            &pool.config().bit_budget,
-            pool.config().enable_dynamic_induction,
-        )?
-    } else {
-        let mut tmp = Pool::new(pool.config());
-        eval_region_with_pool(&mut tmp, &res_ir, &sub_in, rem, lsv)?
-    };
+    let tail = eval_region_with_pool(pool, &res_ir, &sub_in, rem, lsv)?;
     let mut out = st.to_vec();
     ord.iter()
         .enumerate()
@@ -743,29 +831,32 @@ pub fn try_eval_finite_prefix_controller(
     if !region.has_calls || steps.to_u64().is_some_and(|t| t < 8) {
         return Ok(None);
     }
-    if let Some((pruned, ord)) = prune_dead_region_from_state(region, initial) {
-        return Ok(Some(eval_pruned_tail(
-            pool,
-            pruned,
-            &ord,
-            initial,
-            &Nat::ZERO,
-            steps,
-            stop_variable,
-        )?));
+    if initial.iter().any(Nat::is_zero) {
+        if let Some((pruned, ord)) = prune_dead_region_from_state(region, initial) {
+            return Ok(Some(eval_pruned_tail(
+                pool,
+                pruned,
+                &ord,
+                initial,
+                &Nat::ZERO,
+                steps,
+                stop_variable,
+            )?));
+        }
     }
-    let (mut prod, mut cons) = (vec![false; region.width], vec![false; region.width]);
-    mark_prod_cons(region, &|v| v, &mut prod, &mut cons);
-    let fast_ex = region
-        .items
-        .iter()
-        .any(|it| matches!(it, RegionItem::CallNode { timer, .. } if !prod[*timer as usize]))
-        || (0..region.width).any(|v| {
-            cons[v]
-                && !prod[v]
-                && !initial[v].is_zero()
-                && initial[v].to_u64().is_some_and(|x| x <= MAX_PREFIX_STEPS)
-        });
+    let fast_ex = pool.with_partial_auto_cache(
+        region.ir_hash,
+        || PartialAutoCacheEntry::build(region),
+        |entry| {
+            entry.has_unrefilled_timer
+                || (0..region.width).any(|v| {
+                    entry.has_cons[v]
+                        && !entry.has_prod[v]
+                        && !initial[v].is_zero()
+                        && initial[v].to_u64().is_some_and(|x| x <= MAX_PREFIX_STEPS)
+                })
+        },
+    );
     if !fast_ex {
         return Ok(None);
     }

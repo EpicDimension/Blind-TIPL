@@ -578,6 +578,18 @@ impl Pool {
         })
     }
 
+    #[must_use]
+    pub(crate) fn has_flat_lower_plan(&mut self, h: IrHash) -> bool {
+        self.with_qctx(|c| {
+            c.qcache.lower_plans.get(&h).is_some_and(|e| {
+                e.value
+                    .variants
+                    .iter()
+                    .any(|(bm, v)| *bm == u64::MAX && v.as_ref().is_some_and(|t| t.2))
+            })
+        })
+    }
+
     pub fn get_or_build_lower_plan<F: FnOnce() -> Option<(Arc<RegionIr>, Vec<u32>, bool)>>(
         &mut self,
         h: IrHash,
@@ -647,4 +659,79 @@ impl Pool {
     pub fn quotient_cache_counts(&self) -> (usize, usize, usize, usize, usize) {
         self.qcache_counts_tuple()
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_pure_d0_tree_const_timer(
+    pool: &mut Pool,
+    child: &RegionIr,
+    sub_in: &[crate::l0::NewtonPoly],
+    b_nat: &Nat,
+    guard_local: Option<usize>,
+    k_safe: &mut Option<Nat>,
+    cap: &Nat,
+    deg: usize,
+) -> Option<(Vec<crate::l0::NewtonPoly>, Nat)> {
+    use crate::hierarchy::{lift, summary};
+    if let Some(hit) = summary::eval_pure_d0_tree_const_timer_cached(
+        pool,
+        child,
+        sub_in,
+        b_nat,
+        guard_local,
+        k_safe,
+        cap,
+        deg,
+    ) {
+        return Some(hit);
+    }
+    let b = &pool.config().bit_budget;
+    if sub_in.iter().any(|p| p.c[0].is_negative()) {
+        return None;
+    }
+    let vals: Vec<Option<Nat>> = sub_in
+        .iter()
+        .map(|p| {
+            p.c[1..]
+                .iter()
+                .all(blind_bigint::SignedInt::is_zero)
+                .then(|| p.c[0].to_nat().unwrap())
+        })
+        .collect();
+    if let Some(gl) = guard_local {
+        let (m1, _, t1) = lift::build_tree_pass(child, &vals, b).ok()??;
+        let exec = if b_nat.is_one() {
+            Nat::ONE
+        } else {
+            lift::verify_timers(&t1, &m1, &vals, b)
+                .ok()?
+                .then_some(())?;
+            let mut sg =
+                crate::d0::SupportGraph::new(crate::d0::SupportMatrix::from_nat_matrix(&m1));
+            let mut mask = crate::d0::MaskKey::zeros(child.width);
+            sub_in
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.c[0].is_positive())
+                .for_each(|(li, _)| mask.set(li));
+            let z = match sg.first_zero(&mask, gl) {
+                crate::StopResult::Found(z) if &z < b_nat => z,
+                _ => b_nat.clone(),
+            };
+            sub_in
+                .iter()
+                .filter(|p| &z != b_nat || p.c[0].is_positive())
+                .for_each(|p| summary::shrink_horizon(k_safe, p, cap));
+            z
+        };
+        return Some((
+            summary::apply_nat_matrix_to_polys(&m1.pow(&exec, b).ok()?, sub_in, deg),
+            exec,
+        ));
+    }
+    let (mpow, _) = lift::eval_pure_d0_tree_matrix(child, &vals, b_nat, b, 0).ok()??;
+    Some((
+        summary::apply_nat_matrix_to_polys(&mpow, sub_in, deg),
+        b_nat.clone(),
+    ))
 }

@@ -296,6 +296,26 @@ impl L0Plan {
     pub fn any_delta_can_fire(&self, mask: &MaskKey) -> bool {
         any_delta_can_fire_ops(&self.pruned_ops, self.width, mask)
     }
+
+    /// Lazily compile and cache [`L0PlanExt::Wave18`] (`PeriodicBlockPlan` + `GradingPlan`)
+    /// at most once inside this `L0Plan`.
+    pub fn ensure_wave18_plan(&mut self) -> Option<&Wave18Plan> {
+        let L0PlanKind::Delta(ref mut dp) = self.kind else {
+            return None;
+        };
+        if matches!(dp.ext, L0PlanExt::None) {
+            let periodic = crate::l0::periodic_block::compile_periodic_block_plan(
+                &self.pruned_ops,
+                self.width,
+            );
+            let grading = crate::l0::grading::compile_grading_plan(&self.pruned_ops, self.width);
+            dp.ext = L0PlanExt::Wave18(Box::new(Wave18Plan { periodic, grading }));
+        }
+        match &dp.ext {
+            L0PlanExt::Wave18(w) => Some(w),
+            L0PlanExt::None => None,
+        }
+    }
 }
 
 pub(crate) fn any_delta_can_fire_ops(ops: &[CompactOp], width: usize, entry: &MaskKey) -> bool {
@@ -602,15 +622,12 @@ pub(crate) fn deg2_nonneg_horizon(a0: i128, a1: i128, a2: i128) -> Result<Option
         .ok_or(())
 }
 
-pub(crate) fn verify_fast_deg2(
+fn step_fast_deg2_ops(
     ops: &[CompactOp],
-    c: &[[i128; 3]],
-    w: usize,
-) -> Option<Option<u128>> {
-    let mut cur = [[0i128; 3]; 32];
-    cur[..w].copy_from_slice(&c[..w]);
-    let mut ks: Option<u128> = None;
-    let shrink = |ks: &mut Option<u128>, h: u128| *ks = Some(ks.map_or(h, |cur| cur.min(h)));
+    cur: &mut [[i128; 3]; 32],
+    ks: &mut Option<u128>,
+) -> Option<()> {
+    let shrink = |ks: &mut Option<u128>, h: u128| *ks = Some(ks.map_or(h, |v| v.min(h)));
     for op in ops {
         let mut gz = false;
         for &g in op.guard_slice() {
@@ -621,7 +638,7 @@ pub(crate) fn verify_fast_deg2(
             if g0 == 0 {
                 gz = true;
             } else if let Some(h) = deg2_nonneg_horizon(g0 - 1, g1, g2).ok()? {
-                shrink(&mut ks, h);
+                shrink(ks, h);
             }
         }
         if gz {
@@ -648,7 +665,7 @@ pub(crate) fn verify_fast_deg2(
                 (s1, s0, d0, d1, d2)
             };
             if let Some(h) = deg2_nonneg_horizon(a0, a1, a2).ok()? {
-                shrink(&mut ks, h);
+                shrink(ks, h);
             }
             let a = core::mem::take(&mut cur[lo]);
             cur[hi] = [a0, a1, a2];
@@ -661,6 +678,18 @@ pub(crate) fn verify_fast_deg2(
             dst[2] = dst[2].checked_add(amt[2])?;
         }
     }
+    Some(())
+}
+
+pub(crate) fn verify_fast_deg2(
+    ops: &[CompactOp],
+    c: &[[i128; 3]],
+    w: usize,
+) -> Option<Option<u128>> {
+    let mut cur = [[0i128; 3]; 32];
+    cur[..w].copy_from_slice(&c[..w]);
+    let mut ks: Option<u128> = None;
+    step_fast_deg2_ops(ops, &mut cur, &mut ks)?;
     (0..w)
         .all(|i| {
             let [a0, a1, a2] = c[i];
@@ -671,13 +700,47 @@ pub(crate) fn verify_fast_deg2(
         .then_some(ks)
 }
 
+fn verify_fast_period2_deg1(
+    ops: &[CompactOp],
+    c: &[[i128; 3]],
+    w: usize,
+    sv: Option<usize>,
+) -> Option<Option<u128>> {
+    let mut cur = [[0i128; 3]; 32];
+    cur[..w].copy_from_slice(&c[..w]);
+    let mut ks: Option<u128> = None;
+    step_fast_deg2_ops(ops, &mut cur, &mut ks)?;
+    if let Some(si) = sv {
+        let [o0, o1, o2] = cur[si];
+        if o0 <= 0 {
+            return None;
+        }
+        if let Some(h) = deg2_nonneg_horizon(o0 - 1, o1, o2).ok()? {
+            ks = Some(ks.map_or(h, |v| v.min(h)));
+        }
+    }
+    step_fast_deg2_ops(ops, &mut cur, &mut ks)?;
+    (0..w)
+        .all(|i| {
+            let [a0, a1, _] = c[i];
+            a0.checked_add(a1) == Some(cur[i][0]) && a1 == cur[i][1] && cur[i][2] == 0
+        })
+        .then_some(ks)
+}
+
 pub(crate) enum FastProbe {
     Terminated(EvalResult),
-    Verified { m: u64, ks: Option<u128> },
+    Verified {
+        m: u64,
+        stride: u64,
+        base_steps: u64,
+        ks: Option<u128>,
+    },
     None,
 }
 
-/// Probe `u64`-fitting states (`width <= 32`) for an exact degree-1 or degree-2 polynomial leap.
+/// Probe `u64`-fitting states (`width <= 32`) for an exact stride-1 (deg 1..=2) or
+/// stride-2 (deg 1) polynomial leap without heap allocations.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn probe_fast_deg12(
     ops: &[CompactOp],
@@ -696,14 +759,19 @@ pub(crate) fn probe_fast_deg12(
     {
         return Ok(FastProbe::None);
     }
-    let mut s = [[0u64; 32]; 4];
+    let mut s = [[0u64; 32]; 6];
     for (i, v) in state.iter().enumerate() {
         let Some(u) = v.to_u64() else {
             return Ok(FastProbe::None);
         };
         s[0][i] = u;
     }
-    for step_idx in 1..=3usize {
+    let max_step = if rem.to_u64().is_none_or(|t| t >= 7) {
+        5usize
+    } else {
+        3usize
+    };
+    for step_idx in 1..=max_step {
         let (prev, curr) = s.split_at_mut(step_idx);
         curr[0][..w].copy_from_slice(&prev[step_idx - 1][..w]);
         if !try_step_ops_u64(ops, &mut curr[0][..w]) {
@@ -720,6 +788,16 @@ pub(crate) fn probe_fast_deg12(
                 terminated: true,
             }));
         }
+        if s[step_idx][..w] == s[step_idx - 1][..w] {
+            let vals: Vec<Nat> = s[step_idx][..w].iter().map(|&u| Nat::from_u64(u)).collect();
+            check_state_budget(&vals, budget)?;
+            return Ok(FastProbe::Terminated(EvalResult {
+                values: vals,
+                steps: done.add_ref(rem),
+                first_zero: StopResult::Never,
+                terminated: false,
+            }));
+        }
         if step_idx == 2
             && (0..w).all(|i| {
                 let (v0, v1, v2) = (s[0][i] as i128, s[1][i] as i128, s[2][i] as i128);
@@ -728,21 +806,51 @@ pub(crate) fn probe_fast_deg12(
             })
         {
             if let Some(ks) = verify_fast_deg2(ops, c, w) {
-                return Ok(FastProbe::Verified { m: 2, ks });
+                return Ok(FastProbe::Verified {
+                    m: 2,
+                    stride: 1,
+                    base_steps: 2,
+                    ks,
+                });
+            }
+        }
+        if step_idx == 3
+            && (0..w).all(|i| {
+                let (v0, v1, v2, v3) = (
+                    s[0][i] as i128,
+                    s[1][i] as i128,
+                    s[2][i] as i128,
+                    s[3][i] as i128,
+                );
+                c[i] = [v0, v1 - v0, v2 - 2 * v1 + v0];
+                v3 - 3 * v2 + 3 * v1 - v0 == 0
+            })
+        {
+            if let Some(ks) = verify_fast_deg2(ops, c, w) {
+                return Ok(FastProbe::Verified {
+                    m: 3,
+                    stride: 1,
+                    base_steps: 3,
+                    ks,
+                });
             }
         }
     }
-    for i in 0..w {
-        let (v0, v1, v2, v3) = (
-            s[0][i] as i128,
-            s[1][i] as i128,
-            s[2][i] as i128,
-            s[3][i] as i128,
-        );
-        if v3 - 3 * v2 + 3 * v1 - v0 != 0 {
-            return Ok(FastProbe::None);
+    if max_step == 5
+        && (0..w).all(|i| {
+            let (v1, v3, v5) = (s[1][i] as i128, s[3][i] as i128, s[5][i] as i128);
+            c[i] = [v1, v3 - v1, 0];
+            v5 - v3 == v3 - v1
+        })
+    {
+        if let Some(ks) = verify_fast_period2_deg1(ops, c, w, sv) {
+            return Ok(FastProbe::Verified {
+                m: 2,
+                stride: 2,
+                base_steps: 5,
+                ks,
+            });
         }
-        c[i] = [v0, v1 - v0, v2 - 2 * v1 + v0];
     }
-    Ok(verify_fast_deg2(ops, c, w).map_or(FastProbe::None, |ks| FastProbe::Verified { m: 3, ks }))
+    Ok(FastProbe::None)
 }

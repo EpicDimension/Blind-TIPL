@@ -19,6 +19,7 @@ use crate::d0::{
     MatrixPowerCache, NatMatrix, SupportGraph, SupportHash, SupportMatrix,
 };
 use crate::hierarchy::eval_region_with_pool;
+use crate::hierarchy::partial_auto::PartialAutoCacheEntry;
 use crate::hierarchy::summary::{build_child_summary, ChildSummary};
 use crate::types::{EvalError, EvalResult, PoolConfig, PoolStats, StopResult};
 
@@ -47,6 +48,8 @@ pub struct Pool {
     child_summaries: FxHashMap<IrHash, CacheEntry<ChildSummary>>,
     hier_cache: FxHashMap<IrHash, CacheEntry<HierEntry>>,
     d0_ir_to_pair: FxHashMap<IrHash, (MatrixHash, SupportHash)>,
+    canonical_irs: FxHashSet<IrHash>,
+    partial_auto_plans: FxHashMap<IrHash, PartialAutoCacheEntry>,
     ir_min_pid: FxHashMap<IrHash, Nat>,
     reverse_matrix_pids: FxHashMap<MatrixHash, Nat>,
     reverse_leaf_pids: FxHashMap<LeafMatrixHash, Nat>,
@@ -96,6 +99,8 @@ impl Pool {
             child_summaries: FxHashMap::default(),
             hier_cache: FxHashMap::default(),
             d0_ir_to_pair: FxHashMap::default(),
+            canonical_irs: FxHashSet::default(),
+            partial_auto_plans: FxHashMap::default(),
             ir_min_pid: FxHashMap::default(),
             reverse_matrix_pids: FxHashMap::default(),
             reverse_leaf_pids: FxHashMap::default(),
@@ -145,6 +150,46 @@ impl Pool {
         self.clock
     }
 
+    #[inline]
+    pub(crate) fn is_canonical_ir(&self, hash: &IrHash) -> bool {
+        self.canonical_irs.contains(hash) || self.ir_cache.contains_key(hash)
+    }
+
+    pub(crate) fn register_canonical_tree(&mut self, region: &RegionIr) {
+        if self.canonical_irs.insert(region.ir_hash) {
+            for item in &region.items {
+                if let blind_ir::RegionItem::CallNode { child, .. } = item {
+                    self.register_canonical_tree(child);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn register_canonical_decomp(
+        &mut self,
+        parent: &IrHash,
+        decomp: &RegionDecomposition,
+    ) {
+        if self.is_canonical_ir(parent) {
+            for part in &decomp.parts {
+                self.register_canonical_tree(&part.region);
+            }
+        }
+    }
+
+    pub(crate) fn with_partial_auto_cache<R>(
+        &mut self,
+        hash: IrHash,
+        init: impl FnOnce() -> PartialAutoCacheEntry,
+        f: impl FnOnce(&mut PartialAutoCacheEntry) -> R,
+    ) -> R {
+        if !self.partial_auto_plans.contains_key(&hash) && self.partial_auto_plans.len() >= 512 {
+            self.partial_auto_plans.clear();
+        }
+        let entry = self.partial_auto_plans.entry(hash).or_insert_with(init);
+        f(entry)
+    }
+
     /// Analyze (cook) a PID under `Limits`, sharing `RegionIr` across sublanguages via `IrHash`.
     pub fn analyze(
         &mut self,
@@ -160,6 +205,7 @@ impl Pool {
                 let ir = Arc::clone(&entry.value);
                 self.stats.ir_hits += 1;
                 self.record_touch(now, EvictKey::Ir(hash));
+                self.register_canonical_tree(&ir);
                 return Ok(ir);
             }
         }
@@ -171,6 +217,7 @@ impl Pool {
         } else {
             encode(&nodes, &Limits::default())?.0
         };
+        self.register_canonical_tree(&ir);
         self.intern_ir(ir.clone());
         self.pid_index.insert(key.clone(), ir.ir_hash);
         self.dirty_pid_index.insert(key);
@@ -243,7 +290,9 @@ impl Pool {
                 last_used: now,
             },
         );
-        self.dirty_irs.insert(hash);
+        if self.canonical_irs.contains(&hash) {
+            self.dirty_irs.insert(hash);
+        }
         self.record_touch(now, EvictKey::Ir(hash));
         hash
     }
@@ -334,6 +383,15 @@ impl Pool {
                 CachedDecomp::Multi(d) => Some(Arc::clone(d)),
             };
             self.record_touch(now, EvictKey::Decomp(hash));
+            if let Some(ref d) = res {
+                if self.is_canonical_ir(&hash)
+                    && d.parts
+                        .first()
+                        .is_some_and(|p| !self.canonical_irs.contains(&p.region.ir_hash))
+                {
+                    self.register_canonical_decomp(&hash, d);
+                }
+            }
             return res;
         }
         let decomp = decompose_region(region);
@@ -352,6 +410,7 @@ impl Pool {
             return None;
         }
         let decomp = Arc::new(decomp);
+        self.register_canonical_decomp(&hash, &decomp);
         let bytes = decomp_approx_bytes(&decomp);
         self.tracked_bytes += bytes;
         self.decomp_cache.insert(
@@ -432,7 +491,9 @@ impl Pool {
                 last_used: now,
             },
         );
-        self.dirty_summaries.insert(ir_hash);
+        if self.is_canonical_ir(&ir_hash) {
+            self.dirty_summaries.insert(ir_hash);
+        }
         self.record_touch(now, EvictKey::Summary(ir_hash));
         self.enforce_budget();
         summary
@@ -460,13 +521,16 @@ impl Pool {
         steps: &Nat,
         stop_variable: Option<usize>,
     ) -> Result<EvalResult, EvalError> {
+        let persist = self.is_canonical_ir(&ir_hash);
         let (mhash, shash) = if let Some(&pair) = self.d0_ir_to_pair.get(&ir_hash) {
             pair
         } else {
             let mat = NatMatrix::from_d0_ops(ops, width);
             let (mh, sh, _) = self.intern_matrix_and_support(mat);
             self.d0_ir_to_pair.insert(ir_hash, (mh, sh));
-            self.dirty_d0_links.insert(ir_hash);
+            if persist {
+                self.dirty_d0_links.insert(ir_hash);
+            }
             (mh, sh)
         };
         if let Some(min_pid) = self.ir_min_pid.get(&ir_hash) {
@@ -645,7 +709,10 @@ impl Pool {
             self.tracked_bytes = self.tracked_bytes.saturating_sub(old_bytes) + entry.bytes;
             r
         };
-        self.note_guard_flow_mutation(key, gf_misses_before, prev_gf_sig);
+        let persist = self.is_canonical_ir(&ir_hash);
+        if persist {
+            self.note_guard_flow_mutation(key, gf_misses_before, prev_gf_sig);
+        }
         self.record_touch(now, EvictKey::GuardFlow(key));
         self.enforce_budget();
         Ok(res)
@@ -659,6 +726,11 @@ impl Pool {
         steps: &Nat,
         stop_variable: Option<usize>,
     ) -> Result<EvalResult, EvalError> {
+        if self.ir_cache.contains_key(&region.ir_hash)
+            && !self.canonical_irs.contains(&region.ir_hash)
+        {
+            self.register_canonical_tree(region);
+        }
         eval_region_with_pool(self, region, initial, steps, stop_variable)
     }
 
@@ -670,6 +742,11 @@ impl Pool {
         steps: &Nat,
         stop_variable: usize,
     ) -> Result<StopResult, EvalError> {
+        if self.ir_cache.contains_key(&region.ir_hash)
+            && !self.canonical_irs.contains(&region.ir_hash)
+        {
+            self.register_canonical_tree(region);
+        }
         crate::hierarchy::stop::first_zero_until(self, region, initial, steps, stop_variable)
     }
 }
