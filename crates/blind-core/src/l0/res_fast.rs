@@ -8,7 +8,9 @@ use smallvec::SmallVec;
 
 use crate::d0::{GuardFlowPlan, MaskKey, NatMatrix, SupportGraph, SupportMatrix};
 use crate::l0::bounds::try_prove_never_after_horizon;
-use crate::l0::positive_fir::{add_deb_mul, ceil_div_nat, ceil_log_nat, ReservoirShortcutOutcome};
+use crate::l0::positive_fir::{
+    add_deb_mul, ceil_div_nat, ceil_log_nat, try_shortcut_reservoir_step, ReservoirShortcutOutcome,
+};
 use crate::l0::resources::{
     eval_doubling_jump, eval_l0_component, eval_pure_d0, m_mat_dot, mk_res, offset_tail,
     op_can_fire, reachable_from_state, row_mul_mat_acc, stopped_res,
@@ -336,13 +338,248 @@ struct Runner<'a> {
     proven_never: bool,
 }
 
+fn any_debit_can_fire(u_ops: &[(CompactOp, Option<usize>)], width: usize, entry: &MaskKey) -> bool {
+    if width <= 64 {
+        let mut pos = entry.words[0];
+        for &(op, deb_r) in u_ops {
+            if !op.guard_slice().iter().all(|&g| ((pos >> g) & 1) != 0) {
+                continue;
+            }
+            let s = op.sources[0];
+            if ((pos >> s) & 1) != 0 {
+                if deb_r.is_some() {
+                    return true;
+                }
+                pos &= !(1u64 << s);
+                op.target_slice().iter().for_each(|&t| pos |= 1u64 << t);
+            }
+        }
+        return false;
+    }
+    let mut pos: SmallVec<[bool; 64]> = (0..width).map(|i| entry.test(i)).collect();
+    for &(op, deb_r) in u_ops {
+        if !op.guard_slice().iter().all(|&g| pos[g as usize]) {
+            continue;
+        }
+        let s = op.sources[0] as usize;
+        if pos[s] {
+            if deb_r.is_some() {
+                return true;
+            }
+            pos[s] = false;
+            op.target_slice()
+                .iter()
+                .for_each(|&t| pos[t as usize] = true);
+        }
+    }
+    false
+}
+
+fn push_min_conj<A: smallvec::Array<Item = u64>>(
+    out: &mut SmallVec<A>,
+    m: u64,
+    cap: usize,
+) -> bool {
+    if out.iter().any(|&x| (m & x) == x) {
+        return true;
+    }
+    out.retain(|x| (*x & m) != m);
+    if out.len() >= cap {
+        return false;
+    }
+    out.push(m);
+    true
+}
+
+fn debit_trigger_cone(
+    u_ops: &[(CompactOp, Option<usize>)],
+    width: usize,
+) -> Vec<(CompactOp, Option<usize>)> {
+    let mut needed: SmallVec<[bool; 64]> = smallvec::smallvec![false; width];
+    let mut cone = Vec::new();
+    for &(op, deb_r) in u_ops.iter().rev() {
+        let tgt_need = op.target_slice().iter().any(|&t| needed[t as usize]);
+        let keep = deb_r.is_some() || tgt_need || needed[op.sources[0] as usize];
+        if keep {
+            if deb_r.is_some() || tgt_need {
+                needed[op.sources[0] as usize] = true;
+            }
+            op.guard_slice()
+                .iter()
+                .for_each(|&g| needed[g as usize] = true);
+            cone.push((op, deb_r));
+        }
+    }
+    cone.reverse();
+    cone
+}
+
+fn extract_debit_triggers(
+    u_ops: &[(CompactOp, Option<usize>)],
+    width: usize,
+) -> Option<SmallVec<[u64; 8]>> {
+    if width > 64 {
+        return None;
+    }
+    let cone = debit_trigger_cone(u_ops, width);
+    if cone.len() > 24 {
+        return None;
+    }
+    let mut dnf: Vec<Option<SmallVec<[u64; 4]>>> = (0..width)
+        .map(|v| Some(smallvec::smallvec![1u64 << v]))
+        .collect();
+    let mut triggers: SmallVec<[u64; 8]> = SmallVec::new();
+    for &(op, deb_r) in &cone {
+        let mut g_dnf: SmallVec<[u64; 4]> = smallvec::smallvec![0u64];
+        for &g in op.guard_slice() {
+            let rhs = dnf[g as usize].as_deref()?;
+            let mut next = SmallVec::new();
+            for &a in &g_dnf {
+                for &b in rhs {
+                    if !push_min_conj(&mut next, a | b, 4) {
+                        return None;
+                    }
+                }
+            }
+            g_dnf = next;
+        }
+        let s = op.sources[0] as usize;
+        let s_dnf = dnf[s].as_deref()?;
+        let mut fire: SmallVec<[u64; 4]> = SmallVec::new();
+        for &a in &g_dnf {
+            for &b in s_dnf {
+                if !push_min_conj(&mut fire, a | b, 4) {
+                    return None;
+                }
+            }
+        }
+        if deb_r.is_some() {
+            for &m in &fire {
+                if !push_min_conj(&mut triggers, m, 8) {
+                    return None;
+                }
+            }
+        } else {
+            dnf[s] = (op.nguard == 0).then(SmallVec::new);
+            for &t in op.target_slice() {
+                let mut merged = SmallVec::from_slice(dnf[t as usize].as_deref()?);
+                for &m in &fire {
+                    if !push_min_conj(&mut merged, m, 4) {
+                        return None;
+                    }
+                }
+                dnf[t as usize] = Some(merged);
+            }
+        }
+    }
+    Some(triggers)
+}
+
 impl<'a> Runner<'a> {
+    fn try_supercycle_leap(
+        &mut self,
+        prev_u: &[Nat],
+        prev_st: &[Nat],
+        prev_done: &Nat,
+        u_s: &[Nat],
+    ) -> bool {
+        if u_s != prev_u {
+            return false;
+        }
+        let cyc_steps = self.done.sub_checked(prev_done).unwrap_or(Nat::ZERO);
+        if cyc_steps.is_zero() {
+            return false;
+        }
+        let mut debs = Vec::with_capacity(self.res_vars.len());
+        for &r in self.res_vars {
+            let Some(d) = prev_st[r].sub_checked(&self.state[r]) else {
+                return false;
+            };
+            debs.push(d);
+        }
+        let full_rem = self.rem.div_rem(&cyc_steps).0;
+        if full_rem.is_zero() {
+            return false;
+        }
+        let mut q = full_rem.clone();
+        let mut all_zero_deb = true;
+        for (i, &r) in self.res_vars.iter().enumerate() {
+            if !debs[i].is_zero() {
+                all_zero_deb = false;
+                let avail = sub1(&self.state[r]);
+                q = q.min(avail.div_rem(&debs[i]).0);
+            }
+        }
+        if q.is_zero() {
+            return false;
+        }
+        for (i, &r) in self.res_vars.iter().enumerate() {
+            if !debs[i].is_zero() {
+                self.state[r].sub_assign_ref(&q.mul_ref(&debs[i]));
+            }
+        }
+        let jump_steps = q.mul_ref(&cyc_steps);
+        self.done = self.done.add_ref(&jump_steps);
+        self.rem = self.rem.sub_checked(&jump_steps).unwrap();
+        if all_zero_deb && q == full_rem {
+            self.proven_never = true;
+        }
+        true
+    }
+
     fn run(&mut self, dyn_en: bool) -> Result<Option<EvalResult>, EvalError> {
+        let debit_triggers = extract_debit_triggers(self.u_ops, self.width);
         let mut stalls = 0usize;
+        let mut last_wake: Option<(MaskKey, Vec<Nat>, Vec<Nat>, Nat)> = None;
         while !self.rem.is_zero() && self.res_vars.iter().all(|&r| !self.state[r].is_zero()) {
             let mut u_s = self.state.clone();
             self.res_vars.iter().for_each(|&r| u_s[r] = Nat::ZERO);
             let cm = MaskKey::from_state(&u_s);
+            // Jump arbitrary-length dormant pre-periods via GuardFlowPlan + CRT when no debit fires.
+            if !any_debit_can_fire(self.u_ops, self.width, &cm) {
+                let sv_u = self.sv.filter(|sv| !self.res_vars.contains(sv));
+                let mut pred_res = if let Some(ref conj) = debit_triggers {
+                    self.gf
+                        .evaluate_until_conjunctions(&u_s, &self.rem, sv_u, self.budget, conj)?
+                } else {
+                    let (u_ops, w) = (self.u_ops, self.width);
+                    self.gf
+                        .evaluate_until_predicate(&u_s, &self.rem, sv_u, self.budget, |m| {
+                            any_debit_can_fire(u_ops, w, m)
+                        })?
+                };
+                for &r in self.res_vars {
+                    pred_res.eval.values[r] = self.state[r].clone();
+                }
+                self.state = pred_res.eval.values;
+                self.done = self.done.add_ref(&pred_res.eval.steps);
+                self.rem = self.rem.sub_checked(&pred_res.eval.steps).unwrap();
+                if pred_res.eval.terminated {
+                    return Ok(Some(stopped_res(self.state.clone(), self.done.clone())));
+                }
+                if !pred_res.triggered {
+                    if self.sv.is_none()
+                        || self.sv.is_some_and(|sv| self.res_vars.contains(&sv))
+                        || pred_res.eval.first_zero == StopResult::Never
+                    {
+                        self.proven_never = true;
+                    }
+                    if self.rem.is_zero() {
+                        break;
+                    }
+                }
+                stalls = 0;
+                continue;
+            }
+            // If we returned to the exact same wakeup state after a dormant+active super-cycle,
+            // execute an O(1) constant-debit division leap across all full super-cycles!
+            if let Some((ref wm, ref pu, ref pst, ref pd)) = last_wake {
+                if wm == &cm && self.try_supercycle_leap(pu, pst, pd, &u_s) {
+                    last_wake = None;
+                    stalls = 0;
+                    continue;
+                }
+            }
             let lim = self
                 .rem
                 .to_usize()
@@ -364,10 +601,27 @@ impl<'a> Runner<'a> {
             }
             cs = cs.or_else(|| seen.get(&cur).copied());
             if cs.is_none() || cs.is_some_and(|c| c > 0) {
-                if let Some(res) = self.step_lit(cs.unwrap_or_else(|| trace.len().min(64)))? {
-                    return Ok(Some(res));
+                if let Some(c) = cs {
+                    if let Some(res) = self.step_lit(c)? {
+                        return Ok(Some(res));
+                    }
+                    stalls = 0;
+                } else {
+                    last_wake = Some((cm.clone(), u_s, self.state.clone(), self.done.clone()));
+                    if let Some(res) = self.step_lit(1)? {
+                        return Ok(Some(res));
+                    }
+                    let mut u_next = self.state.clone();
+                    self.res_vars.iter().for_each(|&r| u_next[r] = Nat::ZERO);
+                    if !any_debit_can_fire(self.u_ops, self.width, &MaskKey::from_state(&u_next)) {
+                        stalls = 0;
+                        continue;
+                    }
+                    if let Some(res) = self.step_lit(trace.len().min(63))? {
+                        return Ok(Some(res));
+                    }
+                    stalls += 1;
                 }
-                stalls = if cs.is_some() { 0 } else { stalls + 1 };
                 if stalls > 8 {
                     return Ok(None);
                 }
@@ -551,26 +805,62 @@ impl<'a> Runner<'a> {
                 vec![Nat::ZERO; self.res_vars.len()],
                 eff_lim,
             ))
-        } else if ok_dim {
+        } else {
             let (ml, ul) = (b.0.submatrix(&live), sub_v(u, &live));
             let bl: Vec<Vec<Nat>> = b.1.iter().map(|r| sub_v(r, &live)).collect();
-            let od: Vec<Nat> = bl
-                .iter()
-                .map(|r| m_mat_dot(r, &ul, self.budget))
-                .collect::<Result<_, _>>()?;
-            eval_doubling_jump(
+            let shortcut = match try_shortcut_reservoir_step(
                 &ml,
-                bl,
+                &bl,
                 &ul,
-                &od,
                 &av,
                 &md,
                 &eff_lim,
                 sv_b.as_ref(),
                 self.budget,
-            )
-        } else {
-            None
+            )? {
+                Some(o) => Some(o),
+                None => try_cycle_mean_rate_step(
+                    &ml,
+                    &bl,
+                    &ul,
+                    &av,
+                    &md,
+                    &eff_lim,
+                    sv_b.as_ref(),
+                    self.budget,
+                )?,
+            };
+            match shortcut {
+                Some(ReservoirShortcutOutcome::Stopped {
+                    next_u,
+                    next_debits,
+                    steps,
+                }) => Some((true, next_u, next_debits, steps)),
+                Some(ReservoirShortcutOutcome::Jumped {
+                    next_u,
+                    debits,
+                    steps,
+                }) if !steps.is_zero() => Some((false, next_u, debits, steps)),
+                Some(ReservoirShortcutOutcome::Jumped { .. }) => None,
+                None if ok_dim => {
+                    let od: Vec<Nat> = bl
+                        .iter()
+                        .map(|r| m_mat_dot(r, &ul, self.budget))
+                        .collect::<Result<_, _>>()?;
+                    eval_doubling_jump(
+                        &ml,
+                        bl,
+                        &ul,
+                        &od,
+                        &av,
+                        &md,
+                        &eff_lim,
+                        sv_b.as_ref(),
+                        self.budget,
+                    )
+                }
+                None => None,
+            }
         };
         let mut jumped = false;
         if let Some((stop, cu, deb, k)) = res {

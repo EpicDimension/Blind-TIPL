@@ -497,8 +497,8 @@ fn finish_at_horizon(
     mk_res(state, done, fz, false)
 }
 
-/// Attempt exact evaluation via independent-component quotienting OR certified multi-phase
-/// periodic blocks (`P in 1..=16`, degree `0..=2`) and exact state cycles (`P <= 48`).
+/// Attempt exact evaluation via independent-component quotienting, directed SCC DAG / triangular
+/// `core -> outer_d0` powering, OR certified multi-phase periodic blocks (`P in 1..=16`, degree `0..=2`).
 pub fn try_eval_periodic_block(
     ops: &[CompactOp],
     initial: &[Nat],
@@ -508,7 +508,6 @@ pub fn try_eval_periodic_block(
     enable_dynamic: bool,
     plan: &PeriodicBlockPlan,
 ) -> Result<Option<EvalResult>, EvalError> {
-    let width = plan.width;
     if steps.is_zero() {
         return Ok(None);
     }
@@ -522,6 +521,38 @@ pub fn try_eval_periodic_block(
     )? {
         return Ok(Some(res));
     }
+    if let Some(res) = crate::l0::scc_dag::try_eval_scc_dag(
+        ops,
+        &plan.quotient,
+        initial,
+        steps,
+        stop_variable,
+        budget,
+        enable_dynamic,
+    )? {
+        return Ok(Some(res));
+    }
+    try_eval_periodic_block_probe(
+        ops,
+        initial,
+        steps,
+        stop_variable,
+        budget,
+        enable_dynamic,
+        plan,
+    )
+}
+
+fn try_eval_periodic_block_probe(
+    ops: &[CompactOp],
+    initial: &[Nat],
+    steps: &Nat,
+    stop_variable: Option<usize>,
+    budget: &BitBudget,
+    enable_dynamic: bool,
+    plan: &PeriodicBlockPlan,
+) -> Result<Option<EvalResult>, EvalError> {
+    let width = plan.width;
 
     let (mut state, mut done, mut rem) = (initial.to_vec(), Nat::ZERO, steps.clone());
     let (mut jumps_done, mut any_progress) = (0usize, false);
@@ -644,8 +675,71 @@ pub fn try_eval_periodic_block(
     Ok(None)
 }
 
-/// Combined Wave 18 L0 dispatch: `(delta_core, outer_d0_mask)` quotient factoring,
-/// exact rational grading + `kerFace` peeling, and certified multi-phase periodic blocks.
+/// Cached-plan Wave 18/21 L0 dispatch (quotient, directed SCC DAG, grading, periodic blocks).
+#[allow(clippy::too_many_arguments)]
+pub fn try_eval_wave18_with_plan(
+    ops: &[CompactOp],
+    initial: &[Nat],
+    steps: &Nat,
+    stop_variable: Option<usize>,
+    budget: &BitBudget,
+    enable_dynamic: bool,
+    pb_plan: &PeriodicBlockPlan,
+    grading: Option<&crate::l0::grading::GradingPlan>,
+) -> Result<Option<EvalResult>, EvalError> {
+    if steps.is_zero() {
+        return Ok(None);
+    }
+    if let Some(res) = try_eval_quotient_components(
+        &pb_plan.quotient,
+        initial,
+        steps,
+        stop_variable,
+        budget,
+        enable_dynamic,
+    )? {
+        return Ok(Some(res));
+    }
+    if let Some(res) = crate::l0::scc_dag::try_eval_scc_dag(
+        ops,
+        &pb_plan.quotient,
+        initial,
+        steps,
+        stop_variable,
+        budget,
+        enable_dynamic,
+    )? {
+        return Ok(Some(res));
+    }
+    if let Some(gplan) = grading {
+        if let Some(res) = try_eval_graded(
+            ops,
+            initial,
+            steps,
+            stop_variable,
+            budget,
+            enable_dynamic,
+            gplan,
+        )? {
+            return Ok(Some(res));
+        }
+    }
+    if enable_dynamic && *steps > Nat::from_u64(16) {
+        return try_eval_periodic_block_probe(
+            ops,
+            initial,
+            steps,
+            stop_variable,
+            budget,
+            enable_dynamic,
+            pb_plan,
+        );
+    }
+    Ok(None)
+}
+
+/// Combined Wave 18/21 L0 dispatch: `(delta_core, outer_d0_mask)` quotient factoring,
+/// directed SCC condensation DAG, exact rational grading + `kerFace` peeling, and periodic blocks.
 pub(crate) fn try_eval_wave18_l0(
     ops: &[CompactOp],
     width: usize,
@@ -657,6 +751,17 @@ pub(crate) fn try_eval_wave18_l0(
 ) -> Result<Option<EvalResult>, EvalError> {
     let pb_plan = compile_periodic_block_plan(ops, width);
     if let Some(res) = try_eval_quotient_components(
+        &pb_plan.quotient,
+        initial,
+        steps,
+        stop_variable,
+        budget,
+        enable_dynamic,
+    )? {
+        return Ok(Some(res));
+    }
+    if let Some(res) = crate::l0::scc_dag::try_eval_scc_dag(
+        ops,
         &pb_plan.quotient,
         initial,
         steps,
@@ -680,7 +785,7 @@ pub(crate) fn try_eval_wave18_l0(
         }
     }
     if enable_dynamic && *steps > Nat::from_u64(16) {
-        return try_eval_periodic_block(
+        return try_eval_periodic_block_probe(
             ops,
             initial,
             steps,

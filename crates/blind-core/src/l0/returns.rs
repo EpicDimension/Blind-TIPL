@@ -46,6 +46,66 @@ pub(super) fn fin_r(v: Vec<Nat>, ctx: &Ctx<'_>, r: &Nat, nev: bool) -> EvalResul
     mk_eval(v, d, stop, false)
 }
 
+fn prune_readonly_guards_for_state(
+    ops: &[CompactOp],
+    w: usize,
+    init: &[Nat],
+) -> Option<Vec<CompactOp>> {
+    if !ops.iter().any(|o| o.nguard > 0) {
+        return None;
+    }
+    let mut cur = ops.to_vec();
+    let mut any_changed = false;
+    loop {
+        let mut written = vec![false; w];
+        for op in &cur {
+            for &v in op.src_slice().iter().chain(op.target_slice()) {
+                if (v as usize) < w {
+                    written[v as usize] = true;
+                }
+            }
+        }
+        let mut changed = false;
+        let mut next = Vec::with_capacity(cur.len());
+        for op in &cur {
+            if op.nguard == 0 {
+                next.push(*op);
+                continue;
+            }
+            if op
+                .guard_slice()
+                .iter()
+                .any(|&g| (g as usize) < w && !written[g as usize] && init[g as usize].is_zero())
+            {
+                changed = true;
+                continue;
+            }
+            let new_g: smallvec::SmallVec<[u32; 2]> = op
+                .guard_slice()
+                .iter()
+                .copied()
+                .filter(|&g| (g as usize) >= w || written[g as usize])
+                .collect();
+            if new_g.len() != op.nguard as usize {
+                changed = true;
+                next.push(CompactOp::from_slices(
+                    op.src_slice(),
+                    &new_g,
+                    op.target_slice(),
+                ));
+            } else {
+                next.push(*op);
+            }
+        }
+        cur = next;
+        if !changed {
+            break;
+        }
+        any_changed = true;
+    }
+    any_changed.then(|| blind_ir::prune_dead_at_cut(&cur, w))
+}
+
 /// Clean finite-returns solver for private-bank comparable, single-lag
 /// monomial, and Euclidean loops (with pre-graph `BitBudget` gating).
 pub fn try_eval_finite_returns(
@@ -60,6 +120,29 @@ pub fn try_eval_finite_returns(
     {
         return Ok(None);
     }
+    let cleaned_buf;
+    let ops = if let Some(clean) = prune_readonly_guards_for_state(ops, w, init) {
+        if clean.is_empty() {
+            if sv.is_some_and(|s| init[s].is_zero()) {
+                return Ok(Some(fnd(init.to_vec(), Nat::ZERO)));
+            }
+            return Ok(Some(mk_eval(
+                init.to_vec(),
+                steps.clone(),
+                StopResult::Never,
+                false,
+            )));
+        }
+        if !clean.iter().any(CompactOp::is_delta) {
+            return Ok(Some(crate::l0::resources::eval_pure_d0(
+                &clean, w, init, steps, sv, bgt,
+            )?));
+        }
+        cleaned_buf = clean;
+        &cleaned_buf[..]
+    } else {
+        ops
+    };
     bgt.check_matrix_dims(w, w)?;
     let ctx = Ctx {
         ops,

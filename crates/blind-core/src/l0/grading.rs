@@ -485,11 +485,12 @@ pub fn compile_grading_plan(ops: &[CompactOp], width: usize) -> Option<GradingPl
     })
 }
 
-fn any_drain_can_fire_in_pass(
+fn any_active_op_can_fire_in_pass(
     ops: &[CompactOp],
     drain_mask: &[bool],
     width: usize,
     entry_mask: &MaskKey,
+    include_ker_deltas: bool,
 ) -> bool {
     let mut live = vec![false; width];
     for (v, slot) in live.iter_mut().enumerate() {
@@ -498,7 +499,7 @@ fn any_drain_can_fire_in_pass(
     for (pc, op) in ops.iter().enumerate() {
         let can_fire = op.src_slice().iter().all(|&s| live[s as usize])
             && op.guard_slice().iter().all(|&g| live[g as usize]);
-        if drain_mask[pc] && can_fire {
+        if can_fire && (drain_mask[pc] || (include_ker_deltas && op.is_delta())) {
             return true;
         }
         if can_fire {
@@ -511,6 +512,14 @@ fn any_drain_can_fire_in_pass(
         }
     }
     false
+}
+
+fn drain_permanently_dead(cur_ops: &[CompactOp], layer: &GradingLayer, state: &[Nat]) -> bool {
+    let reach = reachable_from_state(&layer.ker_ops, state);
+    layer
+        .drain_ops
+        .iter()
+        .all(|&pc| !op_can_fire(&cur_ops[pc], &reach))
 }
 
 fn eval_potential(weights: &[Nat], state: &[Nat]) -> Nat {
@@ -533,9 +542,12 @@ fn combine_done(done: &Nat, mut tail: EvalResult) -> EvalResult {
     tail
 }
 
-/// Soundly evaluate `ops` using a certified `GradingPlan` when `drain_ops` drops out quickly
-/// into a fixed point, permanently dormant `kerFace`, or pure-D0 `kerFace` with `GuardFlowPlan`.
-/// Returns `Ok(None)` cleanly if draining stays active beyond a small probe so other solvers run.
+const MAX_DRAIN_PROBE: usize = 64;
+const MAX_SILENT_PROBE: usize = 16;
+
+/// Soundly evaluate `ops` by peeling sequentially across ALL compiled `plan.layers` (`0..=4`),
+/// using exact potential `Phi(x) = w . x`, `GuardFlowPlan` dormancy jumps when draining ops
+/// (and kernel deltas) are temporarily silent, and exact `kerFace` handoff on exhaustion.
 pub fn try_eval_graded(
     ops: &[CompactOp],
     initial: &[Nat],
@@ -546,31 +558,58 @@ pub fn try_eval_graded(
     plan: &GradingPlan,
 ) -> Result<Option<EvalResult>, EvalError> {
     let width = plan.width;
-    let Some(layer) = plan.layers.first() else {
+    if steps.is_zero() || plan.layers.is_empty() {
         return Ok(None);
-    };
-    if steps.is_zero() || layer.drain_ops.is_empty() {
-        return Ok(None);
-    }
-    let mut drain_mask = vec![false; ops.len()];
-    for &pc in &layer.drain_ops {
-        if pc < drain_mask.len() {
-            drain_mask[pc] = true;
-        }
     }
 
     let (mut state, mut done, mut rem) = (initial.to_vec(), Nat::ZERO, steps.clone());
-    let mut phi = eval_potential(&layer.weights, &state);
-    let mut cached_gf: Option<GuardFlowPlan> = None;
-    let probe_limit = 16usize;
-    let mut active_steps = 0usize;
+    let mut cur_ops = ops.to_vec();
+    let mut peeled_any = false;
 
-    while !rem.is_zero() {
-        // 1. If ker_ops is pure D0 and no draining op can fire this pass, jump across dormancy.
-        if layer.all_deltas_drain {
+    for layer in &plan.layers {
+        if layer.drain_ops.is_empty() || layer.drain_ops.iter().any(|&pc| pc >= cur_ops.len()) {
+            break;
+        }
+        let mut drain_mask = vec![false; cur_ops.len()];
+        for &pc in &layer.drain_ops {
+            drain_mask[pc] = true;
+        }
+        let mut phi = eval_potential(&layer.weights, &state);
+        if phi.is_zero() || drain_permanently_dead(&cur_ops, layer, &state) {
+            cur_ops = prune_dead_at_cut(&layer.ker_ops, width);
+            peeled_any = true;
+            if cur_ops.is_empty() {
+                break;
+            }
+            continue;
+        }
+
+        let include_ker_deltas = !layer.all_deltas_drain;
+        let ker_d0_ops: Vec<CompactOp> = if layer.all_deltas_drain {
+            layer.ker_ops.clone()
+        } else {
+            layer
+                .ker_ops
+                .iter()
+                .copied()
+                .filter(|op| !op.is_delta())
+                .collect()
+        };
+        let mut cached_gf: Option<GuardFlowPlan> = None;
+        let (mut drain_steps, mut silent_steps) = (0usize, 0usize);
+        let mut peeled_this_layer = false;
+
+        while !rem.is_zero() {
+            // 1. If neither draining ops nor kernel deltas can fire this pass, jump across D0 dormancy.
             let entry = MaskKey::from_state(&state);
-            if !any_drain_can_fire_in_pass(ops, &drain_mask, width, &entry) {
-                if layer.ker_ops.is_empty() {
+            if !any_active_op_can_fire_in_pass(
+                &cur_ops,
+                &drain_mask,
+                width,
+                &entry,
+                include_ker_deltas,
+            ) {
+                if ker_d0_ops.is_empty() {
                     return Ok(Some(EvalResult {
                         values: state,
                         steps: done.add_ref(&rem),
@@ -578,11 +617,17 @@ pub fn try_eval_graded(
                         terminated: false,
                     }));
                 }
-                let gf = cached_gf
-                    .get_or_insert_with(|| GuardFlowPlan::new(layer.ker_ops.clone(), width));
+                let gf =
+                    cached_gf.get_or_insert_with(|| GuardFlowPlan::new(ker_d0_ops.clone(), width));
                 let pred_res =
                     gf.evaluate_until_predicate(&state, &rem, stop_variable, budget, |mask| {
-                        any_drain_can_fire_in_pass(ops, &drain_mask, width, mask)
+                        any_active_op_can_fire_in_pass(
+                            &cur_ops,
+                            &drain_mask,
+                            width,
+                            mask,
+                            include_ker_deltas,
+                        )
                     })?;
                 if pred_res.eval.terminated || !pred_res.triggered || pred_res.eval.steps == rem {
                     return Ok(Some(combine_done(&done, pred_res.eval)));
@@ -591,96 +636,138 @@ pub fn try_eval_graded(
                 rem = rem.sub_checked(&pred_res.eval.steps).unwrap();
                 state = pred_res.eval.values;
                 phi = eval_potential(&layer.weights, &state);
-                active_steps = 0;
-            }
-        }
-
-        if active_steps >= probe_limit {
-            return Ok(None);
-        }
-
-        // 2. Execute one exact pass and check if `drain_ops` stayed silent (Phi unchanged).
-        let prev_state = state.clone();
-        step_ops_nat(ops, &mut state);
-        check_state_budget(&state, budget)?;
-        done = done.add_u64(1);
-        rem = rem.sub_u64_checked(1).unwrap();
-        active_steps += 1;
-
-        if let Some(sv) = stop_variable {
-            if state[sv].is_zero() {
-                return Ok(Some(EvalResult {
-                    values: state,
-                    steps: done.clone(),
-                    first_zero: StopResult::Found(done),
-                    terminated: true,
-                }));
-            }
-        }
-        if rem.is_zero() {
-            let fz = match stop_variable {
-                Some(sv) if try_prove_never_after_horizon(ops, width, &state, sv, budget) => {
-                    StopResult::Never
+                (drain_steps, silent_steps) = (0, 0);
+                if phi.is_zero() || drain_permanently_dead(&cur_ops, layer, &state) {
+                    peeled_this_layer = true;
+                    break;
                 }
-                Some(_) => StopResult::UpTo(done.clone()),
-                None => StopResult::Never,
-            };
-            return Ok(Some(EvalResult {
-                values: state,
-                steps: done,
-                first_zero: fz,
-                terminated: false,
-            }));
-        }
+            }
 
-        // Cert 1: Exact 1-step fixed point (`state == prev_state`).
-        if state == prev_state {
-            return Ok(Some(EvalResult {
-                values: state,
-                steps: done.add_ref(&rem),
-                first_zero: StopResult::Never,
-                terminated: false,
-            }));
-        }
-
-        let next_phi = eval_potential(&layer.weights, &state);
-        if next_phi == phi {
-            // Cert 2: `drain_ops` had zero flow this pass; check if `ker_ops` can EVER wake any draining op.
-            let reach = reachable_from_state(&layer.ker_ops, &state);
-            let drain_permanently_dead = layer
-                .drain_ops
-                .iter()
-                .all(|&pc| !op_can_fire(&ops[pc], &reach));
-            if drain_permanently_dead {
-                let tail = if layer.ker_ops.is_empty() {
-                    EvalResult {
-                        values: state,
-                        steps: rem,
-                        first_zero: StopResult::Never,
-                        terminated: false,
-                    }
-                } else if layer.all_deltas_drain {
-                    eval_pure_d0(&layer.ker_ops, width, &state, &rem, stop_variable, budget)?
-                } else {
-                    eval_l0_collaborative(
-                        &layer.ker_ops,
+            if drain_steps >= MAX_DRAIN_PROBE || silent_steps >= MAX_SILENT_PROBE {
+                if peeled_any && cur_ops.len() < ops.len() {
+                    let tail = eval_l0_collaborative(
+                        &cur_ops,
                         width,
                         &state,
                         &rem,
                         stop_variable,
                         budget,
                         enable_dynamic,
-                    )?
-                };
-                return Ok(Some(combine_done(&done, tail)));
-            }
-            // Wait: if `ker_ops` is pure D0, next iteration hits step 1 (GuardFlowPlan dormancy jump)!
-            if !layer.all_deltas_drain {
-                // Hand back to `phase.rs` so dynamic/periodic block induction leaps across `ker_ops`!
+                    )?;
+                    return Ok(Some(combine_done(&done, tail)));
+                }
                 return Ok(None);
             }
+
+            // 2. Execute one exact pass and update exact potential Phi(x) = w . x.
+            let prev_state = state.clone();
+            step_ops_nat(&cur_ops, &mut state);
+            check_state_budget(&state, budget)?;
+            done = done.add_u64(1);
+            rem = rem.sub_u64_checked(1).unwrap();
+
+            if let Some(sv) = stop_variable {
+                if state[sv].is_zero() {
+                    return Ok(Some(EvalResult {
+                        values: state,
+                        steps: done.clone(),
+                        first_zero: StopResult::Found(done),
+                        terminated: true,
+                    }));
+                }
+            }
+            if rem.is_zero() {
+                let fz = match stop_variable {
+                    Some(sv)
+                        if try_prove_never_after_horizon(&cur_ops, width, &state, sv, budget) =>
+                    {
+                        StopResult::Never
+                    }
+                    Some(_) => StopResult::UpTo(done.clone()),
+                    None => StopResult::Never,
+                };
+                return Ok(Some(EvalResult {
+                    values: state,
+                    steps: done,
+                    first_zero: fz,
+                    terminated: false,
+                }));
+            }
+
+            // Cert 1: Exact 1-step fixed point (`state == prev_state`).
+            if state == prev_state {
+                return Ok(Some(EvalResult {
+                    values: state,
+                    steps: done.add_ref(&rem),
+                    first_zero: StopResult::Never,
+                    terminated: false,
+                }));
+            }
+
+            let next_phi = eval_potential(&layer.weights, &state);
+            if next_phi < phi {
+                drain_steps += 1;
+                silent_steps = 0;
+            } else {
+                silent_steps += 1;
+            }
+            phi = next_phi;
+
+            // Cert 2: `Phi == 0` OR `drain_ops` permanently unreachable from `ker_ops` -> peel layer!
+            if phi.is_zero() || drain_permanently_dead(&cur_ops, layer, &state) {
+                peeled_this_layer = true;
+                break;
+            }
         }
-        phi = next_phi;
+
+        if peeled_this_layer {
+            cur_ops = prune_dead_at_cut(&layer.ker_ops, width);
+            peeled_any = true;
+            if cur_ops.is_empty() || rem.is_zero() {
+                break;
+            }
+        } else {
+            break;
+        }
     }
-    Ok(None)
+
+    if !peeled_any {
+        return Ok(None);
+    }
+    if rem.is_zero() {
+        let fz = match stop_variable {
+            Some(sv) if try_prove_never_after_horizon(&cur_ops, width, &state, sv, budget) => {
+                StopResult::Never
+            }
+            Some(_) => StopResult::UpTo(done.clone()),
+            None => StopResult::Never,
+        };
+        return Ok(Some(EvalResult {
+            values: state,
+            steps: done,
+            first_zero: fz,
+            terminated: false,
+        }));
+    }
+    let tail = if cur_ops.is_empty() {
+        EvalResult {
+            values: state,
+            steps: rem,
+            first_zero: StopResult::Never,
+            terminated: false,
+        }
+    } else if !cur_ops.iter().any(CompactOp::is_delta) {
+        eval_pure_d0(&cur_ops, width, &state, &rem, stop_variable, budget)?
+    } else {
+        eval_l0_collaborative(
+            &cur_ops,
+            width,
+            &state,
+            &rem,
+            stop_variable,
+            budget,
+            enable_dynamic,
+        )?
+    };
+    Ok(Some(combine_done(&done, tail)))
 }

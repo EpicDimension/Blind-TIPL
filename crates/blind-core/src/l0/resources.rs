@@ -361,6 +361,10 @@ fn eval_resource_loop(
     if let Some(res) = try_eval_synchronized_pair(ops, w, init, steps, sv, b, dyn_en)? {
         return Ok(res);
     }
+    if let Some(res) = crate::l0::scc_dag::try_eval_scc_dag_raw(ops, w, init, steps, sv, b, dyn_en)?
+    {
+        return Ok(res);
+    }
     eval_general_fallback(ops, w, init, steps, sv, b, dyn_en)
 }
 
