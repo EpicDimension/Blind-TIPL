@@ -1,6 +1,10 @@
 use crate::d0::leaf_matrix::compile_leaf_matrix;
 use crate::d0::matrix::NatMatrix;
 use crate::hierarchy::lift::{classify_hierarchy_kind, HierarchyClass};
+use crate::hierarchy::macro_lower::is_macro_lowerable;
+use crate::hierarchy::partial_auto::{
+    is_finite_prefix_controller_region, is_idempotent_call_region, is_partial_auto_extractable,
+};
 use crate::l0::grading::{compile_grading_plan, KerFaceKind};
 use crate::l0::periodic_block::{analyze_core_outer_quotient, is_outer_d0_quotient_covered};
 use blind_bigint::Nat;
@@ -158,13 +162,22 @@ fn is_bounded_macro_l0(ir: &RegionIr) -> bool {
     calls > 0
 }
 
+const HIER_SUB_SLOTS: usize = 8;
+
 fn hierarchy_sub_slot(ir: &RegionIr, cls: HierarchyClass) -> usize {
     match cls {
         HierarchyClass::PureD0Tree => 0,
         HierarchyClass::AutonomousCalls => 1,
         HierarchyClass::ConstantTimerLinear => 2,
-        HierarchyClass::GeneralHierarchical if is_bounded_macro_l0(ir) => 3,
-        HierarchyClass::GeneralHierarchical => 4,
+        HierarchyClass::GeneralHierarchical
+            if is_bounded_macro_l0(ir) || is_macro_lowerable(ir) =>
+        {
+            3
+        }
+        HierarchyClass::GeneralHierarchical if is_partial_auto_extractable(ir) => 4,
+        HierarchyClass::GeneralHierarchical if is_idempotent_call_region(ir) => 5,
+        HierarchyClass::GeneralHierarchical if is_finite_prefix_controller_region(ir) => 6,
+        HierarchyClass::GeneralHierarchical => 7,
     }
 }
 
@@ -174,7 +187,10 @@ fn hierarchy_label_rank(label: &str) -> usize {
         "AutonomousCalls" => 1,
         "ConstantTimerLinear" => 2,
         "BoundedMacroL0" => 3,
-        _ => 4,
+        "PartialAutonomousCalls" => 4,
+        "IdempotentCallSummary" => 5,
+        "FinitePrefixController" => 6,
+        _ => 7,
     }
 }
 
@@ -379,8 +395,8 @@ fn guard_flow_quotient_hash(ir: &RegionIr) -> [u8; 16] {
 
 struct WorkerPartial {
     counts: BTreeMap<EngineClass, (u64, Vec<String>)>,
-    hier_counts: [u64; 5],
-    hier_samples: [Vec<String>; 5],
+    hier_counts: [u64; HIER_SUB_SLOTS],
+    hier_samples: [Vec<String>; HIER_SUB_SLOTS],
     l0_counts: [u64; 7],
     l0_samples: [Vec<String>; 7],
     total_decoded: u64,
@@ -399,8 +415,8 @@ fn run_census_chunk(
     with_quotient: bool,
 ) -> WorkerPartial {
     let mut counts: BTreeMap<EngineClass, (u64, Vec<String>)> = BTreeMap::new();
-    let mut hier_counts = [0u64; 5];
-    let mut hier_samples: [Vec<String>; 5] = std::array::from_fn(|_| Vec::new());
+    let mut hier_counts = [0u64; HIER_SUB_SLOTS];
+    let mut hier_samples: [Vec<String>; HIER_SUB_SLOTS] = std::array::from_fn(|_| Vec::new());
     let mut l0_counts = [0u64; 7];
     let mut l0_samples: [Vec<String>; 7] = std::array::from_fn(|_| Vec::new());
     let mut total_decoded = 0u64;
@@ -558,8 +574,8 @@ pub fn run_census_with_options(
     };
 
     let mut counts: BTreeMap<EngineClass, (u64, Vec<String>)> = BTreeMap::new();
-    let mut hier_counts = [0u64; 5];
-    let mut hier_samples: [Vec<String>; 5] = std::array::from_fn(|_| Vec::new());
+    let mut hier_counts = [0u64; HIER_SUB_SLOTS];
+    let mut hier_samples: [Vec<String>; HIER_SUB_SLOTS] = std::array::from_fn(|_| Vec::new());
     let mut l0_counts = [0u64; 7];
     let mut l0_samples: [Vec<String>; 7] = std::array::from_fn(|_| Vec::new());
     let mut total_decoded = 0u64;
@@ -580,7 +596,7 @@ pub fn run_census_with_options(
                 entry.1.extend(samples.into_iter().take(need));
             }
         }
-        for slot in 0..5 {
+        for slot in 0..HIER_SUB_SLOTS {
             hier_counts[slot] += p.hier_counts[slot];
             if hier_samples[slot].len() < sample_cap {
                 let need = sample_cap - hier_samples[slot].len();
@@ -655,6 +671,15 @@ pub fn run_census_with_options(
             (HierarchyClass::AutonomousCalls, "AutonomousCalls"),
             (HierarchyClass::ConstantTimerLinear, "ConstantTimerLinear"),
             (HierarchyClass::GeneralHierarchical, "BoundedMacroL0"),
+            (
+                HierarchyClass::GeneralHierarchical,
+                "PartialAutonomousCalls",
+            ),
+            (HierarchyClass::GeneralHierarchical, "IdempotentCallSummary"),
+            (
+                HierarchyClass::GeneralHierarchical,
+                "FinitePrefixController",
+            ),
             (HierarchyClass::GeneralHierarchical, "GeneralHierarchical"),
         ];
         let mut list: Vec<HierarchyBreakdownStats> = variants

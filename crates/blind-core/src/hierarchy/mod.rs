@@ -501,15 +501,15 @@ pub(crate) fn eval_pure_d0_tree_const_timer(
 
 struct StrippedCall<'a>(&'a RegionIr, &'a [u32], usize);
 
-struct DriverBuilder {
-    p2l: Vec<Option<u32>>,
-    slot_to_parent: Vec<Option<u32>>,
-    reused_counter_slots: Vec<bool>,
-    init: Vec<Nat>,
+pub(crate) struct DriverBuilder {
+    pub(crate) p2l: Vec<Option<u32>>,
+    pub(crate) slot_to_parent: Vec<Option<u32>>,
+    pub(crate) reused_counter_slots: Vec<bool>,
+    pub(crate) init: Vec<Nat>,
 }
 
 impl DriverBuilder {
-    fn new(width: usize) -> Self {
+    pub(crate) fn new(width: usize) -> Self {
         Self {
             p2l: vec![None; width],
             slot_to_parent: Vec::new(),
@@ -524,7 +524,7 @@ impl DriverBuilder {
         self.init.push(val);
         lv
     }
-    fn intern(&mut self, pv: u32, initial: &[Nat], zero_init: bool) -> u32 {
+    pub(crate) fn intern(&mut self, pv: u32, initial: &[Nat], zero_init: bool) -> u32 {
         if let Some(lv) = self.p2l[pv as usize] {
             return lv;
         }
@@ -537,12 +537,15 @@ impl DriverBuilder {
         self.p2l[pv as usize] = Some(lv);
         lv
     }
-    fn alloc_shadow(&mut self) -> u32 {
+    pub(crate) fn alloc_shadow(&mut self) -> u32 {
         self.push_slot(None, false, Nat::ZERO)
     }
 }
 
-fn region_to_nodes_intern(region: &RegionIr, map_var: &mut dyn FnMut(u32) -> u32) -> Vec<Node> {
+pub(crate) fn region_to_nodes_intern(
+    region: &RegionIr,
+    map_var: &mut dyn FnMut(u32) -> u32,
+) -> Vec<Node> {
     let mut out = Vec::new();
     for item in &region.items {
         match item {
@@ -583,7 +586,7 @@ fn region_to_nodes_intern(region: &RegionIr, map_var: &mut dyn FnMut(u32) -> u32
     out
 }
 
-fn remap_sorted_op(op: &CompactOp, b: &mut DriverBuilder, init: &[Nat]) -> CompactOp {
+pub(crate) fn remap_sorted_op(op: &CompactOp, b: &mut DriverBuilder, init: &[Nat]) -> CompactOp {
     let mut ms = |sl: &[u32]| {
         let mut v: SmallVec<[u32; 2]> = sl.iter().map(|&x| b.intern(x, init, false)).collect();
         if v.len() == 2 && v[0] > v[1] {

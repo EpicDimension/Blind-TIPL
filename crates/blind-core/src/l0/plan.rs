@@ -9,8 +9,8 @@ use blind_ir::{
 use smallvec::SmallVec;
 
 use crate::d0::{MaskKey, NatMatrix};
-use crate::l0::grading::{compile_grading_plan, GradingPlan};
-use crate::l0::periodic_block::{compile_periodic_block_plan, PeriodicBlockPlan};
+use crate::l0::grading::GradingPlan;
+use crate::l0::periodic_block::PeriodicBlockPlan;
 use crate::literal::{check_state_budget, try_step_ops_u64};
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -154,17 +154,13 @@ impl L0Plan {
             let d0_sub_ops: Vec<CompactOp> =
                 cur.iter().copied().filter(|op| !op.is_delta()).collect();
             let d0_sub_hash = region_from_flat_ops(d0_sub_ops.clone(), width).ir_hash;
-            let (pair_capable, returns_capable, ext) = if matches!(topology, L0Topology::GeneralL0)
-            {
-                let periodic = compile_periodic_block_plan(&cur, width);
-                let grading = compile_grading_plan(&cur, width);
+            let (pair_capable, returns_capable) = if matches!(topology, L0Topology::GeneralL0) {
                 (
                     find_synchronized_pair(&cur, width).is_some(),
                     is_returns_eligible(&cur, width),
-                    L0PlanExt::Wave18(Box::new(Wave18Plan { periodic, grading })),
                 )
             } else {
-                (false, false, L0PlanExt::None)
+                (false, false)
             };
             L0PlanKind::Delta(DeltaPlan {
                 topology,
@@ -177,7 +173,7 @@ impl L0Plan {
                 },
                 pair_capable,
                 returns_capable,
-                ext,
+                ext: L0PlanExt::None,
             })
         };
         Self {

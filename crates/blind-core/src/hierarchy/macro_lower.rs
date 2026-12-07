@@ -5,7 +5,6 @@ use blind_codec::{Node, Row};
 use blind_ir::{
     lower_tree, prune_dead_at_cut, region_from_flat_ops, CompactOp, RegionIr, RegionItem,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{smallvec, SmallVec};
 
 use crate::pool::Pool;
@@ -28,7 +27,6 @@ pub struct MacroBound {
 enum Event {
     Flat(CompactOp),
     CallBegin {
-        id: usize,
         timer: u32,
         guard: Option<u32>,
         counter: Option<u32>,
@@ -37,14 +35,14 @@ enum Event {
 }
 
 struct Frame {
-    call: Option<(usize, u32, Option<u32>, Option<u32>)>,
+    call: Option<(u32, Option<u32>, Option<u32>)>,
     events: Vec<Event>,
     flat: bool,
     touched: u128,
 }
 
 impl Frame {
-    fn new(call: Option<(usize, u32, Option<u32>, Option<u32>)>) -> Self {
+    fn new(call: Option<(u32, Option<u32>, Option<u32>)>) -> Self {
         Self {
             call,
             events: Vec::new(),
@@ -62,6 +60,11 @@ fn mask_of(sl: &[u32]) -> u128 {
 #[inline]
 fn mask_opt(v: Option<u32>) -> u128 {
     v.map_or(0, |x| 1u128 << x)
+}
+
+#[inline]
+fn op_mask(op: &CompactOp) -> u128 {
+    mask_of(op.src_slice()) | mask_of(op.guard_slice()) | mask_of(op.target_slice())
 }
 
 #[inline]
@@ -87,12 +90,7 @@ impl Iterator for BitsIter {
     }
 }
 
-fn flatten_region(
-    region: &RegionIr,
-    map: &[u32],
-    out: &mut Vec<Event>,
-    next_id: &mut usize,
-) -> bool {
+fn flatten_region(region: &RegionIr, map: &[u32], out: &mut Vec<Event>) -> bool {
     for item in &region.items {
         match item {
             RegionItem::FlatBlock(ops) => {
@@ -111,17 +109,13 @@ fn flatten_region(
                 if out.len() + 2 > MAX_EVENTS {
                     return false;
                 }
-                let id = *next_id;
-                *next_id += 1;
                 out.push(Event::CallBegin {
-                    id,
                     timer: map[*timer as usize],
                     guard: guard.map(|g| map[g as usize]),
                     counter: counter.map(|c| map[c as usize]),
                 });
-                let child_map: Vec<u32> =
-                    local_to_parent.iter().map(|&pv| map[pv as usize]).collect();
-                if !flatten_region(child, &child_map, out, next_id) || out.len() >= MAX_EVENTS {
+                let cmap: Vec<u32> = local_to_parent.iter().map(|&p| map[p as usize]).collect();
+                if !flatten_region(child, &cmap, out) || out.len() >= MAX_EVENTS {
                     return false;
                 }
                 out.push(Event::CallEnd);
@@ -131,7 +125,6 @@ fn flatten_region(
     true
 }
 
-/// Insert clause `c` ("at least one bit in `c` is currently 0") keeping minimal non-subsumed set.
 fn insert_clause(clauses: &mut SmallVec<[u128; 32]>, c: u128) {
     if c == 0 || clauses.iter().any(|&old| (old & c) == old) {
         return;
@@ -150,201 +143,166 @@ fn insert_clause(clauses: &mut SmallVec<[u128; 32]>, c: u128) {
     }
 }
 
-/// Project `rows` onto `active` variables (variables read as source/guard or equal to `call_guard`),
-/// dropping pure write-only sink targets while preserving exact firing & values on `active`.
+/// Project `rows` onto `active` variables (sources, guards, and `call_guard`), dropping
+/// pure write-only sink targets while preserving exact firing & values on `active`.
 fn project_active(
     rows: &[CompactOp],
     call_guard: Option<u32>,
 ) -> (Vec<u32>, Vec<CompactOp>, Vec<bool>) {
-    let mut active_mask = mask_opt(call_guard);
-    for op in rows {
-        active_mask |= mask_of(op.src_slice()) | mask_of(op.guard_slice());
-    }
-    let active_vars: Vec<u32> = BitsIter(active_mask).map(|v| v as u32).collect();
-    let max_v = active_vars.last().copied().unwrap_or(0) as usize + 1;
+    let mut amask = mask_opt(call_guard);
+    rows.iter()
+        .for_each(|op| amask |= mask_of(op.src_slice()) | mask_of(op.guard_slice()));
+    let active: Vec<u32> = BitsIter(amask).map(|v| v as u32).collect();
+    let max_v = active.last().copied().unwrap_or(0) as usize + 1;
     let mut p2a = vec![u32::MAX; max_v];
-    for (ai, &pv) in active_vars.iter().enumerate() {
-        p2a[pv as usize] = ai as u32;
-    }
-    let mut writes_sink = Vec::with_capacity(rows.len());
-    let mut proj = Vec::with_capacity(rows.len());
+    active
+        .iter()
+        .enumerate()
+        .for_each(|(i, &pv)| p2a[pv as usize] = i as u32);
+    let (mut ws, mut proj) = (
+        Vec::with_capacity(rows.len()),
+        Vec::with_capacity(rows.len()),
+    );
     for op in rows {
         let s: SmallVec<[u32; 2]> = op.src_slice().iter().map(|&v| p2a[v as usize]).collect();
         let g: SmallVec<[u32; 2]> = op.guard_slice().iter().map(|&v| p2a[v as usize]).collect();
-        let mut t: SmallVec<[u32; 2]> = SmallVec::new();
-        let mut has_sink = false;
+        let (mut t, mut sink) = (SmallVec::<[u32; 2]>::new(), false);
         for &tv in op.target_slice() {
             if (tv as usize) < max_v && p2a[tv as usize] != u32::MAX {
                 t.push(p2a[tv as usize]);
             } else {
-                has_sink = true;
+                sink = true;
             }
         }
-        writes_sink.push(has_sink);
+        ws.push(sink);
         proj.push(CompactOp::from_slices(&s, &g, &t));
     }
-    (active_vars, proj, writes_sink)
+    (active, proj, ws)
 }
 
-/// Exact clause-based multi-pass zero-flow certifier (supports deltas, guards, dead-sink projection).
+/// Exact clause-based multi-pass zero-flow certifier (deltas, guards, dead-sink projection).
 fn clause_zero_flow_bound(
-    active_ops: &[CompactOp],
-    active_width: usize,
+    ops: &[CompactOp],
+    width: usize,
     guard_local: Option<usize>,
     full: bool,
 ) -> Option<MacroBound> {
-    if active_width > 128 {
+    if width > 128 {
         return None;
     }
     let g_bit = guard_local.map(|g| 1u128 << g);
     let mut clauses: SmallVec<[u128; 32]> = SmallVec::new();
     for pass in 1..=(MAX_MACRO_PASSES + 1) {
-        let mut live_ops = 0usize;
-        for op in active_ops {
+        let mut live = 0usize;
+        for op in ops {
             let req = mask_of(op.src_slice()) | mask_of(op.guard_slice());
             if clauses.iter().any(|&c| (c & req) == c) {
                 continue;
             }
-            live_ops += 1;
+            live += 1;
             insert_clause(&mut clauses, req);
             let tgt = mask_of(op.target_slice());
             if tgt != 0 {
                 clauses.retain(|c| (*c & tgt) == 0);
             }
         }
-        if live_ops == 0 {
+        if live == 0 {
             return Some(MacroBound {
                 passes: pass - 1,
                 full,
             });
         }
-        if pass <= MAX_MACRO_PASSES {
-            if let Some(gb) = g_bit {
-                if clauses.contains(&gb) {
-                    return Some(MacroBound {
-                        passes: pass,
-                        full: false,
-                    });
-                }
-            }
+        if pass <= MAX_MACRO_PASSES && g_bit.is_some_and(|gb| clauses.contains(&gb)) {
+            return Some(MacroBound {
+                passes: pass,
+                full: false,
+            });
         }
     }
     None
 }
 
 /// Exact face-symbolic fixed-point certifier on projected active vars (non-delta ops),
-/// verifying that every write-only sink target also receives zero flow after `bound` passes.
+/// verifying every write-only sink target also receives zero flow after `bound` passes.
 fn symbolic_active_bound(
-    active_ops: &[CompactOp],
-    active_width: usize,
+    ops: &[CompactOp],
+    w: usize,
     writes_sink: &[bool],
     guard_local: Option<usize>,
 ) -> Option<MacroBound> {
-    if active_ops.len() > 32 || active_ops.iter().any(CompactOp::is_delta) {
+    if ops.len() > 32 || ops.iter().any(CompactOp::is_delta) {
         return None;
     }
-    let conditional = active_ops.iter().any(|op| op.nguard > 0);
-    if active_width > if conditional { 6 } else { 12 } {
+    let cond = ops.iter().any(|op| op.nguard > 0);
+    if w > if cond { 6 } else { 12 } {
         return None;
     }
-    if active_width == 0 {
+    if w == 0 {
         return Some(MacroBound {
             passes: 0,
             full: true,
         });
     }
-    type FaceRow = (usize, SmallVec<[usize; 2]>, SmallVec<[usize; 2]>, bool);
-    let code: Vec<FaceRow> = active_ops
-        .iter()
-        .zip(writes_sink)
-        .map(|(op, &ws)| {
-            (
-                op.sources[0] as usize,
-                op.guard_slice().iter().map(|&g| g as usize).collect(),
-                op.target_slice().iter().map(|&t| t as usize).collect(),
-                ws,
-            )
-        })
-        .collect();
-    let all_mask = (1usize << active_width) - 1;
-    let face_range = if conditional {
-        0..=all_mask
-    } else {
-        all_mask..=all_mask
-    };
+    let all = (1usize << w) - 1;
     let (mut bound, mut full) = (0usize, true);
-    for mask in face_range {
+    for mask in if cond { 0..=all } else { all..=all } {
         if guard_local.is_some_and(|obs| (mask >> obs) & 1 == 0) {
             continue;
         }
-        let mut state = [[0u128; 12]; 12];
-        for (i, row) in state.iter_mut().enumerate().take(active_width) {
-            if (mask >> i) & 1 != 0 {
-                row[i] = 1;
-            }
+        let mut st = [[0u128; 12]; 12];
+        for (i, row) in st.iter_mut().enumerate().take(w) {
+            row[i] = u128::from((mask >> i) & 1 != 0);
         }
-        let mut converged = false;
+        let mut ok = false;
         for elapsed in 1..=(MAX_MACRO_PASSES + 1) {
-            let before = state;
+            let before = st;
             let mut sink_fired = false;
-            for (s, gs, ts, ws) in &code {
-                if state[*s][..active_width].iter().all(|&x| x == 0)
-                    || gs
-                        .iter()
-                        .any(|&g| state[g][..active_width].iter().all(|&x| x == 0))
-                {
+            for (op, &ws) in ops.iter().zip(writes_sink) {
+                let s = op.sources[0] as usize;
+                let zero = |v: usize| st[v][..w].iter().all(|&x| x == 0);
+                if zero(s) || op.guard_slice().iter().any(|&g| zero(g as usize)) {
                     continue;
                 }
-                if *ws {
-                    sink_fired = true;
-                }
-                let amt = state[*s];
-                state[*s] = [0u128; 12];
-                for &t in ts {
-                    for (dst, &src) in state[t][..active_width]
-                        .iter_mut()
-                        .zip(&amt[..active_width])
-                    {
+                sink_fired |= ws;
+                let amt = core::mem::take(&mut st[s]);
+                for &t in op.target_slice() {
+                    for (dst, &src) in st[t as usize][..w].iter_mut().zip(&amt[..w]) {
                         *dst = dst.checked_add(src)?;
                     }
                 }
             }
-            if let Some(obs) = guard_local {
-                if state[obs][..active_width].iter().all(|&x| x == 0) {
-                    if elapsed > MAX_MACRO_PASSES {
-                        return None;
-                    }
-                    bound = bound.max(elapsed);
-                    full = false;
-                    converged = true;
-                    break;
+            if guard_local.is_some_and(|o| st[o][..w].iter().all(|&x| x == 0)) {
+                if elapsed > MAX_MACRO_PASSES {
+                    return None;
                 }
+                (bound, full, ok) = (bound.max(elapsed), false, true);
+                break;
             }
-            if !sink_fired && before[..active_width] == state[..active_width] {
+            if !sink_fired && before[..w] == st[..w] {
                 bound = bound.max(elapsed - 1);
-                if !conditional && guard_local.is_some_and(|obs| state[obs][obs] == 0) {
+                if !cond && guard_local.is_some_and(|o| st[o][o] == 0) {
                     full = false;
                 }
-                converged = true;
+                ok = true;
                 break;
             }
         }
-        if !converged {
+        if !ok {
             return None;
         }
     }
-    if !conditional && full {
+    if !cond && full {
         if let Some(obs) = guard_local {
-            let mut state = [0u128; 12];
-            state[obs] = 1;
+            let mut st = [0u128; 12];
+            st[obs] = 1;
             for _ in 0..bound {
-                for (s, _, ts, _) in &code {
-                    let amt = core::mem::take(&mut state[*s]);
-                    for &t in ts {
-                        state[t] = state[t].checked_add(amt)?;
+                for op in ops {
+                    let amt = core::mem::take(&mut st[op.sources[0] as usize]);
+                    for &t in op.target_slice() {
+                        st[t as usize] = st[t as usize].checked_add(amt)?;
                     }
                 }
-                if state[obs] == 0 {
+                if st[obs] == 0 {
                     full = false;
                     break;
                 }
@@ -353,93 +311,6 @@ fn symbolic_active_bound(
     }
     Some(MacroBound {
         passes: bound,
-        full,
-    })
-}
-
-/// DAG firing-bound fallback on projected active ops (handles acyclic delta + D0 chains).
-fn dag_firing_bound(active_ops: &[CompactOp], full: bool) -> Option<MacroBound> {
-    let n = active_ops.len();
-    if n == 0 {
-        return Some(MacroBound { passes: 0, full });
-    }
-    if n == 1 {
-        return Some(MacroBound { passes: 1, full });
-    }
-    let (mut written, mut read) = (0u128, 0u128);
-    let mut producers: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
-    let atoms: Vec<(u128, u128, u128)> = active_ops
-        .iter()
-        .enumerate()
-        .map(|(i, op)| {
-            let s = mask_of(op.src_slice());
-            let g = mask_of(op.guard_slice());
-            let t = mask_of(op.target_slice());
-            written |= s | t;
-            read |= s | g;
-            for v in BitsIter(t) {
-                producers.entry(v).or_default().push(i);
-            }
-            (s, g, t)
-        })
-        .collect();
-    let mutable = written & read;
-    let mut parent: Vec<usize> = (0..n).collect();
-    fn find(p: &mut [usize], mut i: usize) -> usize {
-        while p[i] != i {
-            p[i] = p[p[i]];
-            i = p[i];
-        }
-        i
-    }
-    let mut first: FxHashMap<usize, usize> = FxHashMap::default();
-    let mut links = vec![Vec::new(); n];
-    let mut remaining = Vec::with_capacity(n);
-    let mut seen = Vec::new();
-    for (i, &(s, g, t)) in atoms.iter().enumerate() {
-        for v in BitsIter(mutable & (s | g | t)) {
-            let fst = *first.entry(v).or_insert(i);
-            let (ri, rf) = (find(&mut parent, i), find(&mut parent, fst));
-            if ri != rf {
-                parent[ri] = rf;
-            }
-        }
-        seen.clear();
-        for v in BitsIter(s) {
-            if let Some(ps) = producers.get(&v) {
-                for &p in ps {
-                    if p != i && !seen.contains(&p) {
-                        seen.push(p);
-                    }
-                }
-            }
-        }
-        remaining.push(seen.len());
-        seen.iter().for_each(|&p| links[p].push(i));
-    }
-    let mut counts = vec![1usize; n];
-    let mut queue: Vec<usize> = (0..n).filter(|&i| remaining[i] == 0).collect();
-    let mut totals: FxHashMap<usize, usize> = FxHashMap::default();
-    let mut idx = 0;
-    while idx < queue.len() {
-        let i = queue[idx];
-        idx += 1;
-        let grp = find(&mut parent, i);
-        let total = totals.get(&grp).copied().unwrap_or(0) + counts[i];
-        if total > MAX_MACRO_PASSES {
-            return None;
-        }
-        totals.insert(grp, total);
-        for &j in &links[i] {
-            counts[j] += counts[i];
-            remaining[j] -= 1;
-            if remaining[j] == 0 {
-                queue.push(j);
-            }
-        }
-    }
-    (queue.len() == n).then(|| MacroBound {
-        passes: totals.values().copied().max().unwrap_or(0),
         full,
     })
 }
@@ -466,8 +337,7 @@ pub fn certify_flat_callee_bound(
         return Some((pruned, MacroBound { passes: 1, full }));
     }
     if let Some(g) = call_guard {
-        let g_targeted = pruned.iter().any(|op| op.target_slice().contains(&g));
-        if !g_targeted
+        if !pruned.iter().any(|op| op.target_slice().contains(&g))
             && pruned
                 .iter()
                 .any(|op| !op.is_delta() && op.sources[0] == g && op.nguard == 0)
@@ -482,19 +352,17 @@ pub fn certify_flat_callee_bound(
         }
     }
     let (active_vars, active_ops, writes_sink) = project_active(&pruned, call_guard);
-    let guard_local = call_guard.and_then(|g| active_vars.binary_search(&g).ok());
-    if let Some(b) = clause_zero_flow_bound(&active_ops, active_vars.len(), guard_local, full) {
+    let gl = call_guard.and_then(|g| active_vars.binary_search(&g).ok());
+    if let Some(b) = clause_zero_flow_bound(&active_ops, active_vars.len(), gl, full) {
         return Some((pruned, b));
     }
-    if let Some(b) = symbolic_active_bound(
+    symbolic_active_bound(
         &active_ops,
         active_vars.len(),
         &writes_sink,
-        if full { None } else { guard_local },
-    ) {
-        return Some((pruned, b));
-    }
-    dag_firing_bound(&active_ops, full).map(|b| (pruned, b))
+        if full { None } else { gl },
+    )
+    .map(|b| (pruned, b))
 }
 
 fn emit_gated(rows: &[CompactOp], flag: u32, scratch: u32, out: &mut Vec<CompactOp>) {
@@ -530,20 +398,20 @@ fn emit_macro(
     bound: MacroBound,
     base: u32,
 ) -> Vec<CompactOp> {
-    let g_sl: SmallVec<[u32; 1]> = guard.into_iter().collect();
-    let c_sl: SmallVec<[u32; 1]> = counter.into_iter().collect();
+    let (g_sl, c_sl): (SmallVec<[u32; 1]>, SmallVec<[u32; 1]>) =
+        (guard.into_iter().collect(), counter.into_iter().collect());
     let header = CompactOp::from_slices(&[timer], &g_sl, &c_sl);
     if bound.passes == 0 {
         return vec![header];
     }
     if bound.passes == 1 && bound.full {
         let gates = (1u128 << timer) | mask_opt(guard);
-        let can_direct = rows.iter().all(|op| {
+        let direct = rows.iter().all(|op| {
             (gates & (mask_of(op.src_slice()) | mask_of(op.target_slice()))) == 0
                 && (gates | mask_of(op.guard_slice())).count_ones() <= 2
         });
-        if can_direct {
-            let mut out: Vec<CompactOp> = rows
+        if direct {
+            let mut out: Vec<_> = rows
                 .iter()
                 .map(|op| {
                     let gs: SmallVec<[u32; 2]> = BitsIter(gates | mask_of(op.guard_slice()))
@@ -555,26 +423,24 @@ fn emit_macro(
             out.push(header);
             return out;
         }
-        let (unit, flag, scratch) = (base, base + 2, base + 3);
         let mut out = Vec::with_capacity(rows.len() * 3 + 3);
         out.push(CompactOp::from_slices(
-            &[unit],
+            &[base],
             &pair_or_one(timer, guard),
-            &[flag],
+            &[base + 2],
         ));
-        emit_gated(rows, flag, scratch, &mut out);
-        out.push(CompactOp::from_slices(&[flag], &[], &[unit]));
+        emit_gated(rows, base + 2, base + 3, &mut out);
+        out.push(CompactOp::from_slices(&[base + 2], &[], &[base]));
         out.push(header);
         return out;
     }
-    let (unit, back, flag, scratch) = (base, base + 1, base + 2, base + 3);
     let mut micro = Vec::with_capacity(rows.len() * 3 + 3);
-    let mut debit_src = [timer, unit];
-    debit_src.sort_unstable();
-    micro.push(CompactOp::from_slices(&debit_src, &g_sl, &[back, flag]));
-    micro.push(CompactOp::from_slices(&[back], &[], &[unit]));
-    emit_gated(rows, flag, scratch, &mut micro);
-    micro.push(CompactOp::from_slices(&[flag], &[], &c_sl));
+    let mut debit = [timer, base];
+    debit.sort_unstable();
+    micro.push(CompactOp::from_slices(&debit, &g_sl, &[base + 1, base + 2]));
+    micro.push(CompactOp::from_slices(&[base + 1], &[], &[base]));
+    emit_gated(rows, base + 2, base + 3, &mut micro);
+    micro.push(CompactOp::from_slices(&[base + 2], &[], &c_sl));
     let mut out = Vec::with_capacity(micro.len() * bound.passes + 1);
     for _ in 0..bound.passes {
         out.extend_from_slice(&micro);
@@ -601,7 +467,6 @@ fn events_to_nodes(events: &[Event], idx: &mut usize) -> Vec<Node> {
                 timer,
                 guard,
                 counter,
-                ..
             } => {
                 *idx += 1;
                 let body = events_to_nodes(events, idx);
@@ -619,89 +484,31 @@ fn events_to_nodes(events: &[Event], idx: &mut usize) -> Vec<Node> {
     nodes
 }
 
-fn timer_bounds(events: &[Event], width: usize, initial: &[Nat]) -> FxHashSet<usize> {
-    let mut targets: Vec<Vec<usize>> = vec![Vec::new(); width];
-    for (pc, ev) in events.iter().enumerate() {
-        match *ev {
-            Event::Flat(op) => op
-                .target_slice()
-                .iter()
-                .for_each(|&t| targets[t as usize].push(pc)),
-            Event::CallBegin {
-                counter: Some(c), ..
-            } => targets[c as usize].push(pc),
-            _ => {}
-        }
-    }
-    let mut bounded = FxHashSet::default();
-    for (pc, ev) in events.iter().enumerate() {
-        let Event::CallBegin {
-            id, timer, counter, ..
-        } = *ev
-        else {
-            continue;
-        };
-        let ok = if targets[timer as usize].is_empty() {
-            true
-        } else if let Some(c) = counter {
-            targets[timer as usize]
-                .iter()
-                .chain(targets[c as usize].iter())
-                .all(|&i| {
-                    i == pc
-                        || matches!(events[i], Event::Flat(op) if op.nsrc == 1 && op.ntarget == 1
-                            && ((op.sources[0] == timer && op.targets[0] == c)
-                                || (op.sources[0] == c && op.targets[0] == timer)))
-                })
-        } else {
-            false
-        };
-        if ok {
-            let budget = counter.map_or_else(
-                || initial[timer as usize].clone(),
-                |c| initial[timer as usize].add_ref(&initial[c as usize]),
-            );
-            if budget.to_u64().is_some_and(|v| v <= MAX_MACRO_PASSES as u64) {
-                bounded.insert(id);
-            }
-        }
-    }
-    bounded
-}
-
 fn compile_macro_lowered(
     width: usize,
     events: &[Event],
-    bounded: &FxHashSet<usize>,
 ) -> Option<(Arc<RegionIr>, Vec<u32>, bool)> {
-    let mut stack = vec![Frame::new(None)];
-    let mut changed = false;
-    let mut next_priv = width as u32;
-
+    let (mut stack, mut changed, mut next_priv) = (vec![Frame::new(None)], false, width as u32);
     for &ev in events {
         match ev {
             Event::Flat(op) => {
                 let f = stack.last_mut().unwrap();
                 f.events.push(Event::Flat(op));
-                f.touched |=
-                    mask_of(op.src_slice()) | mask_of(op.guard_slice()) | mask_of(op.target_slice());
+                f.touched |= op_mask(&op);
             }
             Event::CallBegin {
-                id,
                 timer,
                 guard,
                 counter,
-            } => {
-                stack.push(Frame::new(Some((id, timer, guard, counter))));
-            }
+            } => stack.push(Frame::new(Some((timer, guard, counter)))),
             Event::CallEnd => {
                 let child = stack.pop().unwrap();
-                let (id, timer, guard, counter) = child.call.unwrap();
+                let (timer, guard, counter) = child.call.unwrap();
                 let parent = stack.last_mut().unwrap();
-                let wiring_ok = ((child.touched >> timer) & 1) == 0
+                let wire_ok = ((child.touched >> timer) & 1) == 0
                     && counter.is_none_or(|c| c != timer && ((child.touched >> c) & 1) == 0)
                     && guard.is_none_or(|g| g != timer && counter != Some(g));
-                if child.flat && wiring_ok {
+                if child.flat && wire_ok && (next_priv as usize) <= 128 {
                     let rows: Vec<CompactOp> = child
                         .events
                         .iter()
@@ -710,44 +517,26 @@ fn compile_macro_lowered(
                             _ => None,
                         })
                         .collect();
-                    let cur_w = next_priv as usize;
-                    let bound = if cur_w <= 128 {
-                        certify_flat_callee_bound(&rows, cur_w, guard).or_else(|| {
-                            bounded.contains(&id).then(|| {
-                                (
-                                    prune_dead_at_cut(&rows, cur_w),
-                                    MacroBound {
-                                        passes: MAX_MACRO_PASSES,
-                                        full: false,
-                                    },
-                                )
-                            })
-                        })
-                    } else {
-                        None
-                    };
-                    if let Some((pruned_rows, mb)) = bound {
+                    if let Some((pruned, mb)) =
+                        certify_flat_callee_bound(&rows, next_priv as usize, guard)
+                    {
                         let base = next_priv;
-                        let macro_ops = emit_macro(timer, guard, counter, &pruned_rows, mb, base);
-                        let uses_priv = macro_ops.iter().any(|op| {
+                        let mops = emit_macro(timer, guard, counter, &pruned, mb, base);
+                        let uses_p = mops.iter().any(|op| {
                             op.src_slice()
                                 .iter()
                                 .chain(op.guard_slice())
                                 .chain(op.target_slice())
                                 .any(|&v| v >= base)
                         });
-                        let new_priv = if uses_priv { base + 4 } else { base };
-                        if parent.events.len() + macro_ops.len() <= MAX_EMITTED
+                        let new_priv = if uses_p { base + 4 } else { base };
+                        if parent.events.len() + mops.len() <= MAX_EMITTED
                             && (new_priv as usize) <= width + MAX_PRIVATE
                             && (new_priv as usize) <= 128
                         {
                             next_priv = new_priv;
-                            for op in &macro_ops {
-                                parent.touched |= mask_of(op.src_slice())
-                                    | mask_of(op.guard_slice())
-                                    | mask_of(op.target_slice());
-                            }
-                            parent.events.extend(macro_ops.into_iter().map(Event::Flat));
+                            mops.iter().for_each(|op| parent.touched |= op_mask(op));
+                            parent.events.extend(mops.into_iter().map(Event::Flat));
                             changed = true;
                             continue;
                         }
@@ -756,7 +545,6 @@ fn compile_macro_lowered(
                 parent.touched |=
                     child.touched | (1u128 << timer) | mask_opt(guard) | mask_opt(counter);
                 parent.events.push(Event::CallBegin {
-                    id,
                     timer,
                     guard,
                     counter,
@@ -767,15 +555,14 @@ fn compile_macro_lowered(
             }
         }
     }
-
     let root = &stack[0];
     if !changed || root.events.len() > MAX_EMITTED {
         return None;
     }
-    let mut used_vars = Vec::new();
+    let mut used = Vec::new();
     for &ev in &root.events {
         match ev {
-            Event::Flat(op) => used_vars.extend(
+            Event::Flat(op) => used.extend(
                 op.src_slice()
                     .iter()
                     .chain(op.guard_slice())
@@ -786,37 +573,33 @@ fn compile_macro_lowered(
                 timer,
                 guard,
                 counter,
-                ..
             } => {
-                used_vars.push(timer);
-                used_vars.extend(guard);
-                used_vars.extend(counter);
+                used.push(timer);
+                used.extend(guard);
+                used.extend(counter);
             }
             Event::CallEnd => {}
         }
     }
-    used_vars.sort_unstable();
-    used_vars.dedup();
-    if used_vars.iter().filter(|&&v| v as usize >= width).count() > MAX_PRIVATE {
+    used.sort_unstable();
+    used.dedup();
+    if used.iter().filter(|&&v| v as usize >= width).count() > MAX_PRIVATE {
         return None;
     }
-    let max_var = used_vars.last().copied().unwrap_or(0) as usize + 1;
-    let mut lmap = vec![0u32; max_var];
-    for (new_i, &old_v) in used_vars.iter().enumerate() {
-        lmap[old_v as usize] = new_i as u32;
-    }
+    let mut lmap = vec![0u32; used.last().copied().unwrap_or(0) as usize + 1];
+    used.iter()
+        .enumerate()
+        .for_each(|(ni, &ov)| lmap[ov as usize] = ni as u32);
     let remapped: Vec<Event> = root
         .events
         .iter()
         .map(|&ev| match ev {
             Event::Flat(op) => Event::Flat(op.remap(&lmap)),
             Event::CallBegin {
-                id,
                 timer,
                 guard,
                 counter,
             } => Event::CallBegin {
-                id,
                 timer: lmap[timer as usize],
                 guard: guard.map(|g| lmap[g as usize]),
                 counter: counter.map(|c| lmap[c as usize]),
@@ -825,36 +608,33 @@ fn compile_macro_lowered(
         })
         .collect();
     if root.flat {
-        let flat_ops: Vec<CompactOp> = remapped
+        let flat: Vec<CompactOp> = remapped
             .into_iter()
             .filter_map(|e| match e {
                 Event::Flat(op) => Some(op),
                 _ => None,
             })
             .collect();
-        let final_ops = prune_dead_at_cut(&flat_ops, used_vars.len());
-        Some((
-            region_from_flat_ops(final_ops, used_vars.len()),
-            used_vars,
-            true,
-        ))
-    } else {
-        let mut idx = 0;
-        let nodes = events_to_nodes(&remapped, &mut idx);
-        let ir = lower_tree(&nodes).ok()?;
-        let mut ord = Vec::with_capacity(ir.width);
-        crate::hierarchy::stop::collect_node_order(
-            &nodes,
-            &Default::default(),
-            &mut Default::default(),
-            &mut ord,
-        );
-        if ir.width != used_vars.len() || ord.len() != ir.width {
-            return None;
-        }
-        let mapped: Vec<u32> = ord.into_iter().map(|s| used_vars[s as usize]).collect();
-        Some((ir, mapped, false))
+        let final_ops = prune_dead_at_cut(&flat, used.len());
+        return Some((region_from_flat_ops(final_ops, used.len()), used, true));
     }
+    let mut idx = 0;
+    let nodes = events_to_nodes(&remapped, &mut idx);
+    let ir = lower_tree(&nodes).ok()?;
+    let mut ord = Vec::with_capacity(ir.width);
+    crate::hierarchy::stop::collect_node_order(
+        &nodes,
+        &Default::default(),
+        &mut Default::default(),
+        &mut ord,
+    );
+    (ir.width == used.len() && ord.len() == ir.width).then(|| {
+        (
+            ir,
+            ord.into_iter().map(|s| used[s as usize]).collect(),
+            false,
+        )
+    })
 }
 
 /// Static structural predicate (used by census): returns `true` iff every `CallNode` in `region`
@@ -865,12 +645,9 @@ pub fn is_macro_lowerable(region: &RegionIr) -> bool {
         return false;
     }
     let id_map: Vec<u32> = (0..region.width as u32).collect();
-    let (mut events, mut next_id) = (Vec::new(), 0usize);
-    if !flatten_region(region, &id_map, &mut events, &mut next_id) {
-        return false;
-    }
-    let empty = FxHashSet::default();
-    compile_macro_lowered(region.width, &events, &empty).is_some_and(|(_, _, is_flat)| is_flat)
+    let mut events = Vec::new();
+    flatten_region(region, &id_map, &mut events)
+        && compile_macro_lowered(region.width, &events).is_some_and(|(_, _, flat)| flat)
 }
 
 /// Lower bounded multi-op & nested `CallNode`s in `region` into flat L0 (or a strictly simpler
@@ -900,13 +677,11 @@ pub fn try_eval_macro_lowered(
         }));
     }
     let id_map: Vec<u32> = (0..region.width as u32).collect();
-    let (mut events, mut next_id) = (Vec::new(), 0usize);
-    if !flatten_region(region, &id_map, &mut events, &mut next_id) {
+    let mut events = Vec::new();
+    if !flatten_region(region, &id_map, &mut events) {
         return Ok(None);
     }
-    let bounded = timer_bounds(&events, region.width, initial);
-    let Some((ir, mapping, is_flat)) = compile_macro_lowered(region.width, &events, &bounded)
-    else {
+    let Some((ir, mapping, is_flat)) = compile_macro_lowered(region.width, &events) else {
         return Ok(None);
     };
     if require_flat && !is_flat {
@@ -935,6 +710,8 @@ pub fn try_eval_macro_lowered(
     }
     let fz = if stop_variable.is_some() && local_sv.is_none() {
         StopResult::Never
+    } else if !sub_res.terminated && matches!(sub_res.first_zero, StopResult::Found(_)) {
+        StopResult::UpTo(sub_res.steps.clone())
     } else {
         sub_res.first_zero
     };
