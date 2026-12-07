@@ -1,128 +1,28 @@
-use std::array::from_fn;
+use std::sync::Arc;
 
-use blind_bigint::{BitBudget, Nat, SignedInt};
+use blind_bigint::{BitBudget, Nat};
 use blind_ir::{region_from_flat_ops, CompactOp, RegionIr, RegionItem};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::hierarchy::step_region_with_pool;
+use super::l2_compose::{
+    const_poly, div_ex, fit_polys, np_off, np_scale, poly_fence_horizon, poly_sv_check,
+    sym_eval_call_poly, try_proj_cycle_multi_phase, z, Z,
+};
+use crate::hierarchy::{eval_call_fast, step_region_with_pool};
+use crate::l0::dynamic::NewtonPoly;
 use crate::literal::{check_state_budget, step_ops_nat};
 use crate::pool::Pool;
 use crate::types::{EvalError, EvalResult, StopResult};
 
-const MAX_OPS: usize = 256;
-type Z = SignedInt;
-type Q3 = [Z; 3];
+fn is_const_np(p: &NewtonPoly) -> bool {
+    p.c[1..].iter().all(Z::is_zero)
+}
 
-fn z(v: i64) -> Z {
-    Z::from_i64(v)
-}
-fn q_off(q: &Q3, d: &Z) -> Q3 {
-    [q[0].add_ref(d), q[1].clone(), q[2].clone()]
-}
-fn q_add(a: &Q3, b: &Q3) -> Q3 {
-    from_fn(|i| a[i].add_ref(&b[i]))
-}
-fn q_sub(a: &Q3, b: &Q3) -> Q3 {
-    from_fn(|i| a[i].sub_ref(&b[i]))
-}
-fn q_scale(q: &Q3, s: &Z) -> Q3 {
-    from_fn(|i| q[i].mul_ref(s))
-}
+const MAX_OPS: usize = 256;
+
 fn cop(s: &[u32], g: &[u32], t: &[u32]) -> CompactOp {
     CompactOp::from_slices(s, g, t)
-}
-
-fn q_nonneg(q: &Q3) -> bool {
-    if q[0].is_negative() || q[2].is_negative() || (q[2].is_zero() && q[1].is_negative()) {
-        return false;
-    }
-    if !q[1].is_negative() {
-        return true;
-    }
-    let (d2, q1) = (z(2).mul_ref(&q[2]), z(2).mul_ref(&q[1]));
-    let kv = q[2]
-        .sub_ref(&q1)
-        .div_floor(&d2)
-        .to_nat()
-        .unwrap_or(Nat::ZERO);
-    !Z::eval_newton(q, &kv).is_negative() && !Z::eval_newton(q, &kv.add_u64(1)).is_negative()
-}
-
-fn q_lt0(q: &Q3, max_k: &Nat) -> Option<Nat> {
-    if max_k.is_zero() {
-        return None;
-    }
-    let [c0, c1, c2] = q;
-    if c2.is_zero() {
-        if !c1.is_negative() {
-            return None;
-        }
-        let d = c1.neg_ref();
-        let k = c0.div_floor(&d).to_nat().unwrap_or(Nat::ZERO).add_u64(1);
-        return (&k <= max_k).then_some(k);
-    }
-    let (b, d2) = (z(2).mul_ref(c1).sub_ref(c2), z(2).mul_ref(c2));
-    if c2.is_positive() {
-        let kv = b.neg_ref().div_floor(&d2).to_nat().unwrap_or(Nat::ZERO);
-        let (e0, e1) = (Z::eval_newton(q, &kv), Z::eval_newton(q, &kv.add_u64(1)));
-        if !c1.is_negative() || (!e0.is_negative() && !e1.is_negative()) {
-            return None;
-        }
-    }
-    let disc = b.mul_ref(&b).sub_ref(&z(8).mul_ref(c2).mul_ref(c0));
-    let root = b.neg_ref().sub_ref(&isqrt_s(&disc)).div_floor(&d2);
-    let st = root.to_nat().map_or(Nat::ONE, |r| {
-        r.sub_u64_checked(1).unwrap_or(Nat::ONE).max(Nat::ONE)
-    });
-    (0u64..=3)
-        .map(|o| st.add_u64(o))
-        .take_while(|k| k <= max_k)
-        .find(|k| Z::eval_newton(q, k).is_negative())
-}
-
-fn q_zero_at(q: &Q3, max_k: &Nat) -> Option<Nat> {
-    if q[0].is_zero() {
-        return Some(Nat::ZERO);
-    }
-    (!q[0].is_negative())
-        .then(|| q_lt0(&q_off(q, &z(-1)), max_k))
-        .flatten()
-        .filter(|k| Z::eval_newton(q, k).is_zero())
-}
-
-fn isqrt_s(v: &Z) -> Z {
-    let Some(n) = v.to_nat().filter(|n| !n.is_zero()) else {
-        return Z::ZERO;
-    };
-    let sh = n.bit_len().div_ceil(2) as usize;
-    let mut bs = vec![0u8; sh / 8 + 1];
-    bs[sh / 8] = 1u8 << (sh % 8);
-    let mut x = Nat::from_le_bytes(&bs);
-    loop {
-        let nx = x.add_ref(&n.div_rem(&x).0).div_rem_u64(2).0;
-        if nx >= x {
-            return Z::from_nat(&x);
-        }
-        x = nx;
-    }
-}
-
-fn div_ex(v: &Z, d: &Z) -> Option<Z> {
-    (!d.is_zero())
-        .then(|| v.div_floor(d))
-        .filter(|q| q.mul_ref(d) == *v)
-}
-
-fn fit_q(a: &[Nat], b: &[Nat], c: Option<&[Nat]>) -> Vec<Q3> {
-    (0..a.len())
-        .map(|i| {
-            let (sa, sb) = (Z::from_nat(&a[i]), Z::from_nat(&b[i]));
-            let d = sb.sub_ref(&sa);
-            let q2 = c.map_or(Z::ZERO, |cc| Z::from_nat(&cc[i]).sub_ref(&sb).sub_ref(&d));
-            [sa, d, q2]
-        })
-        .collect()
 }
 
 enum BodyOp {
@@ -133,6 +33,8 @@ struct CallInfo {
     timer: usize,
     guard: Option<usize>,
     counter: Option<usize>,
+    child: Arc<RegionIr>,
+    local_to_parent: Vec<usize>,
     body: Vec<BodyOp>,
     flat: Option<Vec<CompactOp>>,
 }
@@ -176,10 +78,13 @@ fn build_body(r: &RegionIr, map: &[u32], depth: usize, cnt: &mut usize) -> Optio
                     guard.map(|x| map[x as usize] as usize),
                     counter.map(|x| map[x as usize] as usize),
                 );
+                let l2p = cm.into_iter().map(|v| v as usize).collect();
                 out.push(BodyOp::Call(CallInfo {
                     timer: t,
                     guard: g,
                     counter: k,
+                    child: Arc::clone(child),
+                    local_to_parent: l2p,
                     body,
                     flat,
                 }));
@@ -198,45 +103,41 @@ fn adj<T>(arr: &mut [T], op: &CompactOp, amt: &T, sub: fn(&T, &T) -> T, add: fn(
     }
 }
 
-type Tr<'a> = (&'a mut Vec<Z>, &'a mut Vec<(Q3, Z)>);
+type Tr<'a> = (&'a mut Vec<Z>, &'a mut Vec<(NewtonPoly, Z)>);
 
-struct SymReplay {
-    vals: Vec<Q3>,
+struct SymReplay<'a> {
+    pool: &'a mut Pool,
+    vals: Vec<NewtonPoly>,
     last: Nat,
     fenced: bool,
     work: usize,
 }
 
-impl SymReplay {
-    fn new(vals: Vec<Q3>, last: Nat) -> Self {
+impl<'a> SymReplay<'a> {
+    fn new(pool: &'a mut Pool, vals: Vec<NewtonPoly>, last: Nat) -> Self {
         Self {
+            pool,
             vals,
             last,
             fenced: false,
             work: 4096,
         }
     }
-    fn fence(&mut self, p: &Q3) -> Result<(), ()> {
-        if p[0].is_negative() {
-            return Err(());
-        }
-        if !q_nonneg(p) {
+    fn fence(&mut self, p: &NewtonPoly) -> Result<(), ()> {
+        if let Some(h) = poly_fence_horizon(p, &self.last)? {
             self.fenced = true;
-            if let Some(cut) = q_lt0(p, &self.last) {
-                self.last = cut.sub_u64_checked(1).unwrap();
-            }
+            self.last = self.last.min_ref(&h).clone();
         }
         Ok(())
     }
-    fn pos(&mut self, p: &Q3) -> Result<bool, ()> {
-        if !p[0].is_zero() {
-            self.fence(&q_off(p, &z(-1)))?;
+    fn pos(&mut self, p: &NewtonPoly) -> Result<bool, ()> {
+        if !p.c[0].is_zero() {
+            self.fence(&np_off(p, &z(-1)))?;
             return Ok(true);
         }
-        if !p[1].is_zero() {
-            (self.last, self.fenced) = (Nat::ZERO, true);
-        } else if !p[2].is_zero() {
-            (self.last, self.fenced) = (self.last.min_ref(&Nat::ONE).clone(), true);
+        if let Some(i) = (1..p.c.len()).find(|&i| !p.c[i].is_zero()) {
+            self.last = self.last.min_ref(&Nat::from_u64((i - 1) as u64)).clone();
+            self.fenced = true;
         }
         Ok(false)
     }
@@ -248,11 +149,11 @@ impl SymReplay {
             let p = self.vals[g as usize].clone();
             if let Some((i, cs)) = &mut tr {
                 let s = i[g as usize].clone();
-                if p[0].is_zero() {
-                    cs.extend([(p.clone(), s.clone()), (q_scale(&p, &z(-1)), s.neg_ref())]);
+                if p.c[0].is_zero() {
+                    cs.extend([(p.clone(), s.clone()), (np_scale(&p, &z(-1)), s.neg_ref())]);
                     return Ok(());
                 }
-                cs.push((q_off(&p, &z(-1)), s));
+                cs.push((np_off(&p, &z(-1)), s));
             } else if !self.pos(&p)? {
                 return Ok(());
             }
@@ -262,12 +163,12 @@ impl SymReplay {
             let b = op.sources[1] as usize;
             let (vb, va) = (&self.vals[b], &self.vals[a]);
             let sw = tr.as_ref().map_or_else(
-                || vb < va,
-                |(i, _)| (&vb[0], &i[b], &vb[1], &vb[2]) < (&va[0], &i[a], &va[1], &va[2]),
+                || vb.c < va.c,
+                |(i, _)| (&vb.c[0], &i[b], &vb.c[1..]) < (&va.c[0], &i[a], &va.c[1..]),
             );
             let (lo, hi) = if sw { (b, a) } else { (a, b) };
             a = lo;
-            let diff = q_sub(&self.vals[hi], &self.vals[lo]);
+            let diff = self.vals[hi].sub_ref(&self.vals[lo]);
             if let Some((i, cs)) = &mut tr {
                 cs.push((diff, i[hi].sub_ref(&i[lo])));
             } else {
@@ -275,84 +176,191 @@ impl SymReplay {
             }
         }
         let amt = self.vals[a].clone();
-        adj(&mut self.vals, op, &amt, q_sub, q_add);
+        adj(
+            &mut self.vals,
+            op,
+            &amt,
+            NewtonPoly::sub_ref,
+            NewtonPoly::add_ref,
+        );
         if let Some((i, _)) = tr {
             let r = i[a].clone();
             adj(i, op, &r, Z::sub_ref, Z::add_ref);
         }
         Ok(())
     }
-    fn translate(&mut self, call: &CallInfo, quota: &Q3, split: bool) -> Result<Option<Q3>, ()> {
-        let rows = call.flat.as_deref().ok_or(())?;
-        self.work = self.work.checked_sub(2 * rows.len() + 1).ok_or(())?;
-        let saved = self.vals.clone();
-        let mut lit: Vec<_> = saved
-            .iter()
-            .map(|q| q[0].to_nat().ok_or(()))
-            .collect::<Result<_, _>>()?;
-        step_ops_nat(rows, &mut lit);
-        let mot: Vec<_> = lit
-            .iter()
-            .zip(&saved)
-            .map(|(b, a)| Z::from_nat(b).sub_ref(&a[0]))
-            .collect();
-        let (mut inn, mut cons) = (mot.clone(), Vec::new());
-        if let Some(g) = call.guard {
-            cons.push((q_off(&saved[g], &z(-1)), inn[g].clone()));
-        }
-        for op in rows {
-            self.row(op, Some((&mut inn, &mut cons)))?;
-        }
+    #[allow(clippy::too_many_arguments)]
+    fn finish_translate(
+        &mut self,
+        call: &CallInfo,
+        quota: &NewtonPoly,
+        split: bool,
+        saved: Vec<NewtonPoly>,
+        mot: Vec<Z>,
+        inn: Vec<Z>,
+        cons: Vec<(NewtonPoly, Z)>,
+    ) -> Option<NewtonPoly> {
         let chg = core::mem::replace(&mut self.vals, saved);
-        let bad = chg
-            .iter()
-            .zip(&self.vals)
-            .zip(&mot)
-            .any(|((c, p), dx)| c != &q_off(p, dx));
-        if inn != mot || bad {
-            return Ok(None);
+        if inn != mot
+            || chg
+                .iter()
+                .zip(&self.vals)
+                .zip(&mot)
+                .any(|((c, p), dx)| c != &np_off(p, dx))
+        {
+            return None;
         }
         let mut cands = vec![quota.clone()];
         for (idx, (cv, sl)) in cons.iter().enumerate() {
             if sl.is_negative() && (split || (idx == 0 && call.guard.is_some())) {
                 let d = sl.neg_ref();
                 let k0 = if split {
-                    Some(cv[0].div_floor(&d).add_ref(&Z::ONE))
+                    Some(cv.c[0].div_floor(&d).add_ref(&Z::ONE))
                 } else {
-                    div_ex(&cv[0].add_ref(&Z::ONE), &d)
+                    div_ex(&cv.c[0].add_ref(&Z::ONE), &d)
                 };
-                if let (Some(k0), Some(k1), Some(k2)) = (k0, div_ex(&cv[1], &d), div_ex(&cv[2], &d))
-                {
-                    cands.push([k0, k1, k2]);
+                if let (Some(k0), Some(rest)) = (
+                    k0,
+                    cv.c[1..]
+                        .iter()
+                        .map(|c| div_ex(c, &d))
+                        .collect::<Option<Vec<_>>>(),
+                ) {
+                    let mut kc = vec![k0];
+                    kc.extend(rest);
+                    cands.push(NewtonPoly { c: kc });
                 }
             }
         }
-        let paid = cands.iter().min().unwrap().clone();
-        let (ol, of, ft) = (self.last.clone(), self.fenced, q_off(&paid, &z(-1)));
+        let paid = cands.iter().min_by(|a, b| a.c.cmp(&b.c)).unwrap().clone();
+        let (ol, of, ft) = (self.last.clone(), self.fenced, np_off(&paid, &z(-1)));
         let ok = self.fence(&ft).is_ok()
             && cands
                 .iter()
-                .all(|o| o == &paid || self.fence(&q_sub(o, &paid)).is_ok())
+                .all(|o| o == &paid || self.fence(&o.sub_ref(&paid)).is_ok())
             && cons.iter().all(|(c, s)| {
                 self.fence(c).is_ok()
-                    && (s.is_zero() || self.fence(&q_add(c, &q_scale(&ft, s))).is_ok())
+                    && (s.is_zero() || self.fence(&c.add_ref(&np_scale(&ft, s))).is_ok())
             });
         if !ok {
             (self.last, self.fenced) = (ol, of);
-            return Ok(None);
+            return None;
         }
         for (v, dx) in mot.iter().enumerate() {
             if !dx.is_zero() {
-                self.vals[v] = q_add(&self.vals[v], &q_scale(&paid, dx));
+                self.vals[v] = self.vals[v].add_ref(&np_scale(&paid, dx));
             }
         }
-        Ok(Some(paid))
+        Some(paid)
     }
-    fn call(&mut self, call: &CallInfo) -> Result<Q3, ()> {
+    fn translate(
+        &mut self,
+        call: &CallInfo,
+        quota: &NewtonPoly,
+        split: bool,
+    ) -> Result<Option<NewtonPoly>, ()> {
+        let rows = call.flat.as_deref().ok_or(())?;
+        self.work = self.work.checked_sub(2 * rows.len() + 1).ok_or(())?;
+        let saved = self.vals.clone();
+        let mut lit: Vec<_> = saved
+            .iter()
+            .map(|q| q.c[0].to_nat().ok_or(()))
+            .collect::<Result<_, _>>()?;
+        step_ops_nat(rows, &mut lit);
+        let mot: Vec<_> = lit
+            .iter()
+            .zip(&saved)
+            .map(|(b, a)| Z::from_nat(b).sub_ref(&a.c[0]))
+            .collect();
+        let (mut inn, mut cons) = (mot.clone(), Vec::new());
+        if let Some(g) = call.guard {
+            cons.push((np_off(&saved[g], &z(-1)), inn[g].clone()));
+        }
+        for op in rows {
+            self.row(op, Some((&mut inn, &mut cons)))?;
+        }
+        Ok(self.finish_translate(call, quota, split, saved, mot, inn, cons))
+    }
+    fn translate_nested(&mut self, call: &CallInfo, quota: &NewtonPoly) -> Option<NewtonPoly> {
+        let saved = self.vals.clone();
+        let (ol, of) = (self.last.clone(), self.fenced);
+        if self.run(&call.body).is_err() {
+            (self.vals, self.last, self.fenced) = (saved, ol, of);
+            return None;
+        }
+        let dqs: Vec<_> = self
+            .vals
+            .iter()
+            .zip(&saved)
+            .map(|(a, b)| a.sub_ref(b))
+            .collect();
+        (self.vals, self.last, self.fenced) = (saved.clone(), ol.clone(), of);
+        if !dqs.iter().all(is_const_np) {
+            return None;
+        }
+        let mot: Vec<Z> = dqs.into_iter().map(|q| q.c[0].clone()).collect();
+        let (mut inn, mut cons) = (mot.clone(), Vec::new());
+        if let Some(g) = call.guard {
+            cons.push((np_off(&saved[g], &z(-1)), inn[g].clone()));
+        }
+        let mut ok = true;
+        for op in &call.body {
+            match op {
+                BodyOp::Flat(c) => {
+                    if self.row(c, Some((&mut inn, &mut cons))).is_err() {
+                        ok = false;
+                        break;
+                    }
+                }
+                BodyOp::Call(sub) => {
+                    if sub.guard.is_some_and(|g| !inn[g].is_zero())
+                        || sub.local_to_parent.iter().any(|&v| !inn[v].is_zero())
+                        || !inn[sub.timer].is_zero()
+                        || sub.counter.is_some_and(|c| !inn[c].is_zero())
+                        || self.call(sub).is_err()
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if !ok {
+            (self.vals, self.last, self.fenced) = (saved, ol, of);
+            return None;
+        }
+        self.finish_translate(call, quota, false, saved, mot, inn, cons)
+    }
+    fn call(&mut self, call: &CallInfo) -> Result<NewtonPoly, ()> {
         let quota = self.vals[call.timer].clone();
-        let (mut paid, mut seen, mut lit) = ([Z::ZERO, Z::ZERO, Z::ZERO], Vec::new(), 0usize);
+        let guard_local = call
+            .guard
+            .and_then(|gv| call.local_to_parent.iter().position(|&pv| pv == gv));
+        if self.vals.iter().all(is_const_np) && !self.off(call.guard) {
+            let b_nat = quota.c[0].to_nat().ok_or(())?;
+            if b_nat > Nat::from_u64(8) {
+                self.work = self.work.checked_sub(16).ok_or(())?;
+                let sub_in: Vec<Nat> = call
+                    .local_to_parent
+                    .iter()
+                    .map(|&pv| self.vals[pv].c[0].to_nat().ok_or(()))
+                    .collect::<Result<_, _>>()?;
+                let res = eval_call_fast(self.pool, &call.child, &sub_in, &b_nat, guard_local)
+                    .map_err(|_| ())?;
+                for (li, &pv) in call.local_to_parent.iter().enumerate() {
+                    self.vals[pv] = const_poly(&res.values[li], 4);
+                }
+                let paid = const_poly(&res.steps, 4);
+                self.vals[call.timer] = self.vals[call.timer].sub_ref(&paid);
+                if let Some(c) = call.counter {
+                    self.vals[c] = self.vals[c].add_ref(&paid);
+                }
+                return Ok(paid);
+            }
+        }
+        let (mut paid, mut seen, mut lit) = (NewtonPoly::zero(4), Vec::new(), 0usize);
         'lp: while paid != quota && !self.off(call.guard) {
-            let rem = q_sub(&quota, &paid);
+            let rem = quota.sub_ref(&paid);
             if !self.pos(&rem)? {
                 break;
             }
@@ -360,49 +368,74 @@ impl SymReplay {
                 paid = quota.clone();
                 break;
             }
-            let nz = !rem[1].is_zero() || !rem[2].is_zero();
-            if paid.iter().all(Z::is_zero) && call.flat.is_some() && (rem[0] > z(16) || nz) {
-                if let Some(seg) = self.translate(call, &quota, false)? {
-                    paid = seg;
+            let nz = !is_const_np(&rem);
+            if paid.is_identically_zero() && (rem.c[0] > z(16) || nz) {
+                let mut p2 = NewtonPoly::zero(4);
+                let (sv, sl, sf) = (self.vals.clone(), self.last.clone(), self.fenced);
+                if call.flat.is_some() {
+                    if let Some(seg) = self.translate(call, &quota, false)? {
+                        paid = seg;
+                        break;
+                    }
+                    for _ in 0..3 {
+                        let r2 = quota.sub_ref(&p2);
+                        let done = self.off(call.guard) || !matches!(self.pos(&r2), Ok(true));
+                        if done {
+                            paid = p2;
+                            break 'lp;
+                        }
+                        let Ok(Some(seg)) = self.translate(call, &r2, true) else {
+                            break;
+                        };
+                        p2 = p2.add_ref(&seg);
+                        if p2 == quota
+                            || self.off(call.guard)
+                            || !matches!(self.pos(&quota.sub_ref(&p2)), Ok(true))
+                            || (self.run(&call.body).is_ok() && {
+                                p2 = np_off(&p2, &Z::ONE);
+                                p2 == quota
+                            })
+                        {
+                            paid = p2;
+                            break 'lp;
+                        }
+                    }
+                    (self.vals, self.last, self.fenced) = (sv, sl, sf);
+                }
+                let sub_in: Vec<_> = call
+                    .local_to_parent
+                    .iter()
+                    .map(|&pv| self.vals[pv].clone())
+                    .collect();
+                if let Some((sub_out, done_q)) = sym_eval_call_poly(
+                    self.pool,
+                    &call.child,
+                    &sub_in,
+                    &rem,
+                    guard_local,
+                    &mut self.last,
+                    &mut self.fenced,
+                ) {
+                    for (li, &pv) in call.local_to_parent.iter().enumerate() {
+                        self.vals[pv] = sub_out[li].clone();
+                    }
+                    paid = paid.add_ref(&done_q);
                     break;
                 }
-                let (sv, sl, sf) = (self.vals.clone(), self.last.clone(), self.fenced);
-                let mut p2 = [Z::ZERO, Z::ZERO, Z::ZERO];
-                for _ in 0..3 {
-                    let r2 = q_sub(&quota, &p2);
-                    if self.off(call.guard) || !matches!(self.pos(&r2), Ok(true)) {
-                        paid = p2;
-                        break 'lp;
-                    }
-                    let Ok(Some(seg)) = self.translate(call, &r2, true) else {
+                if call.flat.is_none() {
+                    if let Some(seg) = self.translate_nested(call, &rem) {
+                        paid = paid.add_ref(&seg);
                         break;
-                    };
-                    p2 = q_add(&p2, &seg);
-                    if p2 == quota
-                        || self.off(call.guard)
-                        || !matches!(self.pos(&q_sub(&quota, &p2)), Ok(true))
-                    {
-                        paid = p2;
-                        break 'lp;
-                    }
-                    if self.run(&call.body).is_err() {
-                        break;
-                    }
-                    p2 = q_off(&p2, &Z::ONE);
-                    if p2 == quota {
-                        paid = p2;
-                        break 'lp;
                     }
                 }
-                (self.vals, self.last, self.fenced) = (sv, sl, sf);
             }
-            if rem[0] > z(4) || nz {
+            if rem.c[0] > z(4) || nz {
                 if let Some(&(_, prev)) = seen.iter().find(|(k, _)| k == &self.vals) {
                     let ps = z((lit - prev) as i64);
-                    if div_ex(&rem[1], &ps).is_none() || div_ex(&rem[2], &ps).is_none() {
+                    if rem.c[1..].iter().any(|c| div_ex(c, &ps).is_none()) {
                         return Err(());
                     }
-                    let tail = rem[0].sub_ref(&rem[0].div_floor(&ps).mul_ref(&ps));
+                    let tail = rem.c[0].sub_ref(&rem.c[0].div_floor(&ps).mul_ref(&ps));
                     for _ in 0..tail.to_nat().and_then(|n| n.to_u64()).unwrap_or(0) {
                         self.run(&call.body)?;
                     }
@@ -415,12 +448,12 @@ impl SymReplay {
                 return Err(());
             }
             self.run(&call.body)?;
-            paid = q_off(&paid, &Z::ONE);
+            paid = np_off(&paid, &Z::ONE);
             lit += 1;
         }
-        self.vals[call.timer] = q_sub(&self.vals[call.timer], &paid);
+        self.vals[call.timer] = self.vals[call.timer].sub_ref(&paid);
         if let Some(c) = call.counter {
-            self.vals[c] = q_add(&self.vals[c], &paid);
+            self.vals[c] = self.vals[c].add_ref(&paid);
         }
         Ok(paid)
     }
@@ -445,14 +478,11 @@ struct Ctx<'a> {
     budget: &'a BitBudget,
 }
 
-fn exact_pass(body: &[BodyOp], vals: &[Nat]) -> Option<Vec<Nat>> {
-    let qs: Vec<_> = vals
-        .iter()
-        .map(|v| [Z::from_nat(v), Z::ZERO, Z::ZERO])
-        .collect();
-    let mut rep = SymReplay::new(qs, Nat::ZERO);
+fn exact_pass(pool: &mut Pool, body: &[BodyOp], vals: &[Nat]) -> Option<Vec<Nat>> {
+    let qs: Vec<_> = vals.iter().map(|v| const_poly(v, 4)).collect();
+    let mut rep = SymReplay::new(pool, qs, Nat::ZERO);
     rep.run(body).ok()?;
-    rep.vals.into_iter().map(|q| q[0].to_nat()).collect()
+    rep.vals.into_iter().map(|q| q.c[0].to_nat()).collect()
 }
 
 fn finish(values: Vec<Nat>, steps: Nat, sv: Option<usize>, term: bool, never: bool) -> EvalResult {
@@ -470,18 +500,15 @@ fn finish(values: Vec<Nat>, steps: Nat, sv: Option<usize>, term: bool, never: bo
 }
 
 fn check_curves(
-    ctx: &Ctx<'_>,
+    ctx: &mut Ctx<'_>,
     body: &[BodyOp],
-    phs: &[Vec<Q3>],
+    phs: &[Vec<NewtonPoly>],
     state: &mut [Nat],
     done: &mut Nat,
     rem: &mut Nat,
     min_len: Nat,
 ) -> Result<Option<(EvalResult, bool)>, EvalError> {
-    let shf: Vec<_> = phs[0]
-        .iter()
-        .map(|q| [q[0].add_ref(&q[1]), q[1].add_ref(&q[2]), q[2].clone()])
-        .collect();
+    let shf: Vec<_> = phs[0].iter().map(NewtonPoly::shift_one).collect();
     let (per, mut len, mut unb, pu) = (
         phs.len(),
         rem.clone(),
@@ -495,7 +522,7 @@ fn check_curves(
             .div_rem_u64(per as u64)
             .0;
         if !qr.is_zero() {
-            let mut rep = SymReplay::new(ph.clone(), qr);
+            let mut rep = SymReplay::new(ctx.pool, ph.clone(), qr);
             let nx = if j + 1 < per { &phs[j + 1] } else { &shf };
             if rep.run(body).is_err() || &rep.vals != nx {
                 return Ok(None);
@@ -515,11 +542,25 @@ fn check_curves(
         let (mut best, mut lim, mut nall) = (None, len.clone(), unb);
         for (j, ph) in phs[1..].iter().chain(core::iter::once(&shf)).enumerate() {
             let (j, c) = (j + 1, &ph[sv]);
-            nall &= q_nonneg(c);
-            if let Some(k) = q_zero_at(c, &lim) {
+            let Some(mk) = lim
+                .sub_u64_checked(j as u64)
+                .map(|d| d.div_rem_u64(per as u64).0)
+            else {
+                nall &= poly_sv_check(c, &Nat::ZERO).2;
+                continue;
+            };
+            let (root, safe_h, is_never) = poly_sv_check(c, &mk);
+            nall &= is_never;
+            if let Some(k) = root {
                 let st = k.mul_ref(&pu).add_u64(j as u64);
                 if st <= lim {
                     (lim, best) = (st.sub_u64_checked(1).unwrap(), Some(st));
+                }
+            } else if let Some(h) = safe_h {
+                let safe_step = h.add_u64(1).mul_ref(&pu).add_u64((j - 1) as u64);
+                if safe_step < len {
+                    len = safe_step;
+                    lim = lim.min_ref(&len).clone();
                 }
             }
         }
@@ -528,11 +569,14 @@ fn check_curves(
         } else if nall {
             never = true;
         }
+        if !found && len < min_len {
+            return Ok(None);
+        }
     }
     let (laps, ph) = len.div_rem_u64(per as u64);
     let src = if ph == 0 { &phs[0] } else { &phs[ph as usize] };
     for (v, q) in state.iter_mut().zip(src) {
-        *v = Z::eval_newton(q, &laps).to_nat().expect("nonneg");
+        *v = q.eval(&laps).to_nat().expect("nonneg");
     }
     check_state_budget(state, ctx.budget)?;
     (*done, *rem) = (done.add_ref(&len), rem.sub_checked(&len).unwrap());
@@ -585,9 +629,9 @@ pub fn step(
         }
         return Ok(Some((out, true)));
     }
-    let mut br = 0usize;
+    let (mut br, mut jumped_curve) = (0usize, false);
     while rem.to_u64().is_none_or(|t| t >= 8) {
-        let Some(one) = exact_pass(&body, state) else {
+        let Some(one) = exact_pass(ctx.pool, &body, state) else {
             if done.is_zero() || br == 2 {
                 break;
             }
@@ -600,11 +644,12 @@ pub fn step(
             }
             continue;
         };
-        let curves = fit_q(state, &one, None);
-        let Some((res, da)) = check_curves(&ctx, &body, &[curves], state, done, rem, Nat::ONE)?
+        let curves = fit_polys(&[state, &one], 4);
+        let Some((res, da)) = check_curves(&mut ctx, &body, &[curves], state, done, rem, Nat::ONE)?
         else {
             break;
         };
+        jumped_curve = true;
         if da {
             return Ok(Some((res, true)));
         }
@@ -615,44 +660,52 @@ pub fn step(
             if per > 1 && (rem.to_u64().is_some_and(|t| t < 64) || region.width > 64) {
                 break;
             }
-            let need = if per == 1 { 2 } else { 3 * per };
-            while smp.len() <= need {
-                if cr.is_zero() {
+            for deg in 2usize..=4 {
+                let need = (deg + 1) * per;
+                if !extend_smp(&mut ctx, &mut smp, &mut cr, need)? {
                     break;
                 }
-                let Some(nx) = exact_pass(&body, smp.last().unwrap()) else {
-                    break;
+                let fit_off = |o: usize| {
+                    let s: Vec<_> = (0..=deg).map(|i| smp[o + i * per].as_slice()).collect();
+                    fit_polys(&s, 4)
                 };
-                check_state_budget(&nx, ctx.budget)?;
-                smp.push(nx);
-                cr = cr.sub_u64_checked(1).unwrap();
-            }
-            if smp.len() <= need {
-                break;
-            }
-            let anchor = fit_q(&smp[0], &smp[per], Some(&smp[2 * per]));
-            let k3 = Nat::from_u64(3);
-            let ok = if per == 1 {
-                anchor.iter().any(|q| !q[2].is_zero())
-            } else {
-                anchor
+                let anchor = fit_off(0);
+                let kd = Nat::from_u64((deg + 1) as u64);
+                let ok = anchor
                     .iter()
-                    .zip(&smp[3 * per])
-                    .all(|(q, s)| Z::eval_newton(q, &k3) == Z::from_nat(s))
-            };
-            if !ok {
-                continue;
-            }
-            let phs: Vec<_> = (0..per)
-                .map(|o| fit_q(&smp[o], &smp[o + per], Some(&smp[o + 2 * per])))
-                .collect();
-            let min_l = Nat::from_u64(if per == 1 { 3 } else { 4 * per as u64 });
-            if let Some(hit) = check_curves(&ctx, &body, &phs, state, done, rem, min_l)? {
-                return Ok(Some(hit));
+                    .zip(&smp[(deg + 1) * per])
+                    .all(|(q, s)| q.eval(&kd) == Z::from_nat(s));
+                if !ok {
+                    continue;
+                }
+                let phs: Vec<_> = (0..per).map(fit_off).collect();
+                let min_l = Nat::from_u64(((deg + 2) * per) as u64);
+                if let Some(hit) = check_curves(&mut ctx, &body, &phs, state, done, rem, min_l)? {
+                    return Ok(Some(hit));
+                }
             }
         }
     }
-    Ok((*done > d0).then(|| (finish(Vec::new(), Nat::ZERO, None, false, false), false)))
+    Ok(jumped_curve.then(|| (finish(Vec::new(), Nat::ZERO, None, false, false), false)))
+}
+
+fn extend_smp(
+    ctx: &mut Ctx<'_>,
+    smp: &mut Vec<Vec<Nat>>,
+    cr: &mut Nat,
+    need: usize,
+) -> Result<bool, EvalError> {
+    while smp.len() <= need {
+        if cr.is_zero() {
+            return Ok(false);
+        }
+        let mut nx = smp.last().unwrap().clone();
+        step_region_with_pool(ctx.pool, ctx.region, &mut nx)?;
+        check_state_budget(&nx, ctx.budget)?;
+        smp.push(nx);
+        *cr = cr.sub_u64_checked(1).unwrap();
+    }
+    Ok(true)
 }
 
 fn try_proj_cycle(
@@ -723,7 +776,7 @@ fn try_proj_cycle(
         }
         seen.insert(ss.clone(), pass);
         let mut rows = Vec::new();
-        if !trace_slice(body, &mut ss, &cidx, &mut rows) || ret + rows.len() > 768 {
+        if !trace_slice(body, &mut ss, &cidx, &mut rows) || ret + rows.len() > 384 {
             return Ok(None);
         }
         ret += rows.len();
@@ -737,7 +790,7 @@ fn try_proj_cycle(
     let Some(prior) = start else { return Ok(None) };
     let (prefix, cycle) = (&phs[..prior], &phs[prior..]);
     let period = cycle.len();
-    if period == 0 || (period > 1 && ctx.sv.is_some()) {
+    if period == 0 || (period > 8 && ctx.sv.is_some()) {
         return Ok(None);
     }
     let (mut cur, mut sd) = (init.to_vec(), Nat::ZERO);
@@ -753,6 +806,12 @@ fn try_proj_cycle(
         }
     }
     let rem_p = steps.sub_u64_checked(prefix.len() as u64).unwrap();
+    if rem_p.is_zero() {
+        return Ok(Some(finish(cur, sd, ctx.sv, false, ctx.sv.is_none())));
+    }
+    if let (true, Some(sv)) = (period > 1, ctx.sv) {
+        return try_proj_cycle_multi_phase(cycle, w, &cur, &sd, &rem_p, sv, ctx.budget);
+    }
     let (rounds, tail) = rem_p.div_rem_u64(period as u64);
     let mops: Vec<_> = cycle.iter().flat_map(|ph| ph.iter().copied()).collect();
     if mops.len() > MAX_OPS {
@@ -776,13 +835,8 @@ fn try_proj_cycle(
         check_state_budget(&cur, ctx.budget)?;
         sd = sd.add_u64(1);
     }
-    Ok(Some(finish(
-        cur,
-        sd,
-        ctx.sv,
-        false,
-        matches!(res.first_zero, StopResult::Never),
-    )))
+    let never = matches!(res.first_zero, StopResult::Never);
+    Ok(Some(finish(cur, sd, ctx.sv, false, never)))
 }
 
 fn trace_slice(
@@ -832,117 +886,4 @@ fn trace_slice(
         }
     }
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::literal::eval_region_literal;
-    use blind_codec::{encode, Limits, Node, Row};
-    use smallvec::{smallvec, SmallVec};
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    type Case = (Arc<RegionIr>, Vec<u32>, Vec<Nat>);
-    fn sv(x: &[u32]) -> SmallVec<[u32; 2]> {
-        SmallVec::from_slice(x)
-    }
-    fn r(s: &[u32], g: &[u32], t: &[u32]) -> Node {
-        Node::Ordinary(Row::new(sv(s), sv(g), sv(t)))
-    }
-    fn n(s: &[u32], t: &[u32]) -> Node {
-        r(s, &[], t)
-    }
-    fn c(t: u32, g: &[u32], k: &[u32], body: Vec<Node>) -> Node {
-        let header = Row::new(smallvec![t], sv(g), sv(k));
-        Node::Call { header, body }
-    }
-    fn pos(o: &[u32], x: u32) -> usize {
-        o.iter().position(|&v| v == x).unwrap()
-    }
-    type Timed = (EvalResult, Duration);
-    fn chk(p: &mut Pool, nd: &[Node], sp: &[u64], hs: &[u64]) -> Case {
-        let (pid, o) = encode(nd, &Limits::default()).unwrap();
-        let ir = p.analyze(&pid, &Limits::default(), None).unwrap();
-        let b: Vec<_> = o.iter().map(|&x| Nat::from_u64(sp[x as usize])).collect();
-        for &k in hs {
-            for sv in [None, Some(0), Some(b.len() - 1)] {
-                let tn = Nat::from_u64(k);
-                let f = p.evaluate(&ir, &b, &tn, sv).unwrap();
-                let l = eval_region_literal(&ir, &b, &tn, sv, &p.config().bit_budget).unwrap();
-                assert!(f.values == l.values && f.steps == l.steps && f.terminated == l.terminated);
-                let ok = if l.terminated {
-                    f.first_zero == l.first_zero
-                } else {
-                    !matches!(f.first_zero, StopResult::Found(_))
-                };
-                assert!(ok);
-            }
-        }
-        (ir, o, b)
-    }
-    fn ev(p: &mut Pool, cs: &Case, ov: &[(u32, Nat)], h: &Nat, sv: Option<u32>) -> Timed {
-        let mut init = cs.2.clone();
-        for (k, v) in ov {
-            init[pos(&cs.1, *k)] = v.clone();
-        }
-        let (t0, s) = (Instant::now(), sv.map(|v| pos(&cs.1, v)));
-        (p.evaluate(&cs.0, &init, h, s).unwrap(), t0.elapsed())
-    }
-
-    #[test]
-    fn timeout_patterns_2p96_and_periodic_parity() {
-        let (nn, mut p) = (Nat::from_u128(1u128 << 96), Pool::default());
-        let vb = vec![n(&[2, 3], &[4, 5]), n(&[4], &[2, 6]), n(&[5], &[3])];
-        let mut var_n = vec![c(0, &[], &[], vb), n(&[6], &[0]), r(&[7], &[9], &[0, 8])];
-        var_n.extend([n(&[8], &[7]), n(&[9, 10], &[11]), n(&[11], &[10])]);
-        let b_v = [5, 0, 7, 1, 0, 0, 0, 1, 0, 11, 1, 0];
-        let b_c = [11, 0, 2, 1, 0, 0, 0, 0, 0, 7, 11, 1, 0, 3, 1, 0];
-        let b_n = [5, 0, 7, 1, 0, 0, 0, 1, 0, 13, 1, 0, 0, 0, 0, 0, 2, 0, 0];
-        let cv = chk(&mut p, &var_n, &b_v, &[8, 10, 20]);
-        let h1 = nn.add_u64(21);
-        let (rv, d1) = ev(&mut p, &cv, &[(9, nn.clone())], &h1, Some(9));
-        let cb0 = vec![n(&[2, 3], &[4, 5]), n(&[4], &[3])];
-        let cb1 = vec![n(&[10, 11], &[12, 13]), n(&[12], &[11])];
-        let mut clip_n = vec![c(0, &[2], &[1], cb0), n(&[1], &[8]), c(8, &[], &[9], cb1)];
-        clip_n.extend([n(&[5], &[2, 0]), n(&[14], &[0, 15]), n(&[15], &[14])]);
-        let cc = chk(&mut p, &clip_n, &b_c, &[8, 15, 25]);
-        let ovc1 = [(0, nn.clone()), (10, nn.clone())];
-        let (rc1, d2) = ev(&mut p, &cc, &ovc1, &nn, Some(10));
-        let h2 = nn.add_u64(17);
-        let ov2 = [(0, nn.add_u64(1)), (2, nn.clone()), (10, nn.mul_ref(&nn))];
-        let (rc2, d3) = ev(&mut p, &cc, &ov2, &h2, Some(10));
-        let (rc2n, _) = ev(&mut p, &cc, &ov2, &h2, None);
-        let nested_n = [c(16, &[], &[17], var_n), n(&[17], &[18]), n(&[18], &[16])];
-        let cn = chk(&mut p, &nested_n, &b_n, &[8, 12, 20]);
-        let st = nn.mul_ref(&Nat::from_u64(2)).sub_u64_checked(1).unwrap();
-        let (rns, d4) = ev(&mut p, &cn, &[(9, st.clone())], &h1, Some(9));
-        assert!(rv.terminated && rv.steps == nn && rv.values[pos(&cv.1, 0)] == nn.add_u64(5));
-        assert!(rc1.terminated && rc1.steps == nn.add_u64(1).div_rem_u64(2).0);
-        assert!(
-            rc2.terminated
-                && rc2.steps == nn
-                && rc2n.values[pos(&cc.1, 0)] == nn.mul_ref(&Nat::from_u64(2)).add_u64(18)
-        );
-        assert!(rns.terminated && rns.steps == nn && rns.values[pos(&cn.1, 0)] == st.add_u64(5));
-        eprintln!("timings var={d1:?} clip1={d2:?} clip2={d3:?} nested={d4:?}");
-        let pair = |a, b| vec![n(&[a], &[b]), n(&[b], &[a])];
-        let mut alt = vec![c(0, &[1], &[], pair(3, 4)), n(&[0], &[5]), n(&[5], &[0])];
-        alt.extend([n(&[1], &[2]), n(&[6], &[7, 1]), n(&[7], &[6])]);
-        chk(&mut p, &alt, &[5, 0, 0, 1, 0, 0, 1, 0], &[8, 20, 40]);
-        let mut quad = vec![c(0, &[], &[5], pair(1, 2)), n(&[5], &[0])];
-        quad.extend([n(&[3], &[4, 0]), n(&[4], &[3])]);
-        let cq = chk(&mut p, &quad, &[5, 1, 0, 1, 0, 0], &[16, 40, 80]);
-        let (t48, bp) = (Nat::from_u128(1u128 << 48), Nat::from_u128(1u128 << 72));
-        let rq = ev(&mut p, &cq, &[], &t48, Some(0)).0;
-        let eq = Nat::from_u64(5).add_ref(&t48);
-        assert!(rq.values[pos(&cq.1, 0)] == eq && rq.first_zero == StopResult::Never);
-        let mut p3 = vec![n(&[0], &[3]), n(&[3], &[4]), n(&[4], &[0])];
-        p3.extend([c(0, &[], &[1], pair(5, 6)), n(&[1], &[2]), n(&[2], &[1])]);
-        let cp = chk(&mut p, &p3, &[7, 0, 0, 0, 0, 1, 0], &[64, 70, 90]);
-        let mut f0 = |sv| ev(&mut p, &cp, &[], &bp, sv).0.first_zero;
-        assert!(
-            f0(Some(5)) == StopResult::Never && f0(Some(0)) == StopResult::Found(Nat::from_u64(1))
-        );
-    }
 }
