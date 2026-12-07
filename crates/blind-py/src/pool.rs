@@ -54,6 +54,7 @@ fn disk_rt_err(ctx: &str, err: impl core::fmt::Display) -> PyErr {
 #[pyclass(dict, weakref, module = "blind_a4._core")]
 pub struct Pool {
     inner: Arc<Mutex<PoolInner>>,
+    is_open: AtomicBool,
 }
 
 #[pymethods]
@@ -82,10 +83,12 @@ impl Pool {
                 attached_disk: None,
                 wide_widths: Vec::new(),
             })),
+            is_open: AtomicBool::new(true),
         }
     }
 
     fn close(&self) {
+        self.is_open.store(false, Ordering::Release);
         let mut g = lock_inner(&self.inner);
         g.attached_disk = None;
         g.programs.clear();
@@ -343,7 +346,7 @@ impl Pool {
 
     #[getter]
     fn _ptr(&self) -> Option<usize> {
-        lock_inner(&self.inner).pool.as_ref().map(|_| 1)
+        self.is_open.load(Ordering::Relaxed).then_some(1)
     }
 
     #[getter]

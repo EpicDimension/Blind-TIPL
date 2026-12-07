@@ -763,14 +763,17 @@ pub(crate) fn combine_cayley_vec(
     coeffs: &[SignedInt],
     budget: &BitBudget,
 ) -> Result<Vec<Nat>, EvalError> {
-    let n = mat.rows;
-    let max_k = steps.to_u64().map_or(n - 1, |t| (t as usize).min(n - 1));
+    let dim = mat.rows;
+    let deg = coeffs.len();
+    let max_k = steps
+        .to_u64()
+        .map_or(deg - 1, |t| (t as usize).min(deg - 1));
     let mut basis_vecs = Vec::with_capacity(max_k + 1);
     basis_vecs.push(x.to_vec());
     for k in 1..=max_k {
         basis_vecs.push(mat.mul_vec(&basis_vecs[k - 1], budget)?);
     }
-    let mut out = vec![Nat::ZERO; n];
+    let mut out = vec![Nat::ZERO; dim];
     for (r, out_r) in out.iter_mut().enumerate() {
         let sum = basis_vecs
             .iter()

@@ -230,7 +230,107 @@ pub fn should_use_cayley_hamilton(n: usize, steps: &Nat, max_entry_bits: u64) ->
     *steps >= Nat::from_u64(thresh)
 }
 
-/// Cached Cayley-Hamilton characteristic polynomial and binary poly-doubling ladder (`2 <= n <= 16`).
+fn signed_div_exact(num: &SignedInt, den: &SignedInt) -> Option<SignedInt> {
+    if den.is_zero() {
+        return None;
+    }
+    if num.is_zero() {
+        return Some(SignedInt::ZERO);
+    }
+    let q = num.div_floor(den);
+    (q.mul_ref(den) == *num).then_some(q)
+}
+
+fn solve_annihilating_deg(
+    basis: &[Vec<SignedInt>],
+    target: &[SignedInt],
+) -> Option<Vec<SignedInt>> {
+    let (d, len) = (basis.len(), target.len());
+    let mut pivots: Vec<(usize, Vec<SignedInt>)> = Vec::with_capacity(d);
+    for i in 0..len {
+        let mut row = Vec::with_capacity(d + 1);
+        for b in basis {
+            row.push(b[i].clone());
+        }
+        row.push(target[i].clone());
+        for (p_col, p_row) in &pivots {
+            if !row[*p_col].is_zero() {
+                let pv = &p_row[*p_col];
+                let factor = row[*p_col].clone();
+                for c in 0..=d {
+                    row[c] = row[c].mul_ref(pv).sub_ref(&p_row[c].mul_ref(&factor));
+                }
+            }
+        }
+        if let Some(new_col) = (0..d).find(|&c| !row[c].is_zero()) {
+            pivots.push((new_col, row));
+            if pivots.len() == d {
+                break;
+            }
+        } else if !row[d].is_zero() {
+            return None;
+        }
+    }
+    let mut a = vec![SignedInt::ZERO; d];
+    for (p_col, p_row) in pivots.iter().rev() {
+        let mut rhs = p_row[d].clone();
+        for c in 0..d {
+            if c != *p_col && !p_row[c].is_zero() && !a[c].is_zero() {
+                rhs = rhs.sub_ref(&p_row[c].mul_ref(&a[c]));
+            }
+        }
+        a[*p_col] = signed_div_exact(&rhs, &p_row[*p_col])?;
+    }
+    for i in 0..len {
+        let mut lhs = SignedInt::ZERO;
+        for (j, aj) in a.iter().enumerate() {
+            if !aj.is_zero() && !basis[j][i].is_zero() {
+                lhs = lhs.add_ref(&aj.mul_ref(&basis[j][i]));
+            }
+        }
+        if lhs != target[i] {
+            return None;
+        }
+    }
+    let mut poly: Vec<SignedInt> = a.into_iter().map(|v| v.neg_ref()).collect();
+    poly.push(SignedInt::ONE);
+    Some(poly)
+}
+
+/// Search for a low-degree monic integer annihilating polynomial (`deg in 2..=max_deg`)
+/// on active cores of width `5..=16` before falling back to full degree-`n` Faddeev-LeVerrier.
+#[must_use]
+pub fn try_low_degree_min_poly(mat: &NatMatrix, max_deg: usize) -> Option<Vec<SignedInt>> {
+    let n = mat.rows;
+    let cap = max_deg.min(n.saturating_sub(1));
+    if n < 5 || n != mat.cols || cap < 2 {
+        return None;
+    }
+    let local_budget = BitBudget {
+        max_value_bits: Some(4096),
+        max_matrix_bits: 1 << 20,
+        ..BitBudget::default()
+    };
+    let to_signed =
+        |m: &NatMatrix| -> Vec<SignedInt> { m.data.iter().map(SignedInt::from_nat).collect() };
+    let mut basis = Vec::with_capacity(cap);
+    basis.push(to_signed(&NatMatrix::identity(n)));
+    basis.push(to_signed(mat));
+    let mut cur = mat.clone();
+    for d in 2..=cap {
+        cur = cur.mul_mat(mat, &local_budget).ok()?;
+        let target = to_signed(&cur);
+        if let Some(poly) = solve_annihilating_deg(&basis, &target) {
+            return Some(poly);
+        }
+        if d < cap {
+            basis.push(target);
+        }
+    }
+    None
+}
+
+/// Cached Cayley-Hamilton / minimal annihilating polynomial and binary poly-doubling ladder (`2 <= dim <= 16`).
 #[derive(Clone, Debug)]
 pub struct CayleyHamiltonPlan {
     pub n: usize,
@@ -242,14 +342,24 @@ pub struct CayleyHamiltonPlan {
 impl CayleyHamiltonPlan {
     #[must_use]
     pub fn new(mat: &NatMatrix) -> Self {
-        let n = mat.rows;
-        debug_assert!((2..=16).contains(&n) && n == mat.cols);
-        let m: Vec<SignedInt> = mat.data.iter().map(SignedInt::from_nat).collect();
-        let mut t_poly = vec![SignedInt::ZERO; n];
+        let dim = mat.rows;
+        debug_assert!((2..=16).contains(&dim) && dim == mat.cols);
+        let (deg, char_poly) = if dim >= 5 {
+            if let Some(min_poly) = try_low_degree_min_poly(mat, 4) {
+                (min_poly.len() - 1, min_poly)
+            } else {
+                let m: Vec<SignedInt> = mat.data.iter().map(SignedInt::from_nat).collect();
+                (dim, faddeev_leverrier_char_poly(&m, dim))
+            }
+        } else {
+            let m: Vec<SignedInt> = mat.data.iter().map(SignedInt::from_nat).collect();
+            (dim, faddeev_leverrier_char_poly(&m, dim))
+        };
+        let mut t_poly = vec![SignedInt::ZERO; deg];
         t_poly[1] = SignedInt::ONE;
         Self {
-            n,
-            char_poly: faddeev_leverrier_char_poly(&m, n),
+            n: deg,
+            char_poly,
             poly_ladder: vec![t_poly],
             mat_basis: Vec::new(),
         }
@@ -260,6 +370,11 @@ impl CayleyHamiltonPlan {
         steps: &Nat,
         budget: &BitBudget,
     ) -> Result<Vec<SignedInt>, EvalError> {
+        if self.poly_ladder.is_empty() {
+            let mut t_poly = vec![SignedInt::ZERO; self.n];
+            t_poly[1] = SignedInt::ONE;
+            self.poly_ladder.push(t_poly);
+        }
         poly_pow_mod_t(
             steps,
             &self.char_poly,
@@ -276,17 +391,18 @@ impl CayleyHamiltonPlan {
         budget: &BitBudget,
     ) -> Result<NatMatrix, EvalError> {
         let coeffs = self.coeffs_for(steps, budget)?;
+        let (dim, deg) = (mat.rows, self.n);
         if self.mat_basis.is_empty() {
-            self.mat_basis.push(NatMatrix::identity(self.n));
+            self.mat_basis.push(NatMatrix::identity(dim));
             self.mat_basis.push(mat.clone());
-            for k in 2..self.n {
+            for k in 2..deg {
                 self.mat_basis
                     .push(mat.mul_mat(&self.mat_basis[k - 1], budget)?);
             }
         }
-        let (n, mut out, mut total_bits) = (self.n, vec![Nat::ZERO; self.n * self.n], 0u64);
+        let (mut out, mut total_bits) = (vec![Nat::ZERO; dim * dim], 0u64);
         for (cell, dst) in out.iter_mut().enumerate() {
-            let sum = (0..n).fold(SignedInt::ZERO, |acc, k| {
+            let sum = (0..deg).fold(SignedInt::ZERO, |acc, k| {
                 let b = &self.mat_basis[k].data[cell];
                 if !coeffs[k].is_zero() && !b.is_zero() {
                     acc.add_ref(&coeffs[k].mul_ref(&SignedInt::from_nat(b)))
@@ -302,7 +418,7 @@ impl CayleyHamiltonPlan {
             *dst = nat;
         }
         budget.check_matrix_bits(total_bits)?;
-        Ok(NatMatrix::from_dense(n, n, out))
+        Ok(NatMatrix::from_dense(dim, dim, out))
     }
 
     #[must_use]
@@ -352,11 +468,13 @@ impl MatrixPowerPlan {
     pub fn new(mat: &NatMatrix, budget: &BitBudget, max_plan_bytes: usize) -> Self {
         let prepared = PreparedMatrix::from_matrix(mat);
         let work = prepared.as_ref().map_or(mat, |p| &p.core);
-        let mut unipotent = UnipotentPlan::detect(work);
+        let detected = UnipotentPlan::detect(work);
+        let is_jordan = detected.is_some();
+        let mut unipotent = detected.filter(|u| u.scalar.is_one());
         if let Some(ref mut u) = unipotent {
             u.build_powers(budget, max_plan_bytes / 2);
         }
-        let transient = (unipotent.is_none() && work.as_functional_graph().is_none())
+        let transient = (!is_jordan && work.as_functional_graph().is_none())
             .then(|| TransientPeelPlan::detect(work, budget, true))
             .flatten();
         Self {
@@ -386,6 +504,11 @@ impl MatrixPowerPlan {
         let mut eval_work = |w: &NatMatrix, wx: &[Nat]| -> Result<Vec<Nat>, EvalError> {
             if let Some(ref u) = unipotent {
                 return u.apply_vec(wx, steps, budget);
+            }
+            if !w.data.is_empty() && !w.get(0, 0).is_zero() && !w.get(0, 0).is_one() {
+                if let Some(res) = try_apply_unipotent_power(w, wx, steps, budget)? {
+                    return Ok(res);
+                }
             }
             if let Some(edges) = w.as_functional_graph() {
                 return apply_functional_power(&edges, wx, steps, budget);
@@ -434,11 +557,16 @@ impl MatrixPowerPlan {
         budget: &BitBudget,
         max_b: usize,
     ) -> Result<Option<NatMatrix>, EvalError> {
+        let work = self.prepared.as_ref().map_or(mat, |p| &p.core);
+        let uni_work = !work.data.is_empty()
+            && !work.get(0, 0).is_zero()
+            && !work.get(0, 0).is_one()
+            && UnipotentPlan::detect(work).is_some();
         let uni_core = self
             .transient
             .as_ref()
             .is_some_and(|t| UnipotentPlan::detect(&t.core_mat).is_some());
-        if self.unipotent.is_some() || uni_core {
+        if self.unipotent.is_some() || uni_work || uni_core {
             return Ok(None);
         }
         let n = mat.rows;
@@ -751,5 +879,69 @@ mod tests {
         let s2 = ev(&mut cache, &scc, &xs, &t1e9, 4);
         assert_eq!((&s1, cache.product_hits), (&s2, hb + 1));
         assert_eq!(s1, scc.apply_binary_power_vec(&xs, &t1e9, &budget).unwrap());
+    }
+
+    #[test]
+    fn low_degree_minimal_poly_width_8_to_12_matches_binary_power() {
+        let budget = BitBudget::default();
+        // 1. 8x8 block-diagonal of 4 Fibonacci blocks -> minimal poly deg 2 (t^2 - t - 1).
+        let mut d8 = vec![0u64; 64];
+        for blk in 0..4 {
+            let b = blk * 2;
+            (d8[b * 8 + b], d8[b * 8 + b + 1], d8[(b + 1) * 8 + b]) = (1, 1, 1);
+        }
+        let m8 = NatMatrix::from_dense(8, 8, nv(&d8));
+        let mut plan8 = CayleyHamiltonPlan::new(&m8);
+        assert_eq!(plan8.n, 2);
+        let x8: Vec<Nat> = (1..=8).map(Nat::from_u64).collect();
+        for t in [0u64, 1, 2, 15, 64] {
+            let s = Nat::from_u64(t);
+            let exp = m8.apply_binary_power_vec(&x8, &s, &budget).unwrap();
+            assert_eq!(apply_cayley_hamilton(&m8, &x8, &s, &budget).unwrap(), exp);
+            if t >= 2 {
+                let pm = plan8.materialize(&m8, &s, &budget).unwrap();
+                assert_eq!(pm.mul_vec(&x8, &budget).unwrap(), exp);
+            }
+        }
+
+        // 2. 9x9 block-diagonal of 3 Tribonacci blocks -> minimal poly deg 3 (t^3 - t^2 - t - 1).
+        let mut d9 = vec![0u64; 81];
+        for blk in 0..3 {
+            let b = blk * 3;
+            d9[b * 9 + b] = 1;
+            d9[b * 9 + b + 1] = 1;
+            d9[b * 9 + b + 2] = 1;
+            d9[(b + 1) * 9 + b] = 1;
+            d9[(b + 2) * 9 + b + 1] = 1;
+        }
+        let m9 = NatMatrix::from_dense(9, 9, nv(&d9));
+        let plan9 = CayleyHamiltonPlan::new(&m9);
+        assert_eq!(plan9.n, 3);
+        let x9: Vec<Nat> = (1..=9).map(Nat::from_u64).collect();
+        let s30 = Nat::from_u64(30);
+        assert_eq!(
+            apply_cayley_hamilton(&m9, &x9, &s30, &budget).unwrap(),
+            m9.apply_binary_power_vec(&x9, &s30, &budget).unwrap()
+        );
+
+        // 3. 12x12 direct sum of Fib (t^2-t-1) + Pell (t^2-2t-1) blocks -> minimal poly deg 4.
+        let mut d12 = vec![0u64; 144];
+        for blk in 0..6 {
+            let b = blk * 2;
+            d12[b * 12 + b] = if blk % 2 == 0 { 1 } else { 2 };
+            d12[b * 12 + b + 1] = 1;
+            d12[(b + 1) * 12 + b] = 1;
+        }
+        let m12 = NatMatrix::from_dense(12, 12, nv(&d12));
+        let mut plan12 = CayleyHamiltonPlan::new(&m12);
+        assert_eq!(plan12.n, 4);
+        let x12: Vec<Nat> = (1..=12).map(Nat::from_u64).collect();
+        let exp12 = m12.apply_binary_power_vec(&x12, &s30, &budget).unwrap();
+        assert_eq!(
+            apply_cayley_hamilton(&m12, &x12, &s30, &budget).unwrap(),
+            exp12
+        );
+        let mat12 = plan12.materialize(&m12, &s30, &budget).unwrap();
+        assert_eq!(mat12.mul_vec(&x12, &budget).unwrap(), exp12);
     }
 }

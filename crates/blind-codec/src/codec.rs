@@ -173,8 +173,57 @@ fn select_var(mut rank: u32, blocked: &[u32], previous: &[u32]) -> u32 {
     rank + (low as u32)
 }
 
-fn read_roles(
-    cursor: &mut Nat,
+trait CodecCursor {
+    fn sub_one(&mut self);
+    fn add_one(&mut self);
+    fn div_rem_radix(&mut self, radix: u64) -> u64;
+}
+
+impl CodecCursor for Nat {
+    #[inline]
+    fn sub_one(&mut self) {
+        self.sub_u64_assign(1);
+    }
+
+    #[inline]
+    fn add_one(&mut self) {
+        self.add_assign_owned(&Nat::ONE);
+    }
+
+    #[inline]
+    fn div_rem_radix(&mut self, radix: u64) -> u64 {
+        self.div_rem_u64_assign(radix)
+    }
+}
+
+impl CodecCursor for u128 {
+    #[inline]
+    fn sub_one(&mut self) {
+        *self -= 1;
+    }
+
+    #[inline]
+    fn add_one(&mut self) {
+        *self += 1;
+    }
+
+    #[inline]
+    fn div_rem_radix(&mut self, radix: u64) -> u64 {
+        if *self <= u64::MAX as u128 {
+            let v = *self as u64;
+            let rem = v % radix;
+            *self = (v / radix) as u128;
+            return rem;
+        }
+        let r = radix as u128;
+        let rem = (*self % r) as u64;
+        *self /= r;
+        rem
+    }
+}
+
+fn read_roles<C: CodecCursor>(
+    cursor: &mut C,
     shape: (u8, u8, u8),
     mut total: u32,
     blocked: &[u32],
@@ -197,8 +246,7 @@ fn read_roles(
                 let cut = remaining.saturating_sub(1 + budget);
                 let last = (available - start) as u64 - cut;
                 let radix = last + u64::from(can_fresh);
-                let (next_c, choice) = cursor.div_rem_u64(radix);
-                *cursor = next_c;
+                let choice = cursor.div_rem_radix(radix);
                 if can_fresh && choice == 0 {
                     fresh = remaining as u32;
                     break;
@@ -229,8 +277,7 @@ fn read_roles(
                     break;
                 }
                 let radix = (available - start + 1) as u64;
-                let (next_c, choice) = cursor.div_rem_u64(radix);
-                *cursor = next_c;
+                let choice = cursor.div_rem_radix(radix);
                 if choice == 0 {
                     break;
                 }
@@ -297,38 +344,146 @@ fn check_v1_budget(
     Ok(max_instructions)
 }
 
-fn decode_flat(
-    mut cursor: Nat,
-    limits: &Limits,
+struct FlatDecodeState {
+    total: u32,
+    deltas: u64,
+    maximum: Option<u64>,
+    delta_limit: Option<u64>,
+    alphabet: Alphabet,
     budget: Option<usize>,
-) -> Result<Vec<Node>, CodecError> {
-    let mut total: u32 = 0;
-    let mut deltas: u64 = 0;
-    let maximum = limits.max_variables;
-    let delta_limit = limits.max_deltas;
-    let mut alphabet: Alphabet = build_alphabet(maximum, delta_limit != Some(0), false);
-    let mut result = Vec::new();
-    while !cursor.is_zero() {
-        if let Some(b) = budget {
-            if result.len() == b {
+    result: Vec<Node>,
+}
+
+impl FlatDecodeState {
+    #[inline]
+    fn step<C: CodecCursor>(&mut self, cursor: &mut C) -> Result<(), CodecError> {
+        if let Some(b) = self.budget {
+            if self.result.len() == b {
                 return Err(CodecError::InstructionLimitExceeded);
             }
         }
-        let decremented = cursor.sub_u64_checked(1).expect("cursor > 0");
-        let (next_c, choice) = decremented.div_rem_u64(alphabet.len() as u64);
-        cursor = next_c;
-        let sid = alphabet[choice as usize];
-        let (row, next_total) = read_roles(&mut cursor, shape_of(sid), total, &[], maximum);
-        total = next_total;
-        result.push(Node::Ordinary(row));
+        cursor.sub_one();
+        let choice = cursor.div_rem_radix(self.alphabet.len() as u64);
+        let sid = self.alphabet[choice as usize];
+        let (row, next_total) = read_roles(cursor, shape_of(sid), self.total, &[], self.maximum);
+        self.total = next_total;
+        self.result.push(Node::Ordinary(row));
         if (sid & 1) != 0 {
-            deltas += 1;
-            if Some(deltas) == delta_limit {
-                alphabet = build_alphabet(maximum, false, false);
+            self.deltas += 1;
+            if Some(self.deltas) == self.delta_limit {
+                self.alphabet = build_alphabet(self.maximum, false, false);
             }
         }
+        Ok(())
     }
-    Ok(result)
+}
+
+fn decode_flat(pid: &Nat, limits: &Limits, budget: Option<usize>) -> Result<Vec<Node>, CodecError> {
+    let maximum = limits.max_variables;
+    let delta_limit = limits.max_deltas;
+    let mut st = FlatDecodeState {
+        total: 0,
+        deltas: 0,
+        maximum,
+        delta_limit,
+        alphabet: build_alphabet(maximum, delta_limit != Some(0), false),
+        budget,
+        result: Vec::new(),
+    };
+    let mut c128 = if let Some(v) = pid.to_u128() {
+        v
+    } else {
+        let mut cursor = pid.clone();
+        while cursor.bit_len() > 128 {
+            st.step(&mut cursor)?;
+        }
+        cursor.to_u128().expect("cursor fits in u128")
+    };
+    while c128 != 0 {
+        st.step(&mut c128)?;
+    }
+    Ok(st.result)
+}
+
+struct EventDecodeState {
+    total: u32,
+    deltas: u64,
+    children: u64,
+    blocked: Vec<u32>,
+    stack: Vec<SmallVec<[u32; 2]>>,
+    first: bool,
+    emitted: usize,
+}
+
+impl EventDecodeState {
+    #[inline]
+    fn step<C, F>(
+        &mut self,
+        cursor: &mut C,
+        limits: &Limits,
+        budget: Option<usize>,
+        sink: &mut F,
+    ) -> Result<(), CodecError>
+    where
+        C: CodecCursor,
+        F: FnMut(Event) -> Result<(), CodecError>,
+    {
+        let capacity = limits
+            .max_variables
+            .map(|m| m - (self.blocked.len() as u64));
+        let allow_calls = limits
+            .max_depth
+            .is_none_or(|d| (self.stack.len() as u64) < d)
+            && limits.max_children.is_none_or(|c| self.children < c);
+        let allow_deltas = limits.max_deltas.is_none_or(|d| self.deltas < d);
+        let alphabet = build_alphabet(capacity, allow_deltas, allow_calls);
+        let has_return = !self.stack.is_empty() && !self.first;
+        let radix = (alphabet.len() + usize::from(has_return)) as u64;
+        if !self.first {
+            cursor.sub_one();
+        }
+        let choice = cursor.div_rem_radix(radix);
+        if choice as usize == alphabet.len() {
+            let controls = self.stack.pop().expect("stack non-empty on RETURN");
+            for v in controls {
+                remove_sorted(&mut self.blocked, v);
+            }
+            cursor.add_one();
+            self.first = false;
+            return sink(Event::Return);
+        }
+        if let Some(b) = budget {
+            if self.emitted == b {
+                return Err(CodecError::InstructionLimitExceeded);
+            }
+            self.emitted += 1;
+        }
+        let sid = alphabet[choice as usize];
+        let (row, next_total) = read_roles(
+            cursor,
+            shape_of(sid),
+            self.total,
+            &self.blocked,
+            limits.max_variables,
+        );
+        self.total = next_total;
+        if sid < 18 {
+            self.deltas += u64::from(sid & 1);
+            self.first = false;
+            sink(Event::Ordinary(row))
+        } else {
+            let mut controls: SmallVec<[u32; 2]> = SmallVec::new();
+            controls.extend(row.sources.iter().copied());
+            controls.extend(row.targets.iter().copied());
+            for &v in &controls {
+                insert_sorted(&mut self.blocked, v);
+            }
+            self.stack.push(controls);
+            self.children += 1;
+            self.first = true;
+            sink(Event::Call(row))
+        }
+    }
 }
 
 /// Stream decoded events (`Ordinary`, `Call`, `Return`).
@@ -349,76 +504,30 @@ where
     limits.validate()?;
     let budget = check_v1_budget(pid, limits, max_instructions)?;
 
-    let mut cursor = pid.clone();
-    let mut total: u32 = 0;
-    let mut deltas: u64 = 0;
-    let mut children: u64 = 0;
-    let mut blocked: Vec<u32> = Vec::new();
-    let mut stack: Vec<SmallVec<[u32; 2]>> = Vec::new();
-    let mut first = false;
-    let mut emitted: usize = 0;
-
-    while !cursor.is_zero() || first {
-        let capacity = limits.max_variables.map(|m| m - (blocked.len() as u64));
-        let allow_calls = limits.max_depth.is_none_or(|d| (stack.len() as u64) < d)
-            && limits.max_children.is_none_or(|c| children < c);
-        let allow_deltas = limits.max_deltas.is_none_or(|d| deltas < d);
-        let alphabet = build_alphabet(capacity, allow_deltas, allow_calls);
-        let has_return = !stack.is_empty() && !first;
-        let radix = alphabet.len() + usize::from(has_return);
-        let base_cursor = if first {
-            cursor
-        } else {
-            cursor.sub_u64_checked(1).expect("cursor > 0")
-        };
-        let (mut next_c, choice) = base_cursor.div_rem_u64(radix as u64);
-        if choice as usize == alphabet.len() {
-            let controls = stack.pop().expect("stack non-empty on RETURN");
-            for v in controls {
-                remove_sorted(&mut blocked, v);
-            }
-            next_c = next_c.add_u64(1);
-            cursor = next_c;
-            first = false;
-            sink(Event::Return)?;
-            continue;
+    let mut st = EventDecodeState {
+        total: 0,
+        deltas: 0,
+        children: 0,
+        blocked: Vec::new(),
+        stack: Vec::new(),
+        first: false,
+        emitted: 0,
+    };
+    let mut c128 = if let Some(v) = pid.to_u128() {
+        v
+    } else {
+        let mut cursor = pid.clone();
+        while cursor.bit_len() > 128 {
+            st.step(&mut cursor, limits, budget, &mut sink)?;
         }
-        if let Some(b) = budget {
-            if emitted == b {
-                return Err(CodecError::InstructionLimitExceeded);
-            }
-            emitted += 1;
-        }
-        let sid = alphabet[choice as usize];
-        let (row, next_total) = read_roles(
-            &mut next_c,
-            shape_of(sid),
-            total,
-            &blocked,
-            limits.max_variables,
-        );
-        cursor = next_c;
-        total = next_total;
-        if sid < 18 {
-            deltas += u64::from(sid & 1);
-            first = false;
-            sink(Event::Ordinary(row))?;
-        } else {
-            let mut controls: SmallVec<[u32; 2]> = SmallVec::new();
-            controls.extend(row.sources.iter().copied());
-            controls.extend(row.targets.iter().copied());
-            for &v in &controls {
-                insert_sorted(&mut blocked, v);
-            }
-            stack.push(controls);
-            children += 1;
-            first = true;
-            sink(Event::Call(row))?;
-        }
+        cursor.to_u128().expect("cursor fits in u128")
+    };
+    while c128 != 0 || st.first {
+        st.step(&mut c128, limits, budget, &mut sink)?;
     }
 
     if emit_eof_returns {
-        for _ in 0..stack.len() {
+        for _ in 0..st.stack.len() {
             sink(Event::Return)?;
         }
     }
@@ -437,7 +546,7 @@ pub fn decode(
     limits.validate()?;
     let budget = check_v1_budget(pid, limits, max_instructions)?;
     if limits.is_flat() {
-        return decode_flat(pid.clone(), limits, budget);
+        return decode_flat(pid, limits, budget);
     }
 
     let mut bodies: Vec<Vec<Node>> = vec![Vec::new()];
@@ -714,4 +823,56 @@ pub fn translate(pid: &Nat, source: &Limits, target: &Limits) -> Result<Nat, Cod
     let mut enc = EncoderState::new(*target);
     decode_events_with(pid, source, None, false, |ev| enc.push_event(&ev))?;
     Ok(enc.result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blind_bigint::BitBudget;
+
+    #[test]
+    fn roundtrip_96_128_256_bit_and_u128_handoff_boundaries() {
+        let budget = BitBudget::default();
+        let p2 = |k: u64| Nat::from_u64(2).pow_u64_budget(k, &budget).unwrap();
+        let pids = [
+            Nat::ONE,
+            Nat::from_u64(u64::MAX),
+            Nat::from_u128(u64::MAX as u128 + 1),
+            p2(95).add_u64(0x1234_5678_9ABC_DEF1),
+            p2(127).add_u64(0xDEAD_BEEF_CAFE_BABE),
+            Nat::from_u128(u128::MAX),
+            p2(128).add_u64(1),
+            p2(128).add_u64(0x7FFF_FFFF_FFFF_FFFF),
+            p2(255).add_ref(&p2(129)).add_u64(0xF00D_CAFE_1337_4242),
+        ];
+        let lims = [
+            Limits::default(),
+            Limits::l0(),
+            Limits::d0(),
+            Limits {
+                max_depth: Some(0),
+                max_deltas: Some(2),
+                max_variables: Some(6),
+                max_children: None,
+            },
+            Limits {
+                max_depth: Some(2),
+                max_deltas: Some(3),
+                max_variables: Some(8),
+                max_children: Some(4),
+            },
+        ];
+        for pid in &pids {
+            for lim in &lims {
+                let tree = decode(pid, lim, None).unwrap();
+                let (re_pid, _) = encode(&tree, lim).unwrap();
+                assert_eq!(&re_pid, pid, "roundtrip failed for pid={pid} lim={lim:?}");
+
+                // Verify streaming event decoder matches AST encoder too.
+                let mut enc = EncoderState::new(*lim);
+                decode_events_with(pid, lim, None, false, |ev| enc.push_event(&ev)).unwrap();
+                assert_eq!(&enc.result, pid);
+            }
+        }
+    }
 }

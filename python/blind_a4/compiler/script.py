@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from operator import index as op_index
 from pathlib import Path
 
@@ -112,6 +113,7 @@ def _validate(source: str, path: Path | None, *, work_limit: int | None = None) 
     remaining_statements = work_limit
     stack = [_Source(Tokens(source, source_name), path, 0)]
     active = {path} if path is not None else set()
+    root_resolved = False
     libraries: dict = {}
     definitions: dict = {}
     expressions: list[_Expression] = []
@@ -145,6 +147,12 @@ def _validate(source: str, path: Path | None, *, work_limit: int | None = None) 
             definitions[name.text] = name
             current.writable_programs()[name.text] = program
         elif start.text == "import":
+            if not root_resolved and stack[0].path is not None:
+                resolved_root = stack[0].path.resolve()
+                active.discard(stack[0].path)
+                stack[0].path = resolved_root
+                active.add(resolved_root)
+                root_resolved = True
             tokens.take()
             location = tokens.take()
             imported = resolve_import(current.path, location)
@@ -178,6 +186,59 @@ def _validate(source: str, path: Path | None, *, work_limit: int | None = None) 
             expressions.append(_Expression(start, current.scope, target, actions))
         _statement_boundary(tokens)
     return expressions
+
+
+def _validate_no_imports(tokens: Tokens, work_limit: int | None) -> tuple[_Expression, ...]:
+    remaining_statements = work_limit
+    programs: dict = {}
+    globals_map: dict = {}
+    definitions: dict = {}
+    expressions: list[_Expression] = []
+
+    while True:
+        start = tokens.peek()
+        if not start.text:
+            return tuple(expressions)
+        if remaining_statements is not None:
+            if not remaining_statements:
+                raise CompileError("expanded script statement limit exceeded", start)
+            remaining_statements -= 1
+        if start.text == "program":
+            name, program = read_program(tokens, work_limit=work_limit)
+            if name.text in definitions:
+                earlier = definitions[name.text]
+                raise CompileError(
+                    f"duplicate program {name.text!r} (first at {earlier.location})", name
+                )
+            if name.text in globals_map:
+                raise CompileError(f"program {name.text!r} conflicts with a global", name)
+            definitions[name.text] = name
+            programs[name.text] = program
+        else:
+            target = None
+            if tokens.peek(1).text == "=":
+                if not is_program_name(start.text):
+                    raise CompileError("expected a global name starting with '$'", start)
+                if start.text in programs:
+                    raise CompileError(f"global {start.text!r} conflicts with a program", start)
+                target = tokens.take().text
+                tokens.take()
+            actions = read_expression(tokens, programs, globals_map)
+            if target is not None:
+                globals_map[target] = expression_width(actions)
+            expressions.append(_Expression(start, 0, target, actions))
+        _statement_boundary(tokens)
+
+
+@lru_cache(maxsize=128)
+def _validate_import_free(
+    source: str,
+    work_limit: int | None,
+) -> tuple[_Expression, ...] | None:
+    tokens = Tokens(source, "<stdin>")
+    if any(tok.text == "import" for tok in tokens._tokens):
+        return None
+    return _validate_no_imports(tokens, work_limit)
 
 
 def _preflight_lowering(
@@ -219,17 +280,39 @@ def run_script(
     path: str | Path | None = None,
     max_instructions: int | None = _UNSET,
 ):
-    resolved = Path(path).resolve() if path is not None else None
     work_limit, eval_limit = _resolve_limits(pool, max_instructions)
-    expressions = _validate(source, resolved, work_limit=work_limit)
+    char_limit = _source_character_limit(work_limit)
+    if char_limit is not None and len(source) > char_limit:
+        source_name = str(Path(path).resolve()) if path is not None else "<stdin>"
+        raise CompileError(
+            "expanded script source character limit exceeded",
+            Token("", 1, 1, source_name),
+        )
+    expressions: tuple[_Expression, ...] | list[_Expression] | None = None
+    if len(source) <= 65536:
+        try:
+            expressions = _validate_import_free(source, work_limit)
+        except CompileError:
+            if path is None:
+                raise
+            expressions = None
+    if expressions is None:
+        resolved = Path(path).resolve() if path is not None else None
+        expressions = _validate(source, resolved, work_limit=work_limit)
+
+    def _error_token(start: Token) -> Token:
+        if path is not None and start.source_name == "<stdin>":
+            return Token(start.text, start.line, start.column, str(Path(path).resolve()))
+        return start
 
     def _iter():
         globals_by_scope: dict[int, dict[str, tuple[int, ...]]] = {}
+        eval_expr = evaluate_parsed_expression
         for expr in expressions:
             values = globals_by_scope.setdefault(expr.scope, {})
             try:
                 if optimize:
-                    result = evaluate_parsed_expression(
+                    result = eval_expr(
                         expr.actions,
                         pool,
                         all_outputs=True,
@@ -254,10 +337,12 @@ def run_script(
                         max_instructions=eval_limit,
                         use_cache=False,
                     )
-            except CompileError:
+            except CompileError as error:
+                if path is not None and error.source_name == "<stdin>":
+                    raise CompileError(error.message, _error_token(expr.start)) from None
                 raise
             except (ValueError, RuntimeError) as error:
-                raise CompileError(str(error), expr.start) from error
+                raise CompileError(str(error), _error_token(expr.start)) from error
             if expr.target is None:
                 yield result
             else:

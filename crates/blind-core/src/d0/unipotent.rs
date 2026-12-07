@@ -12,11 +12,13 @@ pub enum SparseEdges {
     Nat(Vec<(u32, u32, Nat)>),
 }
 
-/// Exact unipotent binomial solver: `M = I + N` with nilpotent `N` (`N^{d+1} = 0`, `d < width`).
+/// Exact repeated-root Jordan binomial solver: `M = rI + N` with `r >= 1` and nilpotent `N`
+/// (`N^{d+1} = 0`, `d < width`). Classical unipotent matrices are the `scalar == 1` special case.
 #[derive(Clone, Debug)]
 pub struct UnipotentPlan {
     pub width: usize,
     pub degree: usize,
+    pub scalar: Nat,
     pub nilpotent: NatMatrix,
     pub powers: Vec<NatMatrix>,
     pub active_rows: Vec<u32>,
@@ -27,6 +29,16 @@ pub struct UnipotentPlan {
 impl UnipotentPlan {
     #[must_use]
     pub fn from_parts(width: usize, degree: usize, nilpotent: NatMatrix) -> Self {
+        Self::from_parts_with_scalar(width, degree, Nat::ONE, nilpotent)
+    }
+
+    #[must_use]
+    pub fn from_parts_with_scalar(
+        width: usize,
+        degree: usize,
+        scalar: Nat,
+        nilpotent: NatMatrix,
+    ) -> Self {
         let all_u64 = nilpotent.data.iter().all(|v| v.to_u64().is_some());
         let (mut active_rows, mut active_sources) = (Vec::new(), Vec::new());
         let mut edges = match all_u64 {
@@ -52,6 +64,7 @@ impl UnipotentPlan {
         Self {
             width,
             degree,
+            scalar,
             nilpotent,
             powers: Vec::new(),
             active_rows,
@@ -63,7 +76,11 @@ impl UnipotentPlan {
     #[must_use]
     pub fn detect(mat: &NatMatrix) -> Option<Self> {
         let n = mat.rows;
-        if n == 0 || n != mat.cols || (0..n).any(|i| !mat.get(i, i).is_one()) {
+        if n == 0 || n != mat.cols {
+            return None;
+        }
+        let scalar = mat.get(0, 0);
+        if scalar.is_zero() || (1..n).any(|i| mat.get(i, i) != scalar) {
             return None;
         }
         let (mut adj, mut indeg) = (vec![Vec::new(); n], vec![0usize; n]);
@@ -92,7 +109,12 @@ impl UnipotentPlan {
         }
         let mut nd = mat.data.clone();
         (0..n).for_each(|i| nd[i * n + i] = Nat::ZERO);
-        Some(Self::from_parts(n, max_d, NatMatrix::from_dense(n, n, nd)))
+        Some(Self::from_parts_with_scalar(
+            n,
+            max_d,
+            scalar.clone(),
+            NatMatrix::from_dense(n, n, nd),
+        ))
     }
 
     pub fn build_powers(&mut self, b: &BitBudget, max_bytes: usize) {
@@ -137,7 +159,13 @@ impl UnipotentPlan {
     }
 
     pub fn apply_vec(&self, x: &[Nat], steps: &Nat, b: &BitBudget) -> Res<Vec<Nat>> {
-        if steps.is_zero() || self.degree == 0 {
+        if steps.is_zero() {
+            return Ok(x.to_vec());
+        }
+        if !self.scalar.is_one() {
+            return self.apply_vec_scaled(x, steps, b);
+        }
+        if self.degree == 0 {
             return Ok(x.to_vec());
         }
         for v in x {
@@ -169,6 +197,77 @@ impl UnipotentPlan {
         Ok(out)
     }
 
+    fn apply_vec_scaled(&self, x: &[Nat], steps: &Nat, b: &BitBudget) -> Res<Vec<Nat>> {
+        if x.iter().all(Nat::is_zero) {
+            return Ok(vec![Nat::ZERO; self.width]);
+        }
+        for v in x {
+            b.check_value_bits(v.bit_len())?;
+        }
+        match steps.to_u64() {
+            Some(t) => b.check_pow_bits(self.scalar.bit_len(), t)?,
+            None => {
+                let _ = self.scalar.pow_nat_budget(steps, b)?;
+            }
+        }
+        if self.degree == 0 || self.active_sources.iter().all(|&c| x[c as usize].is_zero()) {
+            let rt = self.scalar.pow_nat_budget(steps, b)?;
+            let mut out = Vec::with_capacity(self.width);
+            for v in x {
+                out.push(v.checked_mul_budget(&rt, b)?);
+            }
+            return Ok(out);
+        }
+        let max_k = steps
+            .to_u64()
+            .map_or(self.degree, |t| (t as usize).min(self.degree));
+        let mut n_vecs: Vec<Vec<Nat>> = Vec::with_capacity(max_k + 1);
+        n_vecs.push(x.to_vec());
+        for _ in 1..=max_k {
+            let mut next = vec![Nat::ZERO; self.width];
+            if !self.mul_n(n_vecs.last().unwrap(), &mut next, b)? {
+                break;
+            }
+            n_vecs.push(next);
+        }
+        let m = n_vecs.len() - 1;
+        let mut r_pows: Vec<Nat> = Vec::with_capacity(m + 1);
+        r_pows.push(Nat::ONE);
+        for _ in 1..=m {
+            let nxt = r_pows.last().unwrap().checked_mul_budget(&self.scalar, b)?;
+            r_pows.push(nxt);
+        }
+        let base_exp = steps.sub_u64_checked(m as u64).expect("steps >= m");
+        let r_base = self.scalar.pow_nat_budget(&base_exp, b)?;
+
+        let mut acc = vec![Nat::ZERO; self.width];
+        let mut binom = Nat::ONE;
+        let mut factor = steps.clone();
+        for (k, vk) in n_vecs.iter().enumerate() {
+            if k > 0 {
+                step_binomial_in_place(steps, k, &mut factor, &mut binom, b)?;
+            }
+            let weight = binom.checked_mul_budget(&r_pows[m - k], b)?;
+            if k == 0 {
+                for (dst, v) in acc.iter_mut().zip(vk.iter()) {
+                    add_prod(dst, &weight, v, b)?;
+                }
+            } else {
+                for &r in &self.active_rows {
+                    add_prod(&mut acc[r as usize], &weight, &vk[r as usize], b)?;
+                }
+            }
+        }
+        if !r_base.is_one() {
+            for v in &mut acc {
+                if !v.is_zero() {
+                    *v = v.checked_mul_budget(&r_base, b)?;
+                }
+            }
+        }
+        Ok(acc)
+    }
+
     #[must_use]
     pub fn approx_bytes(&self) -> usize {
         let pb: usize = self.powers.iter().map(NatMatrix::approx_bytes).sum();
@@ -179,7 +278,12 @@ impl UnipotentPlan {
             }
         };
         let meta = (self.active_rows.capacity() + self.active_sources.capacity()) * 4;
-        core::mem::size_of::<Self>() + self.nilpotent.approx_bytes() + pb + eb + meta
+        core::mem::size_of::<Self>()
+            + self.scalar.heap_bytes()
+            + self.nilpotent.approx_bytes()
+            + pb
+            + eb
+            + meta
     }
 }
 
@@ -345,5 +449,63 @@ mod tests {
         }
         let us512 = t1.elapsed().as_nanos() as u64 / (u64::from(iters) * 1000);
         eprintln!("[wave19-bigint] unipotent_12var_T2p96={us96}us, T2p512={us512}us");
+    }
+
+    #[test]
+    fn repeated_root_jordan_r2_r3_and_budget_enforcement() {
+        let (b, n) = (BitBudget::default(), Nat::from_u64);
+        for r in [2u64, 3u64] {
+            let mut d = vec![Nat::ZERO; 36];
+            for i in 0..6 {
+                d[i * 6 + i] = n(r);
+                if i + 1 < 6 {
+                    d[(i + 1) * 6 + i] = n((i as u64 % 2) + 1);
+                }
+                if i + 2 < 6 {
+                    d[(i + 2) * 6 + i] = Nat::ONE;
+                }
+            }
+            let mat = NatMatrix::from_dense(6, 6, d);
+            let plan = UnipotentPlan::detect(&mat).expect("must detect rI + N");
+            assert_eq!((plan.width, plan.degree, &plan.scalar), (6, 5, &n(r)));
+            let x0: Vec<Nat> = (1..=6).map(n).collect();
+            for t in [0u64, 1, 2, 3, 5, 10, 25] {
+                let st = n(t);
+                let exp = mat.apply_binary_power_vec(&x0, &st, &b).unwrap();
+                assert_eq!(plan.apply_vec(&x0, &st, &b).unwrap(), exp);
+                assert_eq!(mat.apply_power(&x0, &st, &b).unwrap(), exp);
+            }
+            // Active-source-zero vector scales cleanly as r^T * x.
+            let x_sink = vec![Nat::ZERO, Nat::ZERO, Nat::ZERO, Nat::ZERO, Nat::ZERO, n(7)];
+            let exp_sink = mat.apply_binary_power_vec(&x_sink, &n(20), &b).unwrap();
+            assert_eq!(plan.apply_vec(&x_sink, &n(20), &b).unwrap(), exp_sink);
+            // Zero vector stays zero even under tight budget.
+            let tight = BitBudget {
+                max_value_bits: Some(64),
+                ..b
+            };
+            assert_eq!(
+                plan.apply_vec(&vec![Nat::ZERO; 6], &n(200), &tight)
+                    .unwrap(),
+                vec![Nat::ZERO; 6]
+            );
+            // Tight budget rejects r^T before allocating (both u64 and huge BigInt T).
+            assert!(plan.apply_vec(&x0, &n(200), &tight).is_err());
+            let huge_t = n(2).pow_u64_budget(96, &b).unwrap();
+            assert!(plan.apply_vec(&x0, &huge_t, &b).is_err());
+        }
+        // MatrixPowerCache parity on (2I + N)^T.
+        let mut d4 = vec![Nat::ZERO; 16];
+        (0..4).for_each(|i| d4[i * 4 + i] = n(2));
+        (d4[4], d4[9], d4[14]) = (Nat::ONE, n(3), Nat::ONE);
+        let m4 = NatMatrix::from_dense(4, 4, d4);
+        let x4 = [1, 2, 3, 4].map(n);
+        let mut cache = crate::d0::power::MatrixPowerCache::default();
+        let mut tracked = 0;
+        let got = cache
+            .eval_power(&m4, &x4, &n(30), &b, 1 << 20, 1, &mut tracked)
+            .unwrap()
+            .0;
+        assert_eq!(got, m4.apply_binary_power_vec(&x4, &n(30), &b).unwrap());
     }
 }
