@@ -19,11 +19,28 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Set up Python tooling venv
+        shell: bash
+        run: |
+          python -m venv .venv
+          if [ -d ".venv/Scripts" ]; then
+            VENV_BIN="$PWD/.venv/Scripts"
+          else
+            VENV_BIN="$PWD/.venv/bin"
+          fi
+          echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
+          echo "$VENV_BIN" >> "$GITHUB_PATH"
+          "$VENV_BIN/python" -m pip install --upgrade pip maturin ruff numpy
+
+      - name: Ruff lint check
+        run: ruff check python tests benchmarks
 
       - name: Format check
         run: cargo fmt --all -- --check
@@ -31,18 +48,30 @@ jobs:
       - name: Clippy check
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Check pure-Rust wasm32 compatibility
+        run: cargo check -p blind-core --target wasm32-unknown-unknown
+
       - name: Rust unit & integration tests
         run: cargo test --workspace
 
       - name: Build release cdylib and CLI
         run: cargo build --release
 
-      - name: Python differential & compiler tests
+      - name: Build release PyO3 _core extension
+        run: maturin develop --release
+
+      - name: Python differential & parity tests (PyO3 _core)
         env:
           PYTHONPATH: python
         run: python -m unittest discover -s tests -v
 
-      - name: North Star benchmark smoke
+      - name: Python parity & fallback tests (BLIND_A4_FORCE_CTYPES=1)
+        env:
+          PYTHONPATH: python
+          BLIND_A4_FORCE_CTYPES: "1"
+        run: python -m unittest discover -s tests -v
+
+      - name: North Star benchmark smoke (PyO3 _core)
         env:
           PYTHONPATH: python
         run: python benchmarks/run.py --mode smoke
