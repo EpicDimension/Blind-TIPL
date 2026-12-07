@@ -263,7 +263,10 @@ pub fn try_eval_partial_autonomous(
     steps: &Nat,
     stop_variable: Option<usize>,
 ) -> Result<Option<EvalResult>, EvalError> {
-    if !region.has_calls || stop_variable.is_some_and(|sv| initial[sv].is_zero()) {
+    if !region.has_calls
+        || steps.to_u64().is_some_and(|t| t < 8)
+        || stop_variable.is_some_and(|sv| initial[sv].is_zero())
+    {
         return Ok(None);
     }
     let (w, n) = (region.width, region.items.len());
@@ -661,7 +664,7 @@ fn eval_pruned_tail(
     };
     let sub_in: Vec<Nat> = ord.iter().map(|&pv| st[pv as usize].clone()).collect();
     let lsv = sv.and_then(|s| ord.iter().position(|&pv| pv as usize == s));
-    let mut tail = eval_region_with_pool(pool, &res_ir, &sub_in, rem, lsv)?;
+    let tail = eval_region_with_pool(pool, &res_ir, &sub_in, rem, lsv)?;
     let mut out = st.to_vec();
     ord.iter()
         .enumerate()
@@ -712,7 +715,7 @@ pub fn try_eval_finite_prefix_controller(
     steps: &Nat,
     stop_variable: Option<usize>,
 ) -> Result<Option<EvalResult>, EvalError> {
-    if !region.has_calls || steps.to_u64().is_some_and(|t| t < 4) {
+    if !region.has_calls || steps.to_u64().is_some_and(|t| t < 8) {
         return Ok(None);
     }
     if let Some((pruned, ord)) = prune_dead_region_from_state(region, initial) {
