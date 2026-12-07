@@ -1,14 +1,11 @@
 use blind_bigint::Nat;
 use blind_codec::{encode, Limits, Node, Row};
-use blind_core::d0::{compile_leaf_matrix, GuardFlowPlan, MaskKey, MatrixHash, NatMatrix};
+use blind_core::d0::{compile_leaf_matrix, GuardFlowPlan, MaskKey, MatrixHash};
 use blind_core::literal::eval_region_literal;
 use blind_core::{EvalResult, Pool, PoolConfig, StopResult};
 use blind_ir::IrHash;
-use blind_store::codec_bin::{
-    decode_matrix, encode_region, encode_summary, encode_support, BinWriter,
-};
-use blind_store::{DiskStore, SyncMode, SLOT_SUPPORT_ORBIT};
-use rusqlite::{params, Connection};
+use blind_store::{DiskStore, SyncMode, SCHEMA_VERSION, SLOT_FIRST_ZERO, SLOT_SUPPORT_ORBIT};
+use rusqlite::Connection;
 use smallvec::smallvec;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -536,7 +533,10 @@ fn wal_incremental_orbit_entries_hot_repeat_and_single_mask_growth() {
         assert_eq!(r1.values, vec![Nat::from_u64(0), Nat::from_u64(7)]);
 
         let s1 = store.save_pool_delta_stats(&mut pool).unwrap();
-        assert_eq!(s1.d0_entry_rows, 2, "initial orbit inserts 0b11 and 0b10");
+        assert_eq!(
+            s1.d0_entry_rows, 3,
+            "initial orbit inserts 0b11, 0b10 and 1 first_zero fact"
+        );
         assert!(s1.written_bytes > 0);
         assert!(!pool.has_dirty());
 
@@ -554,7 +554,7 @@ fn wal_incremental_orbit_entries_hot_repeat_and_single_mask_growth() {
         assert_eq!(s_hot.d0_entry_rows, 0);
         assert_eq!(s_hot.written_bytes, 0);
 
-        // (c) Adding 1 new orbit mask (0b01 -> 0b10) writes only 1 tiny d0_entries row (<= 32 bytes).
+        // (c) Adding 1 new orbit mask (0b01 -> 0b10) writes 1 orbit row + 1 first_zero row.
         let r2 = pool
             .evaluate(
                 &ir7,
@@ -565,14 +565,15 @@ fn wal_incremental_orbit_entries_hot_repeat_and_single_mask_growth() {
             .unwrap();
         assert_eq!(r2.values, vec![Nat::from_u64(0), Nat::from_u64(3)]);
         let s_one = store.save_pool_delta_stats(&mut pool).unwrap();
-        assert_eq!(s_one.total_rows, 1);
-        assert_eq!(s_one.d0_entry_rows, 1);
+        assert_eq!(s_one.total_rows, 2);
+        assert_eq!(s_one.d0_entry_rows, 2);
         assert!(
-            s_one.written_bytes > 0 && s_one.written_bytes <= 32,
-            "expected <= 32 logical bytes for 1 orbit mask, got {}",
+            s_one.written_bytes > 0 && s_one.written_bytes <= 40,
+            "expected <= 40 logical bytes for 1 orbit mask + first_zero, got {}",
             s_one.written_bytes
         );
         assert_eq!(store.d0_entry_count(Some(SLOT_SUPPORT_ORBIT)).unwrap(), 3);
+        assert_eq!(store.d0_entry_count(Some(SLOT_FIRST_ZERO)).unwrap(), 2);
 
         // Verify supports.orbits_blob stays compact (base SupportMatrix header only, not rewritten).
         let conn = Connection::open(db.path()).unwrap();
@@ -592,7 +593,7 @@ fn wal_incremental_orbit_entries_hot_repeat_and_single_mask_growth() {
         let st_sel = store
             .load_selected(&mut pool2, &[(Nat::from_u64(7), Limits::default())])
             .unwrap();
-        assert_eq!(st_sel.entries_loaded, 3);
+        assert_eq!(st_sel.entries_loaded, 5);
         let ir7 = pool2
             .analyze(&Nat::from_u64(7), &Limits::default(), None)
             .unwrap();
@@ -616,6 +617,8 @@ fn wal_incremental_orbit_entries_hot_repeat_and_single_mask_growth() {
         assert_eq!(r_b.values, vec![Nat::from_u64(0), Nat::from_u64(3)]);
         assert_eq!(pool2.stats().matrix_misses, 0);
         assert_eq!(pool2.stats().support_misses, 0);
+        assert_eq!(pool2.first_zero_misses(), 0);
+        assert_eq!(pool2.first_zero_hits(), 2);
     }
 }
 
@@ -730,42 +733,30 @@ fn wal_first_zero_never_vs_upto_negative_control_and_slot80() {
     }
 }
 
-fn encode_matrix_v3_legacy(m: &NatMatrix) -> (u8, Vec<u8>) {
-    if m.is_zero() {
-        return (0, Vec::new());
-    }
-    if m.is_identity() {
-        return (1, Vec::new());
-    }
-    let mut w = BinWriter::new();
-    let nnz = m.data.iter().filter(|v| !v.is_zero()).count();
-    if nnz * 4 < m.data.len() {
-        w.write_uleb(nnz as u64);
-        let mut prev = 0usize;
-        for (i, v) in m.data.iter().enumerate() {
-            if !v.is_zero() {
-                w.write_uleb((i - prev) as u64);
-                prev = i;
-                w.write_nat(v);
-            }
-        }
-        return (4, w.buf);
-    }
-    if m.data.iter().all(|v| v.to_u64().is_some()) {
-        for v in &m.data {
-            w.write_uleb(v.to_u64().unwrap());
-        }
-        return (3, w.buf);
-    }
-    for v in &m.data {
-        w.write_nat(v);
-    }
-    (5, w.buf)
-}
-
 #[test]
-fn wal_sync_mode_full_and_v3_backward_migration() {
-    let db = TempDb::new("v3_migration_and_full_sync");
+fn wal_sync_mode_full_and_stale_schema_clean_break() {
+    for stale_ver in [3u32, 4u32] {
+        let db = TempDb::new(&format!("stale_v{stale_ver}"));
+        {
+            let conn = Connection::open(db.path()).unwrap();
+            conn.execute_batch(&format!(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE ir_programs (ir_hash BLOB PRIMARY KEY, width INTEGER NOT NULL, depth INTEGER NOT NULL, canonical_blob BLOB NOT NULL, updated_at INTEGER NOT NULL) WITHOUT ROWID;
+                 PRAGMA user_version = {stale_ver};"
+            ))
+            .unwrap();
+        }
+        let err = match DiskStore::open_with_sync(db.path(), SyncMode::Full) {
+            Ok(_) => panic!("stale v{stale_ver} DB must be rejected"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.contains(&format!("schema version {stale_ver}")) && err.contains("expected 5"),
+            "unexpected error for stale v{stale_ver}: {err}"
+        );
+    }
+
+    let db = TempDb::new("v5_full_sync");
     let mut pool = Pool::default();
     let ir7 = pool
         .analyze(&Nat::from_u64(7), &Limits::default(), None)
@@ -780,136 +771,18 @@ fn wal_sync_mode_full_and_v3_backward_migration() {
         .unwrap();
     let _ = pool.get_or_build_child_summary(&ir7);
 
-    // Extra dense u8-range matrix encoded with v3 codec 3 (ULEB u64) and sparse matrix with v3 codec 4.
-    let v3_u8_mat = NatMatrix::from_dense(
-        2,
-        2,
-        vec![Nat::from_u64(2), Nat::from_u64(200), Nat::ONE, Nat::ZERO],
-    );
-    let mut sp_vals = vec![Nat::ZERO; 64];
-    sp_vals[9] = Nat::from_u64(17);
-    let v3_sp_mat = NatMatrix::from_dense(8, 8, sp_vals);
-
-    // Synthesize a legacy v3 SQLite database (no `d0_entries` table, user_version = 3).
-    {
-        let conn = Connection::open(db.path()).unwrap();
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             CREATE TABLE ir_programs (ir_hash BLOB PRIMARY KEY, width INTEGER NOT NULL, depth INTEGER NOT NULL, canonical_blob BLOB NOT NULL, updated_at INTEGER NOT NULL) WITHOUT ROWID;
-             CREATE TABLE matrices (mat_hash BLOB PRIMARY KEY, rows INTEGER NOT NULL, cols INTEGER NOT NULL, codec INTEGER NOT NULL, data BLOB NOT NULL, updated_at INTEGER NOT NULL) WITHOUT ROWID;
-             CREATE TABLE supports (sup_hash BLOB PRIMARY KEY, width INTEGER NOT NULL, orbits_blob BLOB NOT NULL, updated_at INTEGER NOT NULL) WITHOUT ROWID;
-             CREATE TABLE summaries (ir_hash BLOB PRIMARY KEY, kind INTEGER NOT NULL, payload BLOB NOT NULL, updated_at INTEGER NOT NULL) WITHOUT ROWID;
-             CREATE TABLE d0_links (ir_hash BLOB PRIMARY KEY, mat_hash BLOB NOT NULL, sup_hash BLOB NOT NULL, updated_at INTEGER NOT NULL);
-             CREATE TABLE pid_index (pid_dec TEXT NOT NULL, limits_key BLOB NOT NULL, ir_hash BLOB NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (pid_dec, limits_key));
-             CREATE TABLE reverse_pids (kind INTEGER NOT NULL, hash BLOB NOT NULL, min_pid_dec TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (kind, hash));
-             PRAGMA user_version = 3;",
-        )
-        .unwrap();
-
-        for (ih, ir) in pool.ir_entries() {
-            conn.execute(
-                "INSERT INTO ir_programs VALUES (?1, ?2, ?3, ?4, 1)",
-                params![
-                    ih.0.as_slice(),
-                    ir.width as i64,
-                    ir.depth as i64,
-                    encode_region(ir)
-                ],
-            )
-            .unwrap();
-        }
-        for mat in pool
-            .matrix_entries()
-            .map(|(_, m)| m.as_ref())
-            .chain([&v3_u8_mat, &v3_sp_mat])
-        {
-            let (c3, d3) = encode_matrix_v3_legacy(mat);
-            conn.execute(
-                "INSERT INTO matrices VALUES (?1, ?2, ?3, ?4, ?5, 1)",
-                params![
-                    mat.hash.0.as_slice(),
-                    mat.rows as i64,
-                    mat.cols as i64,
-                    i64::from(c3),
-                    d3
-                ],
-            )
-            .unwrap();
-        }
-        for (sh, sg) in pool.support_entries() {
-            conn.execute(
-                "INSERT INTO supports VALUES (?1, ?2, ?3, 1)",
-                params![sh.0.as_slice(), sg.matrix.width as i64, encode_support(sg)],
-            )
-            .unwrap();
-        }
-        for (ih, sum) in pool.summary_entries() {
-            let (k, p) = encode_summary(sum);
-            conn.execute(
-                "INSERT INTO summaries VALUES (?1, ?2, ?3, 1)",
-                params![ih.0.as_slice(), i64::from(k), p],
-            )
-            .unwrap();
-        }
-        for (ih, (mh, sh)) in pool.d0_links() {
-            conn.execute(
-                "INSERT INTO d0_links VALUES (?1, ?2, ?3, 1)",
-                params![ih.0.as_slice(), mh.0.as_slice(), sh.0.as_slice()],
-            )
-            .unwrap();
-        }
-        for ((pid, _lim), ih) in pool.pid_index_entries() {
-            conn.execute(
-                "INSERT INTO pid_index VALUES (?1, ?2, ?3, 1)",
-                params![
-                    pid.to_decimal_string(),
-                    [0u8; 36].as_slice(),
-                    ih.0.as_slice()
-                ],
-            )
-            .unwrap();
-        }
-    }
-
-    // Open migrated v3 DB with SyncMode::Full -> upgrades to v4 & migrates matrices seamlessly.
     {
         let mut store = DiskStore::open_with_sync(db.path(), SyncMode::Full).unwrap();
         assert_eq!(store.sync_mode().unwrap(), SyncMode::Full);
-        assert_eq!(store.schema_version().unwrap(), 4);
-        assert_eq!(store.d0_entry_count(None).unwrap(), 0);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 5);
+        assert!(store.save_pool_delta(&mut pool).unwrap() > 0);
+    }
 
+    {
+        let mut store = DiskStore::open_with_sync(db.path(), SyncMode::Full).unwrap();
         let mut pool2 = Pool::default();
         store.load_into_pool(&mut pool2).unwrap();
-        assert_eq!(
-            pool2.get_matrix(&v3_u8_mat.hash).unwrap().as_ref(),
-            &v3_u8_mat
-        );
-        assert_eq!(
-            pool2.get_matrix(&v3_sp_mat.hash).unwrap().as_ref(),
-            &v3_sp_mat
-        );
-
-        // Verify v3 codec=3/4 rows were re-encoded as v4 canonical codecs (3=u8, 8=sparse).
-        let conn = Connection::open(db.path()).unwrap();
-        let (r_u8, cols_u8, c_u8, d_u8): (i64, i64, i64, Vec<u8>) = conn
-            .query_row(
-                "SELECT rows, cols, codec, data FROM matrices WHERE mat_hash = ?1",
-                [v3_u8_mat.hash.0.as_slice()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .unwrap();
-        let c_sp: i64 = conn
-            .query_row(
-                "SELECT codec FROM matrices WHERE mat_hash = ?1",
-                [v3_sp_mat.hash.0.as_slice()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!((c_u8, c_sp), (3, 8));
-        assert_eq!(
-            decode_matrix(r_u8 as usize, cols_u8 as usize, c_u8 as u8, &d_u8).unwrap(),
-            v3_u8_mat
-        );
 
         let ir_loaded = pool2
             .analyze(&Nat::from_u64(7), &Limits::default(), None)
@@ -923,8 +796,10 @@ fn wal_sync_mode_full_and_v3_backward_migration() {
             )
             .unwrap();
         assert_eq!(got7, exp7);
+        assert_eq!(pool2.first_zero_misses(), 0);
+        assert_eq!(store.save_pool_delta(&mut pool2).unwrap(), 0);
 
-        // Adding 1 new orbit mask on the migrated v3 SupportGraph appends only 1 row to d0_entries.
+        // Adding 1 new orbit mask appends 1 orbit row + 1 first_zero row to d0_entries.
         let _ = pool2
             .evaluate(
                 &ir_loaded,
@@ -933,9 +808,9 @@ fn wal_sync_mode_full_and_v3_backward_migration() {
                 Some(0),
             )
             .unwrap();
-        let d_migrated = store.save_pool_delta_stats(&mut pool2).unwrap();
-        assert_eq!(d_migrated.d0_entry_rows, 1);
-        assert!(d_migrated.written_bytes <= 32);
+        let d_new = store.save_pool_delta_stats(&mut pool2).unwrap();
+        assert_eq!(d_new.d0_entry_rows, 2);
+        assert!(d_new.written_bytes <= 40);
         store.checkpoint_truncate().unwrap();
     }
 }

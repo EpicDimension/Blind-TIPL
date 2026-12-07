@@ -631,11 +631,10 @@ pub fn decode_support(expected_hash: SupportHash, data: &[u8]) -> Result<Support
             },
         );
     }
-    Ok(SupportGraph {
-        matrix: smat,
-        nodes,
-        cycles,
-    })
+    let mut sg = SupportGraph::new(smat);
+    sg.nodes = nodes;
+    sg.cycles = cycles;
+    Ok(sg)
 }
 
 pub(crate) fn write_ops(w: &mut BinWriter, ops: &[CompactOp]) {
@@ -741,14 +740,14 @@ fn write_region_rec(w: &mut BinWriter, region: &RegionIr) {
     }
 }
 
-fn write_u32_vec(w: &mut BinWriter, slice: &[u32]) {
+pub(crate) fn write_u32_vec(w: &mut BinWriter, slice: &[u32]) {
     w.write_uleb(slice.len() as u64);
     for &v in slice {
         w.write_uleb(u64::from(v));
     }
 }
 
-fn read_u32_vec(r: &mut BinReader<'_>) -> Result<Vec<u32>, String> {
+pub(crate) fn read_u32_vec(r: &mut BinReader<'_>) -> Result<Vec<u32>, String> {
     let n = r.read_uleb()? as usize;
     let mut v = Vec::with_capacity(n);
     for _ in 0..n {

@@ -117,7 +117,7 @@ fn sync_mode_full_durability_and_uncommitted_rollback_preserves_committed_facts(
 
         let mut store = DiskStore::open_with_sync(db.path(), SyncMode::Full).unwrap();
         assert_eq!(store.sync_mode().unwrap(), SyncMode::Full);
-        assert_eq!(store.schema_version().unwrap(), 4);
+        assert_eq!(store.schema_version().unwrap(), 5);
         let delta = store.save_pool_delta_stats(&mut pool).unwrap();
         assert!(delta.total_rows >= 6);
         assert_eq!(
@@ -348,7 +348,7 @@ fn byte_accounting_orbit_growth_and_never_vs_upto_negative_control() {
         assert_eq!(r1.first_zero, StopResult::Found(Nat::ONE));
 
         let s_init = store.save_pool_delta_stats(&mut pool).unwrap();
-        assert_eq!(s_init.d0_entry_rows, 2);
+        assert_eq!(s_init.d0_entry_rows, 3, "2 orbit nodes + 1 first_zero fact");
         assert!(s_init.written_bytes > 0);
 
         // Hot repeat writes 0 rows / 0 bytes.
@@ -376,10 +376,11 @@ fn byte_accounting_orbit_growth_and_never_vs_upto_negative_control() {
             .unwrap();
         assert_eq!(r2.first_zero, StopResult::Found(Nat::ONE));
         let s_one = store.save_pool_delta_stats(&mut pool).unwrap();
-        assert_eq!(s_one.total_rows, 1);
-        assert_eq!(s_one.d0_entry_rows, 1);
-        assert!(s_one.written_bytes > 0 && s_one.written_bytes <= 32);
+        assert_eq!(s_one.total_rows, 2);
+        assert_eq!(s_one.d0_entry_rows, 2);
+        assert!(s_one.written_bytes > 0 && s_one.written_bytes <= 40);
         assert_eq!(store.d0_entry_count(Some(SLOT_SUPPORT_ORBIT)).unwrap(), 3);
+        assert_eq!(store.d0_entry_count(Some(SLOT_FIRST_ZERO)).unwrap(), 2);
 
         // Negative control: NEVER vs UP_TO byte-level storage & hot-repeat idempotency.
         let fn_never = store

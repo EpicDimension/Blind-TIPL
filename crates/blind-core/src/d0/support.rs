@@ -1,7 +1,7 @@
 use blind_bigint::Nat;
 use blind_ir::Hasher128;
 use core::fmt;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::d0::matrix::NatMatrix;
@@ -215,6 +215,10 @@ pub struct SupportGraph {
     pub matrix: SupportMatrix,
     pub nodes: FxHashMap<MaskKey, SupportNode>,
     pub cycles: Vec<Vec<MaskKey>>,
+    pub first_zeros: FxHashMap<(MaskKey, usize), StopResult>,
+    pub dirty_first_zeros: FxHashSet<(MaskKey, usize)>,
+    pub first_zero_hits: u64,
+    pub first_zero_misses: u64,
 }
 
 impl SupportGraph {
@@ -224,6 +228,10 @@ impl SupportGraph {
             matrix,
             nodes: FxHashMap::default(),
             cycles: Vec::new(),
+            first_zeros: FxHashMap::default(),
+            dirty_first_zeros: FxHashSet::default(),
+            first_zero_hits: 0,
+            first_zero_misses: 0,
         }
     }
 
@@ -241,7 +249,19 @@ impl SupportGraph {
             .iter()
             .map(|c| c.iter().map(MaskKey::approx_bytes).sum::<usize>() + 24)
             .sum();
-        self.matrix.approx_bytes() + node_bytes + cycle_bytes + 64
+        let fz_bytes: usize = self
+            .first_zeros
+            .iter()
+            .map(|((m, _), res)| {
+                m.approx_bytes()
+                    + 16
+                    + match res {
+                        StopResult::Never => 0,
+                        StopResult::Found(t) | StopResult::UpTo(t) => t.heap_bytes(),
+                    }
+            })
+            .sum();
+        self.matrix.approx_bytes() + node_bytes + cycle_bytes + fz_bytes + 64
     }
 
     /// Ensure `start` and its entire orbit to a cycle are populated lazily.
@@ -439,31 +459,79 @@ impl SupportGraph {
         }
     }
 
-    /// Exact first-zero query on the support orbit from `start`.
+    /// Insert a persisted `(mask, stop_var) -> StopResult` fact loaded from disk without dirtying.
+    pub fn insert_loaded_first_zero(&mut self, mask: MaskKey, stop_var: usize, result: StopResult) {
+        self.first_zeros.insert((mask, stop_var), result);
+    }
+
+    /// Iterate over all cached `first_zero` facts.
+    pub fn first_zero_entries(&self) -> impl Iterator<Item = (&(MaskKey, usize), &StopResult)> {
+        self.first_zeros.iter()
+    }
+
+    /// Iterate over newly computed `first_zero` facts since the last `clear_dirty_first_zeros`.
+    pub fn dirty_first_zero_entries(
+        &self,
+    ) -> impl Iterator<Item = (&(MaskKey, usize), &StopResult)> {
+        self.dirty_first_zeros
+            .iter()
+            .filter_map(|k| self.first_zeros.get(k).map(|v| (k, v)))
+    }
+
+    /// Clear dirty tracking for `first_zero` facts after persistence.
+    pub fn clear_dirty_first_zeros(&mut self) {
+        self.dirty_first_zeros.clear();
+    }
+
+    /// Return `(first_zero_hits, first_zero_misses)` observed on this `SupportGraph`.
+    #[must_use]
+    pub const fn first_zero_stats(&self) -> (u64, u64) {
+        (self.first_zero_hits, self.first_zero_misses)
+    }
+
+    /// Exact first-zero query on the support orbit from `start`, using cached facts when present.
     pub fn first_zero(&mut self, start: &MaskKey, stop_var: usize) -> StopResult {
         if !start.test(stop_var) {
             return StopResult::Found(Nat::ZERO);
         }
+        let key = (start.clone(), stop_var);
+        if let Some(cached) = self.first_zeros.get(&key) {
+            self.first_zero_hits += 1;
+            return cached.clone();
+        }
+        self.first_zero_misses += 1;
         self.ensure_orbit(start);
         let dist = self.nodes.get(start).unwrap().dist_to_cycle;
         let mut cur = start;
+        let mut out = None;
         for step in 0..dist {
             if !cur.test(stop_var) {
-                return StopResult::Found(Nat::from_u64(step as u64));
+                out = Some(StopResult::Found(Nat::from_u64(step as u64)));
+                break;
             }
             cur = &self.nodes[cur].next;
         }
-        let cyc_entry = &self.nodes[cur];
-        let cyc = &self.cycles[cyc_entry.cycle_id];
-        let clen = cyc.len();
-        let offset = cyc_entry.cycle_offset;
-        for d in 0..clen {
-            let m = &cyc[(offset + d) % clen];
-            if !m.test(stop_var) {
-                return StopResult::Found(Nat::from_u64((dist + d) as u64));
+        let result = match out {
+            Some(found) => found,
+            None => {
+                let cyc_entry = &self.nodes[cur];
+                let cyc = &self.cycles[cyc_entry.cycle_id];
+                let clen = cyc.len();
+                let offset = cyc_entry.cycle_offset;
+                let mut found = StopResult::Never;
+                for d in 0..clen {
+                    let m = &cyc[(offset + d) % clen];
+                    if !m.test(stop_var) {
+                        found = StopResult::Found(Nat::from_u64((dist + d) as u64));
+                        break;
+                    }
+                }
+                found
             }
-        }
-        StopResult::Never
+        };
+        self.first_zeros.insert(key.clone(), result.clone());
+        self.dirty_first_zeros.insert(key);
+        result
     }
 }
 
@@ -535,5 +603,33 @@ mod tests {
             );
         }
         assert_eq!(g64.cycles.len(), g65.cycles.len());
+    }
+
+    #[test]
+    fn first_zero_cache_hits_misses_and_dirty_tracking() {
+        let (m64, _) = build_shifted_matrices();
+        let mut g = SupportGraph::new(m64);
+        let mut start = MaskKey::zeros(64);
+        start.set(0);
+        start.set(5);
+
+        // Initial query misses and marks dirty.
+        assert_eq!(g.first_zero(&start, 0), StopResult::Found(Nat::ONE));
+        assert_eq!(g.first_zero_stats(), (0, 1));
+        assert_eq!(g.dirty_first_zero_entries().count(), 1);
+
+        // Repeat query hits without adding dirty entries.
+        assert_eq!(g.first_zero(&start, 0), StopResult::Found(Nat::ONE));
+        assert_eq!(g.first_zero_stats(), (1, 1));
+        g.clear_dirty_first_zeros();
+        assert_eq!(g.dirty_first_zero_entries().count(), 0);
+
+        // Loaded fact hydrates cleanly without dirtying and yields immediate hit.
+        let mut loaded_mask = MaskKey::zeros(64);
+        loaded_mask.set(3);
+        g.insert_loaded_first_zero(loaded_mask.clone(), 3, StopResult::Never);
+        assert_eq!(g.dirty_first_zero_entries().count(), 0);
+        assert_eq!(g.first_zero(&loaded_mask, 3), StopResult::Never);
+        assert_eq!(g.first_zero_stats(), (2, 1));
     }
 }
