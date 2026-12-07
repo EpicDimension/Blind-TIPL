@@ -6,11 +6,9 @@ license.workspace = true
 
 [dependencies]
 blind-bigint = { path = "../blind-bigint" }
+blind-codec = { path = "../blind-codec" }
 blind-ir = { path = "../blind-ir" }
 blind-core = { path = "../blind-core" }
 rusqlite.workspace = true
 rustc-hash.workspace = true
 smallvec.workspace = true
-
-[dev-dependencies]
-blind-codec = { path = "../blind-codec" }

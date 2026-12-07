@@ -15,3 +15,4 @@ blind-ir = { path = "../blind-ir" }
 blind-core = { path = "../blind-core" }
 blind-store = { path = "../blind-store" }
 clap.workspace = true
+serde_json.workspace = true

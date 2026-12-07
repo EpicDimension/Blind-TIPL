@@ -1,4 +1,6 @@
+mod mcp;
 mod repl;
+mod search_cmd;
 mod ui;
 
 use blind_bigint::Nat;
@@ -43,6 +45,10 @@ enum Commands {
     LeafMatrix(LeafMatrixArgs),
     /// Launch local loopback-only web UI for matrix/LeafMatrix synthesis and DB reverse lookup
     Ui(ui::UiArgs),
+    /// Deterministic quotient sequence search & algorithmic probability atlas
+    SearchSeq(search_cmd::SearchSeqArgs),
+    /// Run a zero-extra-dep JSON-RPC 2.0 stdio MCP server backed by a warm Pool
+    Mcp(mcp::McpArgs),
 }
 
 #[derive(Args)]
@@ -265,6 +271,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::SynthMatrix(a) => run_synth_matrix(a)?,
         Commands::LeafMatrix(a) => run_leaf_matrix(a)?,
         Commands::Ui(a) => ui::run_ui(a)?,
+        Commands::SearchSeq(a) => search_cmd::run_search_seq(a)?,
+        Commands::Mcp(a) => mcp::run_mcp(a)?,
     }
     Ok(())
 }
@@ -612,7 +620,7 @@ pub(crate) fn hex16(bytes: &[u8; 16]) -> String {
     s
 }
 
-fn parse_matrix_tokens(
+pub(crate) fn parse_matrix_tokens(
     input: &str,
     signed: bool,
 ) -> Result<(usize, Vec<String>), Box<dyn std::error::Error>> {

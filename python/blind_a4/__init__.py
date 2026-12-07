@@ -17,6 +17,7 @@ __all__ = [
     "FORMAT_ID",
     "Limits",
     "Pool",
+    "SequenceAtlas",
     "StopResult",
     "batch_apply",
     "census",
@@ -24,6 +25,7 @@ __all__ = [
     "encode",
     "leaf_matrix",
     "leaf_matrix_info",
+    "search_sequence",
     "synthesize_leaf_matrix",
     "synthesize_matrix",
     "synthesize_signed_matrix",
@@ -79,3 +81,5 @@ else:
         synthesize_signed_matrix,
         translate,
     )
+
+from .search import SequenceAtlas, search_sequence  # noqa: E402
