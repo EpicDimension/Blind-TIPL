@@ -3,6 +3,26 @@
 All notable changes to **Blind-A4** are documented in this file.
 Measured gate numbers and head-to-head comparisons are maintained in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
+## [1.2.0] — Waves 21–26: Engine Composition, Structural `inspect`, Universal `Never`, Fast Census/WAL, Quotient Sequence Search & Stdio MCP
+
+- **Wave 21 — Derived-IR Unified `Pool` Caching, WCC Call Splitting, `L2+` Barrier Lifting & L0 SCC Condensation DAG:**
+  - Split canonical vs. derived `IrHash` persistence (`canonical_irs` + RAM-only `ephemeral_matrices`/`ephemeral_supports`) so lowered/residual IRs reuse warm `Pool` caches without dirtying SQLite v5 (`SCHEMA_VERSION = 5`), eliminated scratch `Pool::new` paths in `macro_lower.rs`/`partial_auto.rs`, added inner-`Call` WCC splitting (`hierarchy/call_split.rs`) and symbolic `k`-state-idempotent lowering ($k \in \{1, 2, 3\}$), and lifted `L1`-only barriers across `clocks.rs`/`feedback_split.rs`/`siblings.rs`/`lift.rs`/`summary.rs` (`tanda4_alt_2p96` `50.7 -> 1.66 us`, `PID 4293974908` `3,163 -> 0.77 us`).
+  - Added block-triangular Tarjan SCC powering (`d0/scc.rs`), directed L0 SCC condensation DAG evaluation (`l0/scc_dag.rs`), multi-layer `GradingPlan` peeling (`l0/grading.rs`), O(1) constant-debit super-cycle reservoir leaps (`l0/res_fast.rs`), fixed-point read-only guard pruning (`l0/returns.rs`), and period `1..=2` `GeoExpr` (`l0/dynamic.rs`).
+- **Wave 22 — Symbolic Piecewise-Affine Cone Unrolling & Structural PID Radiograph (`Pool::inspect`):**
+  - Added exact zero-float `i128` piecewise-affine cone unrolling (`l0/cone_unroll.rs`, read-only guard cofactoring, `write_only` sink linear projection, $k$-step idempotence + 1-Euclidean modulo/period-2 reflection) closing residual `1..1M` L0 and 32-bit `GeneralL0` frontier cases (`PID 656899`).
+  - Added simulation-free `Pool::inspect` / `Pool::inspect_ir` -> `ProgramCertificate` (`crates/blind-core/src/inspect.rs`, `~66.5 us` avg) exposed via `blind inspect`, C ABI `blind_pool_inspect_json`, and Python `Pool.inspect()` / `AnalyzedProgram.inspect()` with 100% PyO3 and `BLIND_A4_FORCE_CTYPES=1` parity.
+- **Wave 23 — Universal Date-Only `first_zero_until` & Proven `StopResult::Never` Composition:**
+  - Added backward `stop_var` cone slicing + CRT (`d0/support.rs`) and date-only zero-materialization `first_zero_until` (`pool/stop_fast.rs`), resolving `PureD0`/`GuardFlowD0`/`LinearPass` at $T = 2^{96}$ without computing $M^T v$, wired L0 stop solvers into `Pool::first_zero_until`, propagated strictly proven `StopResult::Never` across `pair_phases`/`resources`/`lift`/`feedback_clock`/`feedback_split`, and fixed the `clocks.rs` `UpTo(rem)` cascade.
+- **Wave 24 — Instant `.xd` Scripts, Turbo Incremental WAL v5, Zero-Heap L0 Fast Census & RAM/Codec/D0 Polish:**
+  - Deferred `Path.resolve()` + `@lru_cache(maxsize=128)` for import-free `.xd` scripts (`python/blind_a4/compiler/script.py`) and lock-free `AtomicBool` `PyPool._ptr` (`8.4–13.2 us` whole scripts); added `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` on `SyncMode::Normal` (`< 4 MiB` WAL) + WAL-read-safe `open_readonly_fast` (`2.12–2.69 ms` incremental flushes, preserving `SyncMode::Full` & `SCHEMA_VERSION = 5`).
+  - Added zero-heap stack-bitmask `l0/fast_census.rs` (`2.54M PIDs/s` 1t / `16.47M PIDs/s` 16t, `0` diff across 315k PIDs), inline `u64` `PortSignature` bitmasks, 16-slot `EvictHeap` touch coalescing, `NatMatrix` compaction (`-17%` to `-23%` `Pool` RAM), `blind-codec` `u128` hardware loop, generalized Jordan $(rI + N)^T$ `UnipotentPlan`, and low-degree minimal polynomials ($d \in 2..=4$).
+- **Wave 25 — Deterministic Quotient Sequence Search & Algorithmic Probability Atlas:**
+  - Added `crates/blind-store/src/seq_search.rs` (`SequenceAtlas`, `QuotientCluster`, exact zero-float `DyadicWeight` $\sum 2^{-\text{bit\_len}(p)}$, `query_orbit` + `query_io` with ranked divergence predictions), `blind search-seq` CLI (`crates/blind-cli/src/search_cmd.rs`), and Python `SequenceAtlas` / `search_sequence` (`python/blind_a4/search.py`) with exact `Fraction` weights and 100% PyO3/ctypes parity.
+- **Wave 26 — Exact Quadratic Algebraic Ring, `PositiveFirClock` Ladder & Zero-Dep Stdio MCP Server (`blind mcp`):**
+  - Added exact zero-float $\mathbb{Z}[z]/(z^2 - pz + q)$ powering & threshold-crossing solver (`l0/algebraic_ring.rs`) + precompiled companion power ladder in `PositiveFirClock` (`l0/positive_fir.rs`).
+  - Added zero-extra-dep newline-delimited JSON-RPC 2.0 stdio MCP server `blind mcp` (`crates/blind-cli/src/mcp.rs`) serving 6 bounded/paginated tools (`blind_evaluate`, `blind_first_zero`, `blind_inspect`, `blind_search_sequence`, `blind_census`, `blind_synth_matrix`) backed by a persistent warm `Pool` + WAL v5 `DiskStore`.
+  - Documented Waves 21–26 architecture and invariants in [`docs/adr/0012-engine-composition-structural-inspect-never-and-sequence-search.md`](docs/adr/0012-engine-composition-structural-inspect-never-and-sequence-search.md).
+
 ## [1.1.0] — Waves 17–20: `L0PlanCache`, L0/D0/Hierarchy Frontier Engines, Symbolic ADD & Turbo WAL/Mmap Store
 
 - **Wave 17 — FFI `first_zero_until` Direct Wiring, Exact `poly_roots` & Sparse `UnipotentPlan`:**
