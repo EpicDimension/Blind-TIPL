@@ -602,19 +602,20 @@ pub unsafe extern "C" fn blind_pool_save_disk(
         let res = match bp.attached_disk.as_mut() {
             Some((attached_path, store)) if attached_path.as_path() == req_path => store
                 .save_pool_delta(&mut bp.pool)
-                .and_then(|n| store.stats().map(|ds| (n, ds))),
-            _ => DiskStore::open(req_path).and_then(|mut st| {
-                let n = st.save_pool_delta(&mut bp.pool)?;
-                let ds = st.stats()?;
-                Ok((n, ds))
-            }),
+                .and_then(|n| store.payload_bytes().map(|b| (n, b))),
+            _ => DiskStore::save_pool_delta_to_path(
+                req_path,
+                blind_store::SyncMode::Normal,
+                &mut bp.pool,
+            )
+            .map(|(d, b)| (d.total_rows, b)),
         };
         match res {
-            Ok((written, ds)) => to_c_string(
+            Ok((written, payload_bytes)) => to_c_string(
                 serde_json::json!({
                     "ok": true,
                     "written": written,
-                    "disk_payload_bytes": ds.total_payload_bytes,
+                    "disk_payload_bytes": payload_bytes,
                 })
                 .to_string(),
             ),
@@ -642,7 +643,7 @@ pub unsafe extern "C" fn blind_pool_load_disk(
             Err(e) => return err_json(e),
         };
         let bp = &mut *pool_ptr;
-        match DiskStore::open(path).and_then(|st| st.load_into_pool(&mut bp.pool)) {
+        match DiskStore::open_readonly(path).and_then(|st| st.load_into_pool(&mut bp.pool)) {
             Ok(loaded) => {
                 to_c_string(serde_json::json!({ "ok": true, "loaded": loaded }).to_string())
             }

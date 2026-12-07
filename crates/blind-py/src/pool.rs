@@ -177,28 +177,27 @@ impl Pool {
                 let mut st = DiskStore::open_with_sync(&req_path, SyncMode::Full)
                     .map_err(store_err_to_py)?;
                 let delta = st.save_pool_delta_stats(pool).map_err(store_err_to_py)?;
-                let ds = st.stats().map_err(store_err_to_py)?;
+                let payload_b = st.payload_bytes().map_err(store_err_to_py)?;
                 return Ok::<_, PyErr>((
                     delta.total_rows,
                     Some(delta.d0_entry_rows),
                     Some(delta.written_bytes),
-                    ds.total_payload_bytes,
+                    payload_b,
                 ));
             }
-            let (w, ds) = match inner.attached_disk.as_mut() {
+            let (w, payload_b) = match inner.attached_disk.as_mut() {
                 Some((ap, store)) if ap.as_path() == req_path.as_path() => (
                     store.save_pool_delta(pool).map_err(store_err_to_py)?,
-                    store.stats().map_err(store_err_to_py)?,
+                    store.payload_bytes().map_err(store_err_to_py)?,
                 ),
                 _ => {
-                    let mut st = DiskStore::open(&req_path).map_err(store_err_to_py)?;
-                    (
-                        st.save_pool_delta(pool).map_err(store_err_to_py)?,
-                        st.stats().map_err(store_err_to_py)?,
-                    )
+                    let (delta, payload_b) =
+                        DiskStore::save_pool_delta_to_path(&req_path, SyncMode::Normal, pool)
+                            .map_err(store_err_to_py)?;
+                    (delta.total_rows, payload_b)
                 }
             };
-            Ok((w, None, None, ds.total_payload_bytes))
+            Ok((w, None, None, payload_b))
         })?;
         let d = PyDict::new(py);
         d.set_item("written", written)?;
@@ -226,7 +225,7 @@ impl Pool {
         let loaded = py.allow_threads(|| {
             let mut guard = lock_inner(&self.inner);
             let pool = guard.pool_mut()?;
-            DiskStore::open(&req_path)
+            DiskStore::open_readonly(&req_path)
                 .and_then(|st| st.load_into_pool(pool))
                 .map_err(store_err_to_py)
         })?;
@@ -246,7 +245,7 @@ impl Pool {
         let st = py.allow_threads(|| {
             let mut guard = lock_inner(&self.inner);
             let pool = guard.pool_mut()?;
-            DiskStore::open(&req_path)
+            DiskStore::open_readonly(&req_path)
                 .and_then(|s| s.load_selected(pool, &parsed))
                 .map_err(store_err_to_py)
         })?;

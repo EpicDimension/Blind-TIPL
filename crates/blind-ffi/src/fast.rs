@@ -504,7 +504,9 @@ pub unsafe extern "C" fn blind_pool_load_selected_disk(
             Err(e) => return err_json(e),
         };
         let bp = &mut *pool_ptr;
-        match DiskStore::open(path).and_then(|st| st.load_selected(&mut bp.pool, &requests)) {
+        match DiskStore::open_readonly(path)
+            .and_then(|st| st.load_selected(&mut bp.pool, &requests))
+        {
             Ok(st) => to_c_string(
                 serde_json::json!({
                     "ok": true,
@@ -551,19 +553,15 @@ pub unsafe extern "C" fn blind_pool_save_disk_ex(
             SyncMode::Normal
         };
         let bp = &mut *pool_ptr;
-        let res = DiskStore::open_with_sync(path, sync_mode).and_then(|mut st| {
-            let delta = st.save_pool_delta_stats(&mut bp.pool)?;
-            let ds = st.stats()?;
-            Ok((delta, ds))
-        });
+        let res = DiskStore::save_pool_delta_to_path(path, sync_mode, &mut bp.pool);
         match res {
-            Ok((delta, ds)) => to_c_string(
+            Ok((delta, payload_bytes)) => to_c_string(
                 serde_json::json!({
                     "ok": true,
                     "written": delta.total_rows,
                     "d0_entry_rows": delta.d0_entry_rows,
                     "written_bytes": delta.written_bytes,
-                    "disk_payload_bytes": ds.total_payload_bytes,
+                    "disk_payload_bytes": payload_bytes,
                     "sync_mode": if full_sync != 0 { "full" } else { "normal" },
                 })
                 .to_string(),

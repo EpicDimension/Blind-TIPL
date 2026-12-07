@@ -62,6 +62,13 @@ pub fn initialize_schema_with_sync(conn: &Connection, sync_mode: SyncMode) -> Re
     }
 
     let tx = conn.unchecked_transaction()?;
+    create_v5_tables(&tx)?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn create_v5_tables(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS ir_programs (
@@ -136,11 +143,7 @@ pub fn initialize_schema_with_sync(conn: &Connection, sync_mode: SyncMode) -> Re
             PRIMARY KEY (ir_hash, slot, entry_key)
         ) WITHOUT ROWID;
         ",
-    )?;
-
-    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    tx.commit()?;
-    Ok(())
+    )
 }
 
 fn write_opt_u64(dst: &mut [u8], val: Option<u64>) {

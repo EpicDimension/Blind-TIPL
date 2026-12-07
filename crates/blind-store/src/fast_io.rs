@@ -1,0 +1,694 @@
+use blind_bigint::Nat;
+use blind_core::d0::{MatrixHash, SupportGraph, SupportHash};
+use blind_core::Pool;
+use blind_ir::IrHash;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
+use rustc_hash::FxHashMap;
+use std::path::Path;
+
+use crate::codec_bin::{
+    decode_first_zero_key, decode_mask, decode_matrix, decode_orbit_node, decode_region,
+    decode_stop_result, decode_summary, decode_support,
+};
+use crate::entries::{
+    load_all_slot80, reconstruct_support_cycles, write_leaf_and_guard_rows,
+    write_support_rows_incremental, DeltaSaveStats, EntryTracker, SLOT_FIRST_ZERO,
+    SLOT_SUPPORT_ORBIT,
+};
+use crate::power_hier::{write_hier_rows, write_power_rows};
+use crate::schema::{
+    create_v5_tables, decode_limits, write_d0_link_rows, write_ir_rows, write_matrix_rows,
+    write_pid_index_rows, write_reverse_pid_rows, write_summary_rows, SyncMode, SCHEMA_VERSION,
+};
+use crate::select::{load_all_hier_entries, load_all_power_entries};
+use crate::{read_hash16, unix_now, DiskStats, StoreError};
+
+/// Fast SQLite WAL connection initializer:
+/// - Queries `PRAGMA user_version` first; if already `SCHEMA_VERSION` (5), skips all DDL.
+/// - Applies `synchronous`, `temp_store=MEMORY`, `cache_size`, and `mmap_size` BEFORE switching
+///   fresh databases to WAL so `SyncMode::Normal` avoids SQLite's default `FULL` fsync during init.
+/// - Returns `Ok(true)` iff a brand-new empty v5 schema was just created.
+pub(crate) fn init_connection_fast(
+    conn: &Connection,
+    sync_mode: SyncMode,
+) -> Result<bool, StoreError> {
+    conn.pragma_update(None, "busy_timeout", 5000)?;
+    let current_ver: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let pragmas = format!(
+        "PRAGMA synchronous = {}; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 67108864;",
+        sync_mode.as_pragma()
+    );
+
+    if current_ver == SCHEMA_VERSION {
+        conn.execute_batch(&pragmas)?;
+        let jm: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if !jm.eq_ignore_ascii_case("wal") {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+        }
+        return Ok(false);
+    }
+
+    if current_ver != 0 {
+        let msg = format!(
+            "unsupported blind-store schema version {current_ver} (expected {SCHEMA_VERSION}); delete or rebuild the stale cache"
+        );
+        return Err(StoreError::Sqlite(
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Integer,
+                Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, msg)),
+            ),
+        ));
+    }
+
+    if sync_mode == SyncMode::Normal {
+        conn.execute_batch(
+            "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 67108864;",
+        )?;
+    } else {
+        conn.execute_batch(&pragmas)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    let tx = conn.unchecked_transaction()?;
+    create_v5_tables(&tx)?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    if sync_mode == SyncMode::Normal {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+    }
+    Ok(true)
+}
+
+/// Fast read-only connection open for `Pool.load()` / `load_selected()` — skips DDL, write locks,
+/// and WAL auto-checkpointing on close.
+pub(crate) fn open_readonly_fast(path: &Path) -> Result<Connection, StoreError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.execute_batch(
+        "PRAGMA busy_timeout = 5000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 67108864;",
+    )?;
+    let ver: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if ver != SCHEMA_VERSION {
+        return Err(StoreError::Decode(format!(
+            "readonly open expected schema version {SCHEMA_VERSION}, found {ver}"
+        )));
+    }
+    Ok(conn)
+}
+
+/// Incremental exact tracker for `DiskStats` and `total_payload_bytes` (zero full-table scans
+/// on fresh saves and attached incremental flushes; 1-query lazy sync on cold reopen).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PayloadTracker {
+    pub(crate) stats: Option<DiskStats>,
+    pub(crate) payload_bytes: Option<usize>,
+    pub(crate) is_fresh_empty: bool,
+}
+
+impl PayloadTracker {
+    pub(crate) fn new(was_fresh_empty: bool) -> Self {
+        Self {
+            stats: was_fresh_empty.then(DiskStats::default),
+            payload_bytes: was_fresh_empty.then_some(0),
+            is_fresh_empty: was_fresh_empty,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn invalidate(&mut self) {
+        *self = Self::default();
+    }
+}
+
+const PAYLOAD_BYTES_SQL: &str = "SELECT COALESCE((SELECT SUM(LENGTH(canonical_blob)) FROM ir_programs), 0) + COALESCE((SELECT SUM(LENGTH(data)) FROM matrices), 0) + COALESCE((SELECT SUM(LENGTH(orbits_blob)) FROM supports), 0) + COALESCE((SELECT SUM(LENGTH(payload)) FROM summaries), 0) + COALESCE((SELECT SUM(LENGTH(entry_key) + LENGTH(value)) FROM d0_entries), 0) + COALESCE((SELECT SUM(LENGTH(entry_key) + LENGTH(value)) FROM hier_entries), 0)";
+
+const FULL_STATS_SQL: &str = "SELECT (SELECT COUNT(*) FROM ir_programs), (SELECT COUNT(*) FROM matrices), (SELECT COUNT(*) FROM supports), (SELECT COUNT(*) FROM summaries), COALESCE((SELECT SUM(LENGTH(canonical_blob)) FROM ir_programs), 0) + COALESCE((SELECT SUM(LENGTH(data)) FROM matrices), 0) + COALESCE((SELECT SUM(LENGTH(orbits_blob)) FROM supports), 0) + COALESCE((SELECT SUM(LENGTH(payload)) FROM summaries), 0) + COALESCE((SELECT SUM(LENGTH(entry_key) + LENGTH(value)) FROM d0_entries), 0) + COALESCE((SELECT SUM(LENGTH(entry_key) + LENGTH(value)) FROM hier_entries), 0)";
+
+const ENTRY_TOTALS_SQL: &str = "SELECT (SELECT COUNT(*) FROM supports), COALESCE((SELECT SUM(LENGTH(orbits_blob)) FROM supports), 0) + COALESCE((SELECT SUM(LENGTH(entry_key) + LENGTH(value)) FROM d0_entries), 0) + COALESCE((SELECT SUM(LENGTH(entry_key) + LENGTH(value)) FROM hier_entries), 0)";
+
+pub(crate) fn query_payload_bytes_fast(
+    conn: &Connection,
+    pt: &mut PayloadTracker,
+) -> Result<usize, StoreError> {
+    if let Some(b) = pt.payload_bytes {
+        return Ok(b);
+    }
+    let b: i64 = conn
+        .prepare_cached(PAYLOAD_BYTES_SQL)?
+        .query_row([], |r| r.get(0))?;
+    let val = b.max(0) as usize;
+    pt.payload_bytes = Some(val);
+    Ok(val)
+}
+
+pub(crate) fn query_stats_fast(
+    conn: &Connection,
+    pt: &mut PayloadTracker,
+) -> Result<DiskStats, StoreError> {
+    if let Some(ds) = pt.stats {
+        return Ok(ds);
+    }
+    let ds = conn.prepare_cached(FULL_STATS_SQL)?.query_row([], |r| {
+        Ok(DiskStats {
+            ir_rows: r.get::<_, i64>(0)?.max(0) as usize,
+            matrix_rows: r.get::<_, i64>(1)?.max(0) as usize,
+            support_rows: r.get::<_, i64>(2)?.max(0) as usize,
+            summary_rows: r.get::<_, i64>(3)?.max(0) as usize,
+            total_payload_bytes: r.get::<_, i64>(4)?.max(0) as usize,
+        })
+    })?;
+    pt.stats = Some(ds);
+    pt.payload_bytes = Some(ds.total_payload_bytes);
+    Ok(ds)
+}
+
+macro_rules! delta_call {
+    ($d:expr, $f:ident ( $($pre:expr,)* ), $di:expr, $ai:expr) => {
+        if $d { $f($($pre,)* $di)? } else { $f($($pre,)* $ai)? }
+    };
+}
+
+fn query_entry_totals(tx: &Transaction<'_>) -> Result<(i64, i64), StoreError> {
+    tx.prepare_cached(ENTRY_TOTALS_SQL)?
+        .query_row([], |r| Ok((r.get(1)?, r.get(0)?)))
+        .map_err(Into::into)
+}
+
+fn count_existing_bytes<'a>(
+    tx: &Transaction<'_>,
+    sql: &str,
+    keys: impl Iterator<Item = &'a [u8; 16]>,
+) -> Result<(usize, i64), StoreError> {
+    let mut q = tx.prepare_cached(sql)?;
+    let (mut new_rows, mut existing_bytes) = (0usize, 0i64);
+    for k in keys {
+        match q
+            .query_row([k.as_slice()], |r| r.get::<_, i64>(0))
+            .optional()?
+        {
+            Some(old_len) => existing_bytes += old_len,
+            None => new_rows += 1,
+        }
+    }
+    Ok((new_rows, existing_bytes))
+}
+
+macro_rules! count_old {
+    ($tx:expr, $delta:expr, $sql:expr, $d:expr, $a:expr) => {
+        if $delta {
+            count_existing_bytes($tx, $sql, $d)?
+        } else {
+            count_existing_bytes($tx, $sql, $a)?
+        }
+    };
+}
+
+fn tracked_upsert_nonempty(
+    tx: &Transaction<'_>,
+    now: i64,
+    pool: &Pool,
+    delta_only: bool,
+    tracker: &mut EntryTracker,
+    pt: &mut PayloadTracker,
+) -> Result<DeltaSaveStats, StoreError> {
+    let (ir_new, ir_old) = count_old!(
+        tx,
+        delta_only,
+        "SELECT LENGTH(canonical_blob) FROM ir_programs WHERE ir_hash = ?1",
+        pool.dirty_ir_hashes()
+            .filter(|h| pool.get_ir(h).is_some())
+            .map(|h| &h.0),
+        pool.ir_entries().map(|(h, _)| &h.0)
+    );
+    let (mat_new, mat_old) = count_old!(
+        tx,
+        delta_only,
+        "SELECT LENGTH(data) FROM matrices WHERE mat_hash = ?1",
+        pool.dirty_matrix_hashes()
+            .filter(|h| pool.get_matrix(h).is_some())
+            .map(|h| &h.0),
+        pool.matrix_entries().map(|(h, _)| &h.0)
+    );
+    let (sum_new, sum_old) = count_old!(
+        tx,
+        delta_only,
+        "SELECT LENGTH(payload) FROM summaries WHERE ir_hash = ?1",
+        pool.dirty_summary_hashes()
+            .filter(|h| pool.get_summary(h).is_some())
+            .map(|h| &h.0),
+        pool.summary_entries().map(|(h, _)| &h.0)
+    );
+
+    let has_entry_writes = !delta_only
+        || pool.dirty_support_hashes().next().is_some()
+        || pool.dirty_power_plan_entries().next().is_some()
+        || pool.dirty_power_product_entries().next().is_some()
+        || pool.dirty_leaf_matrix_entries().next().is_some()
+        || pool.dirty_guard_flow_entries().next().is_some()
+        || pool.dirty_hier_entries().next().is_some();
+
+    let (pre_bytes, pre_sups) = if has_entry_writes {
+        query_entry_totals(tx)?
+    } else {
+        (0, 0)
+    };
+    let (stats, _ds, _r_hier, core_bytes) =
+        write_pool_untracked(tx, now, pool, delta_only, tracker)?;
+    let (entry_delta, sup_new) = if has_entry_writes {
+        let (post_bytes, post_sups) = query_entry_totals(tx)?;
+        (
+            post_bytes - pre_bytes,
+            (post_sups - pre_sups).max(0) as usize,
+        )
+    } else {
+        (0, 0)
+    };
+    let byte_delta = core_bytes as i64 - (ir_old + mat_old + sum_old) + entry_delta;
+
+    if let Some(cur) = pt.payload_bytes {
+        pt.payload_bytes = Some((cur as i64 + byte_delta).max(0) as usize);
+    }
+    if let Some(mut ds) = pt.stats {
+        ds.ir_rows += ir_new;
+        ds.matrix_rows += mat_new;
+        ds.support_rows += sup_new;
+        ds.summary_rows += sum_new;
+        ds.total_payload_bytes = (ds.total_payload_bytes as i64 + byte_delta).max(0) as usize;
+        pt.stats = Some(ds);
+    }
+    Ok(stats)
+}
+
+fn write_pool_untracked(
+    tx: &Transaction<'_>,
+    now: i64,
+    pool: &Pool,
+    delta_only: bool,
+    tracker: &mut EntryTracker,
+) -> Result<(DeltaSaveStats, DiskStats, usize, usize), StoreError> {
+    let (r_ir, b_ir) = delta_call!(
+        delta_only,
+        write_ir_rows(tx, now,),
+        pool.dirty_ir_hashes()
+            .filter_map(|h| pool.get_ir(h).map(|v| (h, v))),
+        pool.ir_entries()
+    );
+    let (r_mat, b_mat) = delta_call!(
+        delta_only,
+        write_matrix_rows(tx, now,),
+        pool.dirty_matrix_hashes()
+            .filter_map(|h| pool.get_matrix(h).map(|v| (h, v))),
+        pool.matrix_entries()
+    );
+    let (r_sum, b_sum) = delta_call!(
+        delta_only,
+        write_summary_rows(tx, now,),
+        pool.dirty_summary_hashes()
+            .filter_map(|h| pool.get_summary(h).map(|v| (h, v))),
+        pool.summary_entries()
+    );
+    let r_link = delta_call!(
+        delta_only,
+        write_d0_link_rows(tx, now,),
+        pool.dirty_d0_link_hashes()
+            .filter_map(|h| pool.get_d0_link(h).map(|p| (h, p))),
+        pool.d0_links()
+    );
+    let r_pid = delta_call!(
+        delta_only,
+        write_pid_index_rows(tx, now,),
+        pool.dirty_pid_index_entries(),
+        pool.pid_index_entries()
+    );
+    let r_rev = delta_call!(
+        delta_only,
+        write_reverse_pid_rows(tx, now,),
+        pool.dirty_reverse_pid_entries(),
+        pool.reverse_pid_entries()
+    );
+    let sup_s = delta_call!(
+        delta_only,
+        write_support_rows_incremental(tx, now, tracker,),
+        pool.dirty_support_hashes()
+            .filter_map(|h| pool.get_support(h).map(|s| (h, s))),
+        pool.support_entries()
+    );
+    let pwr_s = if delta_only {
+        write_power_rows(
+            tx,
+            now,
+            tracker,
+            pool.dirty_power_plan_entries(),
+            pool.dirty_power_product_entries(),
+        )?
+    } else {
+        write_power_rows(
+            tx,
+            now,
+            tracker,
+            pool.power_plan_entries(),
+            pool.power_product_entries(),
+        )?
+    };
+    let lg_s = if delta_only {
+        write_leaf_and_guard_rows(
+            tx,
+            now,
+            pool.dirty_leaf_matrix_entries(),
+            pool.dirty_guard_flow_entries(),
+        )?
+    } else {
+        write_leaf_and_guard_rows(
+            tx,
+            now,
+            pool.leaf_matrix_entries(),
+            pool.guard_flow_entries(),
+        )?
+    };
+    let (r_hier, b_hier) = delta_call!(
+        delta_only,
+        write_hier_rows(tx, now,),
+        pool.dirty_hier_entries(),
+        pool.hier_entries()
+    );
+    let core_bytes = b_ir + b_mat + b_sum;
+    let stats = DeltaSaveStats {
+        total_rows: r_ir
+            + r_mat
+            + r_sum
+            + r_link
+            + r_pid
+            + r_rev
+            + sup_s.total_rows
+            + pwr_s.total_rows
+            + lg_s.total_rows
+            + r_hier,
+        d0_entry_rows: sup_s.d0_entry_rows + pwr_s.d0_entry_rows + lg_s.d0_entry_rows,
+        written_bytes: core_bytes
+            + sup_s.written_bytes
+            + pwr_s.written_bytes
+            + lg_s.written_bytes
+            + b_hier,
+    };
+    let ds = DiskStats {
+        ir_rows: r_ir,
+        matrix_rows: r_mat,
+        support_rows: sup_s.total_rows - sup_s.d0_entry_rows,
+        summary_rows: r_sum,
+        total_payload_bytes: stats.written_bytes,
+    };
+    Ok((stats, ds, r_hier, core_bytes))
+}
+
+/// One-shot cold save fast path: when saving to a brand-new (missing or 0-byte) file in
+/// `SyncMode::Normal`, builds the v5 schema + data in a single direct `.sqlite` transaction
+/// and sets the WAL header marker without creating/checkpointing/deleting `-wal`/`-shm` on close.
+pub(crate) fn save_pool_to_path_fast(
+    path: &Path,
+    sync_mode: SyncMode,
+    pool: &mut Pool,
+    delta_only: bool,
+) -> Result<(DeltaSaveStats, usize), StoreError> {
+    let wal_exists = Path::new(&format!("{}-wal", path.display())).exists();
+    let is_brand_new = !wal_exists
+        && match std::fs::metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Ok(m) if m.len() == 0 => true,
+            _ => false,
+        };
+    if sync_mode == SyncMode::Normal && is_brand_new {
+        let mut conn = Connection::open(path)?;
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 5000; PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 67108864;",
+        )?;
+        let now = unix_now();
+        let mut tracker = EntryTracker::default();
+        let tx = conn.transaction()?;
+        create_v5_tables(&tx)?;
+        let (stats, _ds, r_hier, _) = if delta_only && !pool.has_dirty() {
+            (DeltaSaveStats::default(), DiskStats::default(), 0, 0)
+        } else {
+            write_pool_untracked(&tx, now, pool, delta_only, &mut tracker)?
+        };
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+        // Switch header to WAL v2 (no -wal/-shm created; all data already in main .sqlite file).
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        let payload_bytes = if r_hier == 0 {
+            stats.written_bytes
+        } else {
+            let mut pt = PayloadTracker::default();
+            query_payload_bytes_fast(&conn, &mut pt)?
+        };
+        pool.clear_dirty();
+        pool.note_disk_save(stats.total_rows as u64);
+        return Ok((stats, payload_bytes));
+    }
+
+    let mut st = crate::DiskStore::open_with_sync(path, sync_mode)?;
+    let stats = if delta_only {
+        st.save_pool_delta_stats(pool)?
+    } else {
+        st.save_pool_inner_stats(pool, false)?
+    };
+    let payload_bytes = st.payload_bytes()?;
+    Ok((stats, payload_bytes))
+}
+
+/// Fast batched save inside a single transaction with zero-scan exact payload tracking on fresh DBs.
+pub(crate) fn save_pool_fast(
+    conn: &mut Connection,
+    tracker: &mut EntryTracker,
+    pt: &mut PayloadTracker,
+    pool: &mut Pool,
+    delta_only: bool,
+) -> Result<DeltaSaveStats, StoreError> {
+    let now = unix_now();
+    let tx = conn.transaction()?;
+
+    // Case 1: Non-empty DB with warm PayloadTracker -> exact incremental tracking!
+    if !pt.is_fresh_empty && (pt.payload_bytes.is_some() || pt.stats.is_some()) {
+        let stats = tracked_upsert_nonempty(&tx, now, pool, delta_only, tracker, pt)?;
+        tx.commit()?;
+        pool.clear_dirty();
+        pool.note_disk_save(stats.total_rows as u64);
+        return Ok(stats);
+    }
+
+    // Case 2: Brand-new empty DB OR cold-opened existing DB (zero pre-existence queries!).
+    let (stats, ds, r_hier, _) = write_pool_untracked(&tx, now, pool, delta_only, tracker)?;
+    if pt.is_fresh_empty {
+        if r_hier == 0 {
+            pt.stats = Some(ds);
+            pt.payload_bytes = Some(stats.written_bytes);
+        } else {
+            pt.invalidate();
+        }
+        pt.is_fresh_empty = false;
+    } else {
+        pt.invalidate();
+    }
+
+    tx.commit()?;
+    pool.clear_dirty();
+    pool.note_disk_save(stats.total_rows as u64);
+    Ok(stats)
+}
+
+fn scan_table(
+    tx: &Transaction<'_>,
+    ordered: bool,
+    plain: &str,
+    mut f: impl FnMut(&rusqlite::Row<'_>) -> Result<bool, StoreError>,
+) -> Result<usize, StoreError> {
+    let owned;
+    let sql = if ordered {
+        owned = format!("{plain} ORDER BY updated_at DESC");
+        owned.as_str()
+    } else {
+        plain
+    };
+    let mut stmt = tx.prepare_cached(sql)?;
+    let mut rows = stmt.query([])?;
+    let mut n = 0usize;
+    while let Some(row) = rows.next()? {
+        if f(row)? {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Fast single-snapshot batched `load_into_pool` that acquires one WAL read snapshot, skips
+/// `ORDER BY updated_at DESC` sorts when DB size < half of RAM budget, and batch-loads slot 5/6.
+pub(crate) fn load_into_pool_fast(
+    conn: &Connection,
+    tracker: &mut EntryTracker,
+    pool: &mut Pool,
+) -> Result<usize, StoreError> {
+    let page_cnt: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let page_sz: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
+    let need_order = (page_cnt.max(0).saturating_mul(page_sz.max(0)) as usize).saturating_mul(2)
+        >= pool.config().max_ram_bytes;
+
+    let tx = conn.unchecked_transaction()?;
+    let mut loaded = 0usize;
+
+    loaded += scan_table(
+        &tx,
+        need_order,
+        "SELECT canonical_blob FROM ir_programs",
+        |row| {
+            pool.insert_loaded_ir(
+                decode_region(row.get_ref(0)?.as_blob()?).map_err(StoreError::Decode)?,
+            );
+            Ok(true)
+        },
+    )?;
+
+    loaded += scan_table(
+        &tx,
+        need_order,
+        "SELECT rows, cols, codec, data FROM matrices",
+        |row| {
+            let (r, c, codec): (i64, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let mat = decode_matrix(
+                r as usize,
+                c as usize,
+                codec as u8,
+                row.get_ref(3)?.as_blob()?,
+            )
+            .map_err(StoreError::Decode)?;
+            pool.insert_loaded_matrix(mat);
+            Ok(true)
+        },
+    )?;
+
+    // Batch-load all support orbit (slot 5) and first_zero (slot 6) entries in ONE scan.
+    type SupEntries = (
+        Vec<(blind_core::d0::MaskKey, blind_core::d0::SupportNode)>,
+        Vec<(
+            blind_core::d0::MaskKey,
+            usize,
+            blind_core::StopResult,
+            Vec<u8>,
+        )>,
+    );
+    let mut by_owner: FxHashMap<[u8; 16], SupEntries> = FxHashMap::default();
+    scan_table(
+        &tx,
+        false,
+        "SELECT owner, slot, entry_key, value FROM d0_entries WHERE slot IN (5, 6)",
+        |row| {
+            let owner_b = row.get_ref(0)?.as_blob()?;
+            if owner_b.len() != 16 {
+                return Ok(false);
+            }
+            let mut oh = [0u8; 16];
+            oh.copy_from_slice(owner_b);
+            let slot: i64 = row.get(1)?;
+            let (kb, vb) = (row.get_ref(2)?.as_blob()?, row.get_ref(3)?.as_blob()?);
+            let entry = by_owner.entry(oh).or_default();
+            if slot == SLOT_SUPPORT_ORBIT {
+                entry.0.push((
+                    decode_mask(kb).map_err(StoreError::Decode)?,
+                    decode_orbit_node(vb).map_err(StoreError::Decode)?,
+                ));
+            } else if slot == SLOT_FIRST_ZERO {
+                let (mask, sv) = decode_first_zero_key(kb).map_err(StoreError::Decode)?;
+                let res = decode_stop_result(vb).map_err(StoreError::Decode)?;
+                entry.1.push((mask, sv, res, vb.to_vec()));
+            }
+            Ok(false)
+        },
+    )?;
+
+    loaded += scan_table(
+        &tx,
+        need_order,
+        "SELECT sup_hash, orbits_blob FROM supports",
+        |row| {
+            let sh = SupportHash(read_hash16(row.get_ref(0)?.as_blob()?, "support hash")?);
+            let mut sg: SupportGraph =
+                decode_support(sh, row.get_ref(1)?.as_blob()?).map_err(StoreError::Decode)?;
+            if let Some((orbits, fzs)) = by_owner.remove(&sh.0) {
+                sg.nodes.extend(orbits);
+                reconstruct_support_cycles(&mut sg)?;
+                for (mask, sv, res, vb) in fzs {
+                    sg.insert_loaded_first_zero(mask.clone(), sv, res);
+                    tracker.record_loaded_first_zero(sh.0, mask, sv, vb);
+                }
+            }
+            tracker.record_loaded_support(sh, &sg);
+            pool.insert_loaded_support(sg);
+            Ok(true)
+        },
+    )?;
+
+    loaded += scan_table(
+        &tx,
+        need_order,
+        "SELECT ir_hash, kind, payload FROM summaries",
+        |row| {
+            let ih = read_hash16(row.get_ref(0)?.as_blob()?, "ir hash")?;
+            let kind: i64 = row.get(1)?;
+            let summary = decode_summary(kind as u8, row.get_ref(2)?.as_blob()?)
+                .map_err(StoreError::Decode)?;
+            pool.insert_loaded_summary(IrHash(ih), summary);
+            Ok(true)
+        },
+    )?;
+
+    loaded += scan_table(
+        &tx,
+        need_order,
+        "SELECT ir_hash, mat_hash, sup_hash FROM d0_links",
+        |row| {
+            let ih = read_hash16(row.get_ref(0)?.as_blob()?, "ir hash")?;
+            let mh = read_hash16(row.get_ref(1)?.as_blob()?, "matrix hash")?;
+            let sh = read_hash16(row.get_ref(2)?.as_blob()?, "support hash")?;
+            pool.insert_loaded_d0_link(IrHash(ih), MatrixHash(mh), SupportHash(sh));
+            Ok(true)
+        },
+    )?;
+
+    loaded += scan_table(
+        &tx,
+        need_order,
+        "SELECT pid_dec, limits_key, ir_hash FROM pid_index",
+        |row| {
+            let pid =
+                Nat::from_decimal_str(row.get_ref(0)?.as_str()?).map_err(StoreError::Decode)?;
+            let limits = decode_limits(row.get_ref(1)?.as_blob()?)?;
+            let ih = read_hash16(row.get_ref(2)?.as_blob()?, "ir hash")?;
+            pool.insert_loaded_pid_index(pid, limits, IrHash(ih));
+            Ok(true)
+        },
+    )?;
+
+    loaded += scan_table(
+        &tx,
+        need_order,
+        "SELECT kind, hash, min_pid_dec FROM reverse_pids",
+        |row| {
+            let kind: i64 = row.get(0)?;
+            let hash = read_hash16(row.get_ref(1)?.as_blob()?, "reverse_pids hash")?;
+            let pid =
+                Nat::from_decimal_str(row.get_ref(2)?.as_str()?).map_err(StoreError::Decode)?;
+            if let Ok(k) = u8::try_from(kind) {
+                pool.insert_loaded_reverse_pid(k, hash, pid);
+                return Ok(true);
+            }
+            Ok(false)
+        },
+    )?;
+
+    loaded += load_all_power_entries(&tx, pool, tracker)?;
+    loaded += load_all_slot80(&tx, pool)?;
+    loaded += load_all_hier_entries(&tx, pool)?;
+    tx.commit()?;
+    pool.enforce_budget();
+    Ok(loaded)
+}

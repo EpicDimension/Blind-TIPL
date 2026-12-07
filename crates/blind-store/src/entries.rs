@@ -58,6 +58,16 @@ impl EntryTracker {
             set.insert(k.clone());
         }
     }
+
+    pub(crate) fn record_loaded_first_zero(
+        &mut self,
+        owner: [u8; 16],
+        mask: MaskKey,
+        sv: usize,
+        val: Vec<u8>,
+    ) {
+        self.known_first_zero.insert((owner, mask, sv), val);
+    }
 }
 
 fn guard_owner(kind: u8, hash: &[u8; 16]) -> [u8; 17] {
@@ -230,7 +240,7 @@ pub(crate) fn hydrate_support_with_entries(
     Ok((sg, entry_count))
 }
 
-fn reconstruct_support_cycles(sg: &mut SupportGraph) -> Result<(), StoreError> {
+pub(crate) fn reconstruct_support_cycles(sg: &mut SupportGraph) -> Result<(), StoreError> {
     if sg.nodes.is_empty() {
         return Ok(());
     }
