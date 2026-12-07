@@ -1,6 +1,8 @@
 pub mod clocks;
 pub mod inductive;
 pub mod lift;
+pub mod macro_lower;
+pub mod partial_auto;
 pub mod siblings;
 pub mod stop;
 pub mod summary;
@@ -279,6 +281,11 @@ fn eval_single_component(
             return Ok(res);
         }
         if let Some(res) =
+            partial_auto::try_eval_partial_autonomous(pool, region, initial, steps, stop_variable)?
+        {
+            return Ok(res);
+        }
+        if let Some(res) =
             siblings::try_eval_coupled_siblings(pool, region, initial, steps, stop_variable)?
         {
             return Ok(res);
@@ -286,6 +293,26 @@ fn eval_single_component(
         if let Some(res) =
             lift::try_eval_l1_resource_loop(pool, region, initial, steps, stop_variable)?
         {
+            return Ok(res);
+        }
+        if let Some(res) = macro_lower::try_eval_macro_lowered(
+            pool,
+            region,
+            initial,
+            steps,
+            stop_variable,
+            &budget,
+            true,
+        )? {
+            return Ok(res);
+        }
+        if let Some(res) = partial_auto::try_eval_finite_prefix_controller(
+            pool,
+            region,
+            initial,
+            steps,
+            stop_variable,
+        )? {
             return Ok(res);
         }
     }
@@ -346,6 +373,11 @@ pub(crate) fn eval_call_fast(
             pool.warm_child_summary(child);
         }
         return eval_flat_cached(pool, child, ops, sub_in, passes, guard_local);
+    }
+    if let Some(res) =
+        partial_auto::try_eval_idempotent_call(pool, child, sub_in, passes, guard_local)?
+    {
+        return Ok(res);
     }
     eval_region_with_pool(pool, child, sub_in, passes, guard_local)
 }

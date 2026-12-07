@@ -752,7 +752,15 @@ pub fn try_eval_lowered(
     }
     let bounded = timer_bounds(&events, region.width, initial);
     let Some((ir, mapping, is_flat)) = compile_lowered(region.width, &events, &bounded) else {
-        return Ok(None);
+        return crate::hierarchy::macro_lower::try_eval_macro_lowered(
+            pool,
+            region,
+            initial,
+            steps,
+            stop_variable,
+            budget,
+            false,
+        );
     };
     let local_sv = stop_variable.and_then(|sv| mapping.iter().position(|&v| v as usize == sv));
     let local_init: Vec<Nat> = mapping
