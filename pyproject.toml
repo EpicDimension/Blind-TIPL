@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
 
 [project]
 name = "blind-a4"
@@ -14,9 +14,11 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["ruff>=0.6"]
 
-[tool.setuptools.packages.find]
-where = ["python"]
-include = ["blind_a4*"]
+[tool.maturin]
+manifest-path = "crates/blind-py/Cargo.toml"
+python-source = "python"
+module-name = "blind_a4._core"
+features = ["extension-module"]
 
 [tool.ruff]
 line-length = 110
