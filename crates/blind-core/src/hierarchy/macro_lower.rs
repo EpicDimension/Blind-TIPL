@@ -7,7 +7,9 @@ use blind_ir::{
 };
 use smallvec::{smallvec, SmallVec};
 
-use crate::hierarchy::call_split::{certify_wcc_or_state_idempotent, try_partial_wcc_split};
+use crate::hierarchy::call_split::{
+    certify_wcc_or_state_idempotent, is_macro_lowerable_depth1, try_partial_wcc_split,
+};
 use crate::pool::Pool;
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -155,7 +157,14 @@ fn project_active(
         .for_each(|op| amask |= mask_of(op.src_slice()) | mask_of(op.guard_slice()));
     let active: Vec<u32> = BitsIter(amask).map(|v| v as u32).collect();
     let max_v = active.last().copied().unwrap_or(0) as usize + 1;
-    let mut p2a = vec![u32::MAX; max_v];
+    let mut p2a_s = [u32::MAX; 64];
+    let mut p2a_v;
+    let p2a: &mut [u32] = if max_v <= 64 {
+        &mut p2a_s[..max_v]
+    } else {
+        p2a_v = vec![u32::MAX; max_v];
+        &mut p2a_v
+    };
     active
         .iter()
         .enumerate()
@@ -179,13 +188,6 @@ fn project_active(
         proj.push(CompactOp::from_slices(&s, &g, &t));
     }
     (active, proj, ws)
-}
-
-pub(crate) fn project_active_pub(
-    rows: &[CompactOp],
-    call_guard: Option<u32>,
-) -> (Vec<u32>, Vec<CompactOp>, Vec<bool>) {
-    project_active(rows, call_guard)
 }
 
 /// Exact clause-based multi-pass zero-flow certifier (deltas, guards, dead-sink projection).
@@ -270,7 +272,8 @@ fn symbolic_active_bound(
     }
     let all = (1usize << w) - 1;
     let (mut bound, mut full) = (0usize, true);
-    for mask in if cond { 0..=all } else { all..=all } {
+    // Test all-positive mask first so unbounded guarded callees abort on iteration #1.
+    for mask in (if cond { 0..=all } else { all..=all }).rev() {
         if guard_local.is_some_and(|obs| (mask >> obs) & 1 == 0) {
             continue;
         }
@@ -437,10 +440,27 @@ fn certify_flat_callee_bound_priv(
     ) {
         return Some((pruned, b));
     }
-    certify_wcc_or_state_idempotent(&pruned, width, call_guard, priv_base, |wcc, wg| {
-        certify_single_pruned(wcc, wg, priv_base)
-    })
+    certify_wcc_or_state_idempotent(
+        &pruned,
+        width,
+        call_guard,
+        priv_base,
+        &active_vars,
+        &active_ops,
+        &writes_sink,
+        gl,
+        |wcc, wg| certify_single_pruned(wcc, wg, priv_base),
+    )
     .map(|b| (pruned, b))
+}
+
+pub(crate) fn certify_flat_callee_bound_priv_pub(
+    ops: &[CompactOp],
+    width: usize,
+    call_guard: Option<u32>,
+    priv_base: usize,
+) -> Option<(Vec<CompactOp>, MacroBound)> {
+    certify_flat_callee_bound_priv(ops, width, call_guard, priv_base)
 }
 
 /// Pre-prune dead ops and certify an exact `MacroBound` (`passes <= 6`) for a flat callee body.
@@ -626,10 +646,7 @@ fn events_to_nodes(events: &[Event], idx: &mut usize) -> Vec<Node> {
     nodes
 }
 
-fn compile_macro_lowered(
-    width: usize,
-    events: &[Event],
-) -> Option<(Arc<RegionIr>, Vec<u32>, bool)> {
+fn lower_events(width: usize, events: &[Event], require_flat: bool) -> Option<Frame> {
     let (mut stack, mut changed, mut next_priv) = (vec![Frame::new(None)], false, width as u32);
     for &ev in events {
         match ev {
@@ -679,7 +696,7 @@ fn compile_macro_lowered(
                             changed = true;
                             continue;
                         }
-                    } else {
+                    } else if !require_flat {
                         let pruned = prune_dead_at_cut(&rows, next_priv as usize);
                         let wlim = (width + MAX_PRIVATE).min(128);
                         if let Some(sp) = try_partial_wcc_split(
@@ -724,6 +741,9 @@ fn compile_macro_lowered(
                         }
                     }
                 }
+                if require_flat {
+                    return None;
+                }
                 parent.touched |=
                     child.touched | (1u128 << timer) | mask_opt(guard) | mask_opt(counter);
                 parent.events.push(Event::CallBegin {
@@ -737,10 +757,15 @@ fn compile_macro_lowered(
             }
         }
     }
-    let root = &stack[0];
-    if !changed || root.events.len() > MAX_EMITTED {
-        return None;
-    }
+    let root = stack.into_iter().next().unwrap();
+    (changed && root.events.len() <= MAX_EMITTED && (!require_flat || root.flat)).then_some(root)
+}
+
+fn compile_macro_lowered(
+    width: usize,
+    events: &[Event],
+) -> Option<(Arc<RegionIr>, Vec<u32>, bool)> {
+    let root = lower_events(width, events, false)?;
     let mut used = Vec::new();
     for &ev in &root.events {
         match ev {
@@ -819,6 +844,15 @@ fn compile_macro_lowered(
     })
 }
 
+#[inline]
+fn priv_mask(width: usize) -> u128 {
+    if width >= 128 {
+        0
+    } else {
+        !((1u128 << width) - 1)
+    }
+}
+
 /// Static structural predicate (used by census): returns `true` iff every `CallNode` in `region`
 /// lowers bottom-up into flat L0 via dead-op/dead-sink pre-pruning and exact pass bounding.
 #[must_use]
@@ -826,10 +860,15 @@ pub fn is_macro_lowerable(region: &RegionIr) -> bool {
     if !region.has_calls || region.width == 0 || region.width > 128 {
         return false;
     }
-    let id_map: Vec<u32> = (0..region.width as u32).collect();
+    if region.depth == 1 {
+        return is_macro_lowerable_depth1(region, MAX_EMITTED, MAX_PRIVATE);
+    }
+    let id_map: SmallVec<[u32; 32]> = (0..region.width as u32).collect();
     let mut events = Vec::new();
     flatten_region(region, &id_map, &mut events)
-        && compile_macro_lowered(region.width, &events).is_some_and(|(_, _, flat)| flat)
+        && lower_events(region.width, &events, true).is_some_and(|r| {
+            (r.touched & priv_mask(region.width)).count_ones() as usize <= MAX_PRIVATE
+        })
 }
 
 /// Try to macro-lower an `L2+` `child` region into flat ops over its own `0..child.width`
@@ -843,17 +882,24 @@ pub fn try_macro_lower_child_flat_direct(child: &RegionIr) -> Option<Vec<Compact
     if !child.has_calls || child.width == 0 || child.width > 128 {
         return None;
     }
-    let id_map: Vec<u32> = (0..child.width as u32).collect();
+    let id_map: SmallVec<[u32; 32]> = (0..child.width as u32).collect();
     let mut events = Vec::new();
     if !flatten_region(child, &id_map, &mut events) {
         return None;
     }
-    let (ir, mapping, is_flat) = compile_macro_lowered(child.width, &events)?;
-    if !is_flat || mapping.iter().any(|&v| (v as usize) >= child.width) {
+    let root = lower_events(child.width, &events, true)?;
+    if (root.touched & priv_mask(child.width)) != 0 {
         return None;
     }
-    let ops = ir.flat_ops()?;
-    Some(ops.iter().map(|op| op.remap(&mapping)).collect())
+    let flat: Vec<CompactOp> = root
+        .events
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Flat(op) => Some(op),
+            _ => None,
+        })
+        .collect();
+    Some(prune_dead_at_cut(&flat, child.width))
 }
 
 /// Lower bounded multi-op & nested `CallNode`s in `region` into flat L0 (or a strictly simpler
