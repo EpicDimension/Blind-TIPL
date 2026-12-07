@@ -1,17 +1,15 @@
 #[path = "feedback.rs"]
 pub mod feedback;
+#[path = "l2_compose.rs"]
+pub mod l2_compose;
 #[path = "lower.rs"]
 pub mod lower;
 
 use blind_bigint::{BitBudget, Nat, SignedInt};
 use blind_ir::{CompactOp, RegionIr, RegionItem};
-use rustc_hash::FxHashMap;
 
 use crate::d0::{MaskKey, NatMatrix};
-use crate::hierarchy::summary::{
-    apply_nat_matrix_to_polys, eval_pure_d0_child_poly_timer, eval_pure_d0_child_power,
-    shrink_horizon,
-};
+use crate::hierarchy::summary::{eval_pure_d0_child_power, shrink_horizon};
 use crate::l0::dynamic::{fit_newton_if_exact, NewtonPoly};
 use crate::literal::check_state_budget;
 use crate::pool::Pool;
@@ -174,6 +172,9 @@ pub(crate) fn eval_region_inductive_inner(
                     if let Some(mut res) =
                         lower::try_eval_lowered(pool, region, &state, &rem, sv, budget)?
                     {
+                        if !res.terminated && matches!(res.first_zero, StopResult::Found(_)) {
+                            res.first_zero = StopResult::UpTo(rem.clone());
+                        }
                         res.steps = done.add_ref(&res.steps);
                         if let StopResult::Found(t) | StopResult::UpTo(t) = &mut res.first_zero {
                             *t = done.add_ref(t);
@@ -554,7 +555,7 @@ fn verify_symbolic_region_stride2(
     Some((k_safe, odd_unbounded))
 }
 
-fn step_symbolic_region_body(
+pub(crate) fn step_symbolic_region_body(
     pool: &mut Pool,
     region: &RegionIr,
     cur: &mut [NewtonPoly],
@@ -568,7 +569,7 @@ fn step_symbolic_region_body(
     for item in &region.items {
         match item {
             RegionItem::FlatBlock(ops) => {
-                if !step_symbolic_ops(ops, cur, k_safe, cap) {
+                if !step_symbolic_ops(ops, cur, k_safe, cap, None) {
                     return false;
                 }
             }
@@ -614,62 +615,81 @@ fn step_symbolic_region_body(
                             cur[cv as usize] = cur[cv as usize].add_ref(done_poly);
                         }
                     };
-                let const_poly = |v: &Nat| NewtonPoly {
-                    c: {
-                        let mut c = vec![SignedInt::ZERO; deg + 1];
-                        c[0] = SignedInt::from_nat(v);
-                        c
-                    },
-                };
-
                 let sub_in: Vec<NewtonPoly> = local_to_parent
                     .iter()
                     .map(|&pv| cur[pv as usize].clone())
                     .collect();
 
-                // Case 1: Constant timer B (c_1.. == 0)
-                if tpoly.c.iter().skip(1).all(SignedInt::is_zero) {
-                    let b_nat = tpoly.c[0].to_nat().unwrap();
-                    if !child.has_deltas {
-                        let res = match (child.has_calls, child.has_guards) {
-                            (false, false) => eval_pure_d0_child_power(
-                                pool,
-                                child,
-                                &sub_in,
-                                &b_nat,
-                                guard_local,
-                                k_safe,
-                                cap,
-                                deg,
-                            ),
-                            (false, true) => eval_guarded_d0_const_timer(
-                                pool,
-                                child,
-                                &sub_in,
-                                &b_nat,
-                                guard_local,
-                                k_safe,
-                                cap,
-                                deg,
-                            ),
-                            (true, false) => crate::hierarchy::eval_pure_d0_tree_const_timer(
-                                pool,
-                                child,
-                                &sub_in,
-                                &b_nat,
-                                guard_local,
-                                k_safe,
-                                cap,
-                                deg,
-                            ),
-                            (true, true) => None,
-                        };
-                        if let Some((sub_out, executed)) = res {
-                            apply_child_result(cur, &sub_out, &const_poly(&executed));
-                            continue;
-                        }
+                // Case 1: Constant timer B fast paths for unguarded PureD0 / PureD0Tree.
+                let b_nat_const = tpoly
+                    .c
+                    .iter()
+                    .skip(1)
+                    .all(SignedInt::is_zero)
+                    .then(|| tpoly.c[0].to_nat().unwrap());
+                if let (Some(b_nat), false, false) =
+                    (&b_nat_const, child.has_deltas, child.has_guards)
+                {
+                    let res = if !child.has_calls {
+                        eval_pure_d0_child_power(
+                            pool,
+                            child,
+                            &sub_in,
+                            b_nat,
+                            guard_local,
+                            k_safe,
+                            cap,
+                            deg,
+                        )
+                    } else {
+                        crate::hierarchy::eval_pure_d0_tree_const_timer(
+                            pool,
+                            child,
+                            &sub_in,
+                            b_nat,
+                            guard_local,
+                            k_safe,
+                            cap,
+                            deg,
+                        )
+                    };
+                    if let Some((sub_out, executed)) = res {
+                        apply_child_result(cur, &sub_out, &l2_compose::const_poly(&executed, deg));
+                        continue;
                     }
+                }
 
+                // Case 2: PureD0 / PureD0Tree / GuardedD0 (const or polynomial timer B(k)).
+                let mut sx = l2_compose::SymCtx {
+                    pool,
+                    ks: k_safe,
+                    cap,
+                    deg,
+                };
+                if !child.has_deltas {
+                    if let Some((sub_out, done_poly)) = l2_compose::eval_pure_d0_poly_or_tree(
+                        &mut sx,
+                        child,
+                        &sub_in,
+                        &tpoly,
+                        guard_local,
+                    ) {
+                        apply_child_result(cur, &sub_out, &done_poly);
+                        continue;
+                    }
+                } else if let Some((sub_out, done_poly)) = l2_compose::eval_delta_call_symbolic(
+                    &mut sx,
+                    child,
+                    &sub_in,
+                    guard_local,
+                    &tpoly,
+                    depth,
+                ) {
+                    apply_child_result(cur, &sub_out, &done_poly);
+                    continue;
+                }
+
+                if let Some(b_nat) = b_nat_const {
                     let max_lit = if !child.has_calls && !child.has_deltas && child.has_guards {
                         16
                     } else {
@@ -701,39 +721,11 @@ fn step_symbolic_region_body(
                                 return false;
                             }
                         }
-                        apply_child_result(cur, &sub_polys, &const_poly(&Nat::from_u64(completed)));
-                        continue;
-                    }
-                }
-
-                // Case 2: Polynomial timer B(k) with unipotent (order <= 3) PureD0 child.
-                if !child.has_calls && !child.has_deltas && !child.has_guards {
-                    if let Some(sub_out) = eval_pure_d0_child_poly_timer(
-                        pool,
-                        child,
-                        &sub_in,
-                        &tpoly,
-                        guard_local,
-                        k_safe,
-                        cap,
-                        deg,
-                    ) {
-                        apply_child_result(cur, &sub_out, &tpoly);
-                        continue;
-                    }
-                }
-
-                // Case 3: Flat delta child (e.g. guarded Nonrenewable PID 526/528/570).
-                if let Some(ops) = child.flat_ops().filter(|_| child.has_deltas) {
-                    if let Some((sub_out, done_poly)) = step_flat_delta_call_symbolic(
-                        ops,
-                        &sub_in,
-                        guard_local,
-                        &tpoly,
-                        k_safe,
-                        cap,
-                    ) {
-                        apply_child_result(cur, &sub_out, &done_poly);
+                        apply_child_result(
+                            cur,
+                            &sub_polys,
+                            &l2_compose::const_poly(&Nat::from_u64(completed), deg),
+                        );
                         continue;
                     }
                 }
@@ -745,61 +737,12 @@ fn step_symbolic_region_body(
     true
 }
 
-fn check_polys_nonneg(polys: &[NewtonPoly], k_safe: &mut Option<Nat>, cap: &Nat) -> bool {
-    for p in polys {
-        if p.c[0].is_negative() {
-            return false;
-        }
-        if !p.c[1..].iter().all(SignedInt::is_zero) {
-            shrink_horizon(k_safe, p, cap);
-        }
-    }
-    true
-}
-
-fn step_flat_delta_call_symbolic(
-    ops: &[CompactOp],
-    sub_in: &[NewtonPoly],
-    guard_local: Option<usize>,
-    tpoly: &NewtonPoly,
-    k_safe: &mut Option<Nat>,
-    cap: &Nat,
-) -> Option<(Vec<NewtonPoly>, NewtonPoly)> {
-    let deg = sub_in[0].c.len() - 1;
-    let mut sub_1 = sub_in.to_vec();
-    if !check_polys_nonneg(&sub_1, k_safe, cap) || !step_symbolic_ops(ops, &mut sub_1, k_safe, cap)
-    {
-        return None;
-    }
-    if let Some(gl) = guard_local {
-        if sub_1[gl].c[0].is_negative() {
-            return None;
-        }
-        shrink_horizon(k_safe, &sub_1[gl], cap);
-        if sub_1[gl].c[0].is_zero() {
-            let mut one = NewtonPoly::zero(deg);
-            one.c[0] = SignedInt::ONE;
-            return Some((sub_1, one));
-        }
-    }
-    if tpoly.c[0] == SignedInt::ONE && tpoly.c[1..].iter().all(SignedInt::is_zero) {
-        return Some((sub_1, tpoly.clone()));
-    }
-    let mut sub_2 = sub_1.clone();
-    if check_polys_nonneg(&sub_1, k_safe, cap)
-        && step_symbolic_ops(ops, &mut sub_2, k_safe, cap)
-        && sub_2 == sub_1
-    {
-        return Some((sub_1, tpoly.clone()));
-    }
-    None
-}
-
-fn step_symbolic_ops(
+pub(crate) fn step_symbolic_ops(
     ops: &[CompactOp],
     cur: &mut [NewtonPoly],
     k_safe: &mut Option<Nat>,
     cap: &Nat,
+    mut trace: Option<&mut Vec<u8>>,
 ) -> bool {
     let deg = cur[0].c.len() - 1;
     for op in ops {
@@ -810,7 +753,11 @@ fn step_symbolic_ops(
                 return false;
             }
             shrink_horizon(k_safe, &gpoly, cap);
-            if gpoly.c[0].is_zero() {
+            let gz = gpoly.c[0].is_zero();
+            if let Some(tr) = trace.as_deref_mut() {
+                tr.push(u8::from(gz));
+            }
+            if gz {
                 guard_zero = true;
             }
         }
@@ -829,7 +776,11 @@ fn step_symbolic_ops(
             let s1 = op.sources[1] as usize;
             let diff = cur[s0].sub_ref(&cur[s1]);
             shrink_horizon(k_safe, &diff, cap);
-            let min_poly = if !diff.c[0].is_positive() {
+            let pick_s0 = !diff.c[0].is_positive();
+            if let Some(tr) = trace.as_deref_mut() {
+                tr.push(u8::from(pick_s0));
+            }
+            let min_poly = if pick_s0 {
                 cur[s0].clone()
             } else {
                 cur[s1].clone()
@@ -844,36 +795,96 @@ fn step_symbolic_ops(
     true
 }
 
-fn guard_relevant_mask(ops: &[CompactOp], width: usize, guard_local: Option<usize>) -> MaskKey {
-    let mut rel = vec![false; width];
+pub(crate) fn tree_control_mask(region: &RegionIr, guard_local: Option<usize>) -> MaskKey {
+    let w = region.width;
+    let mut rel = vec![false; w];
     if let Some(gl) = guard_local {
         rel[gl] = true;
     }
-    for op in ops {
-        for &g in op.guard_slice() {
-            rel[g as usize] = true;
-        }
-    }
-    while ops.iter().rev().fold(false, |mut ch, op| {
-        if op.target_slice().iter().any(|&t| rel[t as usize]) {
-            for &s in op.src_slice().iter().chain(op.guard_slice()) {
-                if !core::mem::replace(&mut rel[s as usize], true) {
-                    ch = true;
+    fn mark(r: &RegionIr, map: &[usize], rel: &mut [bool]) {
+        for item in &r.items {
+            match item {
+                RegionItem::FlatBlock(ops) => ops
+                    .iter()
+                    .flat_map(|o| o.guard_slice())
+                    .for_each(|&g| rel[map[g as usize]] = true),
+                RegionItem::CallNode {
+                    timer,
+                    guard,
+                    child,
+                    local_to_parent,
+                    ..
+                } => {
+                    rel[map[*timer as usize]] = true;
+                    if let Some(gv) = guard {
+                        rel[map[*gv as usize]] = true;
+                    }
+                    let cm: Vec<_> = local_to_parent.iter().map(|&p| map[p as usize]).collect();
+                    mark(child, &cm, rel);
                 }
             }
         }
-        ch
-    }) {}
-    let mut mask = MaskKey::zeros(width);
-    for (i, &r) in rel.iter().enumerate() {
-        if r {
-            mask.set(i);
+    }
+    mark(region, &(0..w).collect::<Vec<_>>(), &mut rel);
+    let mut ch = true;
+    while core::mem::take(&mut ch) {
+        for item in &region.items {
+            match item {
+                RegionItem::FlatBlock(ops) => {
+                    for op in ops.iter().rev() {
+                        if op.target_slice().iter().any(|&t| rel[t as usize]) {
+                            for &v in op.src_slice().iter().chain(op.guard_slice()) {
+                                ch |= !core::mem::replace(&mut rel[v as usize], true);
+                            }
+                        }
+                    }
+                }
+                RegionItem::CallNode {
+                    timer,
+                    guard,
+                    counter,
+                    child,
+                    local_to_parent: l2p,
+                } => {
+                    let wr = counter.is_some_and(|c| rel[c as usize])
+                        || child
+                            .ports
+                            .writes
+                            .iter()
+                            .any(|&cw| rel[l2p[cw as usize] as usize]);
+                    if wr {
+                        for v in core::iter::once(*timer)
+                            .chain(*guard)
+                            .chain(l2p.iter().copied())
+                        {
+                            ch |= !core::mem::replace(&mut rel[v as usize], true);
+                        }
+                    }
+                }
+            }
         }
     }
+    let mut mask = MaskKey::zeros(w);
+    (0..w).filter(|&i| rel[i]).for_each(|i| mask.set(i));
     mask
 }
 
-fn compile_guard_face_and_next(
+pub(crate) fn mask_from_flags(flags: &[bool]) -> MaskKey {
+    let mut m = MaskKey::zeros(flags.len());
+    flags
+        .iter()
+        .enumerate()
+        .filter(|&(_, &f)| f)
+        .for_each(|(i, _)| m.set(i));
+    m
+}
+
+pub(crate) fn compose_mats(mats: &[NatMatrix], w: usize, b: &BitBudget) -> Option<NatMatrix> {
+    mats.iter()
+        .try_fold(NatMatrix::identity(w), |acc, m| m.mul_mat(&acc, b).ok())
+}
+
+pub(crate) fn compile_guard_face_and_next(
     ops: &[CompactOp],
     width: usize,
     mask: &MaskKey,
@@ -883,11 +894,10 @@ fn compile_guard_face_and_next(
     let mut active_ops = Vec::with_capacity(ops.len());
     for op in ops {
         if op.guard_slice().iter().all(|&g| pos[g as usize]) {
-            let s = op.sources[0] as usize;
-            if core::mem::replace(&mut pos[s], false) {
-                for &d in op.target_slice() {
-                    pos[d as usize] = true;
-                }
+            if core::mem::replace(&mut pos[op.sources[0] as usize], false) {
+                op.target_slice()
+                    .iter()
+                    .for_each(|&d| pos[d as usize] = true);
             }
             active_ops.push(*op);
         }
@@ -900,83 +910,4 @@ fn compile_guard_face_and_next(
         }
     }
     (next, mat)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn eval_guarded_d0_const_timer(
-    pool: &Pool,
-    child: &RegionIr,
-    sub_in: &[NewtonPoly],
-    b_nat: &Nat,
-    guard_local: Option<usize>,
-    k_safe: &mut Option<Nat>,
-    cap: &Nat,
-    deg: usize,
-) -> Option<(Vec<NewtonPoly>, Nat)> {
-    let ops = child.flat_ops()?;
-    let width = child.width;
-    if sub_in.iter().any(|p| p.c[0].is_negative()) {
-        return None;
-    }
-    let relevant_mask = guard_relevant_mask(ops, width, guard_local);
-    let mut cur_mask = MaskKey::zeros(width);
-    for (li, p) in sub_in.iter().enumerate() {
-        if relevant_mask.test(li) {
-            shrink_horizon(k_safe, p, cap);
-            if p.c[0].is_positive() {
-                cur_mask.set(li);
-            }
-        }
-    }
-
-    let budget = &pool.config().bit_budget;
-    let mut visited: FxHashMap<MaskKey, usize> = FxHashMap::default();
-    let mut history: Vec<NatMatrix> = Vec::new();
-    let mut rem = b_nat.clone();
-    let mut executed = Nat::ZERO;
-
-    while !rem.is_zero() {
-        if guard_local.is_some_and(|gl| !cur_mask.test(gl)) {
-            break;
-        }
-        if let Some(&cyc_start) = visited.get(&cur_mask) {
-            let cyc_len = history.len() - cyc_start;
-            let mut acc = NatMatrix::identity(width);
-            for m in &history[..cyc_start] {
-                acc = m.mul_mat(&acc, budget).ok()?;
-            }
-            let mut cyc_mat = history[cyc_start].clone();
-            for m in &history[cyc_start + 1..] {
-                cyc_mat = m.mul_mat(&cyc_mat, budget).ok()?;
-            }
-            let (laps, tail) = rem.div_rem_u64(cyc_len as u64);
-            if !laps.is_zero() {
-                acc = cyc_mat
-                    .pow(&laps, budget)
-                    .ok()?
-                    .mul_mat(&acc, budget)
-                    .ok()?;
-            }
-            for m in &history[cyc_start..cyc_start + tail as usize] {
-                acc = m.mul_mat(&acc, budget).ok()?;
-            }
-            return Some((apply_nat_matrix_to_polys(&acc, sub_in, deg), b_nat.clone()));
-        }
-        if visited.len() >= 64 {
-            return None;
-        }
-        visited.insert(cur_mask.clone(), history.len());
-        let (next_mask, face_mat) =
-            compile_guard_face_and_next(ops, width, &cur_mask, &relevant_mask);
-        history.push(face_mat);
-        cur_mask = next_mask;
-        executed = executed.add_u64(1);
-        rem = rem.sub_u64_checked(1).unwrap();
-    }
-
-    let mut acc = NatMatrix::identity(width);
-    for m in &history {
-        acc = m.mul_mat(&acc, budget).ok()?;
-    }
-    Some((apply_nat_matrix_to_polys(&acc, sub_in, deg), executed))
 }
