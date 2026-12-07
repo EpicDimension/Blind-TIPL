@@ -12,12 +12,14 @@ use std::sync::Arc;
 
 pub mod fast;
 pub use fast::*;
+pub mod inspect_ffi;
+pub use inspect_ffi::*;
 pub mod synth;
 pub use synth::*;
 
 pub struct BlindPool {
     pub(crate) pool: Pool,
-    programs: Vec<Arc<RegionIr>>,
+    pub(crate) programs: Vec<Arc<RegionIr>>,
     attached_disk: Option<(PathBuf, DiskStore)>,
 }
 
@@ -107,7 +109,7 @@ pub(crate) fn err_json(msg: impl core::fmt::Display) -> *mut c_char {
     to_c_string(val.to_string())
 }
 
-fn parse_limits(ptr: *const c_char) -> Result<Limits, String> {
+pub(crate) fn parse_limits(ptr: *const c_char) -> Result<Limits, String> {
     if ptr.is_null() {
         return Ok(Limits::default());
     }

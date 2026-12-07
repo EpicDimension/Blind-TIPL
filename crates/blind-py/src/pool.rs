@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::inspect_py::{cert_to_py_dict, extract_quotient_budget};
 use crate::synth::{
     eval_result_tuple, extract_nat_row, extract_stop_var, load_stats_to_dict, parse_batch_inputs,
     parse_select_requests, path_from_py, pool_stats_to_dict,
@@ -154,6 +155,29 @@ impl Pool {
             needs_bigint: AtomicBool::new(false),
             prefer_bin_steps: Mutex::new(None),
         })
+    }
+
+    #[pyo3(signature = (pid, *, limits=None, quotient_budget=None))]
+    fn inspect(
+        &self,
+        py: Python<'_>,
+        pid: &Bound<'_, PyAny>,
+        limits: Option<&Bound<'_, PyAny>>,
+        quotient_budget: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyDict>> {
+        let pid_nat = py_to_nat(pid, false, "pid must be >= 1")?;
+        if pid_nat.is_zero() {
+            return Err(PyValueError::new_err("pid must be >= 1"));
+        }
+        let lim = extract_limits_arg(limits, "limits must be Limits or None")?;
+        let qb = extract_quotient_budget(quotient_budget)?;
+        let cert = py.allow_threads(|| {
+            lock_inner(&self.inner)
+                .pool_mut()?
+                .inspect(&pid_nat, &lim, qb)
+                .map_err(eval_err_to_py)
+        })?;
+        cert_to_py_dict(py, &cert)
     }
 
     fn stats(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
@@ -613,6 +637,22 @@ impl AnalyzedProgram {
         let (rows_nat, per_row_steps, single_step) =
             parse_batch_inputs(py, states, steps, self.ir.width)?;
         self.run_batch_rows(py, &rows_nat, &per_row_steps, single_step.as_ref())
+    }
+
+    #[pyo3(signature = (*, quotient_budget=None))]
+    fn inspect(
+        &self,
+        py: Python<'_>,
+        quotient_budget: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyDict>> {
+        let qb = extract_quotient_budget(quotient_budget)?;
+        let cert = py.allow_threads(|| {
+            lock_inner(&self.inner)
+                .pool_mut()?
+                .inspect_ir(&self.ir, None, qb)
+                .map_err(eval_err_to_py)
+        })?;
+        cert_to_py_dict(py, &cert)
     }
 
     #[pyo3(signature = (states, steps=None))]

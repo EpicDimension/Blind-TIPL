@@ -20,4 +20,5 @@ blind-codec = { path = "../blind-codec" }
 blind-ir = { path = "../blind-ir" }
 blind-core = { path = "../blind-core" }
 blind-store = { path = "../blind-store" }
+serde_json.workspace = true
 smallvec.workspace = true

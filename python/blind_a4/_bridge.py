@@ -768,6 +768,11 @@ class AnalyzedProgram:
     def apply_batch(self, states, steps: int = 1) -> list[tuple[int, ...]]:
         return self.batch_apply(states, steps=steps)
 
+    def inspect(self, *, quotient_budget: int | None = None) -> dict:
+        qb = -1 if quotient_budget is None else _check_int(quotient_budget, "quotient_budget", 0)
+        ptr = self._pool._nat.lib.blind_pool_inspect_program_json(self._pool._require_ptr(), self.program_id, qb)
+        return _take_json(self._pool._nat, ptr)["certificate"]
+
 
 def batch_apply(program: AnalyzedProgram, states, steps: int = 1) -> list[tuple[int, ...]]:
     return program.batch_apply(states, steps=steps)
@@ -865,6 +870,16 @@ class Pool:
             ptr_h, str(pid_i).encode("ascii"), lim.to_json_bytes(), mi
         )
         return AnalyzedProgram(self, _take_json(self._nat, ptr))
+
+    def inspect(self, pid: int, *, limits: Limits | None = None, quotient_budget: int | None = None) -> dict:
+        ptr_h = self._require_ptr()
+        pid_i = _check_int(pid, "pid", 1)
+        lim = _DEFAULT_LIMITS if limits is None else limits
+        if not isinstance(lim, Limits):
+            raise TypeError("limits must be Limits or None")
+        qb = -1 if quotient_budget is None else _check_int(quotient_budget, "quotient_budget", 0)
+        ptr = self._nat.lib.blind_pool_inspect_json(ptr_h, str(pid_i).encode("ascii"), lim.to_json_bytes(), qb)
+        return _take_json(self._nat, ptr)["certificate"]
 
     def stats(self) -> dict:
         return _take_json(self._nat, self._nat.lib.blind_pool_stats_json(self._require_ptr()), strip_ok=True)
