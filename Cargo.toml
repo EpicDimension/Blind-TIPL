@@ -8,6 +8,7 @@ members = [
     "crates/blind-store",
     "crates/blind-ffi",
     "crates/blind-cli",
+    "crates/blind-py",
 ]
 
 [workspace.package]
