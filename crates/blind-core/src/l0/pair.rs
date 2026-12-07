@@ -1,493 +1,542 @@
-use core::cmp::Ordering;
+#[path = "pair_phases.rs"]
+pub mod pair_phases;
 
 use blind_bigint::{BitBudget, Nat};
 use blind_ir::{find_synchronized_pair, CompactOp};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use crate::d0::{MaskKey, NatMatrix};
 use crate::l0::phase::eval_l0_collaborative;
+use crate::l0::resources::eval_nat_matrix;
+use crate::literal::{check_state_budget, step_ops_nat};
 use crate::types::{EvalError, EvalResult, StopResult};
 
-#[inline]
-fn is_pair_delta(op: &CompactOp, u: u32, v: u32) -> bool {
-    op.is_delta()
-        && ((op.sources[0] == u && op.sources[1] == v)
-            || (op.sources[0] == v && op.sources[1] == u))
+pub(super) struct PairPhasePlan {
+    pub(super) pairs: Vec<(usize, usize)>,
+    pub(super) resources: Vec<usize>,
+    pub(super) lookup: Vec<Option<usize>>,
+    pub(super) rindex: Vec<Option<usize>>,
 }
 
 #[inline]
-fn has_disjoint_roles(op: &CompactOp) -> bool {
-    let s = op.src_slice();
-    let g = op.guard_slice();
-    let t = op.target_slice();
-    !s.iter().any(|x| g.contains(x) || t.contains(x)) && !g.iter().any(|x| t.contains(x))
+pub(super) fn clr(m: &mut MaskKey, b: usize) {
+    m.words[b / 64] &= !(1u64 << (b % 64));
 }
 
-fn rewrite_var_slice(
-    slice: &[u32],
-    replace: Option<(u32, u32)>,
-    drop: Option<u32>,
-) -> SmallVec<[u32; 2]> {
-    let mut out: SmallVec<[u32; 2]> = SmallVec::new();
-    for &x in slice {
-        if drop == Some(x) {
-            continue;
-        }
-        let y = match replace {
-            Some((from, to)) if x == from => to,
-            _ => x,
-        };
-        if !out.contains(&y) {
-            out.push(y);
-        }
-    }
-    out.sort_unstable();
-    out
-}
-
-fn build_reduced_ops(
-    ops: &[CompactOp],
-    keep: u32,
-    elim: u32,
-    equal_pair: bool,
-) -> Option<Vec<CompactOp>> {
-    let (replace, drop) = if equal_pair {
-        (Some((elim, keep)), None)
-    } else {
-        (None, Some(elim))
+#[inline]
+pub(super) fn mk_res(v: Vec<Nat>, s: Nat, sv: Option<usize>, hit: Option<bool>) -> EvalResult {
+    let fz = match hit {
+        Some(true) => StopResult::Found(s.clone()),
+        Some(false) => sv.map_or(StopResult::Never, |_| StopResult::UpTo(s.clone())),
+        None => StopResult::Never,
     };
-    let mut reduced = Vec::with_capacity(ops.len());
-    for &op in ops {
-        let g = rewrite_var_slice(op.guard_slice(), replace, drop);
-        let t = rewrite_var_slice(op.target_slice(), replace, drop);
-        let new_op = if is_pair_delta(&op, keep, elim) {
-            CompactOp::from_slices(&[keep], &g, &t)
-        } else {
-            CompactOp::from_slices(op.src_slice(), &g, &t)
-        };
-        if !has_disjoint_roles(&new_op) {
-            return None;
-        }
-        reduced.push(new_op);
+    EvalResult {
+        values: v,
+        steps: s,
+        first_zero: fz,
+        terminated: hit == Some(true),
     }
-    Some(reduced)
 }
 
-/// Attempt exact synchronized-pair contraction on a flat L0 component.
-///
-/// If `(u, v)` satisfies [`find_synchronized_pair`], `state[u] - state[v]` is invariant at
-/// every intra-pass and inter-pass cut. All deltas between `{u, v}` collapse to exact D0
-/// transfers on the smaller variable (`u` when equal, `lo` when unequal), strictly decreasing
-/// the delta count by at least 1 and delegating recursively to [`eval_l0_collaborative`].
-pub fn try_eval_synchronized_pair(
-    ops: &[CompactOp],
-    width: usize,
-    initial: &[Nat],
-    steps: &Nat,
-    stop_variable: Option<usize>,
-    budget: &BitBudget,
-    enable_dynamic: bool,
-) -> Result<Option<EvalResult>, EvalError> {
-    let Some((u, v)) = find_synchronized_pair(ops, width) else {
-        return Ok(None);
+#[inline]
+pub(super) fn shift_res(t: EvalResult, off: &Nat) -> EvalResult {
+    let fz = match t.first_zero {
+        StopResult::Found(x) => StopResult::Found(off.add_ref(&x)),
+        StopResult::UpTo(x) => StopResult::UpTo(off.add_ref(&x)),
+        StopResult::Never => StopResult::Never,
     };
-
-    match initial[u as usize].cmp(&initial[v as usize]) {
-        Ordering::Equal => {
-            let Some(reduced_ops) = build_reduced_ops(ops, u, v, true) else {
-                return Ok(None);
-            };
-            let reduced_stop =
-                stop_variable.map(|sv| if sv == v as usize { u as usize } else { sv });
-            let mut res = eval_l0_collaborative(
-                &reduced_ops,
-                width,
-                initial,
-                steps,
-                reduced_stop,
-                budget,
-                enable_dynamic,
-            )?;
-            res.values[v as usize] = res.values[u as usize].clone();
-            Ok(Some(res))
-        }
-        Ordering::Greater | Ordering::Less => {
-            let (hi, lo) = if initial[u as usize] > initial[v as usize] {
-                (u, v)
-            } else {
-                (v, u)
-            };
-            let d = initial[hi as usize]
-                .sub_checked(&initial[lo as usize])
-                .unwrap();
-            let Some(reduced_ops) = build_reduced_ops(ops, lo, hi, false) else {
-                return Ok(None);
-            };
-            let mut reduced_init = initial.to_vec();
-            reduced_init[hi as usize] = Nat::ZERO;
-
-            let stop_is_hi = stop_variable == Some(hi as usize);
-            let reduced_stop = if stop_is_hi { None } else { stop_variable };
-            let mut res = eval_l0_collaborative(
-                &reduced_ops,
-                width,
-                &reduced_init,
-                steps,
-                reduced_stop,
-                budget,
-                enable_dynamic,
-            )?;
-
-            let lo_val = &res.values[lo as usize];
-            budget.check_value_bits(lo_val.bit_len().max(d.bit_len()))?;
-            let hi_val = lo_val.add_ref(&d);
-            budget.check_value_bits(hi_val.bit_len())?;
-            res.values[hi as usize] = hi_val;
-
-            if stop_is_hi {
-                res.first_zero = StopResult::Never;
-                res.terminated = false;
-            }
-            Ok(Some(res))
-        }
+    EvalResult {
+        values: t.values,
+        steps: off.add_ref(&t.steps),
+        first_zero: fz,
+        terminated: t.terminated,
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::literal::eval_region_literal;
-    use blind_codec::{decode, Limits};
-    use blind_ir::{classify_l0_topology, lower_tree, L0Topology};
+pub(super) fn add_row(dst: &mut [Nat], amt: &[Nat], bgt: &BitBudget) -> Result<(), EvalError> {
+    for (d, a) in dst.iter_mut().zip(amt).filter(|(_, a)| !a.is_zero()) {
+        d.add_assign_owned(a);
+        bgt.check_value_bits(d.bit_len())?;
+    }
+    Ok(())
+}
 
-    fn check_pid_parity(pid: u64, initial: &[u64], steps: u64, stop_var: Option<usize>) {
-        let tree = decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap();
-        let ir = lower_tree(&tree).unwrap();
-        let ops = ir.flat_ops().unwrap();
-        assert!(
-            initial.len() >= ir.width,
-            "pid {pid} width={} > init {}",
-            ir.width,
-            initial.len()
-        );
-        let init_nat: Vec<Nat> = initial[..ir.width]
+pub(super) fn flat_to_mat(
+    flat: Vec<Nat>,
+    n: usize,
+    bgt: &BitBudget,
+) -> Result<NatMatrix, EvalError> {
+    bgt.check_matrix_bits(flat.iter().fold(0u64, |a, v| a.saturating_add(v.bit_len())))?;
+    Ok(NatMatrix::from_dense(n, n, flat))
+}
+
+fn finite_closure(ops: &[CompactOp], w: usize) -> Vec<bool> {
+    let (mut prod, mut pend, mut cons) = (
+        vec![0usize; w],
+        vec![0usize; ops.len()],
+        vec![Vec::new(); w],
+    );
+    for (pc, op) in ops.iter().enumerate() {
+        pend[pc] = op.nsrc as usize;
+        op.src_slice()
             .iter()
-            .map(|&x| Nat::from_u64(x))
-            .collect();
-        let budget = BitBudget::default();
-        let lit =
-            eval_region_literal(&ir, &init_nat, &Nat::from_u64(steps), stop_var, &budget).unwrap();
-        for enable_dyn in [false, true] {
-            let fast = eval_l0_collaborative(
-                ops,
-                ir.width,
-                &init_nat,
-                &Nat::from_u64(steps),
-                stop_var,
-                &budget,
-                enable_dyn,
-            )
-            .unwrap();
-            assert_eq!(
-                fast.values, lit.values,
-                "pid={pid} init={initial:?} steps={steps} sv={stop_var:?} dyn={enable_dyn}"
-            );
-            assert_eq!(
-                fast.steps, lit.steps,
-                "pid={pid} steps mismatch sv={stop_var:?} dyn={enable_dyn}"
-            );
-            assert_eq!(
-                fast.terminated, lit.terminated,
-                "pid={pid} terminated mismatch sv={stop_var:?} dyn={enable_dyn}"
-            );
-            if lit.terminated {
-                assert_eq!(fast.first_zero, lit.first_zero, "pid={pid} first_zero");
+            .for_each(|&s| cons[s as usize].push(pc));
+        op.target_slice()
+            .iter()
+            .for_each(|&t| prod[t as usize] += 1);
+    }
+    let mut q: Vec<usize> = (0..w).filter(|&v| prod[v] == 0).collect();
+    let (mut res, mut i) = (vec![false; ops.len()], 0);
+    while i < q.len() {
+        for &pc in &cons[q[i]] {
+            pend[pc] -= 1;
+            if pend[pc] != 0 {
+                continue;
+            }
+            res[pc] = true;
+            for &t in ops[pc].target_slice() {
+                prod[t as usize] -= 1;
+                if prod[t as usize] == 0 {
+                    q.push(t as usize);
+                }
             }
         }
+        i += 1;
     }
+    res
+}
 
-    #[test]
-    fn synchronized_pair_and_deadcut_pids_match_literal_all_regimes() {
-        let pids = [
-            4693u64,
-            4801,
-            5990,
-            5991,
-            6398,
-            6416,
-            1_000_016,
-            1_000_129,
-            1_000_000_632,
-            1_000_000_870,
-        ];
-        for pid in pids {
-            let tree = decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap();
-            let ir = lower_tree(&tree).unwrap();
-            let ops = ir.flat_ops().unwrap();
-            let w = ir.width;
+fn map_role(sl: &[u32], map: &[usize]) -> ([u32; 2], usize) {
+    let (mut o, mut n) = ([0u32; 2], sl.len());
+    for (i, &v) in sl.iter().enumerate() {
+        o[i] = map[v as usize] as u32;
+    }
+    if n == 2 {
+        if o[0] > o[1] {
+            o.swap(0, 1);
+        }
+        if o[0] == o[1] {
+            n = 1;
+        }
+    }
+    (o, n)
+}
 
-            // Locate synchronized pair (if any) so we test d=0, d>0, d<0, and stop on u & v.
-            let pair = find_synchronized_pair(ops, w);
-            let mut configs: Vec<Vec<u64>> =
-                vec![(0..w).map(|i| (i as u64) + 3).collect(), vec![7u64; w]];
-            if let Some((u, v)) = pair {
-                let mut eq = (0..w).map(|i| (i as u64) + 2).collect::<Vec<_>>();
-                eq[v as usize] = eq[u as usize];
-                configs.push(eq);
-
-                let mut u_gt = (0..w).map(|i| (i as u64) + 2).collect::<Vec<_>>();
-                u_gt[u as usize] = 19;
-                u_gt[v as usize] = 5;
-                configs.push(u_gt);
-
-                let mut v_gt = (0..w).map(|i| (i as u64) + 2).collect::<Vec<_>>();
-                v_gt[u as usize] = 4;
-                v_gt[v as usize] = 17;
-                configs.push(v_gt);
-            }
-
-            let mut stop_vars = vec![None, Some(0)];
-            if let Some((u, v)) = pair {
-                stop_vars.push(Some(u as usize));
-                stop_vars.push(Some(v as usize));
-            }
-            if w > 1 && !stop_vars.contains(&Some(w - 1)) {
-                stop_vars.push(Some(w - 1));
-            }
-
-            for cfg in &configs {
-                for steps in [1u64, 8, 9, 25] {
-                    for &sv in &stop_vars {
-                        check_pid_parity(pid, cfg, steps, sv);
-                    }
+fn is_induced_dag(ops: &[CompactOp], w: usize, seeds: &[usize]) -> bool {
+    let mut preds = vec![Vec::new(); w];
+    for op in ops {
+        for &t in op.target_slice() {
+            for &s in op.src_slice() {
+                if !preds[t as usize].contains(&(s as usize)) {
+                    preds[t as usize].push(s as usize);
                 }
             }
         }
     }
+    fn dfs(v: usize, preds: &[Vec<usize>], col: &mut [u8]) -> bool {
+        if col[v] != 0 {
+            return col[v] == 2;
+        }
+        col[v] = 1;
+        if !preds[v].iter().all(|&p| dfs(p, preds, col)) {
+            return false;
+        }
+        col[v] = 2;
+        true
+    }
+    let mut col = vec![0u8; w];
+    seeds.iter().all(|&s| dfs(s, &preds, &mut col))
+}
 
-    #[test]
-    fn synchronized_pair_pids_huge_horizon_t1e12() {
-        let budget = BitBudget::default();
-        let t_huge = Nat::from_u64(1_000_000_000_000);
-        let pids = [
-            4693u64,
-            4801,
-            5990,
-            5991,
-            6398,
-            6416,
-            1_000_016,
-            1_000_129,
-            1_000_000_632,
-            1_000_000_870,
-        ];
-        for pid in pids {
-            let tree = decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap();
-            let ir = lower_tree(&tree).unwrap();
-            let ops = ir.flat_ops().unwrap();
-            let w = ir.width;
-            let pair = find_synchronized_pair(ops, w);
-
-            // d = 0, d > 0, d < 0 regimes at T = 10^12
-            let mut eq = vec![Nat::from_u64(5); w];
-            if let Some((u, v)) = pair {
-                eq[v as usize] = eq[u as usize].clone();
+impl PairPhasePlan {
+    pub(super) fn try_new(ops: &[CompactOp], w: usize) -> Option<Self> {
+        let mut cons = vec![Vec::new(); w];
+        let mut prod = vec![Vec::new(); w];
+        let mut part = vec![Vec::new(); w];
+        for (pc, op) in ops.iter().enumerate() {
+            let (ss, gs, ts) = (op.src_slice(), op.guard_slice(), op.target_slice());
+            if ss.iter().chain(gs).chain(ts).any(|&v| v as usize >= w) {
+                return None;
             }
-            for init_case in [0usize, 1, 2] {
-                let mut init = eq.clone();
-                if let Some((u, v)) = pair {
-                    match init_case {
-                        0 => {}
-                        1 => {
-                            init[u as usize] = Nat::from_u64(17);
-                            init[v as usize] = Nat::from_u64(5);
-                        }
-                        _ => {
-                            init[u as usize] = Nat::from_u64(5);
-                            init[v as usize] = Nat::from_u64(17);
-                        }
-                    }
-                } else if init_case > 0 {
+            for &s in ss {
+                cons[s as usize].push(pc);
+            }
+            for &t in ts {
+                if !prod[t as usize].contains(&pc) {
+                    prod[t as usize].push(pc);
+                }
+            }
+            if op.is_delta() {
+                let (a, b) = (op.sources[0] as usize, op.sources[1] as usize);
+                if a == b {
+                    return None;
+                }
+                if !part[a].contains(&b) {
+                    part[a].push(b);
+                }
+                if !part[b].contains(&a) {
+                    part[b].push(a);
+                }
+            }
+        }
+        let fin = finite_closure(ops, w);
+        for unary in [false, true] {
+            let mut pairs = Vec::new();
+            for a in 0..w {
+                if part[a].len() != 1 || part[a][0] <= a || part[part[a][0]] != [a] {
                     continue;
                 }
-
-                let mut stops = vec![None, Some(0)];
-                if let Some((u, v)) = pair {
-                    stops.push(Some(u as usize));
-                    stops.push(Some(v as usize));
-                }
-                for sv in stops {
-                    let res = eval_l0_collaborative(ops, w, &init, &t_huge, sv, &budget, true);
-                    match res {
-                        Ok(r) => {
-                            if let (Some((u, v)), Some(s)) = (pair, sv) {
-                                if (init_case == 1 && s == u as usize)
-                                    || (init_case == 2 && s == v as usize)
-                                {
-                                    assert_eq!(r.first_zero, StopResult::Never);
-                                    assert!(!r.terminated);
-                                }
-                            }
-                        }
-                        Err(EvalError::Budget(_)) => {
-                            // Exponential growth hitting BitBudget is valid and exact.
-                        }
-                        Err(e) => panic!("unexpected error on pid={pid}: {e:?}"),
+                for (u, l) in [(a, part[a][0]), (part[a][0], a)] {
+                    let ok_p = prod[l]
+                        .iter()
+                        .all(|&pc| prod[u].contains(&pc) || (!unary && fin[pc]));
+                    if cons[u].iter().all(|&pc| ops[pc].is_delta())
+                        && (unary || cons[u] == cons[l])
+                        && ok_p
+                    {
+                        pairs.push((u, l));
+                        break;
                     }
                 }
             }
-        }
-    }
-
-    #[test]
-    fn dead_at_cut_and_extended_reservoir_classification() {
-        // 1000000870: (0,1|2|3,4)(3||2)(2,3|0|1)(0,5||6)
-        // After dead-at-cut removes (2,3|0|1), remaining ops are nonrenewable!
-        let tree_870 = decode(&Nat::from_u64(1_000_000_870), &Limits::l0(), None).unwrap();
-        let ir_870 = lower_tree(&tree_870).unwrap();
-        let ops_870 = ir_870.flat_ops().unwrap();
-        let topo_870 = classify_l0_topology(ops_870, ir_870.width);
-        assert_ne!(
-            topo_870,
-            L0Topology::GeneralL0,
-            "870 should not be GeneralL0: {topo_870:?}"
-        );
-
-        // 1000000632, 1000000636, 1000000704, 1000000708: extended reservoir finite cut
-        for pid in [
-            1_000_000_632u64,
-            1_000_000_636,
-            1_000_000_704,
-            1_000_000_708,
-        ] {
-            let tree = decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap();
-            let ir = lower_tree(&tree).unwrap();
-            let ops = ir.flat_ops().unwrap();
-            let topo = classify_l0_topology(ops, ir.width);
-            assert!(
-                matches!(topo, L0Topology::ResourceLoop { .. }),
-                "expected ResourceLoop for {pid}, got {topo:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn guarded_synchronized_pair_and_empty_target_collapse() {
-        // (0, 1 | 2 | ) with (2 | | 0, 1) and (3 | 0 | 2)
-        // Here (0, 1) is a synchronized pair with u=0, v=1 in guards/targets and empty-target delta!
-        let ops = vec![
-            CompactOp::from_slices(&[0, 1], &[2], &[]),
-            CompactOp::from_slices(&[2], &[], &[0, 1]),
-            CompactOp::from_slices(&[3], &[0, 1], &[2]),
-            CompactOp::from_slices(&[4], &[], &[3]),
-        ];
-        assert_eq!(find_synchronized_pair(&ops, 5), Some((0, 1)));
-        let budget = BitBudget::default();
-        for (a, b) in [(5u64, 5u64), (12, 5), (5, 12)] {
-            for sv in [None, Some(0), Some(1), Some(2)] {
-                let init = vec![
-                    Nat::from_u64(a),
-                    Nat::from_u64(b),
-                    Nat::from_u64(3),
-                    Nat::from_u64(4),
-                    Nat::from_u64(2),
-                ];
-                let region = blind_ir::region_from_flat_ops(ops.clone(), 5);
-                let lit =
-                    eval_region_literal(&region, &init, &Nat::from_u64(20), sv, &budget).unwrap();
-                let fast =
-                    eval_l0_collaborative(&ops, 5, &init, &Nat::from_u64(20), sv, &budget, true)
-                        .unwrap();
-                assert_eq!(fast.values, lit.values);
-                assert_eq!(fast.steps, lit.steps);
-                assert_eq!(fast.terminated, lit.terminated);
-                if lit.terminated {
-                    assert_eq!(fast.first_zero, lit.first_zero);
+            if pairs.is_empty() {
+                continue;
+            }
+            let (mut lookup, mut rindex) = (vec![None; w], vec![None; w]);
+            let (mut reps, mut map) = (Vec::new(), vec![0usize; w]);
+            for (i, &(u, l)) in pairs.iter().enumerate() {
+                (lookup[u], lookup[l]) = (Some(2 * i + 1), Some(2 * i));
+            }
+            for v in 0..w {
+                if !lookup[v].is_some_and(|m| (m & 1) == 0) {
+                    map[v] = reps.len();
+                    reps.push(v);
                 }
             }
-        }
-    }
-
-    #[test]
-    fn wave7_frontier_pids_parity_t1e12_and_coverage() {
-        use blind_ir::decompose::is_parametric_guard_covered;
-
-        let covered_pids = [
-            196_501u64,
-            196_609,
-            169_694,
-            185_246,
-            206_869,
-            227_605,
-            4_293_967_314,
-            4_293_967_318,
-            4_293_967_515,
-            4_293_967_533,
-            4_293_967_605,
-            4_293_967_857,
-            18_446_744_073_709_451_743,
-            18_446_744_073_709_451_745,
-        ];
-        for pid in covered_pids {
-            let ir =
-                lower_tree(&decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap()).unwrap();
-            let ops = ir.flat_ops().unwrap();
-            assert!(
-                is_parametric_guard_covered(ops, ir.width),
-                "expected static coverage for pid={pid}"
-            );
-        }
-
-        let all_pids = [
-            196_501u64,
-            169_694,
-            185_246,
-            4_293_967_314,
-            4_293_967_318,
-            4_293_967_399,
-            18_446_744_073_709_451_743,
-        ];
-        let budget = BitBudget::default();
-        let t_huge = Nat::from_u64(1_000_000_000_000);
-        for pid in all_pids {
-            let ir =
-                lower_tree(&decode(&Nat::from_u64(pid), &Limits::l0(), None).unwrap()).unwrap();
-            let ops = ir.flat_ops().unwrap();
-            let w = ir.width;
-
-            let init_all_pos: Vec<u64> = (0..w).map(|i| (i as u64) + 3).collect();
-            let init_zero_guards: Vec<u64> = (0..w)
-                .map(|i| if i < 2 { (i as u64) + 5 } else { 0 })
+            for &(u, l) in &pairs {
+                map[l] = map[u];
+            }
+            if unary {
+                let ok = ops.iter().filter(|o| o.is_delta()).all(|op| matches!((lookup[op.sources[0] as usize], lookup[op.sources[1] as usize]), (Some(x), Some(y)) if x / 2 == y / 2));
+                if ok {
+                    return Some(Self {
+                        pairs,
+                        resources: Vec::new(),
+                        lookup,
+                        rindex,
+                    });
+                }
+                continue;
+            }
+            let proj: Vec<CompactOp> = ops
+                .iter()
+                .map(|op| {
+                    let ((s, ns), (g, ng), (t, nt)) = (
+                        map_role(op.src_slice(), &map),
+                        map_role(op.guard_slice(), &map),
+                        map_role(op.target_slice(), &map),
+                    );
+                    CompactOp::from_slices(&s[..ns], &g[..ng], &t[..nt])
+                })
                 .collect();
-            let mut init_alt = vec![2u64; w];
-            init_alt[0] = 9;
-            if w > 2 {
-                init_alt[2] = 0;
-            }
-
-            let mut stops = vec![None, Some(0)];
-            if w > 1 {
-                stops.push(Some(1));
-                stops.push(Some(w - 1));
-            }
-            for init in [&init_all_pos, &init_zero_guards, &init_alt] {
-                for steps in [1u64, 2, 3, 8, 9, 15, 30] {
-                    for &sv in &stops {
-                        check_pid_parity(pid, init, steps, sv);
-                    }
-                }
-                let init_nat: Vec<Nat> = init.iter().map(|&v| Nat::from_u64(v)).collect();
-                for &sv in &stops {
-                    for dyn_en in [false, true] {
-                        let res =
-                            eval_l0_collaborative(ops, w, &init_nat, &t_huge, sv, &budget, dyn_en)
-                                .unwrap();
-                        assert_eq!(res.values.len(), w);
-                        if res.terminated {
-                            assert!(res.values[sv.unwrap()].is_zero());
+            let pfin = finite_closure(&proj, reps.len());
+            let mut res_reps = Vec::new();
+            if proj.iter().any(CompactOp::is_delta) {
+                let mut vfin = vec![true; reps.len()];
+                for (pc, op) in proj.iter().enumerate() {
+                    if !pfin[pc] {
+                        for &t in op.target_slice() {
+                            vfin[t as usize] = false;
                         }
                     }
                 }
+                for op in proj.iter().filter(|o| o.is_delta()) {
+                    let (a, b) = (op.sources[0] as usize, op.sources[1] as usize);
+                    if !vfin[a] && !vfin[b] {
+                        res_reps.clear();
+                        break;
+                    }
+                    if !res_reps.contains(&a) && !res_reps.contains(&b) {
+                        res_reps.push(if vfin[a] { a } else { b });
+                    }
+                }
+                if res_reps.is_empty() || !is_induced_dag(&proj, reps.len(), &res_reps) {
+                    continue;
+                }
+                res_reps.sort_unstable();
             }
+            let mut cseeds = Vec::new();
+            for op in ops {
+                let ts = op.target_slice();
+                if pairs
+                    .iter()
+                    .any(|&(u, l)| ts.contains(&(l as u32)) && !ts.contains(&(u as u32)))
+                {
+                    op.src_slice()
+                        .iter()
+                        .for_each(|&s| cseeds.push(map[s as usize]));
+                }
+            }
+            if !cseeds.is_empty() && !is_induced_dag(&proj, reps.len(), &cseeds) {
+                continue;
+            }
+            let resources: Vec<usize> = res_reps
+                .iter()
+                .enumerate()
+                .map(|(i, &r)| {
+                    rindex[reps[r]] = Some(i);
+                    reps[r]
+                })
+                .collect();
+            return Some(Self {
+                pairs,
+                resources,
+                lookup,
+                rindex,
+            });
         }
+        None
     }
 }
+
+fn build_reduced_ops(ops: &[CompactOp], keep: u32, elim: u32, eq: bool) -> Option<Vec<CompactOp>> {
+    let rw = |sl: &[u32]| -> SmallVec<[u32; 2]> {
+        let mut out: SmallVec<[u32; 2]> = SmallVec::new();
+        for &x in sl {
+            let y = if x == elim {
+                if eq {
+                    keep
+                } else {
+                    continue;
+                }
+            } else {
+                x
+            };
+            if !out.contains(&y) {
+                out.push(y);
+            }
+        }
+        out.sort_unstable();
+        out
+    };
+    let mut red = Vec::with_capacity(ops.len());
+    for &op in ops {
+        let (g, t, k) = (rw(op.guard_slice()), rw(op.target_slice()), [keep]);
+        let pd = op.is_delta()
+            && ((op.sources[0] == keep && op.sources[1] == elim)
+                || (op.sources[0] == elim && op.sources[1] == keep));
+        let no = CompactOp::from_slices(if pd { &k } else { op.src_slice() }, &g, &t);
+        let (ns, ng, nt) = (no.src_slice(), no.guard_slice(), no.target_slice());
+        if ns.iter().any(|x| ng.contains(x) || nt.contains(x)) || ng.iter().any(|x| nt.contains(x))
+        {
+            return None;
+        }
+        red.push(no);
+    }
+    Some(red)
+}
+
+/// Attempt exact synchronized-pair contraction on a flat L0 component, falling back
+/// to generalized pair-phase compression ([`pair_phases::try_eval_generalized_pair_phases`]).
+pub fn try_eval_synchronized_pair(
+    ops: &[CompactOp],
+    w: usize,
+    init: &[Nat],
+    steps: &Nat,
+    sv: Option<usize>,
+    bgt: &BitBudget,
+    dyn_en: bool,
+) -> Result<Option<EvalResult>, EvalError> {
+    if let Some((u, v)) = find_synchronized_pair(ops, w) {
+        let eq = init[u as usize] == init[v as usize];
+        let (lo, hi) = if init[u as usize] <= init[v as usize] {
+            (u, v)
+        } else {
+            (v, u)
+        };
+        if let Some(red_ops) = build_reduced_ops(ops, lo, hi, eq) {
+            let d = init[hi as usize].sub_checked(&init[lo as usize]).unwrap();
+            let mut red_init = init.to_vec();
+            if !eq {
+                red_init[hi as usize] = Nat::ZERO;
+            }
+            let stop_hi = !eq && sv == Some(hi as usize);
+            let rstop = if eq {
+                sv.map(|s| if s == hi as usize { lo as usize } else { s })
+            } else {
+                sv.filter(|&s| s != hi as usize)
+            };
+            let mut res = eval_l0_collaborative(&red_ops, w, &red_init, steps, rstop, bgt, dyn_en)?;
+            if eq {
+                res.values[hi as usize] = res.values[lo as usize].clone();
+            } else {
+                let lv = &res.values[lo as usize];
+                bgt.check_value_bits(lv.bit_len().max(d.bit_len()))?;
+                res.values[hi as usize] = lv.add_ref(&d);
+                bgt.check_value_bits(res.values[hi as usize].bit_len())?;
+                if stop_hi {
+                    (res.first_zero, res.terminated) = (StopResult::Never, false);
+                }
+            }
+            return Ok(Some(res));
+        }
+    }
+    if let Some(res) = pair_phases::try_eval_generalized_pair_phases(ops, w, init, steps, sv, bgt)?
+    {
+        return Ok(Some(res));
+    }
+    if let Some(res) = try_eval_sym_mask(ops, w, init, steps, sv, bgt)? {
+        return Ok(Some(res));
+    }
+    try_eval_core_cycle(ops, w, init, steps, sv, bgt)
+}
+
+fn row0(f: &[Nat], r: usize, w: usize) -> bool {
+    f[r * w..][..w].iter().all(Nat::is_zero)
+}
+
+fn try_eval_sym_mask(
+    ops: &[CompactOp],
+    w: usize,
+    init: &[Nat],
+    steps: &Nat,
+    sv: Option<usize>,
+    bgt: &BitBudget,
+) -> Result<Option<EvalResult>, EvalError> {
+    if w == 0 || w > 32 || steps <= &Nat::from_u64(8) || !ops.iter().any(CompactOp::is_delta) {
+        return Ok(None);
+    }
+    let (mut st, mut done, mut rem) = (init.to_vec(), Nat::ZERO, steps.clone());
+    for _ in 0..4 {
+        let m = MaskKey::from_state(&st);
+        let mut flat = vec![Nat::ZERO; w * w];
+        (0..w)
+            .filter(|&i| m.test(i))
+            .for_each(|i| flat[i * w + i] = Nat::ONE);
+        let (mut cur, mut ok) = (m.clone(), true);
+        for op in ops {
+            if op.guard_slice().iter().any(|&g| row0(&flat, g as usize, w)) {
+                continue;
+            }
+            let (lo, hi) = if op.is_delta() {
+                let (a, b) = (op.sources[0] as usize, op.sources[1] as usize);
+                if row0(&flat, a, w) || row0(&flat, b, w) {
+                    continue;
+                }
+                let (ra, rb) = (&flat[a * w..][..w], &flat[b * w..][..w]);
+                let (ab, ba) = (
+                    (0..w).all(|c| ra[c] <= rb[c]),
+                    (0..w).all(|c| rb[c] <= ra[c]),
+                );
+                if !ab && !ba {
+                    ok = false;
+                    break;
+                }
+                if ab {
+                    (a, Some(b))
+                } else {
+                    (b, Some(a))
+                }
+            } else {
+                (op.sources[0] as usize, None)
+            };
+            let amt = flat[lo * w..][..w].to_vec();
+            if amt.iter().all(Nat::is_zero) {
+                continue;
+            }
+            flat[lo * w..][..w].fill(Nat::ZERO);
+            clr(&mut cur, lo);
+            if let Some(h) = hi {
+                for c in 0..w {
+                    flat[h * w + c] = flat[h * w + c].sub_checked(&amt[c]).unwrap();
+                }
+                if row0(&flat, h, w) {
+                    clr(&mut cur, h);
+                }
+            }
+            for &t in op.target_slice() {
+                add_row(&mut flat[t as usize * w..][..w], &amt, bgt)?;
+                cur.set(t as usize);
+            }
+        }
+        if ok && cur == m {
+            let mat = flat_to_mat(flat, w, bgt)?;
+            return Ok(Some(shift_res(
+                eval_nat_matrix(&mat, &st, &rem, sv, bgt)?,
+                &done,
+            )));
+        }
+        step_ops_nat(ops, &mut st);
+        check_state_budget(&st, bgt)?;
+        done = done.add_u64(1);
+        rem = rem.sub_u64_checked(1).unwrap();
+        if sv.is_some_and(|s| st[s].is_zero()) {
+            return Ok(Some(mk_res(st, done, sv, Some(true))));
+        }
+        if rem.is_zero() {
+            return Ok(Some(mk_res(st, done, sv, Some(false))));
+        }
+    }
+    Ok(None)
+}
+
+fn try_eval_core_cycle(
+    ops: &[CompactOp],
+    w: usize,
+    init: &[Nat],
+    steps: &Nat,
+    sv: Option<usize>,
+    bgt: &BitBudget,
+) -> Result<Option<EvalResult>, EvalError> {
+    let ok_dims = w > 0 && w <= 16 && ops.len() <= 16 && steps >= &Nat::from_u64(32);
+    if !ok_dims || !ops.iter().any(CompactOp::is_delta) {
+        return Ok(None);
+    }
+    let mut is_core = vec![false; w];
+    ops.iter().for_each(|op| {
+        op.src_slice()
+            .iter()
+            .chain(op.guard_slice())
+            .for_each(|&v| is_core[v as usize] = true)
+    });
+    let (core_v, wo_v): (Vec<usize>, Vec<usize>) = (0..w).partition(|&v| is_core[v]);
+    let mut seen: FxHashMap<Vec<Nat>, usize> = FxHashMap::default();
+    let mut snaps: Vec<(Vec<Nat>, Vec<Nat>)> = Vec::new();
+    let mut st = init.to_vec();
+    for idx in 0..=48usize {
+        let ck: Vec<Nat> = core_v.iter().map(|&v| st[v].clone()).collect();
+        let wk: Vec<Nat> = wo_v.iter().map(|&v| st[v].clone()).collect();
+        if let Some(&t0) = seen.get(&ck) {
+            let (q, r) = steps
+                .sub_u64_checked(idx as u64)
+                .unwrap()
+                .div_rem_u64((idx - t0) as u64);
+            let ir = t0 + r as usize;
+            core_v
+                .iter()
+                .enumerate()
+                .for_each(|(ci, &cv)| st[cv] = snaps[ir].0[ci].clone());
+            for (wi, &wv) in wo_v.iter().enumerate() {
+                let cd = wk[wi].sub_checked(&snaps[t0].1[wi]).unwrap();
+                let rd = snaps[ir].1[wi].sub_checked(&snaps[t0].1[wi]).unwrap();
+                st[wv] = wk[wi].add_ref(&q.checked_mul_budget(&cd, bgt)?.add_ref(&rd));
+            }
+            check_state_budget(&st, bgt)?;
+            return Ok(Some(mk_res(st, steps.clone(), sv, None)));
+        }
+        seen.insert(ck.clone(), idx);
+        snaps.push((ck, wk));
+        if idx == 48 {
+            break;
+        }
+        step_ops_nat(ops, &mut st);
+        check_state_budget(&st, bgt)?;
+        if sv.is_some_and(|s| st[s].is_zero()) {
+            let done = Nat::from_u64(idx as u64 + 1);
+            return Ok(Some(mk_res(st, done, sv, Some(true))));
+        }
+    }
+    Ok(None)
+}
+// Synchronized-pair, deadcut, and wave7 frontier tests live in `tests/l0_pair_phases.rs` to stay under the LOC limit.
