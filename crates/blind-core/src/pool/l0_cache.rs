@@ -8,11 +8,13 @@ use crate::d0::guard_flow::PredicateEvalResult;
 use crate::d0::MaskKey;
 use crate::l0::bounds::try_prove_never_after_horizon;
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
+use crate::l0::grading::try_eval_graded;
 use crate::l0::pair::try_eval_synchronized_pair;
+use crate::l0::periodic_block::{try_eval_periodic_block, try_eval_quotient_components};
 use crate::l0::phase::eval_l0_collaborative;
 use crate::l0::plan::{
     any_delta_can_fire_ops, deg2_nonneg_horizon, eval_deg2_i128, probe_fast_deg12, DeltaPlan,
-    DormantPlan, FastProbe, L0Plan, L0PlanKind, PostPass1,
+    DormantPlan, FastProbe, L0Plan, L0PlanExt, L0PlanKind, PostPass1,
 };
 use crate::l0::resources::{eval_l0_component, eval_nat_matrix, eval_pure_d0};
 use crate::l0::returns::try_eval_finite_returns;
@@ -285,11 +287,11 @@ impl Pool {
                 first_zero: StopResult::Never,
                 terminated: false,
             }),
-            L0PlanKind::PureD0 => {
-                self.eval_pure_d0_cached(region.ir_hash, &plan.pruned_ops, w, initial, steps, sv)
+            L0PlanKind::PureD0(h) => {
+                self.eval_pure_d0_cached(*h, &plan.pruned_ops, w, initial, steps, sv)
             }
-            L0PlanKind::GuardedD0 => {
-                self.eval_guard_flow(region.ir_hash, &plan.pruned_ops, w, initial, steps, sv)
+            L0PlanKind::GuardedD0(h) => {
+                self.eval_guard_flow(*h, &plan.pruned_ops, w, initial, steps, sv)
             }
             L0PlanKind::LinearPass(mat) => {
                 if sv.is_none() {
@@ -319,7 +321,8 @@ impl Pool {
         let (budget, dyn_en) = (self.config.bit_budget, self.config.enable_dynamic_induction);
         let (ops, w) = (&plan.pruned_ops, plan.width);
         let (mut state, mut done, mut rem) = (initial.to_vec(), Nat::ZERO, steps.clone());
-        let (mut poly_cooldown, mut fast_tried) = (0usize, false);
+        let (mut poly_cooldown, mut fast_tried, mut w18_static_tried, mut w18_periodic_tried) =
+            (0usize, false, false, false);
 
         while !rem.is_zero() {
             if !plan.all_ops_reachable(&state) {
@@ -361,7 +364,7 @@ impl Pool {
                 done = done.add_ref(&pred.eval.steps);
                 rem = rem.sub_checked(&pred.eval.steps).unwrap();
                 state = pred.eval.values;
-                fast_tried = false;
+                (fast_tried, w18_static_tried, w18_periodic_tried) = (false, false, false);
                 continue;
             }
             match &dp.topology {
@@ -404,10 +407,54 @@ impl Pool {
                         match try_fast(&mut state, &mut done, &mut rem)? {
                             Some(Some(res)) => return Ok(res),
                             Some(None) => {
-                                poly_cooldown = 0;
+                                (poly_cooldown, w18_periodic_tried) = (0, false);
                                 continue;
                             }
                             None => fast_tried = true,
+                        }
+                    }
+                    if !w18_static_tried {
+                        w18_static_tried = true;
+                        if let L0PlanExt::Wave18(w18) = &dp.ext {
+                            if w18.periodic.quotient.disjoint_components.len() >= 2 {
+                                if let Some(tail) = try_eval_quotient_components(
+                                    &w18.periodic.quotient,
+                                    &state,
+                                    &rem,
+                                    sv,
+                                    &budget,
+                                    dyn_en,
+                                )? {
+                                    return Ok(combine_tail_checked(
+                                        ops, w, sv, &budget, &done, tail,
+                                    ));
+                                }
+                            }
+                            if let Some(gplan) = &w18.grading {
+                                if let Some(tail) =
+                                    try_eval_graded(ops, &state, &rem, sv, &budget, dyn_en, gplan)?
+                                {
+                                    return Ok(combine_tail_checked(
+                                        ops, w, sv, &budget, &done, tail,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if dyn_en && !w18_periodic_tried && rem > Nat::from_u64(16) {
+                        w18_periodic_tried = true;
+                        if let L0PlanExt::Wave18(w18) = &dp.ext {
+                            if let Some(tail) = try_eval_periodic_block(
+                                ops,
+                                &state,
+                                &rem,
+                                sv,
+                                &budget,
+                                dyn_en,
+                                &w18.periodic,
+                            )? {
+                                return Ok(combine_tail_checked(ops, w, sv, &budget, &done, tail));
+                            }
                         }
                     }
                     let burst = 8u64.min(rem.to_u64().unwrap_or(8));

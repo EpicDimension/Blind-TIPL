@@ -273,7 +273,7 @@ fn l0_plan_cache_parity_across_d0_guardflow_crt_returns_resources_dynamic() {
     let empty_plan = L0Plan::compile(&[], 2);
     assert!(matches!(empty_plan.kind, L0PlanKind::Empty));
     let d0_plan = L0Plan::compile(&[CompactOp::from_slices(&[0], &[], &[1])], 2);
-    assert!(matches!(d0_plan.kind, L0PlanKind::PureD0));
+    assert!(matches!(d0_plan.kind, L0PlanKind::PureD0(_)));
     let gf_plan = L0Plan::compile(
         &[
             CompactOp::from_slices(&[0], &[1], &[2]),
@@ -281,7 +281,7 @@ fn l0_plan_cache_parity_across_d0_guardflow_crt_returns_resources_dynamic() {
         ],
         4,
     );
-    assert!(matches!(gf_plan.kind, L0PlanKind::GuardedD0));
+    assert!(matches!(gf_plan.kind, L0PlanKind::GuardedD0(_)));
 }
 
 #[test]
@@ -327,4 +327,113 @@ fn l0_plan_cache_eviction_and_recook_under_tight_ram() {
         .evaluate(&hot_ir, &init, &Nat::from_u64(600), Some(0))
         .unwrap();
     assert_eq!(again, expected);
+}
+
+#[test]
+fn l0_plan_cache_pid_51377407_cascaded_stripped_guard_and_fuzz() {
+    use blind_codec::decode;
+    use blind_ir::lower_tree;
+
+    let l0_lim = Limits::l0();
+    let d1_lim = Limits {
+        max_depth: Some(1),
+        ..Limits::default()
+    };
+    let mut pool = Pool::default();
+    let budget = pool.config().bit_budget;
+
+    // 1. Exact reproducer from 15,000-PID fuzz campaign: PID=51377407 (max_depth=1).
+    let ir = lower_tree(&decode(&Nat::from_u64(51_377_407), &d1_lim, None).unwrap()).unwrap();
+    let plan = pool.get_or_compile_l0_plan(ir.ir_hash, ir.flat_ops().unwrap(), ir.width);
+    assert!(plan.stripped_guards.contains(&1));
+    assert!(plan.stripped_guards.contains(&5));
+
+    for init_u64 in [
+        [1u64, 1, 2, 0, 0, 0],
+        [1, 1, 2, 0, 0, 1],
+        [1, 0, 2, 0, 0, 0],
+        [3, 1, 5, 0, 0, 0],
+        [3, 0, 5, 1, 2, 0],
+        [3, 1, 5, 1, 2, 4],
+    ] {
+        let init: Vec<Nat> = init_u64.iter().map(|&v| Nat::from_u64(v)).collect();
+        for &t in &[1u64, 8, 9, 19, 35] {
+            let tn = Nat::from_u64(t);
+            for sv in [None, Some(0), Some(2), Some(5)] {
+                let fast = pool.evaluate(&ir, &init, &tn, sv).unwrap();
+                let lit = eval_region_literal(&ir, &init, &tn, sv, &budget).unwrap();
+                assert_eq!(
+                    (&fast.values, &fast.steps, fast.terminated),
+                    (&lit.values, &lit.steps, lit.terminated),
+                    "PID 51377407 mismatch init={init_u64:?} t={t} sv={sv:?}"
+                );
+                if lit.terminated {
+                    assert_eq!(fast.first_zero, lit.first_zero);
+                }
+            }
+        }
+    }
+
+    // 2. Broad L0 differential fuzz across 2,500 PIDs (L0 + max_depth=1 around 51,377,407).
+    let mut tested = 0usize;
+    let ranges: [(u64, u64, &Limits); 3] = [
+        (1, 1_500, &l0_lim),
+        (154_000, 154_600, &l0_lim),
+        (51_377_000, 51_377_600, &d1_lim),
+    ];
+    for (start, end, lim) in ranges {
+        for p in start..end {
+            let Ok(nodes) = decode(&Nat::from_u64(p), lim, None) else {
+                continue;
+            };
+            let Ok(ir) = lower_tree(&nodes) else {
+                continue;
+            };
+            let w = ir.width;
+            if w == 0 || w > 12 {
+                continue;
+            }
+            tested += 1;
+            let mut init = vec![Nat::ZERO; w];
+            for (i, slot) in init.iter_mut().enumerate() {
+                let h = p
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(i as u64 * 17);
+                if (h & 3) != 0 {
+                    *slot = Nat::from_u64((h >> 3) % 5 + 1);
+                }
+            }
+            for &t in &[9u64, 21] {
+                let tn = Nat::from_u64(t);
+                for sv in [None, Some((p as usize) % w)] {
+                    let fast = pool.evaluate(&ir, &init, &tn, sv).unwrap();
+                    let lit = eval_region_literal(&ir, &init, &tn, sv, &budget).unwrap();
+                    assert_eq!(
+                        (&fast.values, &fast.steps, fast.terminated),
+                        (&lit.values, &lit.steps, lit.terminated),
+                        "fuzz mismatch PID={p} init={init:?} t={t} sv={sv:?}"
+                    );
+                    if lit.terminated {
+                        assert_eq!(fast.first_zero, lit.first_zero);
+                    }
+                }
+            }
+        }
+    }
+    assert!(tested >= 1_500);
+
+    // 3. Verify Wave 18 L0PlanExt (grading + periodic_block) runs cleanly via Pool::evaluate.
+    let graded_ir = lower_tree(&decode(&Nat::from_u64(159_582), &l0_lim, None).unwrap()).unwrap();
+    let g_init: Vec<Nat> = (0..graded_ir.width)
+        .map(|i| Nat::from_u64((i as u64) + 3))
+        .collect();
+    let g_fast = pool
+        .evaluate(&graded_ir, &g_init, &Nat::from_u64(40), Some(0))
+        .unwrap();
+    let g_lit =
+        eval_region_literal(&graded_ir, &g_init, &Nat::from_u64(40), Some(0), &budget).unwrap();
+    assert_eq!(
+        (&g_fast.values, &g_fast.steps, g_fast.terminated),
+        (&g_lit.values, &g_lit.steps, g_lit.terminated)
+    );
 }

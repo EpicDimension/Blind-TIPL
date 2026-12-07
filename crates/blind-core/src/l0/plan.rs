@@ -9,14 +9,24 @@ use blind_ir::{
 use smallvec::SmallVec;
 
 use crate::d0::{MaskKey, NatMatrix};
+use crate::l0::grading::{compile_grading_plan, GradingPlan};
+use crate::l0::periodic_block::{compile_periodic_block_plan, PeriodicBlockPlan};
 use crate::literal::{check_state_budget, try_step_ops_u64};
 use crate::types::{EvalError, EvalResult, StopResult};
 
-/// Extensible hook for additional static L0 plans (e.g., Wave 18 grading / periodic blocks).
+/// Precompiled Wave 18 `GeneralL0` plans cached once inside [`L0Plan`].
+#[derive(Clone, Debug)]
+pub struct Wave18Plan {
+    pub periodic: PeriodicBlockPlan,
+    pub grading: Option<GradingPlan>,
+}
+
+/// Extensible hook for additional static L0 plans (Wave 18 grading / quotient / periodic blocks).
 #[derive(Clone, Debug, Default)]
 pub enum L0PlanExt {
     #[default]
     None,
+    Wave18(Box<Wave18Plan>),
 }
 
 /// Precompiled dormant-delta D0 trigger cone and non-delta subprogram.
@@ -50,8 +60,8 @@ pub struct DeltaPlan {
 #[derive(Clone, Debug)]
 pub enum L0PlanKind {
     Empty,
-    PureD0,
-    GuardedD0,
+    PureD0(IrHash),
+    GuardedD0(IrHash),
     LinearPass(NatMatrix),
     Delta(DeltaPlan),
 }
@@ -62,6 +72,8 @@ pub struct L0Plan {
     pub width: usize,
     pub raw_ops: Vec<CompactOp>,
     pub pruned_ops: Vec<CompactOp>,
+    pub stripped_guard_mask: u64,
+    pub stripped_guards: SmallVec<[u16; 8]>,
     pub op_req_masks: Vec<u64>,
     pub op_tgt_masks: Vec<u64>,
     pub kind: L0PlanKind,
@@ -69,12 +81,38 @@ pub struct L0Plan {
 
 impl L0Plan {
     /// Compile all input-independent L0 structural facts once for reuse across warm evaluations.
-    /// `pruned_ops` and `kind` assume `all_ops_reachable(state)` holds (all read-only guards > 0).
+    /// `pruned_ops` and `kind` assume `all_ops_reachable(state)` holds (every stripped read-only
+    /// guard across all strip+prune iterations is `> 0`, and every surviving op is reachable).
     #[must_use]
     pub fn compile(ops: &[CompactOp], width: usize) -> Self {
         let raw_ops = prune_dead_at_cut(ops, width);
+        let mut cur = raw_ops.clone();
+        let mut stripped_guard_mask = 0u64;
+        let mut stripped_guards: SmallVec<[u16; 8]> = SmallVec::new();
+        loop {
+            let (stripped, chg) = strip_readonly_guards(&cur, width);
+            if !chg {
+                break;
+            }
+            for (before, after) in cur.iter().zip(&stripped) {
+                if before.nguard != after.nguard {
+                    for &g in before.guard_slice() {
+                        if !after.guard_slice().contains(&g) {
+                            if width <= 64 {
+                                stripped_guard_mask |= 1u64 << g;
+                            }
+                            let gu16 = g as u16;
+                            if !stripped_guards.contains(&gu16) {
+                                stripped_guards.push(gu16);
+                            }
+                        }
+                    }
+                }
+            }
+            cur = prune_dead_at_cut(&stripped, width);
+        }
         let (op_req_masks, op_tgt_masks) = if width <= 64 {
-            let req = raw_ops
+            let req = cur
                 .iter()
                 .map(|op| {
                     op.src_slice()
@@ -83,7 +121,7 @@ impl L0Plan {
                         .fold(0u64, |m, &v| m | (1u64 << v))
                 })
                 .collect();
-            let tgt = raw_ops
+            let tgt = cur
                 .iter()
                 .map(|op| op.target_slice().iter().fold(0u64, |m, &v| m | (1u64 << v)))
                 .collect();
@@ -91,21 +129,14 @@ impl L0Plan {
         } else {
             (Vec::new(), Vec::new())
         };
-        let mut cur = raw_ops.clone();
-        loop {
-            let (stripped, chg) = strip_readonly_guards(&cur, width);
-            if !chg {
-                break;
-            }
-            cur = prune_dead_at_cut(&stripped, width);
-        }
         let kind = if cur.is_empty() {
             L0PlanKind::Empty
         } else if !cur.iter().any(CompactOp::is_delta) {
+            let h = region_from_flat_ops(cur.clone(), width).ir_hash;
             if cur.iter().any(|op| op.nguard > 0) {
-                L0PlanKind::GuardedD0
+                L0PlanKind::GuardedD0(h)
             } else {
-                L0PlanKind::PureD0
+                L0PlanKind::PureD0(h)
             }
         } else if let Some(rows) = resolve_unguarded_linear_pass(&cur, width, &vec![false; width]) {
             L0PlanKind::LinearPass(nat_matrix_from_rows(rows, width))
@@ -123,13 +154,17 @@ impl L0Plan {
             let d0_sub_ops: Vec<CompactOp> =
                 cur.iter().copied().filter(|op| !op.is_delta()).collect();
             let d0_sub_hash = region_from_flat_ops(d0_sub_ops.clone(), width).ir_hash;
-            let (pair_capable, returns_capable) = if matches!(topology, L0Topology::GeneralL0) {
+            let (pair_capable, returns_capable, ext) = if matches!(topology, L0Topology::GeneralL0)
+            {
+                let periodic = compile_periodic_block_plan(&cur, width);
+                let grading = compile_grading_plan(&cur, width);
                 (
                     find_synchronized_pair(&cur, width).is_some(),
                     is_returns_eligible(&cur, width),
+                    L0PlanExt::Wave18(Box::new(Wave18Plan { periodic, grading })),
                 )
             } else {
-                (false, false)
+                (false, false, L0PlanExt::None)
             };
             L0PlanKind::Delta(DeltaPlan {
                 topology,
@@ -142,13 +177,15 @@ impl L0Plan {
                 },
                 pair_capable,
                 returns_capable,
-                ext: L0PlanExt::None,
+                ext,
             })
         };
         Self {
             width,
             raw_ops,
             pruned_ops: cur,
+            stripped_guard_mask,
+            stripped_guards,
             op_req_masks,
             op_tgt_masks,
             kind,
@@ -159,7 +196,7 @@ impl L0Plan {
     pub fn approx_bytes(&self) -> usize {
         let op_sz = core::mem::size_of::<CompactOp>();
         let kind_bytes = match &self.kind {
-            L0PlanKind::Empty | L0PlanKind::PureD0 | L0PlanKind::GuardedD0 => 0,
+            L0PlanKind::Empty | L0PlanKind::PureD0(_) | L0PlanKind::GuardedD0(_) => 0,
             L0PlanKind::LinearPass(m) => m.approx_bytes(),
             L0PlanKind::Delta(dp) => {
                 let topo_b = match &dp.topology {
@@ -174,8 +211,27 @@ impl L0Plan {
                     Some(PostPass1::ReducedOps(ops)) => ops.capacity() * op_sz,
                     None => 0,
                 };
+                let ext_b = match &dp.ext {
+                    L0PlanExt::None => 0,
+                    L0PlanExt::Wave18(w18) => {
+                        core::mem::size_of::<Wave18Plan>()
+                            + w18.periodic.quotient.core_ops.capacity() * op_sz
+                            + w18
+                                .periodic
+                                .quotient
+                                .disjoint_components
+                                .iter()
+                                .map(|c| c.ops.capacity() * op_sz + 64)
+                                .sum::<usize>()
+                            + w18
+                                .grading
+                                .as_ref()
+                                .map_or(0, |g| g.layers.len() * 128 + 64)
+                    }
+                };
                 topo_b
                     + pp1_b
+                    + ext_b
                     + (dp.dormant.delta_cone.capacity() + dp.dormant.d0_sub_ops.capacity()) * op_sz
             }
         };
@@ -185,8 +241,9 @@ impl L0Plan {
             + kind_bytes
     }
 
-    /// Fast register-only reachability check: returns `true` iff every op in `raw_ops` is
-    /// reachable from `state` (in particular, all read-only guards are strictly positive).
+    /// Fast register-only soundness & reachability check: returns `true` iff every stripped
+    /// read-only guard across all strip+prune iterations is strictly positive in `state`, AND
+    /// every op in `pruned_ops` is monotone-reachable from `state`.
     #[inline]
     #[must_use]
     pub fn all_ops_reachable(&self, state: &[Nat]) -> bool {
@@ -195,6 +252,9 @@ impl L0Plan {
                 .iter()
                 .enumerate()
                 .fold(0u64, |m, (i, v)| m | (u64::from(!v.is_zero()) << i));
+            if (reach & self.stripped_guard_mask) != self.stripped_guard_mask {
+                return false;
+            }
             loop {
                 let prev = reach;
                 for (&req, &tgt) in self.op_req_masks.iter().zip(&self.op_tgt_masks) {
@@ -208,6 +268,13 @@ impl L0Plan {
             }
             return self.op_req_masks.iter().all(|&req| (reach & req) == req);
         }
+        if self
+            .stripped_guards
+            .iter()
+            .any(|&g| state[g as usize].is_zero())
+        {
+            return false;
+        }
         let mut reach: SmallVec<[bool; 128]> = state.iter().map(|v| !v.is_zero()).collect();
         let ok = |op: &CompactOp, r: &[bool]| {
             op.guard_slice().iter().all(|&g| r[g as usize])
@@ -215,7 +282,7 @@ impl L0Plan {
         };
         while {
             let mut chg = false;
-            for op in &self.raw_ops {
+            for op in &self.pruned_ops {
                 if ok(op, &reach) {
                     for &t in op.target_slice() {
                         chg |= !core::mem::replace(&mut reach[t as usize], true);
@@ -224,7 +291,7 @@ impl L0Plan {
             }
             chg
         } {}
-        self.raw_ops.iter().all(|op| ok(op, &reach))
+        self.pruned_ops.iter().all(|op| ok(op, &reach))
     }
 
     /// Exact intra-pass check: returns `true` iff at least one delta op fires in the next pass.
