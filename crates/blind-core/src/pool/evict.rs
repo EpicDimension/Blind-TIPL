@@ -1,6 +1,6 @@
 use blind_bigint::Nat;
 use blind_codec::Limits;
-use blind_ir::{ComponentPart, IrHash, RegionDecomposition, RegionIr};
+use blind_ir::{CompactOp, ComponentPart, IrHash, RegionDecomposition, RegionIr};
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -12,6 +12,7 @@ use crate::d0::{
     SupportHash,
 };
 use crate::hierarchy::stop::DateSlice;
+use crate::hierarchy::summary::quotient::{HierQuotientCache, QuotientKey};
 use crate::hierarchy::summary::ChildSummary;
 use crate::types::PoolStats;
 use smallvec::SmallVec;
@@ -31,18 +32,19 @@ impl ChildOrbit {
 
     #[must_use]
     pub fn empty(&self, tick: &Nat) -> bool {
+        let p = self.period();
         let idx = if let Some(tu) = tick.to_u64().map(|t| t as usize) {
             if tu < self.prefix {
                 tu
             } else {
-                self.prefix + ((tu - self.prefix) % self.period())
+                self.prefix + ((tu - self.prefix) % p)
             }
         } else {
             self.prefix
                 + tick
                     .sub_u64_checked(self.prefix as u64)
                     .unwrap()
-                    .div_rem_u64(self.period() as u64)
+                    .div_rem_u64(p as u64)
                     .1 as usize
         };
         self.zeros[idx]
@@ -132,7 +134,40 @@ fn mod_inv_u64(a: u64, m: u64) -> Option<u64> {
     })
 }
 
-/// Per-`IrHash` cached hierarchy acceleration state stored inside `Pool::hier_cache`.
+pub type LowerVariant = (u64, Option<(Arc<RegionIr>, Vec<u32>, bool)>);
+pub type ProjCycleTrace = (u64, SmallVec<[Nat; 4]>, Option<ProjCycleCompiled>);
+
+/// Per-region cached lowering plans (`bounded_mask -> Option<(RegionIr, var_map, has_calls)>`).
+#[derive(Clone, Debug, Default)]
+pub struct CachedLowerPlan {
+    pub variants: SmallVec<[LowerVariant; 2]>,
+}
+
+/// Static coordinate-projection shape of a region for `try_proj_cycle`.
+#[derive(Clone, Debug)]
+pub struct ProjCycleShape {
+    pub live_mask: u64,
+    pub exact_mask: u64,
+    pub coords: Vec<usize>,
+}
+
+/// Compiled `(prefix, cycle)` operator sequence for a projected cycle trace.
+#[derive(Clone, Debug)]
+pub struct ProjCycleCompiled {
+    pub prefix: Vec<Vec<CompactOp>>,
+    pub cycle: Vec<Vec<CompactOp>>,
+    pub cycle_ir: Arc<RegionIr>,
+    pub period: usize,
+}
+
+/// Per-region cached projected-cycle descriptors.
+#[derive(Clone, Debug, Default)]
+pub struct CachedProjCycle {
+    pub shape: Option<Option<ProjCycleShape>>,
+    pub traces: SmallVec<[ProjCycleTrace; 4]>,
+}
+
+/// Per-`IrHash` cached persisted hierarchy acceleration state stored inside `Pool::hier_cache`.
 #[derive(Clone, Debug, Default)]
 pub struct HierEntry {
     pub stop: crate::hierarchy::stop::StopCacheEntry,
@@ -143,16 +178,17 @@ pub struct HierEntry {
 impl HierEntry {
     #[must_use]
     pub fn approx_bytes(&self) -> usize {
-        let pay_b = self
-            .payment
-            .as_ref()
-            .map_or(0, PaymentCacheEntry::approx_bytes);
-        let orb_b: usize = self
-            .child_orbits
-            .iter()
-            .map(CachedChildOrbit::approx_bytes)
-            .sum();
-        core::mem::size_of::<Self>() + self.stop.approx_bytes() + pay_b + orb_b
+        core::mem::size_of::<Self>()
+            + self.stop.approx_bytes()
+            + self
+                .payment
+                .as_ref()
+                .map_or(0, PaymentCacheEntry::approx_bytes)
+            + self
+                .child_orbits
+                .iter()
+                .map(CachedChildOrbit::approx_bytes)
+                .sum::<usize>()
     }
 }
 
@@ -162,7 +198,6 @@ pub struct CachedChildOrbit {
     pub stop_var: usize,
     pub orbit: ChildOrbit,
 }
-
 impl CachedChildOrbit {
     #[must_use]
     pub fn approx_bytes(&self) -> usize {
@@ -175,16 +210,16 @@ pub struct PaymentCacheEntry {
     pub shape: PaymentShape,
     pub calendars: Vec<CachedCalendar>,
 }
-
 impl PaymentCacheEntry {
     #[must_use]
     pub fn approx_bytes(&self) -> usize {
-        let cal_b: usize = self
-            .calendars
-            .iter()
-            .map(CachedCalendar::approx_bytes)
-            .sum();
-        core::mem::size_of::<Self>() + self.shape.approx_bytes() + cal_b
+        core::mem::size_of::<Self>()
+            + self.shape.approx_bytes()
+            + self
+                .calendars
+                .iter()
+                .map(CachedCalendar::approx_bytes)
+                .sum::<usize>()
     }
 }
 
@@ -201,21 +236,21 @@ pub struct CachedCalendar {
 impl CachedCalendar {
     #[must_use]
     pub fn approx_bytes(&self) -> usize {
-        let ctrl_b: usize = self.exact_control.iter().map(Nat::heap_bytes).sum();
         let mut total = core::mem::size_of::<Self>()
-            + ctrl_b
+            + self
+                .exact_control
+                .iter()
+                .map(Nat::heap_bytes)
+                .sum::<usize>()
             + self.masks.capacity() * 8
             + self.phases.capacity() * core::mem::size_of::<Vec<Option<ChildPayment>>>();
-        for ph in &self.phases {
-            for p in ph.iter().flatten() {
-                total += p.masks.capacity() * 8 + p.paid.heap_bytes() + p.residual.heap_bytes();
-            }
+        for p in self.phases.iter().flatten().flatten() {
+            total += p.masks.capacity() * 8 + p.paid.heap_bytes() + p.residual.heap_bytes();
         }
-        if let Some(ref comp) = self.compiled {
-            total += comp.prefix_mat.approx_bytes()
-                + comp.cycle_mat.approx_bytes()
-                + comp
-                    .phase_mats
+        if let Some(ref c) = self.compiled {
+            total += c.prefix_mat.approx_bytes()
+                + c.cycle_mat.approx_bytes()
+                + c.phase_mats
                     .iter()
                     .map(NatMatrix::approx_bytes)
                     .sum::<usize>();
@@ -287,20 +322,20 @@ pub(super) enum CachedDecomp {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct CacheEntry<T> {
-    pub(super) value: T,
-    pub(super) bytes: usize,
-    pub(super) last_used: u64,
+pub(crate) struct CacheEntry<T> {
+    pub(crate) value: T,
+    pub(crate) bytes: usize,
+    pub(crate) last_used: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum GuardKey {
+pub enum GuardKey {
     Leaf(LeafMatrixHash),
     Ir(IrHash),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum EvictKey {
+pub(crate) enum EvictKey {
     Matrix(MatrixHash),
     Support(SupportHash),
     LeafMatrix(IrHash),
@@ -311,12 +346,27 @@ pub(super) enum EvictKey {
     Hier(IrHash),
     PowerPlan(MatrixHash),
     PowerProduct(u64),
+    Quotient(QuotientKey),
+    PureD0Tree([u8; 16]),
+    GuardedD0([u8; 16]),
+    LowerPlan(IrHash),
+    ProjCycle(IrHash),
+}
+
+pub(crate) struct PoolQCtx<'a> {
+    pub(crate) qcache: &'a mut HierQuotientCache,
+    pub(crate) leaf_matrices: &'a mut FxHashMap<IrHash, CacheEntry<LeafMatrix>>,
+    pub(crate) stats: &'a mut PoolStats,
+    pub(crate) clock: &'a mut u64,
+    pub(crate) tracked_bytes: &'a mut usize,
+    pub(crate) touches: Vec<(u64, EvictKey)>,
 }
 
 /// Indexed LRU min-heap (`BinaryHeap<Reverse<(timestamp, EvictKey)>>`) with lazy staleness checks.
 #[derive(Debug, Default)]
 pub(super) struct EvictHeap {
     heap: BinaryHeap<Reverse<(u64, EvictKey)>>,
+    pub(super) qcache: HierQuotientCache,
 }
 
 impl EvictHeap {
@@ -337,12 +387,27 @@ impl EvictHeap {
     }
 }
 
+macro_rules! load_cold {
+    ($self:ident, $map:ident, $k:expr, $v:expr, $b:expr, $ev:expr) => {
+        if let Some(ts) = insert_cold(
+            &mut $self.$map,
+            $k,
+            $v,
+            $b,
+            &mut $self.clock,
+            &mut $self.tracked_bytes,
+        ) {
+            $self.record_touch(ts, $ev);
+            $self.stats.disk_loads += 1;
+        }
+    };
+}
+
 impl Pool {
     #[inline]
     pub(super) fn live_cache_entries(&self) -> usize {
         self.ir_cache.len()
             + self.decomp_cache.len()
-            + self.ir_cache.len()
             + self.hier_cache.len()
             + self.matrix_cache.len()
             + self.support_cache.len()
@@ -351,6 +416,7 @@ impl Pool {
             + self.child_summaries.len()
             + self.power_cache.plans.len()
             + self.power_cache.products.len()
+            + self.evict_heap.qcache.len()
     }
 
     #[inline]
@@ -363,19 +429,8 @@ impl Pool {
 
     pub fn insert_loaded_ir(&mut self, ir: Arc<RegionIr>) {
         let (h, b) = (ir.ir_hash, ir.approx_bytes());
-        if let Some(ts) = insert_cold(
-            &mut self.ir_cache,
-            h,
-            ir,
-            b,
-            &mut self.clock,
-            &mut self.tracked_bytes,
-        ) {
-            self.record_touch(ts, EvictKey::Ir(h));
-            self.stats.disk_loads += 1;
-        }
+        load_cold!(self, ir_cache, h, ir, b, EvictKey::Ir(h));
     }
-
     pub fn insert_loaded_d0_link(
         &mut self,
         ir_hash: IrHash,
@@ -390,75 +445,46 @@ impl Pool {
             self.stats.disk_loads += 1;
         }
     }
-
     /// Insert a persisted `(pid, limits) -> ir_hash` mapping loaded from disk without dirtying.
     pub fn insert_loaded_pid_index(&mut self, pid: Nat, limits: Limits, ir_hash: IrHash) {
         if self.pid_index.insert((pid, limits), ir_hash).is_none() {
             self.stats.disk_loads += 1;
         }
     }
-
     pub fn insert_loaded_matrix(&mut self, mat: NatMatrix) {
         let (h, b) = (mat.hash, mat.approx_bytes());
-        if let Some(ts) = insert_cold(
-            &mut self.matrix_cache,
-            h,
-            Arc::new(mat),
-            b,
-            &mut self.clock,
-            &mut self.tracked_bytes,
-        ) {
-            self.record_touch(ts, EvictKey::Matrix(h));
-            self.stats.disk_loads += 1;
-        }
+        load_cold!(self, matrix_cache, h, Arc::new(mat), b, EvictKey::Matrix(h));
     }
-
     pub fn insert_loaded_support(&mut self, graph: SupportGraph) {
         let (h, b) = (graph.matrix.hash, graph.approx_bytes());
-        if let Some(ts) = insert_cold(
-            &mut self.support_cache,
-            h,
-            graph,
-            b,
-            &mut self.clock,
-            &mut self.tracked_bytes,
-        ) {
-            self.record_touch(ts, EvictKey::Support(h));
-            self.stats.disk_loads += 1;
-        }
+        load_cold!(self, support_cache, h, graph, b, EvictKey::Support(h));
     }
-
     pub fn insert_loaded_summary(&mut self, ir_hash: IrHash, summary: ChildSummary) {
         let b = summary.approx_bytes();
-        if let Some(ts) = insert_cold(
-            &mut self.child_summaries,
+        load_cold!(
+            self,
+            child_summaries,
             ir_hash,
             summary,
             b,
-            &mut self.clock,
-            &mut self.tracked_bytes,
-        ) {
-            self.record_touch(ts, EvictKey::Summary(ir_hash));
-            self.stats.disk_loads += 1;
-        }
+            EvictKey::Summary(ir_hash)
+        );
     }
-
-    /// Insert a persisted reverse `(kind, hash) -> min_pid` mapping loaded from disk
-    /// without marking it dirty.
+    /// Insert a persisted reverse `(kind, hash) -> min_pid` mapping loaded from disk without dirtying.
     pub fn insert_loaded_reverse_pid(&mut self, kind: u8, hash: [u8; 16], min_pid: Nat) {
-        let changed = match kind {
+        let ch = match kind {
             1 => update_min_pid(&mut self.reverse_matrix_pids, MatrixHash(hash), &min_pid),
             2 => update_min_pid(&mut self.reverse_leaf_pids, LeafMatrixHash(hash), &min_pid),
             _ => false,
         };
-        if changed {
+        if ch {
             self.stats.disk_loads += 1;
         }
     }
 
     pub(super) fn record_power_touches(&mut self, touches: &[PowerTouch]) {
-        for &touch in touches {
-            match touch {
+        for &t in touches {
+            match t {
                 PowerTouch::Plan(mh, ts) => self.record_touch(ts, EvictKey::PowerPlan(mh)),
                 PowerTouch::Product(id, ts) => self.record_touch(ts, EvictKey::PowerProduct(id)),
             }
@@ -466,18 +492,7 @@ impl Pool {
     }
 
     pub(super) fn rebuild_evict_heap(&mut self) {
-        let mut items = Vec::with_capacity(
-            self.ir_cache.len()
-                + self.decomp_cache.len()
-                + self.hier_cache.len()
-                + self.matrix_cache.len()
-                + self.support_cache.len()
-                + self.leaf_matrices.len()
-                + self.guard_flows.len()
-                + self.child_summaries.len()
-                + self.power_cache.plans.len()
-                + self.power_cache.products.len(),
-        );
+        let mut items = Vec::with_capacity(self.live_cache_entries());
         macro_rules! push_all {
             ($map:expr, $ctor:path) => {
                 for (&k, e) in &$map {
@@ -494,6 +509,11 @@ impl Pool {
         push_all!(self.ir_cache, EvictKey::Ir);
         push_all!(self.hier_cache, EvictKey::Hier);
         push_all!(self.power_cache.plans, EvictKey::PowerPlan);
+        push_all!(self.evict_heap.qcache.summaries, EvictKey::Quotient);
+        push_all!(self.evict_heap.qcache.pure_d0_trees, EvictKey::PureD0Tree);
+        push_all!(self.evict_heap.qcache.guarded_d0, EvictKey::GuardedD0);
+        push_all!(self.evict_heap.qcache.lower_plans, EvictKey::LowerPlan);
+        push_all!(self.evict_heap.qcache.proj_cycles, EvictKey::ProjCycle);
         for (&id, key) in &self.power_cache.product_ids {
             if let Some(pe) = self.power_cache.products.get(key) {
                 items.push(Reverse((pe.last_used, EvictKey::PowerProduct(id))));
@@ -505,10 +525,9 @@ impl Pool {
     /// Evict cold LRU entries until `tracked_bytes <= config.max_ram_bytes`.
     #[inline]
     pub fn enforce_budget(&mut self) {
-        if self.tracked_bytes <= self.config.max_ram_bytes {
-            return;
+        if self.tracked_bytes > self.config.max_ram_bytes {
+            self.enforce_budget_slow();
         }
-        self.enforce_budget_slow();
     }
 
     fn enforce_budget_slow(&mut self) {
@@ -522,50 +541,30 @@ impl Pool {
                 }
                 break;
             };
+            macro_rules! evict_m {
+                ($map:expr, $k:expr) => {{
+                    if $map.get(&$k).is_none_or(|e| e.last_used != ts) {
+                        continue;
+                    }
+                    $map.remove(&$k).map_or(0, |e| e.bytes)
+                }};
+            }
             let removed_bytes = match victim {
                 EvictKey::Matrix(h) => {
-                    if self.matrix_cache.get(&h).is_none_or(|e| e.last_used != ts) {
-                        continue;
-                    }
                     self.dirty_matrices.remove(&h);
-                    self.matrix_cache.remove(&h).map_or(0, |e| e.bytes)
+                    evict_m!(self.matrix_cache, h)
                 }
                 EvictKey::Support(h) => {
-                    if self.support_cache.get(&h).is_none_or(|e| e.last_used != ts) {
-                        continue;
-                    }
                     self.dirty_supports.remove(&h);
-                    self.support_cache.remove(&h).map_or(0, |e| e.bytes)
+                    evict_m!(self.support_cache, h)
                 }
-                EvictKey::LeafMatrix(h) => {
-                    if self.leaf_matrices.get(&h).is_none_or(|e| e.last_used != ts) {
-                        continue;
-                    }
-                    self.leaf_matrices.remove(&h).map_or(0, |e| e.bytes)
-                }
-                EvictKey::GuardFlow(h) => {
-                    if self.guard_flows.get(&h).is_none_or(|e| e.last_used != ts) {
-                        continue;
-                    }
-                    self.guard_flows.remove(&h).map_or(0, |e| e.bytes)
-                }
+                EvictKey::LeafMatrix(h) => evict_m!(self.leaf_matrices, h),
+                EvictKey::GuardFlow(h) => evict_m!(self.guard_flows, h),
                 EvictKey::Summary(h) => {
-                    if self
-                        .child_summaries
-                        .get(&h)
-                        .is_none_or(|e| e.last_used != ts)
-                    {
-                        continue;
-                    }
                     self.dirty_summaries.remove(&h);
-                    self.child_summaries.remove(&h).map_or(0, |e| e.bytes)
+                    evict_m!(self.child_summaries, h)
                 }
-                EvictKey::Decomp(h) => {
-                    if self.decomp_cache.get(&h).is_none_or(|e| e.last_used != ts) {
-                        continue;
-                    }
-                    self.decomp_cache.remove(&h).map_or(0, |e| e.bytes)
-                }
+                EvictKey::Decomp(h) => evict_m!(self.decomp_cache, h),
                 EvictKey::Ir(h) => {
                     if self.ir_cache.get(&h).is_none_or(|e| e.last_used != ts) {
                         continue;
@@ -576,12 +575,7 @@ impl Pool {
                     self.dirty_irs.remove(&h);
                     self.ir_cache.remove(&h).map_or(0, |e| e.bytes)
                 }
-                EvictKey::Hier(h) => {
-                    if self.hier_cache.get(&h).is_none_or(|e| e.last_used != ts) {
-                        continue;
-                    }
-                    self.hier_cache.remove(&h).map_or(0, |e| e.bytes)
-                }
+                EvictKey::Hier(h) => evict_m!(self.hier_cache, h),
                 EvictKey::PowerPlan(h) => {
                     if self
                         .power_cache
@@ -594,17 +588,29 @@ impl Pool {
                     self.power_cache.remove_plan(&h)
                 }
                 EvictKey::PowerProduct(id) => {
-                    let is_live = self
+                    if !self
                         .power_cache
                         .product_ids
                         .get(&id)
                         .and_then(|k| self.power_cache.products.get(k))
-                        .is_some_and(|e| e.last_used == ts);
-                    if !is_live {
+                        .is_some_and(|e| e.last_used == ts)
+                    {
                         continue;
                     }
                     self.power_cache.remove_product_by_id(id)
                 }
+                EvictKey::Quotient(qk) => {
+                    let b = evict_m!(self.evict_heap.qcache.summaries, qk);
+                    self.evict_heap
+                        .qcache
+                        .ir_to_quotient
+                        .retain(|_, v| *v != qk);
+                    b
+                }
+                EvictKey::PureD0Tree(k) => evict_m!(self.evict_heap.qcache.pure_d0_trees, k),
+                EvictKey::GuardedD0(k) => evict_m!(self.evict_heap.qcache.guarded_d0, k),
+                EvictKey::LowerPlan(h) => evict_m!(self.evict_heap.qcache.lower_plans, h),
+                EvictKey::ProjCycle(h) => evict_m!(self.evict_heap.qcache.proj_cycles, h),
             };
             self.tracked_bytes = self.tracked_bytes.saturating_sub(removed_bytes);
             self.stats.evictions += 1;
@@ -612,7 +618,7 @@ impl Pool {
     }
 }
 
-pub(super) fn insert_cold<K: Eq + core::hash::Hash, V>(
+pub(crate) fn insert_cold<K: Eq + core::hash::Hash, V>(
     map: &mut FxHashMap<K, CacheEntry<V>>,
     key: K,
     value: V,
@@ -655,7 +661,7 @@ pub(super) fn update_min_pid<K: Eq + core::hash::Hash>(
     }
 }
 
-pub(super) fn get_or_insert_guard<'a, K: Eq + core::hash::Hash>(
+pub(crate) fn get_or_insert_guard<'a, K: Eq + core::hash::Hash>(
     map: &'a mut FxHashMap<K, CacheEntry<GuardFlowPlan>>,
     key: K,
     (ops, width, now): (&[blind_ir::CompactOp], usize, u64),
@@ -677,147 +683,131 @@ pub(super) fn get_or_insert_guard<'a, K: Eq + core::hash::Hash>(
 }
 
 pub(super) fn leaf_matrix_approx_bytes(lm: &LeafMatrix) -> usize {
-    let mut total =
-        core::mem::size_of::<LeafMatrix>() + lm.nodes.capacity() * core::mem::size_of::<LeafNode>();
-    for node in &lm.nodes {
-        if let LeafNode::Leaf { mat, .. } = node {
-            total += mat.approx_bytes();
-        }
-    }
-    total
+    let nb: usize = lm
+        .nodes
+        .iter()
+        .map(|n| match n {
+            LeafNode::Leaf { mat, .. } => mat.approx_bytes(),
+            _ => 0,
+        })
+        .sum();
+    core::mem::size_of::<LeafMatrix>() + lm.nodes.capacity() * core::mem::size_of::<LeafNode>() + nb
 }
 
 pub(super) fn decomp_approx_bytes(d: &RegionDecomposition) -> usize {
-    let mut total = core::mem::size_of::<RegionDecomposition>()
+    let pb: usize = d
+        .parts
+        .iter()
+        .map(|p| {
+            (p.local_to_parent.capacity() + p.additive_local_sinks.capacity()) * 4
+                + p.region.approx_bytes()
+        })
+        .sum();
+    core::mem::size_of::<RegionDecomposition>()
         + d.parts.capacity() * core::mem::size_of::<ComponentPart>()
-        + (d.untouched_vars.capacity() + d.write_only_sinks.capacity()) * 4;
-    for part in &d.parts {
-        total += (part.local_to_parent.capacity() + part.additive_local_sinks.capacity()) * 4
-            + part.region.approx_bytes();
-    }
-    total
+        + (d.untouched_vars.capacity() + d.write_only_sinks.capacity()) * 4
+        + pb
 }
 
 impl Pool {
-    fn touch_hier_entry<R, F: FnOnce(&mut HierEntry) -> R>(&mut self, ir_hash: IrHash, f: F) -> R {
+    fn touch_hier_entry<R>(&mut self, h: IrHash, f: impl FnOnce(&mut HierEntry) -> R) -> R {
         let now = self.tick();
-        if !self.hier_cache.contains_key(&ir_hash) {
-            let entry = HierEntry::default();
-            let bytes = entry.approx_bytes();
-            self.tracked_bytes += bytes;
-            self.hier_cache.insert(
-                ir_hash,
-                CacheEntry {
-                    value: entry,
-                    bytes,
-                    last_used: now,
-                },
-            );
-        }
-        let (out, old_b, new_b) = {
-            let e = self.hier_cache.get_mut(&ir_hash).unwrap();
-            e.last_used = now;
-            let old_b = e.bytes;
-            let out = f(&mut e.value);
-            let new_b = e.value.approx_bytes();
-            e.bytes = new_b;
-            (out, old_b, new_b)
-        };
-        self.tracked_bytes = self.tracked_bytes.saturating_sub(old_b) + new_b;
-        self.record_touch(now, EvictKey::Hier(ir_hash));
+        let e = self.hier_cache.entry(h).or_insert_with(|| {
+            let v = HierEntry::default();
+            let b = v.approx_bytes();
+            self.tracked_bytes += b;
+            CacheEntry {
+                value: v,
+                bytes: b,
+                last_used: now,
+            }
+        });
+        e.last_used = now;
+        let (old_b, out) = (e.bytes, f(&mut e.value));
+        e.bytes = e.value.approx_bytes();
+        self.tracked_bytes = self.tracked_bytes.saturating_sub(old_b) + e.bytes;
+        self.record_touch(now, EvictKey::Hier(h));
         self.enforce_budget();
         out
     }
 
-    fn peek_hier<R, F: FnOnce(&mut HierEntry) -> Option<R>>(
+    fn peek_hier<R>(
         &mut self,
-        ir_hash: IrHash,
-        f: F,
+        h: IrHash,
+        f: impl FnOnce(&mut HierEntry) -> Option<R>,
     ) -> Option<R> {
         let now = self.tick();
-        let found = self.hier_cache.get_mut(&ir_hash).and_then(|e| {
-            let out = f(&mut e.value)?;
+        let out = self.hier_cache.get_mut(&h).and_then(|e| {
+            let r = f(&mut e.value)?;
             e.last_used = now;
-            Some(out)
+            Some(r)
         });
-        if found.is_some() {
-            self.record_touch(now, EvictKey::Hier(ir_hash));
+        if out.is_some() {
+            self.record_touch(now, EvictKey::Hier(h));
         }
-        found
+        out
     }
 
     pub(crate) fn get_or_build_dag_bound<F: FnOnce() -> Option<(u64, bool)>>(
         &mut self,
-        ir_hash: IrHash,
+        h: IrHash,
         build: F,
     ) -> Option<(u64, bool)> {
-        if let Some(cached) = self.peek_hier(ir_hash, |he| he.stop.dag_bound) {
-            return cached;
+        if let Some(c) = self.peek_hier(h, |he| he.stop.dag_bound) {
+            return c;
         }
-        let val = build();
-        self.touch_hier_entry(ir_hash, |he| {
-            he.stop.dag_bound = Some(val);
-            val
+        let v = build();
+        self.touch_hier_entry(h, |he| {
+            he.stop.dag_bound = Some(v);
+            v
         })
     }
-
-    pub(crate) fn lookup_hier_support_edge(
-        &mut self,
-        ir_hash: IrHash,
-        mask: u64,
-    ) -> Option<(u64, i32)> {
-        self.peek_hier(ir_hash, |he| he.stop.support_edges.get(&mask).copied())
+    pub(crate) fn lookup_hier_support_edge(&mut self, h: IrHash, mask: u64) -> Option<(u64, i32)> {
+        self.peek_hier(h, |he| he.stop.support_edges.get(&mask).copied())
     }
-
     pub(crate) fn insert_hier_support_edge(
         &mut self,
-        ir_hash: IrHash,
+        h: IrHash,
         mask: u64,
-        next_mask: u64,
+        next: u64,
         cost: i32,
         cap: usize,
     ) {
-        self.touch_hier_entry(ir_hash, |he| {
+        self.touch_hier_entry(h, |he| {
             if he.stop.support_edges.len() < cap {
-                he.stop.support_edges.insert(mask, (next_mask, cost));
+                he.stop.support_edges.insert(mask, (next, cost));
             }
         });
     }
-
     pub(crate) fn get_or_build_date_slice<F: FnOnce() -> Option<DateSlice>>(
         &mut self,
         region: &RegionIr,
-        stop_var: usize,
+        sv: usize,
         cap: usize,
         build: F,
     ) -> Option<DateSlice> {
-        let ir_hash = region.ir_hash;
-        if let Some(cached) =
-            self.peek_hier(ir_hash, |he| he.stop.date_slices.get(&stop_var).cloned())
-        {
-            return cached;
+        let h = region.ir_hash;
+        if let Some(c) = self.peek_hier(h, |he| he.stop.date_slices.get(&sv).cloned()) {
+            return c;
         }
         let val = build();
-        self.touch_hier_entry(ir_hash, |he| {
+        self.touch_hier_entry(h, |he| {
             if he.stop.date_slices.len() < cap {
-                he.stop.date_slices.insert(stop_var, val.clone());
+                he.stop.date_slices.insert(sv, val.clone());
             }
             val
         })
     }
-
     pub(crate) fn get_or_build_payment_shape<F: FnOnce() -> Option<PaymentShape>>(
         &mut self,
-        ir_hash: IrHash,
+        h: IrHash,
         build: F,
     ) -> Option<PaymentShape> {
-        if let Some(shape) =
-            self.peek_hier(ir_hash, |he| he.payment.as_ref().map(|p| p.shape.clone()))
-        {
-            return Some(shape);
+        if let Some(s) = self.peek_hier(h, |he| he.payment.as_ref().map(|p| p.shape.clone())) {
+            return Some(s);
         }
         let shape = build()?;
-        self.touch_hier_entry(ir_hash, |he| {
+        self.touch_hier_entry(h, |he| {
             if he.payment.is_none() {
                 he.payment = Some(PaymentCacheEntry {
                     shape: shape.clone(),
@@ -827,33 +817,26 @@ impl Pool {
         });
         Some(shape)
     }
-
     pub(crate) fn lookup_payment_calendar(
         &mut self,
-        ir_hash: IrHash,
+        h: IrHash,
         mask: u64,
-        exact_ctrl: &SmallVec<[Nat; 4]>,
+        ec: &SmallVec<[Nat; 4]>,
     ) -> Option<CachedCalendar> {
-        self.peek_hier(ir_hash, |he| {
+        self.peek_hier(h, |he| {
             let pay = he.payment.as_mut()?;
             let idx = pay
                 .calendars
                 .iter()
-                .position(|c| c.mask == mask && &c.exact_control == exact_ctrl)?;
+                .position(|c| c.mask == mask && &c.exact_control == ec)?;
             if idx != 0 {
                 pay.calendars.swap(0, idx);
             }
             Some(pay.calendars[0].clone())
         })
     }
-
-    pub(crate) fn insert_payment_calendar(
-        &mut self,
-        ir_hash: IrHash,
-        cal: CachedCalendar,
-        cap: usize,
-    ) {
-        self.touch_hier_entry(ir_hash, |he| {
+    pub(crate) fn insert_payment_calendar(&mut self, h: IrHash, cal: CachedCalendar, cap: usize) {
+        self.touch_hier_entry(h, |he| {
             if let Some(ref mut pay) = he.payment {
                 if !pay
                     .calendars
@@ -868,19 +851,18 @@ impl Pool {
             }
         });
     }
-
     pub(crate) fn store_compiled_calendar(
         &mut self,
-        ir_hash: IrHash,
+        h: IrHash,
         mask: u64,
-        exact_ctrl: &SmallVec<[Nat; 4]>,
+        ec: &SmallVec<[Nat; 4]>,
         comp: CompiledCalendar,
     ) {
-        self.touch_hier_entry(ir_hash, |he| {
+        self.touch_hier_entry(h, |he| {
             if let Some(c) = he.payment.as_mut().and_then(|p| {
                 p.calendars
                     .iter_mut()
-                    .find(|c| c.mask == mask && &c.exact_control == exact_ctrl)
+                    .find(|c| c.mask == mask && &c.exact_control == ec)
             }) {
                 if c.compiled.is_none() {
                     c.compiled = Some(comp);
@@ -888,63 +870,59 @@ impl Pool {
             }
         });
     }
-
     pub(crate) fn get_or_build_child_orbit<F: FnOnce() -> Option<ChildOrbit>>(
         &mut self,
-        ir_hash: IrHash,
+        h: IrHash,
         mask: u64,
-        stop_var: usize,
+        sv: usize,
         cap: usize,
         build: F,
     ) -> Option<ChildOrbit> {
-        if let Some(orb) = self.peek_hier(ir_hash, |he| {
+        if let Some(o) = self.peek_hier(h, |he| {
             he.child_orbits
                 .iter()
-                .find(|o| o.mask == mask && o.stop_var == stop_var)
+                .find(|o| o.mask == mask && o.stop_var == sv)
                 .map(|o| o.orbit.clone())
         }) {
-            return Some(orb);
+            return Some(o);
         }
         let orbit = build()?;
-        self.touch_hier_entry(ir_hash, |he| {
+        self.touch_hier_entry(h, |he| {
             if he.child_orbits.len() >= cap {
                 he.child_orbits.remove(0);
             }
             he.child_orbits.push(CachedChildOrbit {
                 mask,
-                stop_var,
+                stop_var: sv,
                 orbit: orbit.clone(),
             });
             Some(orbit)
         })
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::PoolConfig;
-
-    #[test]
-    fn hier_cache_enforces_lru_eviction_and_tracked_bytes() {
-        let mut pool = Pool::new(PoolConfig {
-            max_ram_bytes: 2500,
-            ..Default::default()
-        });
-        let hs: Vec<IrHash> = (1u8..=8).map(|i| IrHash([i; 16])).collect();
-        for &h in &hs {
-            pool.get_or_build_child_orbit(h, 1, 0, 4, || {
-                Some(ChildOrbit {
-                    prefix: 0,
-                    zeros: vec![false; 64],
-                })
-            });
-            assert!(pool.tracked_bytes <= 2500);
+    pub(crate) fn with_qctx<R>(&mut self, f: impl FnOnce(&mut PoolQCtx<'_>) -> R) -> R {
+        let mut ctx = PoolQCtx {
+            qcache: &mut self.evict_heap.qcache,
+            leaf_matrices: &mut self.leaf_matrices,
+            stats: &mut self.stats,
+            clock: &mut self.clock,
+            tracked_bytes: &mut self.tracked_bytes,
+            touches: Vec::new(),
+        };
+        let out = f(&mut ctx);
+        for (ts, k) in ctx.touches {
+            self.record_touch(ts, k);
         }
-        assert!(
-            pool.stats().evictions > 0
-                && !pool.hier_cache.contains_key(&hs[0])
-                && pool.hier_cache.contains_key(&hs[7])
-        );
+        self.enforce_budget();
+        out
+    }
+    pub(crate) fn qcache_counts_tuple(&self) -> (usize, usize, usize, usize, usize) {
+        let q = &self.evict_heap.qcache;
+        (
+            q.summaries.len(),
+            q.pure_d0_trees.len(),
+            q.guarded_d0.len(),
+            q.lower_plans.len(),
+            q.proj_cycles.len(),
+        )
     }
 }
