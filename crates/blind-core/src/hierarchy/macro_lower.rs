@@ -3,14 +3,11 @@ use std::sync::Arc;
 use blind_bigint::{BitBudget, Nat};
 use blind_codec::{Node, Row};
 use blind_ir::{
-    decompose_region, lower_tree, prune_dead_at_cut, region_from_flat_ops, CompactOp, RegionIr,
-    RegionItem,
+    lower_tree, prune_dead_at_cut, region_from_flat_ops, CompactOp, RegionIr, RegionItem,
 };
 use smallvec::{smallvec, SmallVec};
 
-use crate::l0::phase::eval_l0_collaborative;
-use crate::l0::resources::eval_pure_d0;
-use crate::literal::check_state_budget;
+use crate::hierarchy::call_split::{certify_wcc_or_state_idempotent, try_partial_wcc_split};
 use crate::pool::Pool;
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -184,12 +181,19 @@ fn project_active(
     (active, proj, ws)
 }
 
+pub(crate) fn project_active_pub(
+    rows: &[CompactOp],
+    call_guard: Option<u32>,
+) -> (Vec<u32>, Vec<CompactOp>, Vec<bool>) {
+    project_active(rows, call_guard)
+}
+
 /// Exact clause-based multi-pass zero-flow certifier (deltas, guards, dead-sink projection).
 fn clause_zero_flow_bound(
     ops: &[CompactOp],
     width: usize,
     guard_local: Option<usize>,
-    full: bool,
+    mut full: bool,
 ) -> Option<MacroBound> {
     if width > 128 {
         return None;
@@ -216,11 +220,28 @@ fn clause_zero_flow_bound(
                 full,
             });
         }
-        if pass <= MAX_MACRO_PASSES && g_bit.is_some_and(|gb| clauses.contains(&gb)) {
-            return Some(MacroBound {
-                passes: pass,
-                full: false,
-            });
+        if let Some(gb) = g_bit {
+            if pass <= MAX_MACRO_PASSES && clauses.contains(&gb) {
+                return Some(MacroBound {
+                    passes: pass,
+                    full: false,
+                });
+            }
+            // Any execution continuing to pass+1 has `call_guard > 0`, resolving `gb` out of clauses.
+            let mut refined: SmallVec<[u128; 32]> = SmallVec::new();
+            let mut stripped_any = false;
+            for &c in &clauses {
+                if (c & gb) != 0 {
+                    stripped_any = true;
+                    insert_clause(&mut refined, c & !gb);
+                } else {
+                    insert_clause(&mut refined, c);
+                }
+            }
+            if stripped_any {
+                full = false;
+                clauses = refined;
+            }
         }
     }
     None
@@ -319,12 +340,60 @@ fn symbolic_active_bound(
     })
 }
 
-/// Pre-prune dead ops and certify an exact `MacroBound` (`passes <= 6`) for a flat callee body.
-#[must_use]
-pub fn certify_flat_callee_bound(
+fn certify_single_pruned(
+    pruned: &[CompactOp],
+    call_guard: Option<u32>,
+    priv_base: usize,
+) -> Option<MacroBound> {
+    if pruned.is_empty() {
+        return Some(MacroBound {
+            passes: 0,
+            full: true,
+        });
+    }
+    let full = call_guard.is_none_or(|g| !pruned.iter().any(|op| op.src_slice().contains(&g)));
+    if pruned.len() == 1 {
+        return Some(MacroBound { passes: 1, full });
+    }
+    if let Some(g) = call_guard {
+        if !pruned.iter().any(|op| op.target_slice().contains(&g))
+            && pruned
+                .iter()
+                .any(|op| !op.is_delta() && op.sources[0] == g && op.nguard == 0)
+        {
+            return Some(MacroBound {
+                passes: 1,
+                full: false,
+            });
+        }
+    }
+    let (active_vars, active_ops, writes_sink) = project_active(pruned, call_guard);
+    let gl = call_guard.and_then(|g| active_vars.binary_search(&g).ok());
+    if let Some(b) = clause_zero_flow_bound(&active_ops, active_vars.len(), gl, full) {
+        return Some(b);
+    }
+    if let Some(b) = symbolic_active_bound(
+        &active_ops,
+        active_vars.len(),
+        &writes_sink,
+        if full { None } else { gl },
+    ) {
+        return Some(b);
+    }
+    crate::hierarchy::call_split::certify_state_idempotent_bound(
+        &active_ops,
+        &active_vars,
+        &writes_sink,
+        gl,
+        priv_base,
+    )
+}
+
+fn certify_flat_callee_bound_priv(
     ops: &[CompactOp],
     width: usize,
     call_guard: Option<u32>,
+    priv_base: usize,
 ) -> Option<(Vec<CompactOp>, MacroBound)> {
     let pruned = prune_dead_at_cut(ops, width);
     if pruned.is_empty() {
@@ -360,13 +429,28 @@ pub fn certify_flat_callee_bound(
     if let Some(b) = clause_zero_flow_bound(&active_ops, active_vars.len(), gl, full) {
         return Some((pruned, b));
     }
-    symbolic_active_bound(
+    if let Some(b) = symbolic_active_bound(
         &active_ops,
         active_vars.len(),
         &writes_sink,
         if full { None } else { gl },
-    )
+    ) {
+        return Some((pruned, b));
+    }
+    certify_wcc_or_state_idempotent(&pruned, width, call_guard, priv_base, |wcc, wg| {
+        certify_single_pruned(wcc, wg, priv_base)
+    })
     .map(|b| (pruned, b))
+}
+
+/// Pre-prune dead ops and certify an exact `MacroBound` (`passes <= 6`) for a flat callee body.
+#[must_use]
+pub fn certify_flat_callee_bound(
+    ops: &[CompactOp],
+    width: usize,
+    call_guard: Option<u32>,
+) -> Option<(Vec<CompactOp>, MacroBound)> {
+    certify_flat_callee_bound_priv(ops, width, call_guard, usize::MAX)
 }
 
 fn emit_gated(rows: &[CompactOp], flag: u32, scratch: u32, out: &mut Vec<CompactOp>) {
@@ -392,6 +476,60 @@ fn emit_gated(rows: &[CompactOp], flag: u32, scratch: u32, out: &mut Vec<Compact
             out.push(CompactOp::from_slices(&[scratch], &[], &[flag]));
         }
     }
+}
+
+pub(crate) fn ops_use_ge(ops: &[CompactOp], base: u32) -> bool {
+    ops.iter().any(|op| {
+        op.src_slice()
+            .iter()
+            .chain(op.guard_slice())
+            .chain(op.target_slice())
+            .any(|&v| v >= base)
+    })
+}
+
+pub(crate) fn emit_k1_unguarded_prefix(
+    timer: u32,
+    guard: Option<u32>,
+    rows: &[CompactOp],
+    base: u32,
+) -> Vec<CompactOp> {
+    let gates = (1u128 << timer) | mask_opt(guard);
+    let direct = rows.iter().all(|op| {
+        (gates & (mask_of(op.src_slice()) | mask_of(op.target_slice()))) == 0
+            && (gates | mask_of(op.guard_slice())).count_ones() <= 2
+    });
+    if direct {
+        return rows
+            .iter()
+            .map(|op| {
+                let gs: SmallVec<[u32; 2]> = BitsIter(gates | mask_of(op.guard_slice()))
+                    .map(|v| v as u32)
+                    .collect();
+                CompactOp::from_slices(op.src_slice(), &gs, op.target_slice())
+            })
+            .collect();
+    }
+    let mut out = Vec::with_capacity(rows.len() * 3 + 2);
+    out.push(CompactOp::from_slices(
+        &[base],
+        &pair_or_one(timer, guard),
+        &[base + 2],
+    ));
+    emit_gated(rows, base + 2, base + 3, &mut out);
+    out.push(CompactOp::from_slices(&[base + 2], &[], &[base]));
+    out
+}
+
+pub(crate) fn emit_macro_pub(
+    timer: u32,
+    guard: Option<u32>,
+    counter: Option<u32>,
+    rows: &[CompactOp],
+    bound: MacroBound,
+    base: u32,
+) -> Vec<CompactOp> {
+    emit_macro(timer, guard, counter, rows, bound, base)
 }
 
 fn emit_macro(
@@ -522,18 +660,15 @@ fn compile_macro_lowered(
                         })
                         .collect();
                     if let Some((pruned, mb)) =
-                        certify_flat_callee_bound(&rows, next_priv as usize, guard)
+                        certify_flat_callee_bound_priv(&rows, next_priv as usize, guard, width)
                     {
                         let base = next_priv;
                         let mops = emit_macro(timer, guard, counter, &pruned, mb, base);
-                        let uses_p = mops.iter().any(|op| {
-                            op.src_slice()
-                                .iter()
-                                .chain(op.guard_slice())
-                                .chain(op.target_slice())
-                                .any(|&v| v >= base)
-                        });
-                        let new_priv = if uses_p { base + 4 } else { base };
+                        let new_priv = if ops_use_ge(&mops, base) {
+                            base + 4
+                        } else {
+                            base
+                        };
                         if parent.events.len() + mops.len() <= MAX_EMITTED
                             && (new_priv as usize) <= width + MAX_PRIVATE
                             && (new_priv as usize) <= 128
@@ -543,6 +678,49 @@ fn compile_macro_lowered(
                             parent.events.extend(mops.into_iter().map(Event::Flat));
                             changed = true;
                             continue;
+                        }
+                    } else {
+                        let pruned = prune_dead_at_cut(&rows, next_priv as usize);
+                        let wlim = (width + MAX_PRIVATE).min(128);
+                        if let Some(sp) = try_partial_wcc_split(
+                            timer,
+                            guard,
+                            counter,
+                            &pruned,
+                            next_priv,
+                            wlim,
+                            |wcc, wg| certify_single_pruned(wcc, wg, width),
+                        ) {
+                            let added = sp.prefix_flat.len()
+                                + sp.suffix_flat.len()
+                                + sp.calls.iter().map(|c| c.3.len() + 2).sum::<usize>();
+                            if parent.events.len() + added <= MAX_EMITTED {
+                                next_priv = sp.next_priv;
+                                for op in sp.prefix_flat {
+                                    parent.touched |= op_mask(&op);
+                                    parent.events.push(Event::Flat(op));
+                                }
+                                for (ct, cg, cc, body) in sp.calls {
+                                    parent.touched |= (1u128 << ct) | mask_opt(cg) | mask_opt(cc);
+                                    parent.events.push(Event::CallBegin {
+                                        timer: ct,
+                                        guard: cg,
+                                        counter: cc,
+                                    });
+                                    for op in body {
+                                        parent.touched |= op_mask(&op);
+                                        parent.events.push(Event::Flat(op));
+                                    }
+                                    parent.events.push(Event::CallEnd);
+                                    parent.flat = false;
+                                }
+                                for op in sp.suffix_flat {
+                                    parent.touched |= op_mask(&op);
+                                    parent.events.push(Event::Flat(op));
+                                }
+                                changed = true;
+                                continue;
+                            }
                         }
                     }
                 }
@@ -654,111 +832,40 @@ pub fn is_macro_lowerable(region: &RegionIr) -> bool {
         && compile_macro_lowered(region.width, &events).is_some_and(|(_, _, flat)| flat)
 }
 
-/// Evaluate a synthesized flat L0 `RegionIr` directly without polluting `Pool` persistence caches
-/// under synthetic `IrHash` keys (preserving 0-miss / 0-dirty `DiskStore::load_selected`).
-pub(crate) fn eval_flat_ephemeral(
-    region: &RegionIr,
-    initial: &[Nat],
-    steps: &Nat,
-    sv: Option<usize>,
-    budget: &BitBudget,
-    dyn_en: bool,
-) -> Result<EvalResult, EvalError> {
-    let eval_part = |r: &RegionIr, sub_in: &[Nat], st: &Nat, lsv: Option<usize>| {
-        let ops = r.flat_ops().unwrap_or(&[]);
-        if ops.is_empty() {
-            return Ok(EvalResult {
-                values: sub_in.to_vec(),
-                steps: st.clone(),
-                first_zero: StopResult::Never,
-                terminated: false,
-            });
-        }
-        if !r.has_deltas {
-            eval_pure_d0(ops, r.width, sub_in, st, lsv, budget)
-        } else {
-            eval_l0_collaborative(ops, r.width, sub_in, st, lsv, budget, dyn_en)
-        }
-    };
-    let decomp = decompose_region(region);
-    if decomp.parts.len() <= 1 && decomp.write_only_sinks.is_empty() {
-        return eval_part(region, initial, steps, sv);
+/// Try to macro-lower an `L2+` `child` region into flat ops over its own `0..child.width`
+/// coordinates (requiring zero private variables so it drops cleanly into `clocks`,
+/// `feedback_split`, `siblings`, and `lift`).
+#[must_use]
+pub fn try_macro_lower_child_flat_direct(child: &RegionIr) -> Option<Vec<CompactOp>> {
+    if let Some(ops) = child.flat_ops() {
+        return Some(ops.to_vec());
     }
-    let (mut act, mut fz, mut term) = (
-        steps.clone(),
-        sv.map_or(StopResult::Never, |_| StopResult::UpTo(steps.clone())),
-        false,
-    );
-    let mut part_res: Vec<Option<EvalResult>> = vec![None; decomp.parts.len()];
-    let mut owner = None;
-    let part_in = |p: &blind_ir::ComponentPart| -> Vec<Nat> {
-        let mut v: Vec<Nat> = p
-            .local_to_parent
-            .iter()
-            .map(|&pv| initial[pv as usize].clone())
-            .collect();
-        p.additive_local_sinks
-            .iter()
-            .for_each(|&s| v[s as usize] = Nat::ZERO);
-        v
-    };
-    if let Some(s) = sv {
-        let su = s as u32;
-        if decomp.untouched_vars.contains(&su) || decomp.write_only_sinks.contains(&su) {
-            fz = StopResult::Never;
-        } else if let Some((pi, p)) = decomp
-            .parts
-            .iter()
-            .enumerate()
-            .find(|(_, p)| p.local_to_parent.contains(&su))
-        {
-            let lsv = p.local_to_parent.iter().position(|&x| x == su).unwrap();
-            let r = eval_part(&p.region, &part_in(p), steps, Some(lsv))?;
-            (owner, act, fz, term) = (
-                Some(pi),
-                r.steps.clone(),
-                r.first_zero.clone(),
-                r.terminated,
-            );
-            part_res[pi] = Some(r);
-        }
+    if !child.has_calls || child.width == 0 || child.width > 128 {
+        return None;
     }
-    for (pi, p) in decomp.parts.iter().enumerate() {
-        if owner != Some(pi) {
-            part_res[pi] = Some(eval_part(&p.region, &part_in(p), &act, None)?);
-        }
+    let id_map: Vec<u32> = (0..child.width as u32).collect();
+    let mut events = Vec::new();
+    if !flatten_region(child, &id_map, &mut events) {
+        return None;
     }
-    let mut out = initial.to_vec();
-    for (pi, p) in decomp.parts.iter().enumerate() {
-        let r = part_res[pi].take().unwrap();
-        for (lv, (val, &pv)) in r.values.into_iter().zip(&p.local_to_parent).enumerate() {
-            if p.additive_local_sinks.contains(&(lv as u32)) {
-                out[pv as usize].add_assign_owned(&val);
-                budget.check_value_bits(out[pv as usize].bit_len())?;
-            } else if !decomp.untouched_vars.contains(&pv) {
-                out[pv as usize] = val;
-            }
-        }
+    let (ir, mapping, is_flat) = compile_macro_lowered(child.width, &events)?;
+    if !is_flat || mapping.iter().any(|&v| (v as usize) >= child.width) {
+        return None;
     }
-    check_state_budget(&out, budget)?;
-    Ok(EvalResult {
-        values: out,
-        steps: act,
-        first_zero: fz,
-        terminated: term,
-    })
+    let ops = ir.flat_ops()?;
+    Some(ops.iter().map(|op| op.remap(&mapping)).collect())
 }
 
 /// Lower bounded multi-op & nested `CallNode`s in `region` into flat L0 (or a strictly simpler
-/// `RegionIr`) using dead-op/dead-sink pre-pruning, then evaluate ephemerally without dirtying
-/// persisted `Pool` caches under synthetic hashes.
+/// `RegionIr`) using dead-op/dead-sink pre-pruning, WCC splitting, and symbolic `k`-idempotence,
+/// then evaluate directly through `pool.evaluate` with warm RAM caching and zero SQLite pollution.
 pub fn try_eval_macro_lowered(
     pool: &mut Pool,
     region: &RegionIr,
     initial: &[Nat],
     steps: &Nat,
     stop_variable: Option<usize>,
-    budget: &BitBudget,
+    _budget: &BitBudget,
     require_flat: bool,
 ) -> Result<Option<EvalResult>, EvalError> {
     if !region.has_calls
@@ -776,12 +883,15 @@ pub fn try_eval_macro_lowered(
             terminated: true,
         }));
     }
-    let id_map: Vec<u32> = (0..region.width as u32).collect();
-    let mut events = Vec::new();
-    if !flatten_region(region, &id_map, &mut events) {
-        return Ok(None);
-    }
-    let Some((ir, mapping, is_flat)) = compile_macro_lowered(region.width, &events) else {
+    let Some((ir, mapping, is_flat)) =
+        pool.get_or_build_lower_plan(region.ir_hash, u64::MAX, || {
+            let id_map: Vec<u32> = (0..region.width as u32).collect();
+            let mut events = Vec::new();
+            flatten_region(region, &id_map, &mut events)
+                .then(|| compile_macro_lowered(region.width, &events))
+                .flatten()
+        })
+    else {
         return Ok(None);
     };
     if require_flat && !is_flat {
@@ -801,19 +911,7 @@ pub fn try_eval_macro_lowered(
             }
         })
         .collect();
-    let sub_res = if is_flat {
-        eval_flat_ephemeral(
-            &ir,
-            &local_init,
-            steps,
-            local_sv,
-            budget,
-            pool.config().enable_dynamic_induction,
-        )?
-    } else {
-        let mut tmp = Pool::new(pool.config());
-        tmp.evaluate(&ir, &local_init, steps, local_sv)?
-    };
+    let sub_res = pool.evaluate(&ir, &local_init, steps, local_sv)?;
     let mut out = initial.to_vec();
     for (li, &v) in mapping.iter().enumerate() {
         if (v as usize) < region.width {

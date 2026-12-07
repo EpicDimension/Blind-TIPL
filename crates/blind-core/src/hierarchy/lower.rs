@@ -751,7 +751,15 @@ pub fn try_eval_lowered(
         return Ok(None);
     }
     let bounded = timer_bounds(&events, region.width, initial);
-    let Some((ir, mapping, is_flat)) = compile_lowered(region.width, &events, &bounded) else {
+    let lowered = if next_id <= 63 {
+        let bm = bounded.iter().fold(0u64, |m, &id| m | (1u64 << id));
+        pool.get_or_build_lower_plan(region.ir_hash, bm, || {
+            compile_lowered(region.width, &events, &bounded)
+        })
+    } else {
+        compile_lowered(region.width, &events, &bounded)
+    };
+    let Some((ir, mapping, is_flat)) = lowered else {
         return crate::hierarchy::macro_lower::try_eval_macro_lowered(
             pool,
             region,

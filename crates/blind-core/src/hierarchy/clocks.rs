@@ -4,6 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::d0::{MaskKey, NatMatrix};
+use crate::hierarchy::macro_lower::try_macro_lower_child_flat_direct;
 use crate::hierarchy::{eval_call_fast, eval_region_with_pool};
 use crate::literal::step_ops_nat;
 pub use crate::pool::evict::ChildOrbit;
@@ -62,27 +63,32 @@ fn build_payment_shape(region: &RegionIr) -> Option<PaymentShape> {
         return None;
     }
     let (mut rows, mut calls, mut cm) = (0usize, 0usize, 0u64);
+    let mut lowered_bodies: Vec<Option<Vec<CompactOp>>> = Vec::with_capacity(region.items.len());
     for item in &region.items {
         match item {
-            RegionItem::FlatBlock(ops) => rows += ops.len(),
+            RegionItem::FlatBlock(ops) => {
+                rows += ops.len();
+                lowered_bodies.push(None);
+            }
             RegionItem::CallNode { timer, child, .. } => {
                 calls += 1;
                 cm |= 1u64 << *timer;
-                rows += child.flat_ops().filter(|_| !child.has_deltas)?.len();
+                let ops = try_macro_lower_child_flat_direct(child)
+                    .filter(|o| !o.iter().any(CompactOp::is_delta))?;
+                rows += ops.len();
+                lowered_bodies.push(Some(ops));
             }
         }
         (rows <= MAX_PAY_ROWS && calls <= MAX_PAY_CALLS).then_some(())?;
     }
     loop {
         let prev = cm;
-        for item in &region.items {
+        for (idx, item) in region.items.iter().enumerate() {
             let (ops, l2p) = match item {
                 RegionItem::FlatBlock(o) => (&o[..], None),
                 RegionItem::CallNode {
-                    child,
-                    local_to_parent: l,
-                    ..
-                } => (child.flat_ops().unwrap(), Some(&l[..])),
+                    local_to_parent: l, ..
+                } => (lowered_bodies[idx].as_deref().unwrap(), Some(&l[..])),
             };
             let mv = |v: u32| l2p.map_or(v as usize, |m| m[v as usize] as usize);
             for op in ops {
@@ -107,21 +113,22 @@ fn build_payment_shape(region: &RegionIr) -> Option<PaymentShape> {
     let items = region
         .items
         .iter()
-        .map(|it| match it {
+        .enumerate()
+        .map(|(idx, it)| match it {
             RegionItem::FlatBlock(ops) => PayItem::Flat(compile_pay_ops(ops, &slots, None)),
             RegionItem::CallNode {
                 timer: t,
                 guard: g,
                 counter: c,
-                child,
                 local_to_parent: l,
+                ..
             } => PayItem::Call {
                 timer: *t as u8,
                 timer_slot: slots[*t as usize].unwrap(),
                 guard_bit: g.map_or(0, |x| 1u64 << x),
                 counter: c.map(|x| x as u8),
                 counter_slot: c.and_then(|x| slots[x as usize]),
-                body: compile_pay_ops(child.flat_ops().unwrap(), &slots, Some(l)),
+                body: compile_pay_ops(lowered_bodies[idx].as_deref().unwrap(), &slots, Some(l)),
             },
         })
         .collect();
@@ -403,7 +410,6 @@ pub fn try_eval_payment_calendar(
         || !region.has_calls
         || region.width > MAX_PAY_WIDTH
         || steps.to_u64().is_some_and(|t| t < 64)
-        || steps.bit_len() > MAX_CLOCK_BITS
     {
         return Ok(None);
     }
@@ -508,12 +514,14 @@ pub(crate) fn build_child_orbit(
     sub_in: &[Nat],
     child_sv: usize,
 ) -> Option<ChildOrbit> {
-    let ops = child.flat_ops()?;
+    let lowered = try_macro_lower_child_flat_direct(child)?;
+    let ops = lowered.as_slice();
     if child.width > 24 || ops.len() > 96 {
         return None;
     }
+    let has_deltas = ops.iter().any(CompactOp::is_delta);
     let budget = 512usize.min(8192 / ops.len().max(1));
-    if !child.has_deltas {
+    if !has_deltas {
         let (mut mask, mut seen, mut zeros) =
             (mask_from_nats(sub_in), FxHashMap::default(), Vec::new());
         for at in 0..budget {
@@ -851,6 +859,24 @@ fn verify_linear_jump(ops: &[CompactOp], s: &[Nat], d: &[SignedInt], max_k: &Nat
     ok.then(|| km.add_u64(1))
 }
 
+fn var_targeted_in_region(region: &RegionIr, v: u32) -> bool {
+    region.items.iter().any(|it| match it {
+        RegionItem::FlatBlock(ops) => ops.iter().any(|o| o.target_slice().contains(&v)),
+        RegionItem::CallNode {
+            counter,
+            child,
+            local_to_parent,
+            ..
+        } => {
+            *counter == Some(v)
+                || local_to_parent
+                    .iter()
+                    .enumerate()
+                    .any(|(li, &pv)| pv == v && var_targeted_in_region(child, li as u32))
+        }
+    })
+}
+
 /// Observe `stop_variable` inside an autonomous child using `ClockQuery` + cached `ChildOrbit`.
 pub fn resolve_autonomous_child_stop(
     pool: &mut Pool,
@@ -871,10 +897,12 @@ pub fn resolve_autonomous_child_stop(
     } else {
         0
     };
-    if child.width <= 24 && child.flat_ops().is_some() {
+    if child.width <= 24
+        && (child.flat_ops().is_some() || try_macro_lower_child_flat_direct(child).is_some())
+    {
         // Orbits are purely support-mask-determined only when `child` has no delta subtractions;
         // when `child.has_deltas`, `(2, 1)` vs `(1, 1)` share the same support mask yet differ.
-        let orb = if !child.has_deltas {
+        let orb = if !crate::hierarchy::lift::has_deltas_anywhere(child) {
             pool.get_or_build_child_orbit(child.ir_hash, mask, child_sv, 4, || {
                 build_child_orbit(child, sub_in, child_sv)
             })
@@ -890,10 +918,7 @@ pub fn resolve_autonomous_child_stop(
         return Ok(Some(StopResult::Never));
     }
     let absorbing = !child.ports.writes.contains(&(child_sv as u32))
-        || child.flat_ops().is_some_and(|ops| {
-            ops.iter()
-                .all(|o| !o.target_slice().contains(&(child_sv as u32)))
-        });
+        || !var_targeted_in_region(child, child_sv as u32);
     if !child.has_deltas && !child.has_guards && !child.has_calls && child.width <= 64 {
         let mut sg = pool.get_or_build_support_for_d0(child);
         match sg.first_zero(&MaskKey::from_u64(mask), child_sv) {

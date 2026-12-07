@@ -1,19 +1,23 @@
 use std::sync::Arc;
 
 use blind_bigint::{BitBudget, Nat, SignedInt};
-use blind_ir::{CompactOp, IrHash, L0Topology, RegionIr};
+use blind_ir::{region_from_flat_ops, CompactOp, IrHash, L0Topology, RegionIr};
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use crate::d0::guard_flow::PredicateEvalResult;
 use crate::d0::{eval_dormant_d0_persistent_precomputed, MaskKey};
 use crate::l0::bounds::try_prove_never_after_horizon;
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
+use crate::l0::grading::try_eval_graded;
 use crate::l0::pair::try_eval_synchronized_pair;
-use crate::l0::periodic_block::try_eval_wave18_l0;
+use crate::l0::periodic_block::{
+    try_eval_periodic_block, try_eval_quotient_components, try_eval_wave18_l0,
+};
 use crate::l0::phase::eval_l0_collaborative;
 use crate::l0::plan::{
     any_delta_can_fire_ops, deg2_nonneg_horizon, eval_deg2_i128, probe_fast_deg12, DeltaPlan,
-    DormantPlan, FastProbe, L0Plan, L0PlanKind, PostPass1,
+    DormantPlan, FastProbe, L0Plan, L0PlanExt, L0PlanKind, PostPass1, Wave18Plan,
 };
 use crate::l0::resources::{eval_l0_component, eval_nat_matrix, eval_pure_d0};
 use crate::l0::returns::try_eval_finite_returns;
@@ -27,6 +31,7 @@ use crate::types::{EvalError, EvalResult, StopResult};
 #[derive(Debug, Default)]
 pub struct L0PlanCache {
     pub(super) entries: FxHashMap<IrHash, CacheEntry<Arc<L0Plan>>>,
+    pub(super) reach_subs: FxHashMap<(IrHash, u64), Arc<RegionIr>>,
     pub hits: u64,
     pub misses: u64,
 }
@@ -50,6 +55,8 @@ fn apply_fast_jump(
     c: &[[i128; 3]],
     w: usize,
     m: u64,
+    stride: u64,
+    base_steps: u64,
     ks: Option<u128>,
     state: &mut Vec<Nat>,
     done: &mut Nat,
@@ -58,11 +65,16 @@ fn apply_fast_jump(
     budget: &BitBudget,
 ) -> Result<Option<Option<EvalResult>>, EvalError> {
     let vut = ks.map(|k| Nat::from_u128(k).add_u64(1));
-    let rem_m = rem.sub_u64_checked(m).unwrap_or(Nat::ZERO);
+    let rem_m = rem.sub_u64_checked(base_steps).unwrap_or(Nat::ZERO);
+    let rem_laps = if stride == 1 {
+        rem_m
+    } else {
+        rem_m.div_rem_u64(stride).0
+    };
     let max_j = match &vut {
-        None => rem_m.clone(),
+        None => rem_laps,
         Some(v) => match v.sub_u64_checked(m) {
-            Some(av) if !av.is_zero() => av.min_ref(&rem_m).clone(),
+            Some(av) if !av.is_zero() => av.min_ref(&rem_laps).clone(),
             _ => return Ok(None),
         },
     };
@@ -89,8 +101,14 @@ fn apply_fast_jump(
     if jump.is_zero() {
         return Ok(None);
     }
-    let (tk, mut next) = (jump.add_u64(m), Vec::with_capacity(w));
-    let tk_u = tk.to_u128();
+    let tk_laps = jump.add_u64(m);
+    let step_delta = if stride == 1 {
+        tk_laps.clone()
+    } else {
+        jump.mul_ref(&Nat::from_u64(stride)).add_u64(base_steps)
+    };
+    let mut next = Vec::with_capacity(w);
+    let tk_u = tk_laps.to_u128();
     for &[a0, a1, a2] in &c[..w] {
         let nat = match tk_u.and_then(|u| eval_deg2_i128(a0, a1, a2, u).filter(|&v| v >= 0)) {
             Some(v) => Nat::from_u128(v as u128),
@@ -100,7 +118,7 @@ fn apply_fast_jump(
                     SignedInt::from_i128(a1),
                     SignedInt::from_i128(a2),
                 ];
-                let Some(n) = SignedInt::eval_newton(&d, &tk).to_nat() else {
+                let Some(n) = SignedInt::eval_newton(&d, &tk_laps).to_nat() else {
                     return Ok(None);
                 };
                 n
@@ -109,7 +127,11 @@ fn apply_fast_jump(
         budget.check_value_bits(nat.bit_len())?;
         next.push(nat);
     }
-    (*state, *done, *rem) = (next, done.add_ref(&tk), rem.sub_checked(&tk).unwrap());
+    (*state, *done, *rem) = (
+        next,
+        done.add_ref(&step_delta),
+        rem.sub_checked(&step_delta).unwrap(),
+    );
     if sv.is_some_and(|i| state[i].is_zero()) {
         return Ok(Some(Some(EvalResult {
             values: state.clone(),
@@ -248,6 +270,86 @@ impl Pool {
             });
         }
         if !plan.all_ops_reachable(initial) {
+            if w <= 64 {
+                let init_mask = initial
+                    .iter()
+                    .enumerate()
+                    .fold(0u64, |m, (i, v)| m | (u64::from(!v.is_zero()) << i));
+                let key = (region.ir_hash, init_mask);
+                let sub_ir = if let Some(cached) = self.evict_heap.l0_plans.reach_subs.get(&key) {
+                    Some(Arc::clone(cached))
+                } else {
+                    let mut reach = init_mask;
+                    let reqs: SmallVec<[u64; 32]> = plan
+                        .raw_ops
+                        .iter()
+                        .map(|op| {
+                            op.src_slice()
+                                .iter()
+                                .chain(op.guard_slice())
+                                .fold(0u64, |m, &v| m | (1u64 << v))
+                        })
+                        .collect();
+                    let tgts: SmallVec<[u64; 32]> = plan
+                        .raw_ops
+                        .iter()
+                        .map(|op| op.target_slice().iter().fold(0u64, |m, &v| m | (1u64 << v)))
+                        .collect();
+                    loop {
+                        let prev = reach;
+                        for (&req, &tgt) in reqs.iter().zip(&tgts) {
+                            if (reach & req) == req {
+                                reach |= tgt;
+                            }
+                        }
+                        if reach == prev {
+                            break;
+                        }
+                    }
+                    let reach_ops: Vec<CompactOp> = plan
+                        .raw_ops
+                        .iter()
+                        .zip(&reqs)
+                        .filter_map(|(&op, &req)| ((reach & req) == req).then_some(op))
+                        .collect();
+                    if reach_ops.len() < plan.raw_ops.len() {
+                        let sub = region_from_flat_ops(reach_ops, w);
+                        if self.evict_heap.l0_plans.reach_subs.len() >= 512 {
+                            self.evict_heap.l0_plans.reach_subs.clear();
+                        }
+                        self.evict_heap
+                            .l0_plans
+                            .reach_subs
+                            .insert(key, Arc::clone(&sub));
+                        Some(sub)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(sub) = sub_ir {
+                    let sops = sub.flat_ops().unwrap_or(&[]);
+                    return self.eval_l0_cached(&sub, sops, initial, steps, sv);
+                }
+            }
+            let mut next = initial.to_vec();
+            step_ops_nat(&plan.raw_ops, &mut next);
+            check_state_budget(&next, &budget)?;
+            if sv.is_some_and(|i| next[i].is_zero()) {
+                return Ok(EvalResult {
+                    values: next,
+                    steps: Nat::ONE,
+                    first_zero: StopResult::Found(Nat::ONE),
+                    terminated: true,
+                });
+            }
+            if next == initial {
+                return Ok(EvalResult {
+                    values: next,
+                    steps: steps.clone(),
+                    first_zero: StopResult::Never,
+                    terminated: false,
+                });
+            }
             return eval_l0_collaborative(
                 &plan.raw_ops,
                 w,
@@ -284,12 +386,95 @@ impl Pool {
                     eval_nat_matrix(mat, initial, steps, sv, &budget)
                 }
             }
-            L0PlanKind::Delta(dp) => self.eval_delta_plan(&plan, dp, initial, steps, sv),
+            L0PlanKind::Delta(dp) => {
+                self.eval_delta_plan(region.ir_hash, &plan, dp, initial, steps, sv)
+            }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_wave18_plan(
+        ops: &[CompactOp],
+        state: &[Nat],
+        rem: &Nat,
+        sv: Option<usize>,
+        budget: &BitBudget,
+        dyn_en: bool,
+        w18: &Wave18Plan,
+    ) -> Result<Option<EvalResult>, EvalError> {
+        if let Some(res) =
+            try_eval_quotient_components(&w18.periodic.quotient, state, rem, sv, budget, dyn_en)?
+        {
+            return Ok(Some(res));
+        }
+        if let Some(ref gplan) = w18.grading {
+            if let Some(res) = try_eval_graded(ops, state, rem, sv, budget, dyn_en, gplan)? {
+                return Ok(Some(res));
+            }
+        }
+        if dyn_en && *rem > Nat::from_u64(16) {
+            return try_eval_periodic_block(ops, state, rem, sv, budget, dyn_en, &w18.periodic);
+        }
+        Ok(None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_wave18_cached(
+        &mut self,
+        ir_hash: IrHash,
+        plan: &L0Plan,
+        dp: &DeltaPlan,
+        state: &[Nat],
+        rem: &Nat,
+        sv: Option<usize>,
+        dyn_en: bool,
+    ) -> Result<Option<EvalResult>, EvalError> {
+        let budget = self.config.bit_budget;
+        if let L0PlanExt::Wave18(ref w18) = dp.ext {
+            return Self::run_wave18_plan(&plan.pruned_ops, state, rem, sv, &budget, dyn_en, w18);
+        }
+        let cached = if let Some(entry) = self.evict_heap.l0_plans.entries.get_mut(&ir_hash) {
+            let old_bytes = entry.bytes;
+            let _ = Arc::make_mut(&mut entry.value).ensure_wave18_plan();
+            let new_bytes = entry.value.approx_bytes();
+            entry.bytes = new_bytes;
+            self.tracked_bytes = self.tracked_bytes.saturating_sub(old_bytes) + new_bytes;
+            Some(Arc::clone(&entry.value))
+        } else {
+            None
+        };
+        if let Some(updated) = cached {
+            self.enforce_budget();
+            if let L0PlanKind::Delta(DeltaPlan {
+                ext: L0PlanExt::Wave18(ref w18),
+                ..
+            }) = updated.kind
+            {
+                return Self::run_wave18_plan(
+                    &updated.pruned_ops,
+                    state,
+                    rem,
+                    sv,
+                    &budget,
+                    dyn_en,
+                    w18,
+                );
+            }
+        }
+        try_eval_wave18_l0(
+            &plan.pruned_ops,
+            plan.width,
+            state,
+            rem,
+            sv,
+            &budget,
+            dyn_en,
+        )
     }
 
     fn eval_delta_plan(
         &mut self,
+        ir_hash: IrHash,
         plan: &L0Plan,
         dp: &DeltaPlan,
         initial: &[Nat],
@@ -303,10 +488,7 @@ impl Pool {
 
         while !rem.is_zero() {
             if !plan.all_ops_reachable(&state) {
-                let tail = eval_l0_collaborative(ops, w, &state, &rem, sv, &budget, dyn_en)?;
-                return Ok(combine_tail_checked(ops, w, sv, &budget, &done, tail));
-            }
-            if let Some(pp1) = &dp.post_pass1 {
+                let prev = state.clone();
                 step_ops_nat(ops, &mut state);
                 check_state_budget(&state, &budget)?;
                 done = done.add_u64(1);
@@ -319,6 +501,42 @@ impl Pool {
                         terminated: true,
                     });
                 }
+                if state == prev {
+                    return Ok(EvalResult {
+                        values: state,
+                        steps: done.add_ref(&rem),
+                        first_zero: StopResult::Never,
+                        terminated: false,
+                    });
+                }
+                if rem.is_zero() {
+                    break;
+                }
+                let tail = eval_l0_collaborative(ops, w, &state, &rem, sv, &budget, dyn_en)?;
+                return Ok(combine_tail_checked(ops, w, sv, &budget, &done, tail));
+            }
+            if let Some(pp1) = &dp.post_pass1 {
+                let prev = state.clone();
+                step_ops_nat(ops, &mut state);
+                check_state_budget(&state, &budget)?;
+                done = done.add_u64(1);
+                rem = rem.sub_u64_checked(1).unwrap();
+                if sv.is_some_and(|i| state[i].is_zero()) {
+                    return Ok(EvalResult {
+                        values: state,
+                        steps: done.clone(),
+                        first_zero: StopResult::Found(done),
+                        terminated: true,
+                    });
+                }
+                if state == prev {
+                    return Ok(EvalResult {
+                        values: state,
+                        steps: done.add_ref(&rem),
+                        first_zero: StopResult::Never,
+                        terminated: false,
+                    });
+                }
                 if rem.is_zero() {
                     break;
                 }
@@ -327,13 +545,57 @@ impl Pool {
                         eval_nat_matrix(mat, &state, &rem, sv, &budget)?
                     }
                     PostPass1::ReducedOps(t_ops) => {
-                        eval_l0_collaborative(t_ops, w, &state, &rem, sv, &budget, dyn_en)?
+                        let key = (ir_hash, u64::MAX);
+                        let sub = if let Some(c) = self.evict_heap.l0_plans.reach_subs.get(&key) {
+                            Arc::clone(c)
+                        } else {
+                            let s = region_from_flat_ops(t_ops.clone(), w);
+                            if self.evict_heap.l0_plans.reach_subs.len() >= 512 {
+                                self.evict_heap.l0_plans.reach_subs.clear();
+                            }
+                            self.evict_heap
+                                .l0_plans
+                                .reach_subs
+                                .insert(key, Arc::clone(&s));
+                            s
+                        };
+                        let sops = sub.flat_ops().unwrap_or(&[]);
+                        self.eval_l0_cached(&sub, sops, &state, &rem, sv)?
                     }
                 };
                 return Ok(combine_tail_checked(ops, w, sv, &budget, &done, tail));
             }
             let entry_mask = MaskKey::from_state(&state);
             if !plan.any_delta_can_fire(&entry_mask) {
+                let prev = state.clone();
+                step_ops_nat(ops, &mut state);
+                check_state_budget(&state, &budget)?;
+                done = done.add_u64(1);
+                rem = rem.sub_u64_checked(1).unwrap();
+                if sv.is_some_and(|i| state[i].is_zero()) {
+                    return Ok(EvalResult {
+                        values: state,
+                        steps: done.clone(),
+                        first_zero: StopResult::Found(done),
+                        terminated: true,
+                    });
+                }
+                if state == prev {
+                    return Ok(EvalResult {
+                        values: state,
+                        steps: done.add_ref(&rem),
+                        first_zero: StopResult::Never,
+                        terminated: false,
+                    });
+                }
+                if rem.is_zero() {
+                    break;
+                }
+                let next_mask = MaskKey::from_state(&state);
+                if plan.any_delta_can_fire(&next_mask) {
+                    (fast_tried, w18_tried) = (false, false);
+                    continue;
+                }
                 let pred = self.eval_dormant_cached(ops, &dp.dormant, w, &state, &rem, sv)?;
                 if pred.eval.terminated || !pred.triggered || pred.eval.steps == rem {
                     return Ok(combine_tail_checked(ops, w, sv, &budget, &done, pred.eval));
@@ -352,10 +614,71 @@ impl Pool {
                 L0Topology::Nonrenewable
                 | L0Topology::FiniteSupply { .. }
                 | L0Topology::ResourceLoop { .. } => {
+                    for _ in 0..2 {
+                        let prev = state.clone();
+                        step_ops_nat(ops, &mut state);
+                        check_state_budget(&state, &budget)?;
+                        done = done.add_u64(1);
+                        rem = rem.sub_u64_checked(1).unwrap();
+                        if sv.is_some_and(|i| state[i].is_zero()) {
+                            return Ok(EvalResult {
+                                values: state,
+                                steps: done.clone(),
+                                first_zero: StopResult::Found(done),
+                                terminated: true,
+                            });
+                        }
+                        if state == prev {
+                            return Ok(EvalResult {
+                                values: state,
+                                steps: done.add_ref(&rem),
+                                first_zero: StopResult::Never,
+                                terminated: false,
+                            });
+                        }
+                        if rem.is_zero() {
+                            break;
+                        }
+                        if !plan.any_delta_can_fire(&MaskKey::from_state(&state)) {
+                            break;
+                        }
+                    }
+                    if rem.is_zero() {
+                        break;
+                    }
+                    if !plan.any_delta_can_fire(&MaskKey::from_state(&state)) {
+                        (fast_tried, w18_tried) = (false, false);
+                        continue;
+                    }
                     let tail = eval_l0_component(ops, w, &state, &rem, sv, &budget, dyn_en)?;
                     return Ok(combine_tail_checked(ops, w, sv, &budget, &done, tail));
                 }
                 L0Topology::GeneralL0 => {
+                    let try_fast = |st: &mut Vec<Nat>, d: &mut Nat, r: &mut Nat| {
+                        let mut c = [[0i128; 3]; 32];
+                        match probe_fast_deg12(ops, w, st, d, r, sv, &budget, &mut c)? {
+                            FastProbe::Terminated(res) => Ok(Some(Some(res))),
+                            FastProbe::Verified {
+                                m,
+                                stride,
+                                base_steps,
+                                ks,
+                            } => apply_fast_jump(
+                                &c, w, m, stride, base_steps, ks, st, d, r, sv, &budget,
+                            ),
+                            FastProbe::None => Ok(None),
+                        }
+                    };
+                    if dyn_en && poly_cooldown == 0 && !fast_tried {
+                        match try_fast(&mut state, &mut done, &mut rem)? {
+                            Some(Some(res)) => return Ok(res),
+                            Some(None) => {
+                                (poly_cooldown, w18_tried) = (0, false);
+                                continue;
+                            }
+                            None => fast_tried = true,
+                        }
+                    }
                     if dp.pair_capable {
                         if let Some(tail) =
                             try_eval_synchronized_pair(ops, w, &state, &rem, sv, &budget, dyn_en)?
@@ -368,26 +691,6 @@ impl Pool {
                             try_eval_finite_returns(ops, w, &state, &rem, sv, &budget)?
                         {
                             return Ok(combine_tail_checked(ops, w, sv, &budget, &done, tail));
-                        }
-                    }
-                    let try_fast = |st: &mut Vec<Nat>, d: &mut Nat, r: &mut Nat| {
-                        let mut c = [[0i128; 3]; 32];
-                        match probe_fast_deg12(ops, w, st, d, r, sv, &budget, &mut c)? {
-                            FastProbe::Terminated(res) => Ok(Some(Some(res))),
-                            FastProbe::Verified { m, ks } => {
-                                apply_fast_jump(&c, w, m, ks, st, d, r, sv, &budget)
-                            }
-                            FastProbe::None => Ok(None),
-                        }
-                    };
-                    if dyn_en && poly_cooldown == 0 && !fast_tried {
-                        match try_fast(&mut state, &mut done, &mut rem)? {
-                            Some(Some(res)) => return Ok(res),
-                            Some(None) => {
-                                (poly_cooldown, w18_tried) = (0, false);
-                                continue;
-                            }
-                            None => fast_tried = true,
                         }
                     }
                     let burst = 8u64.min(rem.to_u64().unwrap_or(8));
@@ -452,8 +755,8 @@ impl Pool {
                                 DynamicLeapOutcome::NoFit => {
                                     if !w18_tried {
                                         w18_tried = true;
-                                        if let Some(tail) = try_eval_wave18_l0(
-                                            ops, w, &state, &rem, sv, &budget, dyn_en,
+                                        if let Some(tail) = self.eval_wave18_cached(
+                                            ir_hash, plan, dp, &state, &rem, sv, dyn_en,
                                         )? {
                                             return Ok(combine_tail_checked(
                                                 ops, w, sv, &budget, &done, tail,
@@ -469,7 +772,7 @@ impl Pool {
                     } else if !w18_tried {
                         w18_tried = true;
                         if let Some(tail) =
-                            try_eval_wave18_l0(ops, w, &state, &rem, sv, &budget, dyn_en)?
+                            self.eval_wave18_cached(ir_hash, plan, dp, &state, &rem, sv, dyn_en)?
                         {
                             return Ok(combine_tail_checked(ops, w, sv, &budget, &done, tail));
                         }
