@@ -29,6 +29,78 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
 .\target\release\blind.exe census --start 1 --count 1000000 --quotient
 ```
 
+## Verified v1.0.0 Gate 16 Census, Full Benchmarks & Blind-A3 v8 Comparison
+
+Measured on merged `master` (`blind.exe` release build + `blind_a4._core` PyO3 `abi3-py310` native extension + `python benchmarks/run.py --mode full` + `python benchmarks/compare_a3.py --mode full` + `scale_100k` `--release --ignored`) across Waves 13–16:
+
+### 1M Censuses & 100k SQLite v5 WAL Audit (`v1.0.0`)
+
+- **L0 `1..1,000,000` + Quotient:** `461.87 ms` (`2,165,110 PIDs/s`), `GeneralL0` reduced **`242 -> 180` (`-25.62%`)** via Rank-4 coexistence prefix pruning (`PostPass1PrefixL0 = 974`), `PureD0Unguarded` `19.08x` (`32,629 -> 1,710`), `GuardFlowD0` ROBDD `1.95x` (`155,833 -> 80,045`).
+- **Canonical `1..1,000,000` + Quotient:** `370.82 ms` (`2,696,720 PIDs/s`), `99.9974%` covered (`26 GeneralL0`, `0.00%`; `414,333` Hierarchical), `PureD0Unguarded` `15.75x`, `GuardFlowD0` ROBDD `1.81x`.
+- **100k SQLite v5 WAL Audit (`scale_100k --release --ignored`):** `100,011` seeded PIDs (`4.00s` total audit), `load_selected` **`p50 = 0.1097 ms`**, **`p95 = 0.1915 ms` (`<< 2.0 ms`)**, `0` cold-restart misses across v5 `d0_entries (1..=6, 80)` & `hier_entries (100..=103)`, `PRAGMA quick_check = ok`, `0 B` on hot repeat.
+- **Lazy `blind repl` Session (`benchmarks/console_session.py`, `16 / 128 / 1,024` PIDs):** `Lazy p50 = 0.0454–0.0649 ms`, `Lazy p95 = 0.1433–0.1808 ms`, `Preload = 0.5492–0.9648 ms`, `Hot Repeat = 0 B`, `New Orbit (+first_zero) = 13 B`, `Sync Full = 0 B`.
+
+### North Star `benchmarks/run.py --mode full` vs v0.6.0 (`Geomean Speedup: 1.326x`)
+
+| Suite | Case | p50 (us) | p95 (us) | Speedup vs v0.6.0 | Extra |
+|---|---|---:|---:|---:|---|
+| d0_core | pid7_hot_stop | 0.40 | 1.20 | 5.75x | |
+| d0_core | fib_2x2_T200_bigint | 1.30 | 1.90 | 3.08x | |
+| d0_core | guard_flow_cycle_T1e9 | 0.80 | 1.10 | 5.25x | |
+| d0_core | perm_12_cycle_T1e9 | 1.30 | 1.60 | 2.08x | |
+| d0_core | d0_scc_12var_T1e9 | 1.70 | 2.10 | 2.00x | |
+| l0_deltas | pid1771_T1e12_stop | 5.90 | 6.20 | 1.22x | |
+| l0_deltas | loops_1879_2402_2420_T500 | 24.10 | 43.30 | 1.05x | |
+| l0_deltas | quadratic_induction_T1e6 | 10.10 | 11.10 | 1.03x | |
+| l0_deltas | dormant_delta_d0_wake_T5183 | 267.80 | 473.70 | 0.89x | |
+| l0_deltas | dormant_delta_crt_1M_steps | 918.30 | 1037.10 | 0.97x | |
+| hierarchy_xd | xd_divmod_1e9_7 | 26.70 | 29.60 | 0.55x | |
+| hierarchy_xd | script_arithmetic.xd | 212.40 | 290.10 | 1.01x | |
+| hierarchy_xd | xd_triangular_100k | 2.30 | 2.90 | 1.59x | |
+| hierarchy_xd | xd_binomial_inv2_5e9 | 29.75 | 31.10 | 0.61x | |
+| hierarchy_xd | script_binomial_inverse.xd | 232.30 | 305.30 | 0.97x | |
+| hierarchy_xd | xd_stern_brocot_1e9_7 | 41.90 | 61.00 | 0.50x | |
+| hierarchy_xd | script_stern_brocot.xd | 216.75 | 295.10 | 0.96x | |
+| hierarchy_xd | script_counter_machine.xd | 173.20 | 181.30 | 1.07x | |
+| mnemotechnics | 50_pids_cold_cook_and_save | 22113.20 | 22113.20 | 1.03x | RAM=53.6 KiB, Disk=2.9 KiB, dRAM=+0.0 KiB, dDisk=+0.6 KiB |
+| mnemotechnics | 50_pids_warm_ram_eval | 129.00 | 131.30 | 1.67x | RAM=53.6 KiB, Disk=2.9 KiB, dRAM=+0.0 KiB, dDisk=+0.6 KiB |
+| mnemotechnics | 50_pids_sqlite_wal_reload_eval | 1397.10 | 1966.80 | 1.08x | RAM=53.6 KiB, Disk=2.9 KiB, dRAM=+0.0 KiB, dDisk=+0.6 KiB |
+| mnemotechnics | 50_plus_10_incremental_delta_save | 12052.10 | 12997.00 | 0.99x | RAM=53.6 KiB, Disk=2.9 KiB, dRAM=+0.0 KiB, dDisk=+0.6 KiB |
+| mnemotechnics | attached_wal_incremental_flush_10 | 10002.10 | 11132.30 | 1.00x | RAM=53.6 KiB, Disk=2.9 KiB, dRAM=+0.0 KiB, dDisk=+0.6 KiB |
+| throughput_corpus | 200_mixed_pids_analyze_eval_T5 | 166.60 | 177.20 | 3.95x | RAM=224.8 KiB, 1,200,480 PIDs/s, dRAM=+0.0 KiB |
+
+### Full `Blind-A3 v8` Head-to-Head (`compare_a3.py --mode full`, `2.32x` Geomean, `26/26` Completed Parity OK)
+
+| Suite | Case | Blind-A4 p50 (us) | Blind-A3 p50 (us) | Speedup A4/A3 | Status |
+|---|---|---:|---:|---:|---|
+| core | pid7_T2_stop0 | 0.40 | 2.80 | 7.00x | parity OK |
+| core | v6_12var_T1_ones | 0.60 | 4.30 | 7.17x | parity OK |
+| core | fib_2x2_T200 | 1.30 | 3.50 | 2.69x | parity OK |
+| core | d0_scc_12var_T1e9 | 1.80 | 4.90 | 2.72x | parity OK |
+| core | unipotent_12var_T2p96 | 18.60 | 13.10 | 0.70x | parity OK |
+| core | unipotent_12var_T2p512 | 27.70 | 16.60 | 0.60x | parity OK |
+| core | pid1771_T1e12_stop2 | 4.60 | 31.30 | 6.80x | parity OK |
+| core | xd_divmod_1e9_7 | 26.40 | 112.40 | 4.26x | parity OK |
+| core | xd_stern_brocot_1e9_7 | 42.50 | 356.20 | 8.38x | parity OK |
+| a3_hard | l0_18446744073689374622_T1e6 | 27.80 | 68.10 | 2.45x | parity OK |
+| a3_hard | l0_18446744073689374622_T1e18 | 37.00 | 70.60 | 1.91x | parity OK |
+| a3_hard | l0_frontier_slice_T1e6 | 0.40 | 0.90 | 2.25x | parity OK |
+| a3_hard | coexist_1039958 | 3.30 | 27.70 | 8.39x | parity OK |
+| a3_hard | coexist_5535814 | 3.30 | 23.50 | 7.12x | parity OK |
+| a3_hard | pay_ring_T2p96 | 3.10 | 8.50 | 2.74x | parity OK |
+| a3_hard | pay_siblings | 4.20 | 10.10 | 2.40x | parity OK |
+| a3_hard | fb_variable_T2p64 | 33.50 | 161.00 | 4.81x | parity OK |
+| a3_hard | fb_coupled_T1e6 | 1.80 | 34.60 | 19.22x | parity OK |
+| a3_hard | fb_guard_cut_returns_partial | 19950.70 | 81.00 | 0.00x | parity OK |
+| a3_hard | fb_large_interior_cut_replenish | TIMEOUT | 81.70 | N/A | A4:TIMEOUT |
+| a3_hard | fb_root_samples_nested | 316.50 | 217.70 | 0.69x | parity OK |
+| a3_hard | clk_rearmed_T2p96 | 98.70 | 484.40 | 4.91x | parity OK |
+| a3_hard | clk_recharge_T2p96 | 21.40 | 23.60 | 1.10x | parity OK |
+| a3_hard | tanda4_alt_2p96 | 9.40 | 99.30 | 10.56x | parity OK |
+| a3_hard | stop_dag_10279_T2p96 | 19.20 | 36.60 | 1.91x | parity OK |
+| a3_hard | stop_dag_1633_T2p96 | 224.20 | 37.10 | 0.17x | parity OK |
+| a3_hard | pos_fir_h4_T100 | 139.50 | 586.10 | 4.20x | parity OK |
+
 ## Verified v0.6.0 Gate 12 Census, Full Benchmarks & Blind-A3 v8 Comparison
 
 Measured on merged `master` (`blind.exe` release build + `python benchmarks/run.py --mode full` + `python benchmarks/compare_a3.py --mode full`) after Waves 11–12 and the `l0/returns.rs::try_comp` positive-gap accumulation fix:
