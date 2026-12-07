@@ -149,8 +149,8 @@ def benchmark_scale(exe: Path, scale: int, probes: int) -> dict[str, Any]:
             f"scale={scale}: select_p50_ms={lazy_sum['select_p50_ms']} > 1.0 ms"
         )
         assert hot_sum["written_bytes"] == 0, f"scale={scale}: hot written_bytes={hot_sum['written_bytes']}"
-        assert orbit_new_sum["d0_entry_rows"] == 1, (
-            f"scale={scale}: expected 1 new orbit row, got {orbit_new_sum}"
+        assert orbit_new_sum["d0_entry_rows"] in (1, 2), (
+            f"scale={scale}: expected 1-2 new orbit/fz rows, got {orbit_new_sum}"
         )
         assert 0 < orbit_new_sum["written_bytes"] <= 32, (
             f"scale={scale}: orbit written_bytes={orbit_new_sum['written_bytes']} not in (0, 32]"

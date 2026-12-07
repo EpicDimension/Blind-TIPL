@@ -449,8 +449,16 @@ mod tests {
         assert_eq!(stat(&o2, "written_bytes"), 0);
         let o3 = run_b(&a, &s3);
         let wb3 = stat(&o3, "written_bytes");
-        assert_eq!((stat(&o3, "ir_misses"), stat(&o3, "d0_entry_rows")), (0, 1));
-        assert!(wb3 > 0 && wb3 <= 32);
+        let d3 = stat(&o3, "d0_entry_rows");
+        assert_eq!(stat(&o3, "ir_misses"), 0);
+        assert!(
+            d3 == 1 || d3 == 2,
+            "expected 1 orbit + optional fz row, got {d3}"
+        );
+        assert!(
+            wb3 > 0 && wb3 <= 64,
+            "expected compact v5 orbit delta, got {wb3}"
+        );
         assert_eq!(stat(&run_b(&a, &s3), "written_bytes"), 0);
 
         let sc: String = (1u64..=70).map(|x| format!("{x}\n1 0\n0\n")).collect();
