@@ -8,7 +8,7 @@ use smallvec::{smallvec, SmallVec};
 use crate::d0::NatMatrix;
 use crate::hierarchy::clocks::{resolve_autonomous_child_stop, ClockQuery};
 use crate::hierarchy::lift::{collect_item_vars, compute_written_vars, has_no_duplicates};
-use crate::hierarchy::macro_lower::certify_flat_callee_bound;
+use crate::hierarchy::macro_lower::{certify_flat_callee_bound, eval_flat_ephemeral};
 use crate::hierarchy::{
     eval_call_fast, eval_region_with_pool, region_to_nodes_intern, remap_sorted_op,
     step_region_with_pool, DriverBuilder,
@@ -474,7 +474,20 @@ pub fn try_eval_partial_autonomous(
     } else {
         (steps.clone(), None)
     };
-    let dr = match eval_region_with_pool(pool, &drv_ir, &drv_init, &eff, lsv) {
+    let dr_res = if !rem_calls {
+        eval_flat_ephemeral(
+            &drv_ir,
+            &drv_init,
+            &eff,
+            lsv,
+            &pool.config().bit_budget,
+            pool.config().enable_dynamic_induction,
+        )
+    } else {
+        let mut tmp = Pool::new(pool.config());
+        eval_region_with_pool(&mut tmp, &drv_ir, &drv_init, &eff, lsv)
+    };
+    let dr = match dr_res {
         Ok(res) => res,
         Err(EvalError::Budget(_)) if any_sh => return Ok(None),
         Err(e) => return Err(e),
@@ -664,7 +677,19 @@ fn eval_pruned_tail(
     };
     let sub_in: Vec<Nat> = ord.iter().map(|&pv| st[pv as usize].clone()).collect();
     let lsv = sv.and_then(|s| ord.iter().position(|&pv| pv as usize == s));
-    let tail = eval_region_with_pool(pool, &res_ir, &sub_in, rem, lsv)?;
+    let tail = if res_ir.flat_ops().is_some() {
+        eval_flat_ephemeral(
+            &res_ir,
+            &sub_in,
+            rem,
+            lsv,
+            &pool.config().bit_budget,
+            pool.config().enable_dynamic_induction,
+        )?
+    } else {
+        let mut tmp = Pool::new(pool.config());
+        eval_region_with_pool(&mut tmp, &res_ir, &sub_in, rem, lsv)?
+    };
     let mut out = st.to_vec();
     ord.iter()
         .enumerate()

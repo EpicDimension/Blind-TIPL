@@ -3,10 +3,14 @@ use std::sync::Arc;
 use blind_bigint::{BitBudget, Nat};
 use blind_codec::{Node, Row};
 use blind_ir::{
-    lower_tree, prune_dead_at_cut, region_from_flat_ops, CompactOp, RegionIr, RegionItem,
+    decompose_region, lower_tree, prune_dead_at_cut, region_from_flat_ops, CompactOp, RegionIr,
+    RegionItem,
 };
 use smallvec::{smallvec, SmallVec};
 
+use crate::l0::phase::eval_l0_collaborative;
+use crate::l0::resources::eval_pure_d0;
+use crate::literal::check_state_budget;
 use crate::pool::Pool;
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -650,15 +654,111 @@ pub fn is_macro_lowerable(region: &RegionIr) -> bool {
         && compile_macro_lowered(region.width, &events).is_some_and(|(_, _, flat)| flat)
 }
 
+/// Evaluate a synthesized flat L0 `RegionIr` directly without polluting `Pool` persistence caches
+/// under synthetic `IrHash` keys (preserving 0-miss / 0-dirty `DiskStore::load_selected`).
+pub(crate) fn eval_flat_ephemeral(
+    region: &RegionIr,
+    initial: &[Nat],
+    steps: &Nat,
+    sv: Option<usize>,
+    budget: &BitBudget,
+    dyn_en: bool,
+) -> Result<EvalResult, EvalError> {
+    let eval_part = |r: &RegionIr, sub_in: &[Nat], st: &Nat, lsv: Option<usize>| {
+        let ops = r.flat_ops().unwrap_or(&[]);
+        if ops.is_empty() {
+            return Ok(EvalResult {
+                values: sub_in.to_vec(),
+                steps: st.clone(),
+                first_zero: StopResult::Never,
+                terminated: false,
+            });
+        }
+        if !r.has_deltas {
+            eval_pure_d0(ops, r.width, sub_in, st, lsv, budget)
+        } else {
+            eval_l0_collaborative(ops, r.width, sub_in, st, lsv, budget, dyn_en)
+        }
+    };
+    let decomp = decompose_region(region);
+    if decomp.parts.len() <= 1 && decomp.write_only_sinks.is_empty() {
+        return eval_part(region, initial, steps, sv);
+    }
+    let (mut act, mut fz, mut term) = (
+        steps.clone(),
+        sv.map_or(StopResult::Never, |_| StopResult::UpTo(steps.clone())),
+        false,
+    );
+    let mut part_res: Vec<Option<EvalResult>> = vec![None; decomp.parts.len()];
+    let mut owner = None;
+    let part_in = |p: &blind_ir::ComponentPart| -> Vec<Nat> {
+        let mut v: Vec<Nat> = p
+            .local_to_parent
+            .iter()
+            .map(|&pv| initial[pv as usize].clone())
+            .collect();
+        p.additive_local_sinks
+            .iter()
+            .for_each(|&s| v[s as usize] = Nat::ZERO);
+        v
+    };
+    if let Some(s) = sv {
+        let su = s as u32;
+        if decomp.untouched_vars.contains(&su) || decomp.write_only_sinks.contains(&su) {
+            fz = StopResult::Never;
+        } else if let Some((pi, p)) = decomp
+            .parts
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.local_to_parent.contains(&su))
+        {
+            let lsv = p.local_to_parent.iter().position(|&x| x == su).unwrap();
+            let r = eval_part(&p.region, &part_in(p), steps, Some(lsv))?;
+            (owner, act, fz, term) = (
+                Some(pi),
+                r.steps.clone(),
+                r.first_zero.clone(),
+                r.terminated,
+            );
+            part_res[pi] = Some(r);
+        }
+    }
+    for (pi, p) in decomp.parts.iter().enumerate() {
+        if owner != Some(pi) {
+            part_res[pi] = Some(eval_part(&p.region, &part_in(p), &act, None)?);
+        }
+    }
+    let mut out = initial.to_vec();
+    for (pi, p) in decomp.parts.iter().enumerate() {
+        let r = part_res[pi].take().unwrap();
+        for (lv, (val, &pv)) in r.values.into_iter().zip(&p.local_to_parent).enumerate() {
+            if p.additive_local_sinks.contains(&(lv as u32)) {
+                out[pv as usize].add_assign_owned(&val);
+                budget.check_value_bits(out[pv as usize].bit_len())?;
+            } else if !decomp.untouched_vars.contains(&pv) {
+                out[pv as usize] = val;
+            }
+        }
+    }
+    check_state_budget(&out, budget)?;
+    Ok(EvalResult {
+        values: out,
+        steps: act,
+        first_zero: fz,
+        terminated: term,
+    })
+}
+
 /// Lower bounded multi-op & nested `CallNode`s in `region` into flat L0 (or a strictly simpler
-/// `RegionIr`) using dead-op/dead-sink pre-pruning, then evaluate via `Pool`.
+/// `RegionIr`) using dead-op/dead-sink pre-pruning, then evaluate ephemerally without dirtying
+/// persisted `Pool` caches under synthetic hashes.
 pub fn try_eval_macro_lowered(
     pool: &mut Pool,
     region: &RegionIr,
     initial: &[Nat],
     steps: &Nat,
     stop_variable: Option<usize>,
-    _budget: &BitBudget,
+    budget: &BitBudget,
     require_flat: bool,
 ) -> Result<Option<EvalResult>, EvalError> {
     if !region.has_calls
@@ -701,7 +801,19 @@ pub fn try_eval_macro_lowered(
             }
         })
         .collect();
-    let sub_res = pool.evaluate(&ir, &local_init, steps, local_sv)?;
+    let sub_res = if is_flat {
+        eval_flat_ephemeral(
+            &ir,
+            &local_init,
+            steps,
+            local_sv,
+            budget,
+            pool.config().enable_dynamic_induction,
+        )?
+    } else {
+        let mut tmp = Pool::new(pool.config());
+        tmp.evaluate(&ir, &local_init, steps, local_sv)?
+    };
     let mut out = initial.to_vec();
     for (li, &v) in mapping.iter().enumerate() {
         if (v as usize) < region.width {
