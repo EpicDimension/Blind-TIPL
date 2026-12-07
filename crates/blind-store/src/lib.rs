@@ -1,12 +1,13 @@
 pub mod codec_bin;
 pub mod entries;
+pub mod fast_io;
+pub mod mmap_index;
 pub mod power_hier;
 pub mod schema;
 pub mod select;
 pub mod window;
 
-use blind_bigint::Nat;
-use blind_core::d0::{MatrixHash, SupportHash};
+use blind_core::d0::MatrixHash;
 use blind_core::Pool;
 use blind_ir::IrHash;
 use core::fmt;
@@ -15,19 +16,18 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::codec_bin::{decode_matrix, decode_region, decode_summary};
-use crate::entries::{
-    hydrate_support_with_entries, load_all_slot80, write_leaf_and_guard_rows,
-    write_support_rows_incremental, EntryTracker,
+use crate::codec_bin::{decode_matrix, decode_region};
+use crate::entries::EntryTracker;
+use crate::fast_io::{
+    init_connection_fast, load_into_pool_fast, open_readonly_fast, query_payload_bytes_fast,
+    query_stats_fast, save_pool_fast, save_pool_to_path_fast, PayloadTracker,
 };
-use crate::power_hier::{write_hier_rows, write_power_rows};
-use crate::schema::{
-    decode_limits, encode_limits, initialize_schema_with_sync, write_d0_link_rows, write_ir_rows,
-    write_matrix_rows, write_pid_index_rows, write_reverse_pid_rows, write_summary_rows,
-};
-use crate::select::{load_all_hier_entries, load_all_power_entries};
+pub(crate) use crate::schema::encode_limits;
 
 pub use crate::entries::{DeltaSaveStats, SLOT_FIRST_ZERO, SLOT_LEAF_OR_GUARD, SLOT_SUPPORT_ORBIT};
+pub use crate::mmap_index::{
+    encode_pid_key, MmapEntryRef, MmapIndex, MmapRecord, StratifiedMmapIndex,
+};
 pub use crate::power_hier::{
     SLOT_HIER_DAG, SLOT_HIER_ORBIT, SLOT_HIER_PAYMENT, SLOT_HIER_STOP, SLOT_POWER_BASIS,
     SLOT_POWER_DOUBLING, SLOT_POWER_PLAN, SLOT_POWER_PRODUCT,
@@ -45,6 +45,12 @@ pub enum StoreError {
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Sqlite(e)
+    }
+}
+
+impl From<rusqlite::types::FromSqlError> for StoreError {
+    fn from(e: rusqlite::types::FromSqlError) -> Self {
+        Self::Decode(e.to_string())
     }
 }
 
@@ -87,6 +93,7 @@ pub(crate) fn read_hash16(bytes: &[u8], label: &str) -> Result<[u8; 16], StoreEr
 pub struct DiskStore {
     pub(crate) conn: Connection,
     pub(crate) tracker: RefCell<EntryTracker>,
+    pub(crate) payload_tracker: RefCell<PayloadTracker>,
     last_delta: DeltaSaveStats,
 }
 
@@ -102,12 +109,35 @@ impl DiskStore {
             }
         }
         let conn = Connection::open(path)?;
-        initialize_schema_with_sync(&conn, sync_mode)?;
+        let was_fresh = init_connection_fast(&conn, sync_mode)?;
         Ok(Self {
             conn,
             tracker: RefCell::new(EntryTracker::default()),
+            payload_tracker: RefCell::new(PayloadTracker::new(was_fresh)),
             last_delta: DeltaSaveStats::default(),
         })
+    }
+
+    /// Open an existing v5 store in zero-checkpoint read-only mode (falls back to `open` if missing).
+    pub fn open_readonly(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let p = path.as_ref();
+        if p.exists() {
+            if let Ok(conn) = open_readonly_fast(p) {
+                return Ok(Self {
+                    conn,
+                    tracker: RefCell::new(EntryTracker::default()),
+                    payload_tracker: RefCell::new(PayloadTracker::new(false)),
+                    last_delta: DeltaSaveStats::default(),
+                });
+            }
+        }
+        Self::open(p)
+    }
+
+    /// Exact total logical payload bytes across all 6 payload tables (O(1) cached when tracked).
+    pub fn payload_bytes(&self) -> Result<usize, StoreError> {
+        let mut pt = self.payload_tracker.borrow_mut();
+        query_payload_bytes_fast(&self.conn, &mut pt)
     }
 
     #[must_use]
@@ -152,264 +182,41 @@ impl DiskStore {
         self.save_pool_inner(pool, true)
     }
 
+    /// One-shot save of dirty pool facts to `path`, returning `(DeltaSaveStats, total_payload_bytes)`.
+    /// On a brand-new database with `SyncMode::Normal`, writes schema + data directly in one
+    /// transaction and flips the WAL header without creating/checkpointing/deleting `-wal`/`-shm`.
+    pub fn save_pool_delta_to_path(
+        path: impl AsRef<Path>,
+        sync_mode: SyncMode,
+        pool: &mut Pool,
+    ) -> Result<(DeltaSaveStats, usize), StoreError> {
+        save_pool_to_path_fast(path.as_ref(), sync_mode, pool, true)
+    }
+
+    pub(crate) fn save_pool_inner_stats(
+        &mut self,
+        pool: &mut Pool,
+        delta_only: bool,
+    ) -> Result<DeltaSaveStats, StoreError> {
+        self.save_pool_inner(pool, delta_only)
+    }
+
     fn save_pool_inner(
         &mut self,
         pool: &mut Pool,
         delta_only: bool,
     ) -> Result<DeltaSaveStats, StoreError> {
-        let now = unix_now();
-        let tx = self.conn.transaction()?;
         let tracker = self.tracker.get_mut();
-        let (r_ir, b_ir) = if delta_only {
-            write_ir_rows(
-                &tx,
-                now,
-                pool.dirty_ir_hashes()
-                    .filter_map(|h| pool.get_ir(h).map(|ir| (h, ir))),
-            )?
-        } else {
-            write_ir_rows(&tx, now, pool.ir_entries())?
-        };
-        let (r_mat, b_mat) = if delta_only {
-            write_matrix_rows(
-                &tx,
-                now,
-                pool.dirty_matrix_hashes()
-                    .filter_map(|h| pool.get_matrix(h).map(|m| (h, m))),
-            )?
-        } else {
-            write_matrix_rows(&tx, now, pool.matrix_entries())?
-        };
-        let sup_s = if delta_only {
-            write_support_rows_incremental(
-                &tx,
-                now,
-                tracker,
-                pool.dirty_support_hashes()
-                    .filter_map(|h| pool.get_support(h).map(|s| (h, s))),
-            )?
-        } else {
-            write_support_rows_incremental(&tx, now, tracker, pool.support_entries())?
-        };
-        let (r_sum, b_sum) = if delta_only {
-            write_summary_rows(
-                &tx,
-                now,
-                pool.dirty_summary_hashes()
-                    .filter_map(|h| pool.get_summary(h).map(|s| (h, s))),
-            )?
-        } else {
-            write_summary_rows(&tx, now, pool.summary_entries())?
-        };
-        let r_link = if delta_only {
-            write_d0_link_rows(
-                &tx,
-                now,
-                pool.dirty_d0_link_hashes()
-                    .filter_map(|h| pool.get_d0_link(h).map(|pair| (h, pair))),
-            )?
-        } else {
-            write_d0_link_rows(&tx, now, pool.d0_links())?
-        };
-        let r_pid = if delta_only {
-            write_pid_index_rows(&tx, now, pool.dirty_pid_index_entries())?
-        } else {
-            write_pid_index_rows(&tx, now, pool.pid_index_entries())?
-        };
-        let r_rev = if delta_only {
-            write_reverse_pid_rows(&tx, now, pool.dirty_reverse_pid_entries())?
-        } else {
-            write_reverse_pid_rows(&tx, now, pool.reverse_pid_entries())?
-        };
-        let pwr_s = if delta_only {
-            write_power_rows(
-                &tx,
-                now,
-                tracker,
-                pool.dirty_power_plan_entries(),
-                pool.dirty_power_product_entries(),
-            )?
-        } else {
-            write_power_rows(
-                &tx,
-                now,
-                tracker,
-                pool.power_plan_entries(),
-                pool.power_product_entries(),
-            )?
-        };
-        let lg_s = if delta_only {
-            write_leaf_and_guard_rows(
-                &tx,
-                now,
-                pool.dirty_leaf_matrix_entries(),
-                pool.dirty_guard_flow_entries(),
-            )?
-        } else {
-            write_leaf_and_guard_rows(
-                &tx,
-                now,
-                pool.leaf_matrix_entries(),
-                pool.guard_flow_entries(),
-            )?
-        };
-        let (r_hier, b_hier) = if delta_only {
-            write_hier_rows(&tx, now, pool.dirty_hier_entries())?
-        } else {
-            write_hier_rows(&tx, now, pool.hier_entries())?
-        };
-
-        let stats = DeltaSaveStats {
-            total_rows: r_ir
-                + r_mat
-                + sup_s.total_rows
-                + r_sum
-                + r_link
-                + r_pid
-                + r_rev
-                + pwr_s.total_rows
-                + lg_s.total_rows
-                + r_hier,
-            d0_entry_rows: sup_s.d0_entry_rows + pwr_s.d0_entry_rows + lg_s.d0_entry_rows,
-            written_bytes: b_ir
-                + b_mat
-                + sup_s.written_bytes
-                + b_sum
-                + pwr_s.written_bytes
-                + lg_s.written_bytes
-                + b_hier,
-        };
-        tx.commit()?;
-        pool.clear_dirty();
-        pool.note_disk_save(stats.total_rows as u64);
+        let pt = self.payload_tracker.get_mut();
+        let stats = save_pool_fast(&mut self.conn, tracker, pt, pool, delta_only)?;
         self.last_delta = stats;
         Ok(stats)
     }
 
     /// Hydrate cached matrices, supports, IRs, and summaries into `pool` respecting its RAM budget.
     pub fn load_into_pool(&self, pool: &mut Pool) -> Result<usize, StoreError> {
-        let mut loaded = 0usize;
-
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT canonical_blob FROM ir_programs ORDER BY updated_at DESC")?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let blob: Vec<u8> = row.get(0)?;
-                let ir = decode_region(&blob).map_err(StoreError::Decode)?;
-                pool.insert_loaded_ir(ir);
-                loaded += 1;
-            }
-        }
-
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT rows, cols, codec, data FROM matrices ORDER BY updated_at DESC")?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let r: i64 = row.get(0)?;
-                let c: i64 = row.get(1)?;
-                let codec: i64 = row.get(2)?;
-                let data: Vec<u8> = row.get(3)?;
-                let mat = decode_matrix(r as usize, c as usize, codec as u8, &data)
-                    .map_err(StoreError::Decode)?;
-                pool.insert_loaded_matrix(mat);
-                loaded += 1;
-            }
-        }
-
-        {
-            let mut tracker = self.tracker.borrow_mut();
-            let mut stmt = self
-                .conn
-                .prepare("SELECT sup_hash, orbits_blob FROM supports ORDER BY updated_at DESC")?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let hb: Vec<u8> = row.get(0)?;
-                let sh = SupportHash(read_hash16(&hb, "support hash")?);
-                let blob: Vec<u8> = row.get(1)?;
-                let (sg, _entry_count) =
-                    hydrate_support_with_entries(&self.conn, sh, &blob, &mut tracker)?;
-                pool.insert_loaded_support(sg);
-                loaded += 1;
-            }
-        }
-
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT ir_hash, kind, payload FROM summaries ORDER BY updated_at DESC")?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let hb: Vec<u8> = row.get(0)?;
-                let ih = read_hash16(&hb, "ir hash")?;
-                let kind: i64 = row.get(1)?;
-                let payload: Vec<u8> = row.get(2)?;
-                let summary = decode_summary(kind as u8, &payload).map_err(StoreError::Decode)?;
-                pool.insert_loaded_summary(IrHash(ih), summary);
-                loaded += 1;
-            }
-        }
-
-        {
-            let mut stmt = self.conn.prepare(
-                "SELECT ir_hash, mat_hash, sup_hash FROM d0_links ORDER BY updated_at DESC",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let ih = read_hash16(&row.get::<_, Vec<u8>>(0)?, "ir hash")?;
-                let mh = read_hash16(&row.get::<_, Vec<u8>>(1)?, "matrix hash")?;
-                let sh = read_hash16(&row.get::<_, Vec<u8>>(2)?, "support hash")?;
-                pool.insert_loaded_d0_link(IrHash(ih), MatrixHash(mh), SupportHash(sh));
-                loaded += 1;
-            }
-        }
-
-        {
-            let mut stmt = self.conn.prepare(
-                "SELECT pid_dec, limits_key, ir_hash FROM pid_index ORDER BY updated_at DESC",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let pid_dec: String = row.get(0)?;
-                let pid = Nat::from_decimal_str(&pid_dec).map_err(StoreError::Decode)?;
-                let lk: Vec<u8> = row.get(1)?;
-                let limits = decode_limits(&lk)?;
-                let hb: Vec<u8> = row.get(2)?;
-                let ih = read_hash16(&hb, "ir hash")?;
-                pool.insert_loaded_pid_index(pid, limits, IrHash(ih));
-                loaded += 1;
-            }
-        }
-
-        {
-            let mut stmt = self.conn.prepare(
-                "SELECT kind, hash, min_pid_dec FROM reverse_pids ORDER BY updated_at DESC",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let kind: i64 = row.get(0)?;
-                let hash = read_hash16(&row.get::<_, Vec<u8>>(1)?, "reverse_pids hash")?;
-                let pid =
-                    Nat::from_decimal_str(&row.get::<_, String>(2)?).map_err(StoreError::Decode)?;
-                if let Ok(k) = u8::try_from(kind) {
-                    pool.insert_loaded_reverse_pid(k, hash, pid);
-                    loaded += 1;
-                }
-            }
-        }
-
-        {
-            let mut tracker = self.tracker.borrow_mut();
-            loaded += load_all_power_entries(&self.conn, pool, &mut tracker)?;
-        }
-        loaded += load_all_slot80(&self.conn, pool)?;
-        loaded += load_all_hier_entries(&self.conn, pool)?;
-
-        pool.enforce_budget();
-        Ok(loaded)
+        let mut tracker = self.tracker.borrow_mut();
+        load_into_pool_fast(&self.conn, &mut tracker, pool)
     }
 
     pub fn load_ir(&self, pool: &mut Pool, hash: &IrHash) -> Result<bool, StoreError> {
@@ -445,36 +252,8 @@ impl DiskStore {
     }
 
     pub fn stats(&self) -> Result<DiskStats, StoreError> {
-        let ir_rows: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM ir_programs", [], |r| r.get(0))?;
-        let matrix_rows: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM matrices", [], |r| r.get(0))?;
-        let support_rows: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM supports", [], |r| r.get(0))?;
-        let summary_rows: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM summaries", [], |r| r.get(0))?;
-        let bytes: i64 = self.conn.query_row(
-            "SELECT
-               COALESCE((SELECT SUM(LENGTH(canonical_blob)) FROM ir_programs), 0) +
-               COALESCE((SELECT SUM(LENGTH(data)) FROM matrices), 0) +
-               COALESCE((SELECT SUM(LENGTH(orbits_blob)) FROM supports), 0) +
-               COALESCE((SELECT SUM(LENGTH(payload)) FROM summaries), 0) +
-               COALESCE((SELECT SUM(LENGTH(entry_key) + LENGTH(value)) FROM d0_entries), 0) +
-               COALESCE((SELECT SUM(LENGTH(entry_key) + LENGTH(value)) FROM hier_entries), 0)",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(DiskStats {
-            ir_rows: ir_rows as usize,
-            matrix_rows: matrix_rows as usize,
-            support_rows: support_rows as usize,
-            summary_rows: summary_rows as usize,
-            total_payload_bytes: bytes as usize,
-        })
+        let mut pt = self.payload_tracker.borrow_mut();
+        query_stats_fast(&self.conn, &mut pt)
     }
 
     /// Evict oldest cached entries across all payload tables until `total_payload_bytes <= max_payload_bytes`.
@@ -484,7 +263,7 @@ impl DiskStore {
         let mut total_deleted = 0usize;
 
         loop {
-            let current_bytes = self.stats()?.total_payload_bytes;
+            let current_bytes = self.payload_bytes()?;
             if current_bytes <= max_payload_bytes {
                 break;
             }
@@ -609,6 +388,7 @@ impl DiskStore {
                 [],
             )?;
             tx.commit()?;
+            self.payload_tracker.get_mut().invalidate();
 
             total_deleted += round_deleted
                 + orphan_d0_deleted
@@ -638,6 +418,7 @@ impl DiskStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blind_bigint::Nat;
     use blind_core::pool::Limits;
     use std::path::PathBuf;
 
