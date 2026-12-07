@@ -1,3 +1,4 @@
+mod inspect_cmd;
 mod repl;
 mod ui;
 
@@ -43,6 +44,8 @@ enum Commands {
     LeafMatrix(LeafMatrixArgs),
     /// Launch local loopback-only web UI for matrix/LeafMatrix synthesis and DB reverse lookup
     Ui(ui::UiArgs),
+    /// Simulation-free structural PID radiograph (sublanguage, roles, SCC DAG, mortality)
+    Inspect(inspect_cmd::InspectArgs),
 }
 
 #[derive(Args)]
@@ -240,6 +243,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Commands::Eval(a) => run_eval(a)?,
+        Commands::Inspect(a) => inspect_cmd::run_inspect(a)?,
         Commands::Repl(a) => repl::run_repl(a)?,
         Commands::Census(a) => {
             let lim = Limits {

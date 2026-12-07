@@ -364,6 +364,12 @@ impl Pool {
         self.reverse_leaf_pids.get(h)
     }
 
+    /// Look up the minimal PID known to map to `ir_hash`.
+    #[must_use]
+    pub fn lookup_ir_min_pid(&self, h: &IrHash) -> Option<&Nat> {
+        self.ir_min_pid.get(h)
+    }
+
     pub fn get_ir(&self, hash: &IrHash) -> Option<&Arc<RegionIr>> {
         self.ir_cache.get(hash).map(|e| &e.value)
     }

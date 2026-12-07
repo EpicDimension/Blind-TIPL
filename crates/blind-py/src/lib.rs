@@ -13,6 +13,7 @@ use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyTuple};
 use smallvec::SmallVec;
 use std::sync::OnceLock;
 
+mod inspect_py;
 mod pool;
 mod synth;
 
