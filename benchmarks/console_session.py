@@ -82,8 +82,11 @@ def _make_probe_script(pids: list[int | str], body: str = "1 0") -> str:
     return "".join(f"{pid}\n{body}\n0\n" for pid in pids) + "0\n"
 
 
-def benchmark_scale(exe: Path, scale: int, probes: int) -> dict[str, Any]:
+def benchmark_scale(
+    exe: Path, scale: int, probes: int, *, preload_first: bool = False
+) -> dict[str, Any]:
     probe_pid, orbit_width, stop_pos, sink_pos = _synth_orbit_probe_pid(exe)
+    use_preload = preload_first or scale >= 100_000
     with tempfile.TemporaryDirectory(prefix=f"blind_repl_{scale}_") as tmp:
         tmp_dir = Path(tmp)
         db_path = tmp_dir / f"cache_{scale}.sqlite"
@@ -113,7 +116,9 @@ def benchmark_scale(exe: Path, scale: int, probes: int) -> dict[str, Any]:
         lazy_sum, lazy_wall_ms = _run_repl_batch(exe, db_path, probe_script, l0=True, d0=True)
 
         # 3) Hot repeat in a fresh process -> must write 0 logical bytes and have 0 IR misses.
-        hot_sum, hot_wall_ms = _run_repl_batch(exe, db_path, probe_script, l0=True, d0=True)
+        hot_sum, hot_wall_ms = _run_repl_batch(
+            exe, db_path, probe_script, l0=True, d0=True, preload_first=use_preload
+        )
 
         # 4) --preload-first window session.
         pre_sum, pre_wall_ms = _run_repl_batch(
@@ -138,7 +143,13 @@ def benchmark_scale(exe: Path, scale: int, probes: int) -> dict[str, Any]:
 
         # 6) --sync full hot repeat.
         full_sum, _ = _run_repl_batch(
-            exe, db_path, probe_script, l0=True, d0=True, sync_mode="full"
+            exe,
+            db_path,
+            probe_script,
+            l0=True,
+            d0=True,
+            preload_first=use_preload,
+            sync_mode="full",
         )
 
         assert lazy_sum["ir_misses"] == 0, f"scale={scale}: lazy ir_misses={lazy_sum['ir_misses']}"
@@ -148,6 +159,20 @@ def benchmark_scale(exe: Path, scale: int, probes: int) -> dict[str, Any]:
         assert lazy_sum["select_p50_ms"] <= 1.0, (
             f"scale={scale}: select_p50_ms={lazy_sum['select_p50_ms']} > 1.0 ms"
         )
+        assert lazy_sum["select_p95_ms"] <= 2.0, (
+            f"scale={scale}: select_p95_ms={lazy_sum['select_p95_ms']} > 2.0 ms"
+        )
+        assert pre_sum["ir_misses"] == 0, f"scale={scale}: preload ir_misses={pre_sum['ir_misses']}"
+        assert pre_sum["loaded_pids"] == len(probe_ids), (
+            f"scale={scale}: preload loaded={pre_sum['loaded_pids']} != {len(probe_ids)}"
+        )
+        assert pre_sum["select_p50_ms"] <= 1.0, (
+            f"scale={scale}: preload select_p50_ms={pre_sum['select_p50_ms']} > 1.0 ms"
+        )
+        assert pre_sum["select_p95_ms"] <= 2.0, (
+            f"scale={scale}: preload select_p95_ms={pre_sum['select_p95_ms']} > 2.0 ms"
+        )
+        assert pre_sum["written_bytes"] == 0, f"scale={scale}: preload bytes={pre_sum['written_bytes']}"
         assert hot_sum["written_bytes"] == 0, f"scale={scale}: hot written_bytes={hot_sum['written_bytes']}"
         assert orbit_new_sum["d0_entry_rows"] in (1, 2), (
             f"scale={scale}: expected 1-2 new orbit/fz rows, got {orbit_new_sum}"
@@ -172,7 +197,9 @@ def benchmark_scale(exe: Path, scale: int, probes: int) -> dict[str, Any]:
             "lazy_wall_ms": round(lazy_wall_ms, 2),
             "preload_ms": pre_sum["preload_ms"],
             "preload_select_p50_ms": pre_sum["select_p50_ms"],
+            "preload_select_p95_ms": pre_sum["select_p95_ms"],
             "preload_wall_ms": round(pre_wall_ms, 2),
+            "preload_mode": use_preload,
             "hot_repeat_bytes": hot_sum["written_bytes"],
             "hot_wall_ms": round(hot_wall_ms, 2),
             "new_orbit_bytes": orbit_new_sum["written_bytes"],
@@ -185,13 +212,30 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Benchmark lazy REPL + WAL window across DB scales")
     parser.add_argument("--bin", type=Path, default=None, help="Path to release blind CLI executable")
     parser.add_argument("--scales", type=int, nargs="+", default=list(DEFAULT_SCALES))
+    parser.add_argument(
+        "--include-100k",
+        action="store_true",
+        help="Include 100,000-PID benchmark mode (using --preload-first)",
+    )
+    parser.add_argument(
+        "--preload-first",
+        action="store_true",
+        help="Also enable --preload-first on hot-repeat and sync-full benchmark passes",
+    )
     parser.add_argument("--probes", type=int, default=16, help="Probes per lazy session")
     parser.add_argument("--save", type=Path, default=None, help="Optional JSON output path")
     parser.add_argument("--json", action="store_true", help="Print JSON instead of Markdown table")
     args = parser.parse_args()
 
+    scales = list(args.scales)
+    if args.include_100k and 100_000 not in scales:
+        scales.append(100_000)
+
     exe = _find_blind_bin(args.bin)
-    rows = [benchmark_scale(exe, scale, args.probes) for scale in args.scales]
+    rows = [
+        benchmark_scale(exe, scale, args.probes, preload_first=args.preload_first)
+        for scale in scales
+    ]
 
     if args.save is not None:
         args.save.parent.mkdir(parents=True, exist_ok=True)
