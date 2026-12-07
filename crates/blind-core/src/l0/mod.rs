@@ -1,5 +1,6 @@
 pub mod bounds;
 pub mod dynamic;
+pub mod fast_census;
 pub mod grading;
 pub mod pair;
 pub mod periodic_block;

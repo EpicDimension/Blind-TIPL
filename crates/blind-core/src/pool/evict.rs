@@ -363,10 +363,14 @@ pub(crate) struct PoolQCtx<'a> {
     pub(crate) touches: Vec<(u64, EvictKey)>,
 }
 
-/// Indexed LRU min-heap (`BinaryHeap<Reverse<(timestamp, EvictKey)>>`) with lazy staleness checks.
+const RECENT_TOUCH_CAP: usize = 16;
+
+/// Indexed LRU min-heap (`BinaryHeap<Reverse<(timestamp, EvictKey)>>`) with inline touch coalescing
+/// and lazy staleness checks. Coalesces hot-key touches in-place while preserving exact LRU order.
 #[derive(Debug, Default)]
 pub(super) struct EvictHeap {
     heap: BinaryHeap<Reverse<(u64, EvictKey)>>,
+    recent: SmallVec<[(u64, EvictKey); RECENT_TOUCH_CAP]>,
     pub(super) qcache: HierQuotientCache,
     pub(super) l0_plans: super::l0_cache::L0PlanCache,
 }
@@ -374,17 +378,42 @@ pub(super) struct EvictHeap {
 impl EvictHeap {
     #[inline]
     pub(super) fn push(&mut self, ts: u64, key: EvictKey) {
-        self.heap.push(Reverse((ts, key)));
+        for entry in &mut self.recent {
+            if entry.1 == key {
+                entry.0 = ts;
+                return;
+            }
+        }
+        if self.recent.len() < RECENT_TOUCH_CAP {
+            self.recent.push((ts, key));
+            return;
+        }
+        let mut min_idx = 0usize;
+        let mut min_ts = self.recent[0].0;
+        for (i, &(t, _)) in self.recent.iter().enumerate().skip(1) {
+            if t < min_ts {
+                min_ts = t;
+                min_idx = i;
+            }
+        }
+        let oldest = core::mem::replace(&mut self.recent[min_idx], (ts, key));
+        self.heap.push(Reverse(oldest));
     }
     #[inline]
     pub(super) fn pop(&mut self) -> Option<(u64, EvictKey)> {
+        if !self.recent.is_empty() {
+            for entry in self.recent.drain(..) {
+                self.heap.push(Reverse(entry));
+            }
+        }
         self.heap.pop().map(|Reverse(x)| x)
     }
     #[inline]
     pub(super) fn len(&self) -> usize {
-        self.heap.len()
+        self.heap.len() + self.recent.len()
     }
     pub(super) fn rebuild(&mut self, items: Vec<Reverse<(u64, EvictKey)>>) {
+        self.recent.clear();
         self.heap = BinaryHeap::from(items);
     }
 }

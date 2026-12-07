@@ -28,8 +28,11 @@ pub struct NatMatrix {
 
 impl NatMatrix {
     #[must_use]
-    pub fn from_dense(rows: usize, cols: usize, data: Vec<Nat>) -> Self {
+    pub fn from_dense(rows: usize, cols: usize, mut data: Vec<Nat>) -> Self {
         debug_assert_eq!(rows * cols, data.len());
+        if data.capacity() > data.len() {
+            data.shrink_to_fit();
+        }
         let mut h = Hasher128::new();
         h.write_u64(rows as u64);
         h.write_u64(cols as u64);
@@ -109,21 +112,23 @@ impl NatMatrix {
         for i in 0..width {
             rows[i * width + i] = Nat::ONE;
         }
+        let mut src_buf = Vec::with_capacity(width);
         for op in ops {
             debug_assert!(!op.is_delta());
             let s = op.sources[0] as usize;
             let src_row_start = s * width;
-            let src_copy: Vec<Nat> = rows[src_row_start..src_row_start + width].to_vec();
+            src_buf.clear();
+            src_buf.extend_from_slice(&rows[src_row_start..src_row_start + width]);
             for &d in op.target_slice() {
                 let dst_start = (d as usize) * width;
-                for c in 0..width {
-                    if !src_copy[c].is_zero() {
-                        rows[dst_start + c].add_assign_owned(&src_copy[c]);
+                for (dst, src) in rows[dst_start..dst_start + width].iter_mut().zip(&src_buf) {
+                    if !src.is_zero() {
+                        dst.add_assign_owned(src);
                     }
                 }
             }
-            for c in 0..width {
-                rows[src_row_start + c] = Nat::ZERO;
+            for v in &mut rows[src_row_start..src_row_start + width] {
+                *v = Nat::ZERO;
             }
         }
         Self::from_dense(width, width, rows)

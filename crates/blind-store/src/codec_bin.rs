@@ -772,12 +772,13 @@ fn read_region_rec(r: &mut BinReader<'_>) -> Result<Arc<RegionIr>, String> {
     let has_deltas = (flags & 1) != 0;
     let has_guards = (flags & 2) != 0;
     let has_calls = (flags & 4) != 0;
-    let ports = PortSignature {
-        reads: read_u32_vec(r)?,
-        consumes: read_u32_vec(r)?,
-        writes: read_u32_vec(r)?,
-        write_only: read_u32_vec(r)?,
-    };
+    let ports = PortSignature::from_vecs(
+        width,
+        read_u32_vec(r)?,
+        read_u32_vec(r)?,
+        read_u32_vec(r)?,
+        read_u32_vec(r)?,
+    );
 
     let nitems = r.read_uleb()? as usize;
     let mut items = Vec::with_capacity(nitems);
