@@ -533,6 +533,9 @@ fn build_solver_recipe(
         EngineClass::PostPass1PrefixL0 => ss(&["FlatL0(PostPass1)", "L0PlanCache"]),
         EngineClass::OuterD0QuotientL0 => ss(&["FlatL0(CoreOuterD0Quotient)", "L0PlanCache"]),
         EngineClass::GradedKerFaceL0 => ss(&["FlatL0(RationalGradingKerFace)", "L0PlanCache"]),
+        EngineClass::ConeClosedL0 => {
+            ss(&["FlatL0(ConeUnroll)", "PiecewiseAffineCone", "L0PlanCache"])
+        }
         EngineClass::GeneralL0 => {
             let mut v = ss(&["FlatL0(DynamicInduction)"]);
             if has_grading {

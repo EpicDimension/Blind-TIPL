@@ -431,6 +431,61 @@ fn run_census_chunk(
     let mut d0_classes: FxHashMap<[u8; 16], (u64, Nat)> = FxHashMap::default();
     let mut gf_total = 0u64;
     let mut gf_classes: FxHashMap<[u8; 16], (u64, Nat)> = FxHashMap::default();
+    let fast_l0 = limits.max_depth == Some(0) && !with_quotient;
+    if fast_l0 {
+        if let Some(start_u64) = chunk_start.to_u64() {
+            if start_u64.checked_add(chunk_count).is_some() {
+                for offset in 0..chunk_count {
+                    let p = start_u64 + offset;
+                    if let Some(cls) = crate::l0::fast_census::try_classify_l0_u64_fast(
+                        p,
+                        limits.max_deltas,
+                        limits.max_variables,
+                    ) {
+                        total_decoded += 1;
+                        let entry = counts.entry(cls).or_insert_with(|| (0, Vec::new()));
+                        entry.0 += 1;
+                        if entry.1.len() < sample_cap {
+                            entry.1.push(p.to_string());
+                        }
+                        continue;
+                    }
+                    let nat_p = Nat::from_u64(p);
+                    match decode(&nat_p, limits, None).and_then(|nodes| lower_tree(&nodes)) {
+                        Ok(ir) => {
+                            total_decoded += 1;
+                            let (cls, l0_slot) = classify_region_engine_with_l0_slot(&ir);
+                            let entry = counts.entry(cls).or_insert_with(|| (0, Vec::new()));
+                            entry.0 += 1;
+                            if entry.1.len() < sample_cap {
+                                entry.1.push(p.to_string());
+                            }
+                            if let Some(slot) = l0_slot {
+                                l0_counts[slot] += 1;
+                                if l0_samples[slot].len() < sample_cap {
+                                    l0_samples[slot].push(p.to_string());
+                                }
+                            }
+                        }
+                        Err(_) => decode_errors += 1,
+                    }
+                }
+                return WorkerPartial {
+                    counts,
+                    hier_counts,
+                    hier_samples,
+                    l0_counts,
+                    l0_samples,
+                    total_decoded,
+                    decode_errors,
+                    d0_total,
+                    d0_classes,
+                    gf_total,
+                    gf_classes,
+                };
+            }
+        }
+    }
     let mut pid = chunk_start;
 
     for _ in 0..chunk_count {

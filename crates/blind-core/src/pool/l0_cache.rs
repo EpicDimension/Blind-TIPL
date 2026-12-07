@@ -477,7 +477,8 @@ impl Pool {
         let (budget, dyn_en) = (self.config.bit_budget, self.config.enable_dynamic_induction);
         let (ops, w) = (&plan.pruned_ops, plan.width);
         let (mut state, mut done, mut rem) = (initial.to_vec(), Nat::ZERO, steps.clone());
-        let (mut poly_cooldown, mut fast_tried, mut w18_tried) = (0usize, false, false);
+        let (mut poly_cooldown, mut fast_tried, mut w18_tried, mut cone_tried) =
+            (0usize, false, false, false);
 
         while !rem.is_zero() {
             if !plan.all_ops_reachable(&state) {
@@ -647,6 +648,14 @@ impl Pool {
                     return Ok(combine_tail_checked(ops, w, sv, &budget, &done, tail));
                 }
                 L0Topology::GeneralL0 => {
+                    if !cone_tried {
+                        cone_tried = true;
+                        if let Some(tail) = crate::l0::cone_unroll::try_eval_cone_unroll(
+                            ops, w, &state, &rem, sv, &budget,
+                        )? {
+                            return Ok(combine_tail_checked(ops, w, sv, &budget, &done, tail));
+                        }
+                    }
                     let try_fast = |st: &mut Vec<Nat>, d: &mut Nat, r: &mut Nat| {
                         let mut c = [[0i128; 3]; 32];
                         match probe_fast_deg12(ops, w, st, d, r, sv, &budget, &mut c)? {
