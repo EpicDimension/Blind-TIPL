@@ -2,7 +2,7 @@
 
 > **The Integer Programming Language (TIPL) — Speed, with Memory as the final word.**
 
-Blind-A4 (`v1.1.0`) is a high-performance `MIT OR Apache-2.0` Rust + Python engine for compiling, analyzing, accelerating, synthesizing, and caching programs encoded under the immutable `pid-tree-v1` bijection and the `.xd` textual language.
+Blind-A4 (`v1.2.0`) is a high-performance `MIT OR Apache-2.0` Rust + Python engine for compiling, analyzing, accelerating, synthesizing, and caching programs encoded under the immutable `pid-tree-v1` bijection and the `.xd` textual language.
 
 Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter-machine tree operating on $\mathbb{N}^W$. Blind-A4 executes those programs at astronomical horizons ($T = 10^{12}$ and beyond) without losing exactness, while bounding RAM via content-addressed structural interning and persisting durable mathematical facts to SQLite WAL.
 
@@ -16,13 +16,13 @@ Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter
                        ▼
   [6] blind-py & blind-ffi    ── GIL-free PyO3 `_core` (`memoryview`/NumPy batches + BigInt),
                                  panic-safe C ABI (`cdylib`) fallback (`BLIND_A4_FORCE_CTYPES=1`)
-  [5] blind-cli               ── `decode`, `translate`, `eval`, lazy `DiskWindow` `repl` (`--batch`),
-                                 parallel `census --quotient`, `synth-matrix`, `leaf-matrix`, loopback `ui`
-  [4] blind-store             ── Versioned SQLite WAL v5 (`pid_index`, `reverse_pids`, `d0_entries`
-                                 slots 1..6/80, `hier_entries` slots 100..103, `DiskWindow`, `SyncMode::Full`)
-  [3] blind-core              ── L0 phase/bounds (`Rate`/`Ladder`/core-quotient)/`PositiveFIR`/pair-phases/`res_fast`,
-                                 D0 unipotent/CH-16/power cache/SCC/GuardFlow/CRT `RelayStack`/ROBDD `LeafMatrix` & synthesis,
-                                 Hierarchy alpha-quotient reuse, L2+ degree-4 replay, multi-phase `STOP`, ordered siblings,
+  [5] blind-cli               ── `decode`, `translate`, `eval`, `inspect`, `search-seq`, `mcp` (JSON-RPC 2.0 stdio),
+                                 lazy `DiskWindow` `repl` (`--batch`), parallel `census --quotient`, `synth-matrix`, `leaf-matrix`, `ui`
+  [4] blind-store             ── Versioned SQLite WAL v5 (`pid_index`, `reverse_pids`, `d0_entries` slots 1..6/80,
+                                 `hier_entries` slots 100..103, `DiskWindow`, `SyncMode::Full`), `SequenceAtlas`
+  [3] blind-core              ── L0 phase/bounds/cone-unroll/SCC-DAG/algebraic-ring/`PositiveFIR`/pair-phases/`res_fast`,
+                                 D0 Jordan/minimal-poly/CH-16/power cache/SCC/GuardFlow/CRT `RelayStack`/ROBDD `LeafMatrix`,
+                                 Hierarchy alpha-quotient/WCC-split/k-idempotent/L2+ replay/date-only `STOP`, `Pool::inspect`,
                                  O(log N) `EvictHeap` LRU Pool
   [2] blind-ir                ── Canonical `RegionIr` + `IrHash`, rank-4 coexistence pruning, dead-at-cut, reservoir closure
   [1] blind-codec + bigint    ── Immutable `pid-tree-v1` bijection + `SmallNat` (`u64` inline -> `BigUint`) + `BitBudget`
@@ -66,6 +66,11 @@ cargo run --release -p blind-cli -- census --l0 --start 1 --count 1000000 --quot
 cargo run --release -p blind-cli -- synth-matrix --matrix "[[0,1],[1,1]]"
 cargo run --release -p blind-cli -- synth-matrix --matrix "[[1,-1],[-1,1]]" --signed --canonical
 cargo run --release -p blind-cli -- leaf-matrix 3 --l0 --resynth
+
+# Structural PID radiograph, deterministic quotient sequence search, and stdio MCP server
+cargo run --release -p blind-cli -- inspect 5633207 --json
+cargo run --release -p blind-cli -- search-seq --l0 --count 1000 --seed 1,1 --prefix 1,2 --json
+cargo run --release -p blind-cli -- mcp --db cache.sqlite --max-ram-mb 256
 ```
 
 ### 3. Run Python Tests, `.xd` Interpreter & North Star Benchmarks
@@ -78,10 +83,10 @@ python benchmarks/run.py --mode quick --save benchmarks/results/latest.json
 python benchmarks/run.py --mode quick --compare benchmarks/results/latest.json
 ```
 
-In Python, `blind_a4.census(..., threads=..., quotient=True)` runs the parallel structural census and ROBDD quotient analysis, `blind_a4.synthesize_matrix` / `blind_a4.synthesize_signed_matrix` / `blind_a4.leaf_matrix` / `blind_a4.synthesize_leaf_matrix` expose matrix & ROBDD synthesis, `AnalyzedProgram.batch_apply` / `apply_batch` / `evaluate_batch` batch evaluations across `_core` (with `memoryview`/NumPy `uint64` buffer protocol) or `_bridge`, and `Pool.attach_disk(path)` / `Pool.load_selected_disk(path, requests)` / `Pool.flush_disk(full_sync=...)` / `Pool.lookup_matrix_pid(hash)` / `Pool.lookup_leaf_matrix_pid(hash)` / `Pool.prune_disk(path, max_bytes)` manage persistent SQLite v5 WAL sessions.
+In Python, `blind_a4.census(..., threads=..., quotient=True)` runs the parallel structural census and ROBDD quotient analysis, `blind_a4.SequenceAtlas` / `blind_a4.search_sequence` run exact zero-float dyadic quotient sequence search, `Pool.inspect(pid)` / `AnalyzedProgram.inspect()` emit simulation-free `ProgramCertificate` radiographs, `blind_a4.synthesize_matrix` / `blind_a4.synthesize_signed_matrix` / `blind_a4.leaf_matrix` / `blind_a4.synthesize_leaf_matrix` expose matrix & ROBDD synthesis, `AnalyzedProgram.batch_apply` / `apply_batch` / `evaluate_batch` batch evaluations across `_core` (with `memoryview`/NumPy `uint64` buffer protocol) or `_bridge`, and `Pool.attach_disk(path)` / `Pool.load_selected_disk(path, requests)` / `Pool.flush_disk(full_sync=...)` / `Pool.lookup_matrix_pid(hash)` / `Pool.lookup_leaf_matrix_pid(hash)` / `Pool.prune_disk(path, max_bytes)` manage persistent SQLite v5 WAL sessions.
 
 ## Contributing & AI Benchmark Rules
 
 Blind-A4 is designed as a **rigorous engineering benchmark for both human contributors and AI models**.
-Before writing a single line of code, read [`AGENTS.md`](AGENTS.md), [`ROADMAP.md`](ROADMAP.md), [`CHANGELOG.md`](CHANGELOG.md), [`docs/ROADMAP_WAVES_13_16.md`](docs/ROADMAP_WAVES_13_16.md), [`docs/adr/0010-pyo3-store-v5-l2-hierarchy-and-v1-release.md`](docs/adr/0010-pyo3-store-v5-l2-hierarchy-and-v1-release.md), and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+Before writing a single line of code, read [`AGENTS.md`](AGENTS.md), [`ROADMAP.md`](ROADMAP.md), [`CHANGELOG.md`](CHANGELOG.md), [`docs/adr/0012-engine-composition-structural-inspect-never-and-sequence-search.md`](docs/adr/0012-engine-composition-structural-inspect-never-and-sequence-search.md), [`docs/adr/0011-l0-plan-cache-symbolic-add-and-frontier-engines.md`](docs/adr/0011-l0-plan-cache-symbolic-add-and-frontier-engines.md), and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 Every optimization must pass 100% differential oracle verification and clear the quantitative ROI gate on real workloads.
