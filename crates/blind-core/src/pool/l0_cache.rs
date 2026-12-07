@@ -5,7 +5,7 @@ use blind_ir::{CompactOp, IrHash, L0Topology, RegionIr};
 use rustc_hash::FxHashMap;
 
 use crate::d0::guard_flow::PredicateEvalResult;
-use crate::d0::MaskKey;
+use crate::d0::{eval_dormant_d0_persistent_precomputed, MaskKey};
 use crate::l0::bounds::try_prove_never_after_horizon;
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
 use crate::l0::grading::try_eval_graded;
@@ -19,7 +19,7 @@ use crate::l0::plan::{
 use crate::l0::resources::{eval_l0_component, eval_nat_matrix, eval_pure_d0};
 use crate::l0::returns::try_eval_finite_returns;
 use crate::literal::{check_state_budget, step_ops_nat};
-use crate::pool::evict::{get_or_insert_guard, CacheEntry, EvictKey, GuardKey};
+use crate::pool::evict::{CacheEntry, EvictKey};
 use crate::pool::Pool;
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -195,47 +195,26 @@ impl Pool {
     }
 
     fn eval_dormant_cached(
-        &mut self,
+        &self,
+        ops: &[CompactOp],
         dorm: &DormantPlan,
         width: usize,
         state: &[Nat],
         rem: &Nat,
         sv: Option<usize>,
     ) -> Result<PredicateEvalResult, EvalError> {
-        let now = self.tick();
-        let key = GuardKey::Ir(dorm.d0_sub_hash);
-        let gf_misses_before = self.stats.guard_face_misses;
-        let prev_gf_sig = self.guard_flow_sig(&key);
         let budget = self.config.bit_budget;
-        let res = {
-            let entry = get_or_insert_guard(
-                &mut self.guard_flows,
-                key,
-                (&dorm.d0_sub_ops, width, now),
-                (&mut self.tracked_bytes, &mut self.stats),
-            );
-            entry.last_used = now;
-            let old_b = entry.bytes;
-            let r = if let Some(triggers) = &dorm.triggers {
-                entry
-                    .value
-                    .evaluate_until_conjunctions(state, rem, sv, &budget, triggers)?
-            } else {
-                let cone = &dorm.delta_cone;
-                entry
-                    .value
-                    .evaluate_until_predicate(state, rem, sv, &budget, |mask| {
-                        any_delta_can_fire_ops(cone, width, mask)
-                    })?
-            };
-            entry.bytes = entry.value.approx_bytes();
-            self.tracked_bytes = self.tracked_bytes.saturating_sub(old_b) + entry.bytes;
-            r
-        };
-        self.note_guard_flow_mutation(key, gf_misses_before, prev_gf_sig);
-        self.record_touch(now, EvictKey::GuardFlow(key));
-        self.enforce_budget();
-        Ok(res)
+        eval_dormant_d0_persistent_precomputed(
+            ops,
+            width,
+            state,
+            rem,
+            sv,
+            &budget,
+            &dorm.delta_cone,
+            dorm.triggers.as_ref(),
+            any_delta_can_fire_ops,
+        )
     }
 
     /// Evaluate a flat L0 component with `L0PlanCache` acceleration.
@@ -357,7 +336,7 @@ impl Pool {
             }
             let entry_mask = MaskKey::from_state(&state);
             if !plan.any_delta_can_fire(&entry_mask) {
-                let pred = self.eval_dormant_cached(&dp.dormant, w, &state, &rem, sv)?;
+                let pred = self.eval_dormant_cached(ops, &dp.dormant, w, &state, &rem, sv)?;
                 if pred.eval.terminated || !pred.triggered || pred.eval.steps == rem {
                     return Ok(combine_tail_checked(ops, w, sv, &budget, &done, pred.eval));
                 }

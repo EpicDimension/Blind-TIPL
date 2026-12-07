@@ -588,38 +588,25 @@ fn hash_ops_width(ops: &[CompactOp], width: usize) -> [u8; 16] {
         h.write_u8(op.nsrc);
         h.write_u8(op.nguard);
         h.write_u8(op.ntarget);
-        for &s in op.src_slice() {
-            h.write_u32(s);
-        }
-        for &g in op.guard_slice() {
-            h.write_u32(g);
-        }
-        for &t in op.target_slice() {
-            h.write_u32(t);
-        }
+        op.src_slice().iter().for_each(|&s| h.write_u32(s));
+        op.guard_slice().iter().for_each(|&g| h.write_u32(g));
+        op.target_slice().iter().for_each(|&t| h.write_u32(t));
     }
     h.finish().0
 }
 
+#[derive(Default)]
 struct PersistentCache {
     clock: u64,
     entries: FxHashMap<([u8; 16], usize), (u64, PersistentGuardFlow)>,
 }
 
 impl PersistentCache {
-    fn new() -> Self {
-        Self {
-            clock: 0,
-            entries: FxHashMap::default(),
-        }
-    }
-
     fn get_or_build(
         &mut self,
         ops: &[CompactOp],
         width: usize,
-        build_cone: fn(&[CompactOp], usize) -> Vec<CompactOp>,
-        extract_trigs: TriggerExtractFn,
+        build: impl FnOnce() -> (Vec<CompactOp>, Option<SmallVec<[u64; 8]>>),
     ) -> &mut PersistentGuardFlow {
         self.clock = self.clock.wrapping_add(1);
         let now = self.clock;
@@ -643,8 +630,7 @@ impl PersistentCache {
                 self.entries.remove(&oldest_key);
             }
         }
-        let cone = build_cone(ops, width);
-        let trigs = extract_trigs(&cone, width);
+        let (cone, trigs) = build();
         let pgf = PersistentGuardFlow::new(ops.to_vec(), width, cone, trigs);
         self.entries.insert(key, (now, pgf));
         &mut self.entries.get_mut(&key).unwrap().1
@@ -652,7 +638,7 @@ impl PersistentCache {
 }
 
 thread_local! {
-    static DORMANT_GF_CACHE: RefCell<PersistentCache> = RefCell::new(PersistentCache::new());
+    static DORMANT_GF_CACHE: RefCell<PersistentCache> = RefCell::new(PersistentCache::default());
 }
 
 /// Evaluate a dormant-delta D0 phase using the bounded persistent [`GuardFlowPlan`] cache,
@@ -671,7 +657,33 @@ pub fn eval_dormant_d0_persistent(
 ) -> Result<PredicateEvalResult, EvalError> {
     DORMANT_GF_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        let pgf = cache.get_or_build(current_ops, width, build_cone, extract_trigs);
+        let pgf = cache.get_or_build(current_ops, width, || {
+            let cone = build_cone(current_ops, width);
+            let trigs = extract_trigs(&cone, width);
+            (cone, trigs)
+        });
+        pgf.evaluate_dormant(state, rem, sv, budget, any_delta_fn)
+    })
+}
+
+/// Persistent dormant-delta D0 evaluation using precomputed trigger cone and DNF from `L0Plan`.
+#[allow(clippy::too_many_arguments)]
+pub fn eval_dormant_d0_persistent_precomputed(
+    current_ops: &[CompactOp],
+    width: usize,
+    state: &[Nat],
+    rem: &Nat,
+    sv: Option<usize>,
+    budget: &BitBudget,
+    delta_cone: &[CompactOp],
+    triggers: Option<&SmallVec<[u64; 8]>>,
+    any_delta_fn: fn(&[CompactOp], usize, &MaskKey) -> bool,
+) -> Result<PredicateEvalResult, EvalError> {
+    DORMANT_GF_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let pgf = cache.get_or_build(current_ops, width, || {
+            (delta_cone.to_vec(), triggers.cloned())
+        });
         pgf.evaluate_dormant(state, rem, sv, budget, any_delta_fn)
     })
 }

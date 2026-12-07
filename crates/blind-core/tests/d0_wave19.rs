@@ -8,7 +8,7 @@ use blind_core::d0::{
 };
 use blind_core::l0::eval_l0_collaborative;
 use blind_core::literal::eval_region_literal;
-use blind_core::StopResult;
+use blind_core::{Pool, StopResult};
 use blind_ir::{lower_tree, region_from_flat_ops, CompactOp};
 
 fn op(s: &[u32], g: &[u32], t: &[u32]) -> CompactOp {
@@ -477,6 +477,40 @@ fn persistent_guard_flow_dormant_benchmarks_parity_and_value_generality() {
     let pgf_us = t_pgf.elapsed().as_micros() as u64 / u64::from(iters);
     eprintln!(
         "[wave19-bench] dormant_delta_d0_wake_T5183={wake_us}us/call (dormant_only={pgf_us}us), dormant_delta_crt_1M_steps={crt_us}us/call"
+    );
+
+    // Also verify Pool::evaluate (`L0PlanCache` -> `eval_dormant_cached` -> PersistentGuardFlow)
+    let mut pool = Pool::default();
+    let reg_d = region_from_flat_ops(ops_d.clone(), 62);
+    let reg_c = region_from_flat_ops(ops_c.clone(), 64);
+    for _ in 0..3 {
+        let pd = pool
+            .evaluate(&reg_d, &init_d, &n(6000), Some(a_var as usize))
+            .unwrap();
+        assert!(pd.terminated && pd.steps == n(5183) && pd.values[out_var as usize] == n(100));
+        let pc = pool
+            .evaluate(&reg_c, &init_c, &n(1_200_000), Some(a_c as usize))
+            .unwrap();
+        assert!(pc.terminated && pc.steps == n(1_078_207) && pc.values[out_c as usize] == n(25));
+    }
+    let tp_d = std::time::Instant::now();
+    for _ in 0..iters {
+        let pd = pool
+            .evaluate(&reg_d, &init_d, &n(6000), Some(a_var as usize))
+            .unwrap();
+        assert_eq!(pd.steps, n(5183));
+    }
+    let pool_wake_us = tp_d.elapsed().as_micros() as u64 / u64::from(iters);
+    let tp_c = std::time::Instant::now();
+    for _ in 0..iters {
+        let pc = pool
+            .evaluate(&reg_c, &init_c, &n(1_200_000), Some(a_c as usize))
+            .unwrap();
+        assert_eq!(pc.steps, n(1_078_207));
+    }
+    let pool_crt_us = tp_c.elapsed().as_micros() as u64 / u64::from(iters);
+    eprintln!(
+        "[wave19-pool-bench] Pool::evaluate wake={pool_wake_us}us/call, crt_1M={pool_crt_us}us/call"
     );
 }
 

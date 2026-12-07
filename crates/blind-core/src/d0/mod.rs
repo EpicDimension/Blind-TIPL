@@ -24,8 +24,9 @@ pub use leaf_matrix::{
 };
 pub use matrix::{MatrixHash, NatMatrix};
 pub use mortality::{
-    analyze_d0_mortality, eval_dormant_d0_persistent, is_sum_non_increasing, prove_d0_never,
-    DormantJumpSummary, MonomialRigidity, MortalityReport, PersistentGuardFlow,
+    analyze_d0_mortality, eval_dormant_d0_persistent, eval_dormant_d0_persistent_precomputed,
+    is_sum_non_increasing, prove_d0_never, DormantJumpSummary, MonomialRigidity, MortalityReport,
+    PersistentGuardFlow,
 };
 pub use power::{
     apply_cayley_hamilton, should_use_cayley_hamilton, try_apply_unipotent_power,
