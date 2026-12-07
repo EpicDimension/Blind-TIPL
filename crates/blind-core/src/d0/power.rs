@@ -1,4 +1,4 @@
-use blind_bigint::{BitBudget, LimitError, Nat, SignedInt};
+use blind_bigint::{BitBudget, Nat, SignedInt};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
@@ -7,6 +7,7 @@ use crate::d0::matrix::{
     poly_pow_mod_t, scatter_vec, step_mul_vec, NatMatrix,
 };
 use crate::d0::scc::try_apply_scc_power;
+pub use crate::d0::unipotent::{try_apply_unipotent_power, SparseEdges, UnipotentPlan};
 use crate::d0::MatrixHash;
 use crate::types::EvalError;
 
@@ -201,153 +202,6 @@ impl TransientPeelPlan {
             + (m(&self.prefix_mat) + m(&self.sub_alive) + m(&self.suffix_mat))
             + self.core_mat.approx_bytes()
     }
-}
-
-/// Exact unipotent binomial solver: `M = I + N` with nilpotent `N` (`N^{d+1} = 0`, `d < width`).
-#[derive(Clone, Debug)]
-pub struct UnipotentPlan {
-    pub width: usize,
-    pub degree: usize,
-    pub nilpotent: NatMatrix,
-    pub powers: Vec<NatMatrix>,
-}
-
-impl UnipotentPlan {
-    #[must_use]
-    pub fn detect(mat: &NatMatrix) -> Option<Self> {
-        let n = mat.rows;
-        if n == 0 || n != mat.cols || (0..n).any(|i| !mat.get(i, i).is_one()) {
-            return None;
-        }
-        let (mut adj, mut indeg) = (vec![Vec::new(); n], vec![0usize; n]);
-        for (r, indeg_r) in indeg.iter_mut().enumerate() {
-            for (c, adj_c) in adj.iter_mut().enumerate() {
-                if r != c && !mat.get(r, c).is_zero() {
-                    adj_c.push(r);
-                    *indeg_r += 1;
-                }
-            }
-        }
-        let mut queue: Vec<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
-        let (mut dist, mut head, mut max_dist) = (vec![0usize; n], 0usize, 0usize);
-        while head < queue.len() {
-            let c = queue[head];
-            head += 1;
-            max_dist = max_dist.max(dist[c]);
-            for &r in &adj[c] {
-                dist[r] = dist[r].max(dist[c] + 1);
-                indeg[r] -= 1;
-                if indeg[r] == 0 {
-                    queue.push(r);
-                }
-            }
-        }
-        if head != n {
-            return None;
-        }
-        let mut ndata = mat.data.clone();
-        (0..n).for_each(|i| ndata[i * n + i] = Nat::ZERO);
-        Some(Self {
-            width: n,
-            degree: max_dist,
-            nilpotent: NatMatrix::from_dense(n, n, ndata),
-            powers: Vec::new(),
-        })
-    }
-
-    pub fn build_powers(&mut self, budget: &BitBudget, max_bytes: usize) {
-        if self.degree == 0 || !self.powers.is_empty() {
-            return;
-        }
-        let (mut cur, mut used) = (self.nilpotent.clone(), self.nilpotent.approx_bytes());
-        if used > max_bytes {
-            return;
-        }
-        self.powers.push(cur.clone());
-        for _ in 2..=self.degree {
-            let Ok(next) = cur.mul_mat(&self.nilpotent, budget) else {
-                break;
-            };
-            used += next.approx_bytes();
-            if used > max_bytes {
-                break;
-            }
-            self.powers.push(next.clone());
-            cur = next;
-        }
-    }
-
-    pub fn apply_vec(
-        &self,
-        x: &[Nat],
-        steps: &Nat,
-        budget: &BitBudget,
-    ) -> Result<Vec<Nat>, EvalError> {
-        if steps.is_zero() || self.degree == 0 {
-            return Ok(x.to_vec());
-        }
-        let max_k = steps
-            .to_u64()
-            .map_or(self.degree, |t| (t as usize).min(self.degree));
-        let mut out = x.to_vec();
-        for v in &out {
-            budget.check_value_bits(v.bit_len())?;
-        }
-        let (mut w, mut binom) = (x.to_vec(), Nat::ONE);
-        for k in 1..=max_k {
-            w = self.nilpotent.mul_vec(&w, budget)?;
-            if w.iter().all(Nat::is_zero) {
-                break;
-            }
-            binom = next_binomial(steps, k, &binom, budget)?;
-            for (out_r, wr) in out.iter_mut().zip(w.iter()).filter(|(_, wr)| !wr.is_zero()) {
-                let term = binom.checked_mul_budget(wr, budget)?;
-                out_r.add_assign_owned(&term);
-                budget.check_value_bits(out_r.bit_len())?;
-            }
-        }
-        Ok(out)
-    }
-
-    #[must_use]
-    pub fn approx_bytes(&self) -> usize {
-        let pbytes: usize = self.powers.iter().map(NatMatrix::approx_bytes).sum();
-        core::mem::size_of::<Self>() + self.nilpotent.approx_bytes() + pbytes
-    }
-}
-
-fn next_binomial(steps: &Nat, k: usize, prev: &Nat, budget: &BitBudget) -> Result<Nat, EvalError> {
-    if let Some(limit) = budget.max_value_bits {
-        let rem = steps.sub_u64_checked(k as u64).unwrap_or(Nat::ZERO);
-        let k_eff = rem.to_u64().map_or(k as u64, |r| r.min(k as u64));
-        if k_eff >= 1 {
-            let qb = steps.div_rem_u64(k_eff).0.bit_len();
-            let est = k_eff.saturating_mul(qb.saturating_sub(1)).saturating_add(1);
-            if qb >= 2 && est > limit {
-                return Err(EvalError::Budget(LimitError::ValueBitsExceeded {
-                    bits: est,
-                    limit,
-                }));
-            }
-        }
-    }
-    let (next, rem) = prev
-        .mul_ref(&steps.sub_u64_checked((k - 1) as u64).unwrap())
-        .div_rem_u64(k as u64);
-    debug_assert_eq!(rem, 0);
-    budget.check_value_bits(next.bit_len())?;
-    Ok(next)
-}
-
-pub fn try_apply_unipotent_power(
-    mat: &NatMatrix,
-    x: &[Nat],
-    steps: &Nat,
-    budget: &BitBudget,
-) -> Result<Option<Vec<Nat>>, EvalError> {
-    UnipotentPlan::detect(mat)
-        .map(|p| p.apply_vec(x, steps, budget))
-        .transpose()
 }
 
 #[inline]
@@ -822,52 +676,6 @@ mod tests {
         c.eval_power(m, x, s, &BitBudget::default(), 1 << 20, ts, &mut tr)
             .unwrap()
             .0
-    }
-
-    #[test]
-    fn unipotent_12var_t2p96_and_t2p512_exact_and_fast() {
-        let budget = BitBudget::default();
-        let mut d = vec![0u64; 144];
-        for i in 0..12 {
-            d[i * 12 + i] = 1;
-            if i + 1 < 12 {
-                d[(i + 1) * 12 + i] = (i as u64 % 3) + 1;
-            }
-            if i + 2 < 12 {
-                d[(i + 2) * 12 + i] = 1;
-            }
-        }
-        let mat = NatMatrix::from_dense(12, 12, nv(&d));
-        let x0 = nv(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-        for t in [0u64, 1, 2, 5, 11, 12, 50] {
-            let s = Nat::from_u64(t);
-            assert_eq!(
-                mat.apply_power(&x0, &s, &budget).unwrap(),
-                mat.apply_binary_power_vec(&x0, &s, &budget).unwrap()
-            );
-        }
-        let p2 = |k| Nat::from_u64(2).pow_u64_budget(k, &budget).unwrap();
-        let t96 = p2(96).add_u64(31337);
-        let r96 = mat.apply_power(&x0, &t96, &budget).unwrap();
-        let c2 = t96
-            .mul_ref(&t96.sub_u64_checked(1).unwrap())
-            .div_rem_u64(2)
-            .0;
-        let t5 = t96.mul_ref(&Nat::from_u64(5));
-        let exp2 = Nat::from_u64(3)
-            .add_ref(&t5)
-            .add_ref(&c2.mul_ref(&Nat::from_u64(2)));
-        assert_eq!(
-            (&r96[0], &r96[1], &r96[2]),
-            (&Nat::ONE, &t96.add_u64(2), &exp2)
-        );
-        let t512 = p2(512).add_u64(7);
-        let r512 = mat.apply_power(&x0, &t512, &budget).unwrap();
-        assert_eq!((&r512[0], &r512[1]), (&Nat::ONE, &t512.add_u64(2)));
-        assert!(r512[11].bit_len() > 5000);
-        let mut tight = budget;
-        tight.max_value_bits = Some(1024);
-        assert!(mat.apply_power(&x0, &t512, &tight).is_err());
     }
 
     #[test]

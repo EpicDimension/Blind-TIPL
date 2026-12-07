@@ -43,9 +43,8 @@ impl PoolInner {
     }
 }
 
-fn lock_inner(arc: &Mutex<PoolInner>) -> PyResult<MutexGuard<'_, PoolInner>> {
-    arc.lock()
-        .map_err(|_| PyRuntimeError::new_err("Pool lock poisoned"))
+fn lock_inner(arc: &Mutex<PoolInner>) -> MutexGuard<'_, PoolInner> {
+    arc.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn disk_rt_err(ctx: &str, err: impl core::fmt::Display) -> PyErr {
@@ -87,11 +86,10 @@ impl Pool {
     }
 
     fn close(&self) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.attached_disk = None;
-            g.programs.clear();
-            g.pool = None;
-        }
+        let mut g = lock_inner(&self.inner);
+        g.attached_disk = None;
+        g.programs.clear();
+        g.pool = None;
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
@@ -127,7 +125,7 @@ impl Pool {
             None => None,
         };
         let (ir, program_id) = py.allow_threads(|| -> PyResult<(Arc<RegionIr>, u64)> {
-            let mut guard = lock_inner(&self.inner)?;
+            let mut guard = lock_inner(&self.inner);
             let ir = guard
                 .pool_mut()?
                 .analyze(&pid_nat, &lim, max_inst)
@@ -156,7 +154,7 @@ impl Pool {
     }
 
     fn stats(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        let s = lock_inner(&self.inner)?.pool_ref()?.stats();
+        let s = lock_inner(&self.inner).pool_ref()?.stats();
         pool_stats_to_dict(py, &s)
     }
 
@@ -169,7 +167,7 @@ impl Pool {
     ) -> PyResult<Py<PyDict>> {
         let req_path = path_from_py(path)?;
         let (written, d0_rows, written_bytes, payload_bytes) = py.allow_threads(|| {
-            let mut guard = lock_inner(&self.inner)?;
+            let mut guard = lock_inner(&self.inner);
             let inner = &mut *guard;
             let pool = inner
                 .pool
@@ -226,7 +224,7 @@ impl Pool {
     fn load(&self, py: Python<'_>, path: &Bound<'_, PyAny>) -> PyResult<Py<PyDict>> {
         let req_path = path_from_py(path)?;
         let loaded = py.allow_threads(|| {
-            let mut guard = lock_inner(&self.inner)?;
+            let mut guard = lock_inner(&self.inner);
             let pool = guard.pool_mut()?;
             DiskStore::open(&req_path)
                 .and_then(|st| st.load_into_pool(pool))
@@ -246,7 +244,7 @@ impl Pool {
         let req_path = path_from_py(path)?;
         let parsed = parse_select_requests(requests)?;
         let st = py.allow_threads(|| {
-            let mut guard = lock_inner(&self.inner)?;
+            let mut guard = lock_inner(&self.inner);
             let pool = guard.pool_mut()?;
             DiskStore::open(&req_path)
                 .and_then(|s| s.load_selected(pool, &parsed))
@@ -259,7 +257,7 @@ impl Pool {
         let req_path = path_from_py(path)?;
         let msg = format!("failed to attach disk store '{}'", req_path.display());
         py.allow_threads(|| {
-            let mut guard = lock_inner(&self.inner)?;
+            let mut guard = lock_inner(&self.inner);
             let inner = &mut *guard;
             let pool = inner
                 .pool
@@ -278,7 +276,7 @@ impl Pool {
     #[pyo3(signature = (full_sync=false))]
     fn flush_disk(&self, py: Python<'_>, full_sync: bool) -> PyResult<u64> {
         py.allow_threads(|| {
-            let mut guard = lock_inner(&self.inner)?;
+            let mut guard = lock_inner(&self.inner);
             let inner = &mut *guard;
             let pool = inner
                 .pool
@@ -308,7 +306,7 @@ impl Pool {
         path: &Bound<'_, PyAny>,
         max_bytes: &Bound<'_, PyAny>,
     ) -> PyResult<usize> {
-        let _ = lock_inner(&self.inner)?.pool_ref()?;
+        let _ = lock_inner(&self.inner).pool_ref()?;
         let req_path = path_from_py(path)?;
         let mb = py_to_nonneg_u64(max_bytes, "max_bytes")? as usize;
         py.allow_threads(|| {
@@ -324,7 +322,7 @@ impl Pool {
 
     fn lookup_matrix_pid(&self, py: Python<'_>, hash_hex: &str) -> PyResult<Option<Py<PyAny>>> {
         let bytes = parse_hex16(hash_hex)?;
-        let found = lock_inner(&self.inner)?
+        let found = lock_inner(&self.inner)
             .pool_ref()?
             .lookup_matrix_pid(&blind_core::d0::MatrixHash(bytes))
             .cloned();
@@ -337,7 +335,7 @@ impl Pool {
         hash_hex: &str,
     ) -> PyResult<Option<Py<PyAny>>> {
         let bytes = parse_hex16(hash_hex)?;
-        let found = lock_inner(&self.inner)?
+        let found = lock_inner(&self.inner)
             .pool_ref()?
             .lookup_leaf_matrix_pid(&blind_core::d0::LeafMatrixHash(bytes))
             .cloned();
@@ -346,15 +344,12 @@ impl Pool {
 
     #[getter]
     fn _ptr(&self) -> Option<usize> {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|g| g.pool.as_ref().map(|_| 1))
+        lock_inner(&self.inner).pool.as_ref().map(|_| 1)
     }
 
     #[getter]
     fn _wide_bufs(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        let guard = lock_inner(&self.inner)?;
+        let guard = lock_inner(&self.inner);
         let d = PyDict::new(py);
         for &w in &guard.wide_widths {
             d.set_item(w, py.None())?;
@@ -384,7 +379,7 @@ impl Pool {
         }
         let steps = Nat::from_decimal_str(steps_dec).map_err(PyValueError::new_err)?;
         let sv = (stop_var >= 0).then_some(stop_var as usize);
-        let mut guard = lock_inner(&self.inner)?;
+        let mut guard = lock_inner(&self.inner);
         let inner = &mut *guard;
         let ir = inner
             .programs
@@ -441,10 +436,12 @@ impl AnalyzedProgram {
             || matches!(&res.first_zero, CoreStopResult::Found(t) | CoreStopResult::UpTo(t) if t.to_u64().is_none());
         if overflow {
             self.needs_bigint.store(true, Ordering::Relaxed);
-            if let Ok(mut pref) = self.prefer_bin_steps.lock() {
-                if pref.is_none_or(|p| steps_u64 < p) {
-                    *pref = Some(steps_u64);
-                }
+            let mut pref = self
+                .prefer_bin_steps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if pref.is_none_or(|p| steps_u64 < p) {
+                *pref = Some(steps_u64);
             }
         }
     }
@@ -460,7 +457,7 @@ impl AnalyzedProgram {
             |s| py_to_nat(s, false, "steps must be >= 0"),
         )?;
         let initial = extract_nat_row(values, self.ir.width)?;
-        let res = lock_inner(&self.inner)?
+        let res = lock_inner(&self.inner)
             .pool_mut()?
             .evaluate(&self.ir, &initial, &steps_nat, sv)
             .map_err(eval_err_to_py)?;
@@ -479,7 +476,7 @@ impl AnalyzedProgram {
             return Ok(PyList::empty(py).unbind());
         }
         let outputs = py.allow_threads(|| -> PyResult<Vec<Vec<Nat>>> {
-            let mut guard = lock_inner(&self.inner)?;
+            let mut guard = lock_inner(&self.inner);
             let pool = guard.pool_mut()?;
             let mut out = Vec::with_capacity(rows.len());
             for (r, row) in rows.iter().enumerate() {
@@ -512,7 +509,10 @@ impl AnalyzedProgram {
     }
     #[getter]
     fn _prefer_bin_steps(&self) -> Option<u64> {
-        self.prefer_bin_steps.lock().ok().and_then(|g| *g)
+        *self
+            .prefer_bin_steps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     #[pyo3(signature = (values, steps=None, stop_variable=None))]
@@ -539,6 +539,7 @@ impl AnalyzedProgram {
 
     fn first_zero_until(
         &self,
+        py: Python<'_>,
         values: &Bound<'_, PyAny>,
         steps: &Bound<'_, PyAny>,
         stop_variable: &Bound<'_, PyAny>,
@@ -546,9 +547,17 @@ impl AnalyzedProgram {
         if stop_variable.is_none() {
             return Err(PyTypeError::new_err("stop_variable must be an integer"));
         }
-        Ok(self
-            .evaluate(values, Some(steps), Some(stop_variable))?
-            .first_zero)
+        let sv_idx = extract_stop_var(Some(stop_variable), self.ir.width)?
+            .ok_or_else(|| PyTypeError::new_err("stop_variable must be an integer"))?;
+        let steps_nat = py_to_nat(steps, false, "steps must be >= 0")?;
+        let initial = extract_nat_row(values, self.ir.width)?;
+        let res = py.allow_threads(|| {
+            lock_inner(&self.inner)
+                .pool_mut()?
+                .first_zero_until(&self.ir, &initial, &steps_nat, sv_idx)
+                .map_err(eval_err_to_py)
+        })?;
+        Ok(StopResult::from_rust(res))
     }
 
     fn evaluate_batch(&self, py: Python<'_>, queries: &Bound<'_, PyAny>) -> PyResult<Py<PyList>> {
@@ -574,7 +583,7 @@ impl AnalyzedProgram {
             return Ok(PyList::empty(py).unbind());
         }
         let results = py.allow_threads(|| -> PyResult<Vec<CoreEvalResult>> {
-            let mut guard = lock_inner(&self.inner)?;
+            let mut guard = lock_inner(&self.inner);
             let pool = guard.pool_mut()?;
             parsed
                 .iter()

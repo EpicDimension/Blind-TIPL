@@ -224,12 +224,11 @@ pub fn decode_power_plan_header(data: &[u8]) -> Result<MatrixPowerPlan, String> 
     };
     let unipotent = match r.read_u8()? {
         0 => None,
-        1 => Some(UnipotentPlan {
-            width: read_usize(&mut r)?,
-            degree: read_usize(&mut r)?,
-            nilpotent: read_mat_blob(&mut r)?,
-            powers: Vec::new(),
-        }),
+        1 => Some(UnipotentPlan::from_parts(
+            read_usize(&mut r)?,
+            read_usize(&mut r)?,
+            read_mat_blob(&mut r)?,
+        )),
         t => return Err(format!("unknown unipotent tag {t}")),
     };
     let ch = match r.read_u8()? {

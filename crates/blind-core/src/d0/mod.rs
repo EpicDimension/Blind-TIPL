@@ -8,6 +8,7 @@ pub mod scc;
 pub mod support;
 pub mod synth_search;
 pub mod synthesis;
+pub mod unipotent;
 
 pub use crt::{ComponentOrbitPlan, CrtQueryResult, CrtQueryResult128, MAX_COMP_ORBIT};
 pub use guard_flow::{GuardFlowPlan, PredicateEvalResult};
