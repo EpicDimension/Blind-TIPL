@@ -5,7 +5,7 @@ use crate::hierarchy::macro_lower::is_macro_lowerable;
 use crate::hierarchy::partial_auto::{
     is_finite_prefix_controller_region, is_idempotent_call_region, is_partial_auto_extractable,
 };
-use crate::l0::cone_unroll::is_cone_closed_l0;
+use crate::l0::cone_unroll::{canonicalize_l0_ops, is_cone_closed_l0_prechecked};
 use crate::l0::grading::{compile_grading_plan, KerFaceKind};
 use crate::l0::periodic_block::{analyze_core_outer_quotient, is_outer_d0_quotient_covered};
 use blind_bigint::Nat;
@@ -18,8 +18,24 @@ use blind_ir::{
 use core::fmt;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
+
+const CORE_CACHE_CAP: usize = 32768;
+
+#[derive(Clone, Copy)]
+enum CoreL0Memo {
+    PostPrefix,
+    Graded(KerFaceKind, u64),
+    Ungraded,
+}
+
+thread_local! {
+    static CORE_L0_CACHE: RefCell<FxHashMap<Vec<CompactOp>, CoreL0Memo>> =
+        RefCell::new(FxHashMap::default());
+}
 
 /// Orthogonal classification of a `RegionIr` by which execution engine handles it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -44,23 +60,7 @@ pub enum EngineClass {
 impl EngineClass {
     #[must_use]
     pub fn label(&self) -> String {
-        match self {
-            Self::TrivialNoOp => "TrivialNoOp".to_string(),
-            Self::PureD0Unguarded => "PureD0Unguarded".to_string(),
-            Self::GuardFlowD0 => "GuardFlowD0".to_string(),
-            Self::NonrenewableL0 => "NonrenewableL0".to_string(),
-            Self::FiniteSupplyL0 => "FiniteSupplyL0".to_string(),
-            Self::ResourceLoopDeltaClosed => "ResourceLoopDeltaClosed".to_string(),
-            Self::ResourceLoopAutonomousD0 => "ResourceLoopAutonomousD0".to_string(),
-            Self::ResourceLoopMixed => "ResourceLoopMixed".to_string(),
-            Self::SynchronizedPairL0 => "SynchronizedPairL0".to_string(),
-            Self::PostPass1PrefixL0 => "PostPass1PrefixL0".to_string(),
-            Self::GradedKerFaceL0 => "GradedKerFaceL0".to_string(),
-            Self::OuterD0QuotientL0 => "OuterD0QuotientL0".to_string(),
-            Self::ConeClosedL0 => "ConeClosedL0".to_string(),
-            Self::GeneralL0 => "GeneralL0".to_string(),
-            Self::Hierarchical(d) => format!("Hierarchical({d})"),
-        }
+        format!("{self:?}")
     }
 }
 
@@ -166,6 +166,22 @@ fn is_bounded_macro_l0(ir: &RegionIr) -> bool {
 }
 
 const HIER_SUB_SLOTS: usize = 8;
+const HIER_SUB_VARIANTS: [(HierarchyClass, &str); HIER_SUB_SLOTS] = [
+    (HierarchyClass::PureD0Tree, "PureD0Tree"),
+    (HierarchyClass::AutonomousCalls, "AutonomousCalls"),
+    (HierarchyClass::ConstantTimerLinear, "ConstantTimerLinear"),
+    (HierarchyClass::GeneralHierarchical, "BoundedMacroL0"),
+    (
+        HierarchyClass::GeneralHierarchical,
+        "PartialAutonomousCalls",
+    ),
+    (HierarchyClass::GeneralHierarchical, "IdempotentCallSummary"),
+    (
+        HierarchyClass::GeneralHierarchical,
+        "FinitePrefixController",
+    ),
+    (HierarchyClass::GeneralHierarchical, "GeneralHierarchical"),
+];
 
 fn hierarchy_sub_slot(ir: &RegionIr, cls: HierarchyClass) -> usize {
     match cls {
@@ -185,16 +201,10 @@ fn hierarchy_sub_slot(ir: &RegionIr, cls: HierarchyClass) -> usize {
 }
 
 fn hierarchy_label_rank(label: &str) -> usize {
-    match label {
-        "PureD0Tree" => 0,
-        "AutonomousCalls" => 1,
-        "ConstantTimerLinear" => 2,
-        "BoundedMacroL0" => 3,
-        "PartialAutonomousCalls" => 4,
-        "IdempotentCallSummary" => 5,
-        "FinitePrefixController" => 6,
-        _ => 7,
-    }
+    HIER_SUB_VARIANTS
+        .iter()
+        .position(|&(_, l)| l == label)
+        .unwrap_or(7)
 }
 
 const L0_FRONTIER_LABELS: [&str; 7] = [
@@ -253,45 +263,90 @@ fn classify_region_engine_with_l0_slot(ir: &RegionIr) -> (EngineClass, Option<us
         }
         L0Topology::GeneralL0 => {
             let pruned = prune_dead_at_cut(ops, ir.width);
-            if is_synchronized_pair_covered(&pruned, ir.width, pruned.len() < ops.len()) {
-                return (EngineClass::SynchronizedPairL0, None);
-            }
-            if is_post_pass1_or_finite_prefix_covered(&pruned, ir.width) {
-                return (EngineClass::PostPass1PrefixL0, None);
-            }
-            let gplan = compile_grading_plan(&pruned, ir.width);
-            if let Some(ref gp) = gplan {
-                match gp.final_kind {
-                    KerFaceKind::PureD0 => return (EngineClass::GradedKerFaceL0, Some(0)),
-                    KerFaceKind::CoveredL0 => return (EngineClass::GradedKerFaceL0, Some(1)),
-                    KerFaceKind::ReducedDelta => {}
-                }
-            }
-            if is_outer_d0_quotient_covered(&pruned, ir.width) {
-                let slot = if analyze_core_outer_quotient(&pruned, ir.width)
-                    .disjoint_components
-                    .len()
-                    >= 2
-                {
-                    2
-                } else {
-                    3
-                };
-                return (EngineClass::OuterD0QuotientL0, Some(slot));
-            }
-            if is_cone_closed_l0(&pruned, ir.width) {
-                return (EngineClass::ConeClosedL0, None);
-            }
-            let slot = if gplan.is_some() {
-                4
-            } else if pruned.iter().any(|o| o.nguard > 0) {
-                5
-            } else {
-                6
-            };
-            (EngineClass::GeneralL0, Some(slot))
+            let had_dead = pruned.len() < ops.len();
+            let (cops, cwidth) = canonicalize_l0_ops(&pruned, ir.width, true);
+            classify_general_l0_compact(&cops, cwidth, had_dead)
         }
     }
+}
+
+fn cached_core_l0_memo(core_ops: &[CompactOp], core_w: usize) -> CoreL0Memo {
+    if let Some(hit) = CORE_L0_CACHE.with(|c| c.borrow().get(core_ops).copied()) {
+        return hit;
+    }
+    let res = if is_post_pass1_or_finite_prefix_covered(core_ops, core_w) {
+        CoreL0Memo::PostPrefix
+    } else if let Some(gp) = compile_grading_plan(core_ops, core_w) {
+        let mut mask = 0u64;
+        if core_ops.len() <= 64 {
+            for (i, op) in core_ops.iter().enumerate() {
+                if gp.final_ker_ops.contains(op) {
+                    mask |= 1u64 << i;
+                }
+            }
+        }
+        CoreL0Memo::Graded(gp.final_kind, mask)
+    } else {
+        CoreL0Memo::Ungraded
+    };
+    CORE_L0_CACHE.with(|c| {
+        let mut m = c.borrow_mut();
+        if m.len() >= CORE_CACHE_CAP {
+            m.clear();
+        }
+        m.insert(core_ops.to_vec(), res);
+    });
+    res
+}
+
+fn classify_general_l0_compact(
+    pruned: &[CompactOp],
+    width: usize,
+    had_dead: bool,
+) -> (EngineClass, Option<usize>) {
+    if is_synchronized_pair_covered(pruned, width, had_dead) {
+        return (EngineClass::SynchronizedPairL0, None);
+    }
+    let (core_ops, core_w) = canonicalize_l0_ops(pruned, width, false);
+    let grad = match cached_core_l0_memo(&core_ops, core_w) {
+        CoreL0Memo::PostPrefix => return (EngineClass::PostPass1PrefixL0, None),
+        CoreL0Memo::Graded(KerFaceKind::PureD0, _) => {
+            return (EngineClass::GradedKerFaceL0, Some(0));
+        }
+        CoreL0Memo::Graded(KerFaceKind::CoveredL0, _) => {
+            return (EngineClass::GradedKerFaceL0, Some(1));
+        }
+        CoreL0Memo::Graded(KerFaceKind::ReducedDelta, mask) => Some(mask),
+        CoreL0Memo::Ungraded => None,
+    };
+    if is_outer_d0_quotient_covered(pruned, width) {
+        let disj = analyze_core_outer_quotient(pruned, width)
+            .disjoint_components
+            .len();
+        return (
+            EngineClass::OuterD0QuotientL0,
+            Some(if disj >= 2 { 2 } else { 3 }),
+        );
+    }
+    let ker_buf: Option<Vec<CompactOp>> =
+        grad.filter(|&m| pruned.len() <= 64 && m != 0).map(|mask| {
+            pruned
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &op)| ((mask >> i) & 1 != 0).then_some(op))
+                .collect()
+        });
+    if is_cone_closed_l0_prechecked(pruned, width, ker_buf.as_deref()) {
+        return (EngineClass::ConeClosedL0, None);
+    }
+    let slot = if grad.is_some() {
+        4
+    } else if pruned.iter().any(|o| o.nguard > 0) {
+        5
+    } else {
+        6
+    };
+    (EngineClass::GeneralL0, Some(slot))
 }
 
 fn is_post_pass1_or_finite_prefix_covered(pruned: &[CompactOp], width: usize) -> bool {
@@ -399,6 +454,7 @@ fn guard_flow_quotient_hash(ir: &RegionIr) -> [u8; 16] {
         .map_or(ir.ir_hash.0, |lm| lm.hash.0)
 }
 
+#[derive(Default)]
 struct WorkerPartial {
     counts: BTreeMap<EngineClass, (u64, Vec<String>)>,
     hier_counts: [u64; HIER_SUB_SLOTS],
@@ -413,6 +469,24 @@ struct WorkerPartial {
     gf_classes: FxHashMap<[u8; 16], (u64, Nat)>,
 }
 
+impl WorkerPartial {
+    fn record_cls(&mut self, cls: EngineClass, cap: usize, label: impl FnOnce() -> String) {
+        self.total_decoded += 1;
+        let e = self.counts.entry(cls).or_insert_with(|| (0, Vec::new()));
+        e.0 += 1;
+        if e.1.len() < cap {
+            e.1.push(label());
+        }
+    }
+
+    fn record_l0_slot(&mut self, slot: usize, cap: usize, label: impl FnOnce() -> String) {
+        self.l0_counts[slot] += 1;
+        if self.l0_samples[slot].len() < cap {
+            self.l0_samples[slot].push(label());
+        }
+    }
+}
+
 fn run_census_chunk(
     chunk_start: Nat,
     chunk_count: u64,
@@ -420,21 +494,11 @@ fn run_census_chunk(
     sample_cap: usize,
     with_quotient: bool,
 ) -> WorkerPartial {
-    let mut counts: BTreeMap<EngineClass, (u64, Vec<String>)> = BTreeMap::new();
-    let mut hier_counts = [0u64; HIER_SUB_SLOTS];
-    let mut hier_samples: [Vec<String>; HIER_SUB_SLOTS] = std::array::from_fn(|_| Vec::new());
-    let mut l0_counts = [0u64; 7];
-    let mut l0_samples: [Vec<String>; 7] = std::array::from_fn(|_| Vec::new());
-    let mut total_decoded = 0u64;
-    let mut decode_errors = 0u64;
-    let mut d0_total = 0u64;
-    let mut d0_classes: FxHashMap<[u8; 16], (u64, Nat)> = FxHashMap::default();
-    let mut gf_total = 0u64;
-    let mut gf_classes: FxHashMap<[u8; 16], (u64, Nat)> = FxHashMap::default();
+    let mut wp = WorkerPartial::default();
     let fast_l0 = limits.max_depth == Some(0) && !with_quotient;
     if fast_l0 {
         if let Some(start_u64) = chunk_start.to_u64() {
-            if start_u64.checked_add(chunk_count).is_some() {
+            if chunk_count == 0 || start_u64.checked_add(chunk_count - 1).is_some() {
                 for offset in 0..chunk_count {
                     let p = start_u64 + offset;
                     if let Some(cls) = crate::l0::fast_census::try_classify_l0_u64_fast(
@@ -442,91 +506,54 @@ fn run_census_chunk(
                         limits.max_deltas,
                         limits.max_variables,
                     ) {
-                        total_decoded += 1;
-                        let entry = counts.entry(cls).or_insert_with(|| (0, Vec::new()));
-                        entry.0 += 1;
-                        if entry.1.len() < sample_cap {
-                            entry.1.push(p.to_string());
-                        }
+                        wp.record_cls(cls, sample_cap, || p.to_string());
                         continue;
                     }
                     let nat_p = Nat::from_u64(p);
                     match decode(&nat_p, limits, None).and_then(|nodes| lower_tree(&nodes)) {
                         Ok(ir) => {
-                            total_decoded += 1;
                             let (cls, l0_slot) = classify_region_engine_with_l0_slot(&ir);
-                            let entry = counts.entry(cls).or_insert_with(|| (0, Vec::new()));
-                            entry.0 += 1;
-                            if entry.1.len() < sample_cap {
-                                entry.1.push(p.to_string());
-                            }
+                            wp.record_cls(cls, sample_cap, || p.to_string());
                             if let Some(slot) = l0_slot {
-                                l0_counts[slot] += 1;
-                                if l0_samples[slot].len() < sample_cap {
-                                    l0_samples[slot].push(p.to_string());
-                                }
+                                wp.record_l0_slot(slot, sample_cap, || p.to_string());
                             }
                         }
-                        Err(_) => decode_errors += 1,
+                        Err(_) => wp.decode_errors += 1,
                     }
                 }
-                return WorkerPartial {
-                    counts,
-                    hier_counts,
-                    hier_samples,
-                    l0_counts,
-                    l0_samples,
-                    total_decoded,
-                    decode_errors,
-                    d0_total,
-                    d0_classes,
-                    gf_total,
-                    gf_classes,
-                };
+                return wp;
             }
         }
     }
     let mut pid = chunk_start;
-
     for _ in 0..chunk_count {
         match decode(&pid, limits, None).and_then(|nodes| lower_tree(&nodes)) {
             Ok(ir) => {
-                total_decoded += 1;
                 let (cls, l0_slot) = classify_region_engine_with_l0_slot(&ir);
-                let entry = counts.entry(cls).or_insert_with(|| (0, Vec::new()));
-                entry.0 += 1;
-                if entry.1.len() < sample_cap {
-                    entry.1.push(pid.to_decimal_string());
-                }
+                wp.record_cls(cls, sample_cap, || pid.to_decimal_string());
                 if let Some(slot) = l0_slot {
-                    l0_counts[slot] += 1;
-                    if l0_samples[slot].len() < sample_cap {
-                        l0_samples[slot].push(pid.to_decimal_string());
-                    }
+                    wp.record_l0_slot(slot, sample_cap, || pid.to_decimal_string());
                 }
                 if matches!(cls, EngineClass::Hierarchical(_)) {
-                    let hcls = classify_hierarchy_kind(&ir);
-                    let slot = hierarchy_sub_slot(&ir, hcls);
-                    hier_counts[slot] += 1;
-                    if hier_samples[slot].len() < sample_cap {
-                        hier_samples[slot].push(pid.to_decimal_string());
+                    let slot = hierarchy_sub_slot(&ir, classify_hierarchy_kind(&ir));
+                    wp.hier_counts[slot] += 1;
+                    if wp.hier_samples[slot].len() < sample_cap {
+                        wp.hier_samples[slot].push(pid.to_decimal_string());
                     }
                 }
                 if with_quotient {
                     match cls {
                         EngineClass::PureD0Unguarded => {
-                            d0_total += 1;
-                            let h = pure_d0_quotient_hash(&ir);
-                            d0_classes
-                                .entry(h)
+                            wp.d0_total += 1;
+                            wp.d0_classes
+                                .entry(pure_d0_quotient_hash(&ir))
                                 .and_modify(|e| e.0 += 1)
                                 .or_insert_with(|| (1, pid.clone()));
                         }
                         EngineClass::GuardFlowD0 => {
-                            gf_total += 1;
-                            let h = guard_flow_quotient_hash(&ir);
-                            gf_classes
-                                .entry(h)
+                            wp.gf_total += 1;
+                            wp.gf_classes
+                                .entry(guard_flow_quotient_hash(&ir))
                                 .and_modify(|e| e.0 += 1)
                                 .or_insert_with(|| (1, pid.clone()));
                         }
@@ -534,25 +561,33 @@ fn run_census_chunk(
                     }
                 }
             }
-            Err(_) => {
-                decode_errors += 1;
-            }
+            Err(_) => wp.decode_errors += 1,
         }
         pid = pid.add_u64(1);
     }
+    wp
+}
 
-    WorkerPartial {
-        counts,
-        hier_counts,
-        hier_samples,
-        l0_counts,
-        l0_samples,
-        total_decoded,
-        decode_errors,
-        d0_total,
-        d0_classes,
-        gf_total,
-        gf_classes,
+fn merge_quotient_map(
+    dst: &mut FxHashMap<[u8; 16], (u64, Nat)>,
+    src: FxHashMap<[u8; 16], (u64, Nat)>,
+) {
+    for (h, (cnt, min_pid)) in src {
+        dst.entry(h)
+            .and_modify(|e| {
+                e.0 += cnt;
+                if min_pid < e.1 {
+                    e.1 = min_pid.clone();
+                }
+            })
+            .or_insert((cnt, min_pid));
+    }
+}
+
+fn merge_samples(dst: &mut Vec<String>, src: impl IntoIterator<Item = String>, cap: usize) {
+    if dst.len() < cap {
+        let need = cap - dst.len();
+        dst.extend(src.into_iter().take(need));
     }
 }
 
@@ -605,115 +640,100 @@ pub fn run_census_with_options(
         requested.max(1).min(count as usize)
     };
 
-    let partials: Vec<WorkerPartial> = if num_threads == 1 {
-        vec![run_census_chunk(
-            start.clone(),
-            count,
-            limits,
-            sample_cap,
-            with_quotient,
+    let mut partials: Vec<(usize, WorkerPartial)> = if num_threads == 1 {
+        vec![(
+            0,
+            run_census_chunk(start.clone(), count, limits, sample_cap, with_quotient),
         )]
     } else {
-        let base = count / (num_threads as u64);
-        let rem = count % (num_threads as u64);
+        let num_chunks = (num_threads * 8).min(count as usize).max(1);
+        let base = count / (num_chunks as u64);
+        let rem = count % (num_chunks as u64);
+        let next_chunk = AtomicUsize::new(0);
         std::thread::scope(|s| {
             let mut handles = Vec::with_capacity(num_threads);
-            for i in 0..num_threads {
-                let idx = i as u64;
-                let sub_len = base + u64::from(idx < rem);
-                let off = idx * base + idx.min(rem);
-                let chunk_start = start.add_u64(off);
+            for _ in 0..num_threads {
+                let next_ref = &next_chunk;
                 handles.push(s.spawn(move || {
-                    run_census_chunk(chunk_start, sub_len, limits, sample_cap, with_quotient)
+                    let mut out = Vec::new();
+                    loop {
+                        let c = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if c >= num_chunks {
+                            break;
+                        }
+                        let idx = c as u64;
+                        let sub_len = base + u64::from(idx < rem);
+                        let off = idx * base + idx.min(rem);
+                        out.push((
+                            c,
+                            run_census_chunk(
+                                start.add_u64(off),
+                                sub_len,
+                                limits,
+                                sample_cap,
+                                with_quotient,
+                            ),
+                        ));
+                    }
+                    out
                 }));
             }
             handles
                 .into_iter()
-                .map(|h| h.join().expect("census worker thread panicked"))
+                .flat_map(|h| h.join().expect("census worker thread panicked"))
                 .collect()
         })
     };
+    partials.sort_by_key(|(c, _)| *c);
 
-    let mut counts: BTreeMap<EngineClass, (u64, Vec<String>)> = BTreeMap::new();
-    let mut hier_counts = [0u64; HIER_SUB_SLOTS];
-    let mut hier_samples: [Vec<String>; HIER_SUB_SLOTS] = std::array::from_fn(|_| Vec::new());
-    let mut l0_counts = [0u64; 7];
-    let mut l0_samples: [Vec<String>; 7] = std::array::from_fn(|_| Vec::new());
-    let mut total_decoded = 0u64;
-    let mut decode_errors = 0u64;
-    let mut d0_total = 0u64;
-    let mut d0_map: FxHashMap<[u8; 16], (u64, Nat)> = FxHashMap::default();
-    let mut gf_total = 0u64;
-    let mut gf_map: FxHashMap<[u8; 16], (u64, Nat)> = FxHashMap::default();
-
-    for p in partials {
-        total_decoded += p.total_decoded;
-        decode_errors += p.decode_errors;
+    let mut tot = WorkerPartial::default();
+    for (_, p) in partials {
+        tot.total_decoded += p.total_decoded;
+        tot.decode_errors += p.decode_errors;
         for (cls, (cnt, samples)) in p.counts {
-            let entry = counts.entry(cls).or_insert_with(|| (0, Vec::new()));
+            let entry = tot.counts.entry(cls).or_insert_with(|| (0, Vec::new()));
             entry.0 += cnt;
-            if entry.1.len() < sample_cap {
-                let need = sample_cap - entry.1.len();
-                entry.1.extend(samples.into_iter().take(need));
-            }
+            merge_samples(&mut entry.1, samples, sample_cap);
         }
         for slot in 0..HIER_SUB_SLOTS {
-            hier_counts[slot] += p.hier_counts[slot];
-            if hier_samples[slot].len() < sample_cap {
-                let need = sample_cap - hier_samples[slot].len();
-                hier_samples[slot].extend(p.hier_samples[slot].iter().take(need).cloned());
-            }
+            tot.hier_counts[slot] += p.hier_counts[slot];
+            merge_samples(
+                &mut tot.hier_samples[slot],
+                p.hier_samples[slot].iter().cloned(),
+                sample_cap,
+            );
         }
         for slot in 0..7 {
-            l0_counts[slot] += p.l0_counts[slot];
-            if l0_samples[slot].len() < sample_cap {
-                let need = sample_cap - l0_samples[slot].len();
-                l0_samples[slot].extend(p.l0_samples[slot].iter().take(need).cloned());
-            }
+            tot.l0_counts[slot] += p.l0_counts[slot];
+            merge_samples(
+                &mut tot.l0_samples[slot],
+                p.l0_samples[slot].iter().cloned(),
+                sample_cap,
+            );
         }
         if with_quotient {
-            d0_total += p.d0_total;
-            for (h, (cnt, min_pid)) in p.d0_classes {
-                d0_map
-                    .entry(h)
-                    .and_modify(|e| {
-                        e.0 += cnt;
-                        if min_pid < e.1 {
-                            e.1 = min_pid.clone();
-                        }
-                    })
-                    .or_insert((cnt, min_pid));
-            }
-            gf_total += p.gf_total;
-            for (h, (cnt, min_pid)) in p.gf_classes {
-                gf_map
-                    .entry(h)
-                    .and_modify(|e| {
-                        e.0 += cnt;
-                        if min_pid < e.1 {
-                            e.1 = min_pid.clone();
-                        }
-                    })
-                    .or_insert((cnt, min_pid));
-            }
+            tot.d0_total += p.d0_total;
+            merge_quotient_map(&mut tot.d0_classes, p.d0_classes);
+            tot.gf_total += p.gf_total;
+            merge_quotient_map(&mut tot.gf_classes, p.gf_classes);
         }
     }
-
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let pids_per_sec = if elapsed_ms > 0.0 {
-        (total_decoded as f64) / (elapsed_ms / 1000.0)
+        (tot.total_decoded as f64) / (elapsed_ms / 1000.0)
     } else {
         0.0
     };
 
-    let denom = total_decoded.max(1) as f64;
-    let mut classes: Vec<CensusClassStats> = counts
+    let denom = tot.total_decoded.max(1) as f64;
+    let mut classes: Vec<CensusClassStats> = tot
+        .counts
         .into_iter()
         .map(|(class, (cnt, samples))| CensusClassStats {
             class,
             label: class.label(),
             count: cnt,
-            percentage: if total_decoded == 0 {
+            percentage: if tot.total_decoded == 0 {
                 0.0
             } else {
                 (cnt as f64) * 100.0 / denom
@@ -723,39 +743,23 @@ pub fn run_census_with_options(
         .collect();
     classes.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.class.cmp(&b.class)));
 
-    let hier_total: u64 = hier_counts.iter().sum();
+    let hier_total: u64 = tot.hier_counts.iter().sum();
     let hierarchy_breakdown = if hier_total == 0 {
         Vec::new()
     } else {
-        let variants = [
-            (HierarchyClass::PureD0Tree, "PureD0Tree"),
-            (HierarchyClass::AutonomousCalls, "AutonomousCalls"),
-            (HierarchyClass::ConstantTimerLinear, "ConstantTimerLinear"),
-            (HierarchyClass::GeneralHierarchical, "BoundedMacroL0"),
-            (
-                HierarchyClass::GeneralHierarchical,
-                "PartialAutonomousCalls",
-            ),
-            (HierarchyClass::GeneralHierarchical, "IdempotentCallSummary"),
-            (
-                HierarchyClass::GeneralHierarchical,
-                "FinitePrefixController",
-            ),
-            (HierarchyClass::GeneralHierarchical, "GeneralHierarchical"),
-        ];
-        let mut list: Vec<HierarchyBreakdownStats> = variants
+        let mut list: Vec<HierarchyBreakdownStats> = HIER_SUB_VARIANTS
             .into_iter()
             .enumerate()
-            .filter(|(idx, _)| hier_counts[*idx] > 0)
+            .filter(|(idx, _)| tot.hier_counts[*idx] > 0)
             .map(|(idx, (class, label))| {
-                let cnt = hier_counts[idx];
+                let cnt = tot.hier_counts[idx];
                 HierarchyBreakdownStats {
                     class,
                     label: label.to_string(),
                     count: cnt,
                     percentage: (cnt as f64) * 100.0 / (hier_total as f64),
                     total_percentage: (cnt as f64) * 100.0 / denom,
-                    samples: std::mem::take(&mut hier_samples[idx]),
+                    samples: std::mem::take(&mut tot.hier_samples[idx]),
                 }
             })
             .collect();
@@ -767,22 +771,22 @@ pub fn run_census_with_options(
         list
     };
 
-    let l0_total: u64 = l0_counts.iter().sum();
+    let l0_total: u64 = tot.l0_counts.iter().sum();
     let l0_frontier = if l0_total == 0 {
         Vec::new()
     } else {
         let mut list: Vec<L0FrontierStats> = L0_FRONTIER_LABELS
             .into_iter()
             .enumerate()
-            .filter(|(idx, _)| l0_counts[*idx] > 0)
+            .filter(|(idx, _)| tot.l0_counts[*idx] > 0)
             .map(|(idx, label)| {
-                let cnt = l0_counts[idx];
+                let cnt = tot.l0_counts[idx];
                 L0FrontierStats {
                     label: label.to_string(),
                     count: cnt,
                     percentage: (cnt as f64) * 100.0 / (l0_total as f64),
                     total_percentage: (cnt as f64) * 100.0 / denom,
-                    samples: std::mem::take(&mut l0_samples[idx]),
+                    samples: std::mem::take(&mut tot.l0_samples[idx]),
                 }
             })
             .collect();
@@ -790,26 +794,24 @@ pub fn run_census_with_options(
         list
     };
 
-    let quotient = if with_quotient {
-        let (d0_unique_matrices, d0_top_classes) = build_top_classes(d0_map);
-        let (guard_flow_unique_classes, guard_flow_top_classes) = build_top_classes(gf_map);
-        Some(QuotientSummary {
-            d0_total,
+    let quotient = with_quotient.then(|| {
+        let (d0_unique_matrices, d0_top_classes) = build_top_classes(tot.d0_classes);
+        let (guard_flow_unique_classes, guard_flow_top_classes) = build_top_classes(tot.gf_classes);
+        QuotientSummary {
+            d0_total: tot.d0_total,
             d0_unique_matrices,
             d0_top_classes,
-            guard_flow_total: gf_total,
+            guard_flow_total: tot.gf_total,
             guard_flow_unique_classes,
             guard_flow_top_classes,
-        })
-    } else {
-        None
-    };
+        }
+    });
 
     CensusReport {
         start: start.clone(),
         count,
-        total_decoded,
-        decode_errors,
+        total_decoded: tot.total_decoded,
+        decode_errors: tot.decode_errors,
         elapsed_ms,
         pids_per_sec,
         classes,

@@ -4,10 +4,11 @@ use smallvec::SmallVec;
 
 use crate::d0::matrix::NatMatrix;
 use crate::l0::cone_algebra::{
-    build_full_nat_matrix, gcd_u128, split_core_and_sinks, step_symbolic_ops, Cone, LinExpr,
-    PassOut, Sign, MAX_CORE_VARS,
+    build_full_nat_matrix, gcd_u64, split_core_and_sinks, step_symbolic_ops, work_budget_exhausted,
+    Cone, LinExpr, PassOut, Sign, MAX_CORE_VARS,
 };
 
+pub(crate) use crate::l0::cone_eval::{canonicalize_l0_ops, is_cone_closed_l0_prechecked};
 pub use crate::l0::cone_eval::{is_cone_closed_l0, try_eval_cone_unroll};
 
 const MAX_CONES: usize = 48;
@@ -59,6 +60,18 @@ pub(super) enum ConeLeafKind {
     TransientMatrix(Box<TransientPlan>),
 }
 
+impl ConeLeafKind {
+    pub(super) fn transient(&self) -> usize {
+        match self {
+            Self::Idempotent { transient, .. }
+            | Self::Periodic { transient, .. }
+            | Self::LinearMatrix { transient, .. }
+            | Self::EuclideanReflect { transient, .. } => *transient,
+            Self::TransientMatrix(tp) => tp.transient,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct CertifiedLeaf {
     pub cone: Cone,
@@ -98,8 +111,20 @@ fn state_enters_cone(child_cone: &Cone, st: &[LinExpr], target: &Cone) -> bool {
     true
 }
 
+fn is_self_invariant_nonneg(gleaf: &PassOut, k: usize) -> bool {
+    if !state_enters_cone(&gleaf.cone, &gleaf.core, &gleaf.cone) {
+        return false;
+    }
+    let zm = gleaf.cone.zero_mask;
+    gleaf
+        .core
+        .iter()
+        .chain(&gleaf.sinks)
+        .all(|e| e.mask_zeros(zm, k).c[..k].iter().all(|&c| c >= 0))
+}
+
 #[allow(clippy::too_many_arguments)]
-fn try_certify_linear_leaf(
+fn try_certify_linear_leaf_prechecked(
     width: usize,
     core_vars: &[usize],
     sink_vars: &[usize],
@@ -108,23 +133,22 @@ fn try_certify_linear_leaf(
     gleaf: &PassOut,
     transient: usize,
     stride: usize,
+    build_matrix: bool,
 ) -> Option<ConeLeafKind> {
     let k = core_vars.len();
     if !state_enters_cone(child_cone, st, &gleaf.cone) {
         return None;
     }
-    if !state_enters_cone(&gleaf.cone, &gleaf.core, &gleaf.cone) {
-        return None;
-    }
-    let mut mc = gleaf.core.clone();
-    let mut ms = gleaf.sinks.clone();
-    for e in &mut mc {
-        *e = e.mask_zeros(gleaf.cone.zero_mask, k);
-    }
-    for e in &mut ms {
-        *e = e.mask_zeros(gleaf.cone.zero_mask, k);
-    }
-    let matrix = build_full_nat_matrix(width, core_vars, sink_vars, &mc, &ms)?;
+    let matrix = if build_matrix {
+        let mut mc = gleaf.core.clone();
+        let mut ms = gleaf.sinks.clone();
+        for e in mc.iter_mut().chain(ms.iter_mut()) {
+            *e = e.mask_zeros(gleaf.cone.zero_mask, k);
+        }
+        build_full_nat_matrix(width, core_vars, sink_vars, &mc, &ms)?
+    } else {
+        NatMatrix::from_dense(0, 0, Vec::new())
+    };
     Some(ConeLeafKind::LinearMatrix {
         transient,
         stride,
@@ -348,10 +372,7 @@ fn certify_gen_leaf_terminal(
     if state_enters_cone(&gl.cone, &gl.core, &gl.cone) {
         let mut mc = gl.core.clone();
         let mut ms = gl.sinks.clone();
-        for e in &mut mc {
-            *e = e.mask_zeros(gl.cone.zero_mask, k);
-        }
-        for e in &mut ms {
+        for e in mc.iter_mut().chain(ms.iter_mut()) {
             *e = e.mask_zeros(gl.cone.zero_mask, k);
         }
         if let Some(matrix) = build_full_nat_matrix(width, core_vars, sink_vars, &mc, &ms) {
@@ -378,55 +399,42 @@ fn certify_gen_leaf_terminal(
         4,
     )?;
     if !p2.is_empty() {
-        let mut all_idem = true;
-        let mut common_latched = u8::MAX;
-        for c2 in &p2 {
-            let latched = (0..k).fold(0u8, |acc, i| {
-                if ((never_src_mask >> i) & 1 != 0)
-                    && matches!(c2.cone.classify_sign(&gl.core[i]), Sign::Pos)
-                    && matches!(c2.cone.classify_sign(&c2.core[i]), Sign::Pos)
-                {
-                    acc | (1 << i)
-                } else {
-                    acc
+        let check_all = |target: &[LinExpr], use_pos_mask: bool| -> Option<u8> {
+            let mut common = u8::MAX;
+            for c2 in &p2 {
+                let latched = (0..k).fold(0u8, |acc, i| {
+                    if (never_src_mask >> i) & 1 == 0 {
+                        return acc;
+                    }
+                    let prev_pos = if use_pos_mask {
+                        (c2.cone.pos_mask >> i) & 1 != 0
+                    } else {
+                        matches!(c2.cone.classify_sign(&target[i]), Sign::Pos)
+                    };
+                    if prev_pos && matches!(c2.cone.classify_sign(&c2.core[i]), Sign::Pos) {
+                        acc | (1 << i)
+                    } else {
+                        acc
+                    }
+                });
+                if !c2.cone.states_equal_masked(&c2.core, target, latched) {
+                    return None;
                 }
-            });
-            if !c2.cone.states_equal_masked(&c2.core, &gl.core, latched) {
-                all_idem = false;
-                break;
+                common &= latched;
             }
-            common_latched &= latched;
-        }
-        if all_idem {
+            Some(common)
+        };
+        if let Some(latched_mask) = check_all(&gl.core, false) {
             return Some(ConeLeafKind::Idempotent {
                 transient: 1,
-                latched_mask: common_latched,
+                latched_mask,
             });
         }
-        let mut all_per2 = true;
-        let mut common_latched2 = u8::MAX;
-        for c2 in &p2 {
-            let latched = (0..k).fold(0u8, |acc, i| {
-                if ((never_src_mask >> i) & 1 != 0)
-                    && ((c2.cone.pos_mask >> i) & 1 != 0)
-                    && matches!(c2.cone.classify_sign(&c2.core[i]), Sign::Pos)
-                {
-                    acc | (1 << i)
-                } else {
-                    acc
-                }
-            });
-            if !c2.cone.states_equal_masked(&c2.core, &id_core, latched) {
-                all_per2 = false;
-                break;
-            }
-            common_latched2 &= latched;
-        }
-        if all_per2 {
+        if let Some(latched_mask) = check_all(&id_core, true) {
             return Some(ConeLeafKind::Periodic {
                 transient: 0,
                 period: 2,
-                latched_mask: common_latched2,
+                latched_mask,
             });
         }
     }
@@ -443,7 +451,13 @@ fn certify_gen_leaf_terminal(
         let sub_gen =
             build_generic_pass(ops, core_idx, sink_idx, k, sink_vars.len(), zm, pm, &[], 6)?;
         if let Some(lk) = sub_gen.iter().find_map(|sg| {
-            try_certify_linear_leaf(width, core_vars, sink_vars, &c2.cone, &c2.core, sg, 2, 1)
+            is_self_invariant_nonneg(sg, k)
+                .then(|| {
+                    try_certify_linear_leaf_prechecked(
+                        width, core_vars, sink_vars, &c2.cone, &c2.core, sg, 2, 1, true,
+                    )
+                })
+                .flatten()
         }) {
             return Some(lk);
         }
@@ -495,11 +509,11 @@ fn try_certify_euclidean(
                     .all(|(j, &v)| v >= 0 && (v == 0 || ((latched_mask >> j) & 1 == 0)))
             {
                 let norm = diff_m.normalize(k);
-                let mut g = 0u128;
+                let mut g = 0u64;
                 for &v in &diff_m.c[..k] {
-                    g = gcd_u128(g, v.unsigned_abs());
+                    g = gcd_u64(g, v.unsigned_abs());
                 }
-                let alpha = u64::try_from(g).ok()?;
+                let alpha = g;
                 if alpha == 0 {
                     ok = false;
                     break;
@@ -518,8 +532,9 @@ fn try_certify_euclidean(
             continue;
         };
         let mut step_expr = LinExpr::ZERO;
+        let alpha_i64 = i64::try_from(alpha).ok()?;
         for i in 0..k {
-            step_expr.c[i] = modulus.c[i].checked_mul(i128::from(alpha))?;
+            step_expr.c[i] = modulus.c[i].checked_mul(alpha_i64)?;
         }
         let mut low_valid = true;
         for gl in gen_leaves {
@@ -677,7 +692,16 @@ fn find_eq_pairs(cone: &Cone, st: &[LinExpr], zm: u8, k: usize) -> SmallVec<[(us
 /// Compile an exact symbolic cone-unrolling plan for a read-only-guard-free flat L0 branch.
 #[must_use]
 pub fn compile_cone_branch_plan(ops: &[CompactOp], width: usize) -> Option<ConeBranchPlan> {
-    if ops.is_empty() || width == 0 {
+    compile_cone_branch_plan_budgeted(ops, width, MAX_CONES, true)
+}
+
+pub(super) fn compile_cone_branch_plan_budgeted(
+    ops: &[CompactOp],
+    width: usize,
+    max_cones: usize,
+    build_matrices: bool,
+) -> Option<ConeBranchPlan> {
+    if ops.is_empty() || width == 0 || work_budget_exhausted() {
         return None;
     }
     let (core_vars, sink_vars, never_src_mask) = split_core_and_sinks(ops, width);
@@ -706,8 +730,22 @@ pub fn compile_cone_branch_plan(ops: &[CompactOp], width: usize) -> Option<ConeB
     }];
     let mut certified: Vec<CertifiedLeaf> = Vec::new();
     type GenKey = (u8, u8, SmallVec<[(usize, usize); 3]>);
-    let mut gen_cache: FxHashMap<GenKey, Option<Vec<PassOut>>> = FxHashMap::default();
-    let mut gen2_cache: FxHashMap<(u8, u8), Option<Vec<PassOut>>> = FxHashMap::default();
+    struct GenEntry {
+        leaves: Vec<PassOut>,
+        self_inv: SmallVec<[usize; 4]>,
+    }
+    let wrap_gen = |leaves: Vec<PassOut>| -> GenEntry {
+        let self_inv = leaves
+            .iter()
+            .enumerate()
+            .filter(|(_, gl)| is_self_invariant_nonneg(gl, k))
+            .map(|(idx, _)| idx)
+            .collect();
+        GenEntry { leaves, self_inv }
+    };
+    let mut gen_cache: FxHashMap<GenKey, Option<GenEntry>> = FxHashMap::default();
+    let mut part_cache: FxHashMap<(GenKey, u8), Option<ConeLeafKind>> = FxHashMap::default();
+    let mut gen2_cache: FxHashMap<(u8, u8), Option<GenEntry>> = FxHashMap::default();
 
     for t in 1..=(MAX_UNROLL_PASSES + 1) {
         let mut next_active = Vec::new();
@@ -724,11 +762,14 @@ pub fn compile_cone_branch_plan(ops: &[CompactOp], width: usize) -> Option<ConeB
                 cur_core,
                 vec![LinExpr::ZERO; sink_vars.len()],
                 &mut stepped,
-                MAX_CONES
+                max_cones
                     .saturating_sub(certified.len() + next_active.len())
                     .max(1),
             )?;
             for out in stepped {
+                if work_budget_exhausted() {
+                    return None;
+                }
                 let (mut zm, mut pm) = (0u8, 0u8);
                 for i in 0..k {
                     match out.cone.classify_sign(&out.core[i]) {
@@ -740,7 +781,7 @@ pub fn compile_cone_branch_plan(ops: &[CompactOp], width: usize) -> Option<ConeB
                 let latched_now = never_src_mask & pm;
 
                 // Rule 1 & Rule 2: Idempotence or Periodic Orbit.
-                if let Some(k_pre) = (0..leaf.hist.len()).rev().find(|&prev| {
+                if let Some((k_pre, latched_mask)) = (0..leaf.hist.len()).rev().find_map(|prev| {
                     let lb = (0..k).fold(0u8, |acc, i| {
                         if ((latched_now >> i) & 1 != 0)
                             && matches!(out.cone.classify_sign(&leaf.hist[prev][i]), Sign::Pos)
@@ -752,16 +793,8 @@ pub fn compile_cone_branch_plan(ops: &[CompactOp], width: usize) -> Option<ConeB
                     });
                     out.cone
                         .states_equal_masked(&out.core, &leaf.hist[prev], lb)
+                        .then_some((prev, lb))
                 }) {
-                    let latched_mask = (0..k).fold(0u8, |acc, i| {
-                        if ((latched_now >> i) & 1 != 0)
-                            && matches!(out.cone.classify_sign(&leaf.hist[k_pre][i]), Sign::Pos)
-                        {
-                            acc | (1 << i)
-                        } else {
-                            acc
-                        }
-                    });
                     let period = t - k_pre;
                     let kind = if period == 1 {
                         ConeLeafKind::Idempotent {
@@ -786,8 +819,9 @@ pub fn compile_cone_branch_plan(ops: &[CompactOp], width: usize) -> Option<ConeB
                 if t <= MAX_UNROLL_PASSES {
                     let eqs = find_eq_pairs(&out.cone, &out.core, zm, k);
                     let mut try_gen = |zm_q: u8, pm_q: u8, eq_q: SmallVec<[(usize, usize); 3]>| {
-                        let gl_list = gen_cache
-                            .entry((zm_q, pm_q, eq_q.clone()))
+                        let gkey: GenKey = (zm_q, pm_q, eq_q.clone());
+                        let entry = gen_cache
+                            .entry(gkey.clone())
                             .or_insert_with(|| {
                                 build_generic_pass(
                                     ops,
@@ -800,38 +834,56 @@ pub fn compile_cone_branch_plan(ops: &[CompactOp], width: usize) -> Option<ConeB
                                     &eq_q,
                                     8,
                                 )
+                                .map(&wrap_gen)
                             })
-                            .as_deref()?;
-                        gl_list
-                            .iter()
-                            .find_map(|gl| {
-                                try_certify_linear_leaf(
-                                    width, &core_vars, &sink_vars, &out.cone, &out.core, gl, t, 1,
-                                )
-                            })
-                            .or_else(|| {
+                            .as_ref()?;
+                        if let Some(lk) = entry.self_inv.iter().find_map(|&idx| {
+                            try_certify_linear_leaf_prechecked(
+                                width,
+                                &core_vars,
+                                &sink_vars,
+                                &out.cone,
+                                &out.core,
+                                &entry.leaves[idx],
+                                t,
+                                1,
+                                build_matrices,
+                            )
+                        }) {
+                            return Some(lk);
+                        }
+                        let mut res = part_cache
+                            .entry((gkey, latched_now))
+                            .or_insert_with(|| {
                                 try_certify_euclidean(
                                     &core_vars,
                                     &sink_vars,
                                     zm_q,
                                     latched_now,
-                                    gl_list,
-                                    t,
+                                    &entry.leaves,
+                                    0,
                                 )
+                                .or_else(|| {
+                                    try_certify_transient_partition(
+                                        ops,
+                                        width,
+                                        &core_vars,
+                                        &sink_vars,
+                                        &core_idx,
+                                        &sink_idx,
+                                        never_src_mask,
+                                        &entry.leaves,
+                                        0,
+                                    )
+                                })
                             })
-                            .or_else(|| {
-                                try_certify_transient_partition(
-                                    ops,
-                                    width,
-                                    &core_vars,
-                                    &sink_vars,
-                                    &core_idx,
-                                    &sink_idx,
-                                    never_src_mask,
-                                    gl_list,
-                                    t,
-                                )
-                            })
+                            .clone()?;
+                        match &mut res {
+                            ConeLeafKind::EuclideanReflect { transient, .. } => *transient = t,
+                            ConeLeafKind::TransientMatrix(tp) => tp.transient = t,
+                            _ => {}
+                        }
+                        Some(res)
                     };
                     if let Some(kind) = try_gen(zm, pm, eqs.clone())
                         .or_else(|| {
@@ -879,13 +931,21 @@ pub fn compile_cone_branch_plan(ops: &[CompactOp], width: usize) -> Option<ConeB
                                         o1.sinks, &mut p2, 8,
                                     )?;
                                 }
-                                Some(p2)
+                                Some(wrap_gen(p2))
                             })
-                            .as_deref();
-                        if let Some(lin2) = gl2.and_then(|gl_list| {
-                            gl_list.iter().find_map(|gl| {
-                                try_certify_linear_leaf(
-                                    width, &core_vars, &sink_vars, &out.cone, &out.core, gl, t, 2,
+                            .as_ref();
+                        if let Some(lin2) = gl2.and_then(|entry| {
+                            entry.self_inv.iter().find_map(|&idx| {
+                                try_certify_linear_leaf_prechecked(
+                                    width,
+                                    &core_vars,
+                                    &sink_vars,
+                                    &out.cone,
+                                    &out.core,
+                                    &entry.leaves[idx],
+                                    t,
+                                    2,
+                                    build_matrices,
                                 )
                             })
                         }) {
@@ -906,7 +966,7 @@ pub fn compile_cone_branch_plan(ops: &[CompactOp], width: usize) -> Option<ConeB
                     cone: out.cone,
                     hist,
                 });
-                if certified.len() + next_active.len() > MAX_CONES {
+                if certified.len() + next_active.len() > max_cones || work_budget_exhausted() {
                     return None;
                 }
             }
