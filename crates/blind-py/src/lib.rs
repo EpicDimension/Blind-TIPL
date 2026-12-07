@@ -27,8 +27,13 @@ pub(crate) fn nat_to_py(py: Python<'_>, n: &Nat) -> PyResult<Py<PyAny>> {
     if let Some(v) = n.to_u64() {
         return Ok(v.into_pyobject(py)?.into_any().unbind());
     }
-    let bu = BigUint::from_bytes_le(&n.to_le_bytes());
-    Ok(bu.into_pyobject(py)?.into_any().unbind())
+    if let Some(v) = n.to_u128() {
+        return Ok(v.into_pyobject(py)?.into_any().unbind());
+    }
+    if let Some(bu) = n.as_biguint() {
+        return Ok(bu.into_pyobject(py)?.into_any().unbind());
+    }
+    unreachable!()
 }
 
 #[inline]
@@ -39,20 +44,17 @@ pub(crate) fn py_to_nat(obj: &Bound<'_, PyAny>, reject_bool: bool, neg_msg: &str
     if let Ok(v) = obj.extract::<u64>() {
         return Ok(Nat::from_u64(v));
     }
-    if let Ok(sv) = obj.extract::<i64>() {
-        if sv < 0 {
-            return Err(PyValueError::new_err(neg_msg.to_owned()));
-        }
-        return Ok(Nat::from_u64(sv as u64));
+    if let Ok(v) = obj.extract::<u128>() {
+        return Ok(Nat::from_u128(v));
     }
     if let Ok(bu) = obj.extract::<BigUint>() {
-        return Ok(Nat::from_le_bytes(&bu.to_bytes_le()));
+        return Ok(Nat::from_biguint(bu));
     }
     let bi: BigInt = obj.extract()?;
     if bi.sign() == Sign::Minus {
         return Err(PyValueError::new_err(neg_msg.to_owned()));
     }
-    Ok(Nat::from_le_bytes(&bi.to_bytes_le().1))
+    Ok(Nat::from_biguint(bi.into_parts().1))
 }
 
 #[inline]
