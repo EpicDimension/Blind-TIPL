@@ -105,6 +105,15 @@ impl Nat {
         }
     }
 
+    #[inline]
+    #[must_use]
+    pub fn as_biguint(&self) -> Option<&BigUint> {
+        match self {
+            Self::Small(_) => None,
+            Self::Big(b) => Some(b),
+        }
+    }
+
     #[must_use]
     pub fn to_biguint(&self) -> BigUint {
         match self {
