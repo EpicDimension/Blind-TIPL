@@ -1,3 +1,4 @@
+pub mod algebraic_ring;
 pub mod bounds;
 mod cone_algebra;
 mod cone_eval;

@@ -1,7 +1,20 @@
+#[path = "positive_fir_fast.rs"]
+mod fast;
+
+use std::sync::Arc;
+
 use blind_bigint::{BitBudget, Nat};
 
 use crate::d0::NatMatrix;
+use crate::l0::algebraic_ring::{positive_deg2_first_sum_ge, positive_deg2_sum_capped};
 use crate::types::EvalError;
+
+pub use fast::FunctionalCrossing;
+pub(crate) use fast::{add_deb_mul, pow_reservoir_step, sq_md, step_md, SatScalar};
+use fast::{
+    apply_power_sparse_fast, build_precomp_ladder, dot_s_cap, finish_single_fir, fir_add_s,
+    fir_mul_s, lookup_cached_fir, next_qt_lvl, store_cached_fir, FirCacheKey,
+};
 
 #[inline]
 pub(crate) const fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
@@ -67,13 +80,12 @@ pub(crate) fn dot_nat_cap(a: &[Nat], b: &[Nat], cap: Option<&Nat>) -> Nat {
 
 pub(crate) fn row_mul_mat(row: &[Nat], mat: &NatMatrix) -> Vec<Nat> {
     let mut out = vec![Nat::ZERO; mat.cols];
-    for (k, rk) in row.iter().enumerate() {
-        if !rk.is_zero() {
-            for (c, out_c) in out.iter_mut().enumerate() {
-                let mkc = mat.get(k, c);
-                if !mkc.is_zero() {
-                    out_c.add_assign_owned(&rk.mul_ref(mkc));
-                }
+    for (k, rk) in row.iter().enumerate().filter(|(_, rk)| !rk.is_zero()) {
+        let off = k * mat.cols;
+        for (c, out_c) in out.iter_mut().enumerate() {
+            let mkc = &mat.data[off + c];
+            if !mkc.is_zero() {
+                out_c.add_assign_owned(&rk.mul_ref(mkc));
             }
         }
     }
@@ -118,13 +130,21 @@ pub(crate) fn bisect_crossing(limit: Option<&Nat>, eval_ge: impl Fn(&Nat) -> boo
 #[derive(Clone, Debug)]
 pub struct PositiveFirClock {
     pub indices: Vec<usize>,
-    dense: Vec<Vec<Nat>>,
-    observer: Vec<Nat>,
+    sparse: Vec<Vec<(usize, Nat)>>,
+    observer_nz: Vec<(usize, Nat)>,
     pub alpha: Vec<Nat>,
     pub offset: usize,
+    red_nz: Vec<(usize, Nat)>,
+    ladder_u64: Vec<(Vec<u64>, Vec<u64>)>,
 }
 
 impl PositiveFirClock {
+    /// Number of precompiled companion power-ladder levels cached in this clock.
+    #[must_use]
+    pub fn precompiled_levels(&self) -> usize {
+        self.ladder_u64.len()
+    }
+
     #[must_use]
     pub fn recognize(mat: &NatMatrix, observer_row: &[Nat], min_order: usize) -> Option<Self> {
         let n = mat.rows;
@@ -142,8 +162,9 @@ impl PositiveFirClock {
             return None;
         }
         while let Some(i) = pending.pop() {
+            let off = i * n;
             for (j, seen) in in_anc.iter_mut().enumerate().take(n) {
-                if !mat.get(i, j).is_zero() && !core::mem::replace(seen, true) {
+                if !mat.data[off + j].is_zero() && !core::mem::replace(seen, true) {
                     pending.push(j);
                 }
             }
@@ -152,9 +173,13 @@ impl PositiveFirClock {
         let k = indices.len();
         let dense: Vec<Vec<Nat>> = indices
             .iter()
-            .map(|&r| indices.iter().map(|&c| mat.get(r, c).clone()).collect())
+            .map(|&r| {
+                indices
+                    .iter()
+                    .map(|&c| mat.data[r * n + c].clone())
+                    .collect()
+            })
             .collect();
-        let observer: Vec<Nat> = indices.iter().map(|&c| observer_row[c].clone()).collect();
         'flow: for flow in 0..k {
             let nz: Vec<usize> = (0..k).filter(|&j| !dense[flow][j].is_zero()).collect();
             if nz.is_empty() {
@@ -195,11 +220,9 @@ impl PositiveFirClock {
             for _ in 0..k {
                 alpha.push(dot_nat_cap(&r, &v, None));
                 let mut nr = vec![Nat::ZERO; k];
-                for (ri, qi) in r.iter().zip(&q) {
-                    if !ri.is_zero() {
-                        for (dst, qij) in nr.iter_mut().zip(qi).filter(|(_, q)| !q.is_zero()) {
-                            dst.add_assign_owned(&ri.mul_ref(qij));
-                        }
+                for (ri, qi) in r.iter().zip(&q).filter(|(ri, _)| !ri.is_zero()) {
+                    for (dst, qij) in nr.iter_mut().zip(qi).filter(|(_, q)| !q.is_zero()) {
+                        dst.add_assign_owned(&ri.mul_ref(qij));
                     }
                 }
                 r = nr;
@@ -208,323 +231,300 @@ impl PositiveFirClock {
                 alpha.pop();
             }
             if alpha.len() >= min_order {
+                let sparse = dense
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .enumerate()
+                            .filter(|(_, x)| !x.is_zero())
+                            .map(|(c, x)| (c, x.clone()))
+                            .collect()
+                    })
+                    .collect();
+                let observer_nz = indices
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &c)| !observer_row[c].is_zero())
+                    .map(|(lc, &c)| (lc, observer_row[c].clone()))
+                    .collect();
+                let red_nz = alpha
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .filter(|(_, c)| !c.is_zero())
+                    .map(|(i, c)| (i, c.clone()))
+                    .collect();
+                let ladder_u64 = build_precomp_ladder(&alpha);
                 return Some(Self {
                     indices,
-                    dense,
-                    observer,
+                    sparse,
+                    observer_nz,
                     offset: k - alpha.len(),
                     alpha,
+                    red_nz,
+                    ladder_u64,
                 });
             }
         }
         None
     }
 
-    fn seeds(&self, values: &[Nat], cap: &Nat) -> (Vec<Nat>, Vec<Nat>) {
-        let mut x: Vec<Nat> = self
+    fn seeds_gen<T: SatScalar>(&self, values: &[Nat], cap: &T) -> (Vec<T>, Vec<T>) {
+        let k = self.indices.len();
+        let mut x: Vec<T> = self
             .indices
             .iter()
-            .map(|&i| values[i].min_ref(cap).clone())
+            .map(|&i| T::from_nat_cap(&values[i], cap))
             .collect();
-        let mut out = Vec::with_capacity(self.indices.len());
-        for _ in 0..self.indices.len() {
-            out.push(dot_nat_cap(&self.observer, &x, Some(cap)));
-            x = self
-                .dense
-                .iter()
-                .map(|row| dot_nat_cap(row, &x, Some(cap)))
-                .collect();
+        let (mut nx, mut out) = (vec![T::ZERO; k], Vec::with_capacity(k));
+        for _ in 0..k {
+            let mut obs = T::ZERO;
+            for &(c, ref w) in &self.observer_nz {
+                if x[c] != T::ZERO {
+                    obs = obs.add_cap(&T::from_nat_cap(w, cap).mul_cap(&x[c], cap), cap);
+                }
+            }
+            out.push(obs);
+            for (dst, srow) in nx.iter_mut().zip(&self.sparse) {
+                let mut acc = T::ZERO;
+                for &(c, ref w) in srow {
+                    if x[c] != T::ZERO {
+                        acc = acc.add_cap(&T::from_nat_cap(w, cap).mul_cap(&x[c], cap), cap);
+                    }
+                }
+                *dst = acc;
+            }
+            core::mem::swap(&mut x, &mut nx);
         }
-        (out[..self.offset].to_vec(), out[self.offset..].to_vec())
+        let seeds = out.split_off(self.offset);
+        (out, seeds)
     }
 
-    fn sum_after_offset(&self, seeds: &[Nat], rem: &Nat, cap: &Nat) -> Nat {
-        let h = self.alpha.len();
-        let red: Vec<(usize, Nat)> = self
-            .alpha
-            .iter()
-            .rev()
-            .enumerate()
-            .filter(|(_, c)| !c.is_zero())
-            .map(|(i, c)| (i, c.min_ref(cap).clone()))
-            .collect();
-        let (mut p, mut s, mut q, mut t) = (
-            vec![Nat::ZERO; h],
-            vec![Nat::ZERO; h],
-            vec![Nat::ZERO; h],
-            vec![Nat::ZERO; h],
-        );
-        (p[0], t[0]) = (Nat::ONE.min_ref(cap).clone(), Nat::ONE.min_ref(cap).clone());
+    fn lvl_s<T: SatScalar>(&self, idx: usize, cap: &T) -> (Vec<T>, Vec<T>) {
+        let (ref ql, ref tl) = self.ladder_u64[idx];
+        (
+            ql.iter().map(|&v| T::from_u64_cap(v, cap)).collect(),
+            tl.iter().map(|&v| T::from_u64_cap(v, cap)).collect(),
+        )
+    }
+
+    fn init_qt<T: SatScalar>(&self, cap: &T) -> (Vec<T>, Vec<T>) {
+        let (h, one) = (self.alpha.len(), T::from_u64_cap(1, cap));
+        let (mut q, mut t) = (vec![T::ZERO; h], vec![T::ZERO; h]);
+        t[0] = one.clone();
         if h == 1 {
-            q[0] = self.alpha[0].min_ref(cap).clone();
+            q[0] = T::from_nat_cap(&self.alpha[0], cap);
         } else {
-            q[1] = t[0].clone();
+            q[1] = one;
         }
-        let (bytes, bits) = (rem.to_le_bytes(), rem.bit_len());
-        for bi in 0..bits {
-            if ((bytes[(bi / 8) as usize] >> (bi % 8)) & 1) == 1 {
-                (p, s) = (
-                    fir_mul(&p, &q, &red, cap, h),
-                    fir_add(&s, &fir_mul(&p, &t, &red, cap, h), cap),
-                );
-            }
-            if bi + 1 < bits {
-                (q, t) = (
-                    fir_mul(&q, &q, &red, cap, h),
-                    fir_add(&t, &fir_mul(&q, &t, &red, cap, h), cap),
-                );
-            }
-        }
-        dot_nat_cap(&s, seeds, Some(cap))
+        (q, t)
     }
 
-    /// Exact cumulative debit `min(cap, sum_{t=0}^{count-1} y_t)` in `O(h^2 log count)`.
-    #[must_use]
-    pub fn debit(&self, values: &[Nat], count: &Nat, cap: &Nat) -> Nat {
-        if count.is_zero() || cap.is_zero() {
-            return Nat::ZERO;
-        }
-        let (prefix, seeds) = self.seeds(values, cap);
-        let mut total = Nat::ZERO;
+    fn red_s<T: SatScalar>(&self, cap: &T) -> Vec<(usize, T)> {
+        self.red_nz
+            .iter()
+            .map(|(i, c)| (*i, T::from_nat_cap(c, cap)))
+            .collect()
+    }
+
+    fn debit_gen<T: SatScalar>(&self, values: &[Nat], count: &Nat, cap: &T, cap_nat: &Nat) -> Nat {
+        let (prefix, seeds) = self.seeds_gen(values, cap);
+        let mut total = T::ZERO;
         for x in prefix.iter().take(count.to_usize().unwrap_or(prefix.len())) {
-            total = total.add_ref(x).min_ref(cap).clone();
+            total = total.add_cap(x, cap);
             if &total == cap {
-                return cap.clone();
+                return cap_nat.clone();
             }
         }
         if let Some(rem) = count
             .sub_u64_checked(prefix.len() as u64)
             .filter(|r| !r.is_zero())
         {
-            total = total
-                .add_ref(&self.sum_after_offset(&seeds, &rem, cap))
-                .min_ref(cap)
-                .clone();
+            let extra = if self.alpha.len() == 2 {
+                T::from_nat_cap(
+                    &positive_deg2_sum_capped(
+                        &self.alpha[0],
+                        &self.alpha[1],
+                        &seeds[0].to_nat(),
+                        &seeds[1].to_nat(),
+                        &rem,
+                        cap_nat,
+                    ),
+                    cap,
+                )
+            } else {
+                self.sum_after_gen(&seeds, &rem, cap)
+            };
+            total = total.add_cap(&extra, cap);
         }
-        total
+        total.to_nat()
+    }
+
+    fn sum_after_gen<T: SatScalar>(&self, seeds: &[T], rem: &Nat, cap: &T) -> T {
+        let (h, red, pre) = (self.alpha.len(), self.red_s(cap), self.ladder_u64.len());
+        let (mut p, mut s) = (vec![T::ZERO; h], vec![T::ZERO; h]);
+        p[0] = T::from_u64_cap(1, cap);
+        let (mut q, mut t) = if pre == 0 {
+            self.init_qt(cap)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let mut live_ready = pre == 0;
+        let (bytes, bits) = (rem.to_le_bytes(), rem.bit_len());
+        for bi in 0..bits {
+            let bit = ((bytes[(bi / 8) as usize] >> (bi % 8)) & 1) == 1;
+            let idx = bi as usize;
+            if idx < pre {
+                if bit {
+                    let (ql, tl) = self.lvl_s(idx, cap);
+                    s = fir_add_s(&s, &fir_mul_s(&p, &tl, &red, cap, h), cap);
+                    p = fir_mul_s(&p, &ql, &red, cap, h);
+                }
+                continue;
+            }
+            if !live_ready {
+                let (ql, tl) = self.lvl_s(pre - 1, cap);
+                (q, t) = next_qt_lvl(&ql, &tl, &red, cap, h);
+                live_ready = true;
+            }
+            if bit {
+                s = fir_add_s(&s, &fir_mul_s(&p, &t, &red, cap, h), cap);
+                p = fir_mul_s(&p, &q, &red, cap, h);
+            }
+            if bi + 1 < bits {
+                (q, t) = next_qt_lvl(&q, &t, &red, cap, h);
+            }
+        }
+        dot_s_cap(&s, seeds, cap)
+    }
+
+    fn crossing_gen<T: SatScalar>(
+        &self,
+        values: &[Nat],
+        fuel: &T,
+        fuel_nat: &Nat,
+        limit: Option<&Nat>,
+    ) -> (Option<Nat>, Option<Nat>) {
+        let (prefix, seeds) = self.seeds_gen(values, fuel);
+        let mut pref_sum = T::ZERO;
+        for (j, x) in prefix.iter().enumerate() {
+            let prev = pref_sum.clone();
+            pref_sum = pref_sum.add_cap(x, fuel);
+            if &pref_sum >= fuel {
+                let k = Nat::from_u64((j + 1) as u64);
+                return if limit.is_none_or(|l| &k <= l) {
+                    (Some(k), Some(prev.to_nat()))
+                } else {
+                    (None, None)
+                };
+            }
+        }
+        if seeds.iter().all(|v| *v == T::ZERO) {
+            return (None, None);
+        }
+        let rem_lim = match limit {
+            None => None,
+            Some(l) => match l
+                .sub_u64_checked(prefix.len() as u64)
+                .filter(|r| !r.is_zero())
+            {
+                Some(r) => Some(r),
+                None => return (None, None),
+            },
+        };
+        let need_nat = fuel_nat.sub_checked(&pref_sum.to_nat()).unwrap();
+        if self.alpha.len() == 2 {
+            let after = positive_deg2_first_sum_ge(
+                &self.alpha[0],
+                &self.alpha[1],
+                &seeds[0].to_nat(),
+                &seeds[1].to_nat(),
+                &need_nat,
+                rem_lim.as_ref(),
+            );
+            return (after.map(|a| a.add_u64(prefix.len() as u64)), None);
+        }
+        let need = T::from_nat_cap(&need_nat, fuel);
+        let (h, red, pre) = (self.alpha.len(), self.red_s(&need), self.ladder_u64.len());
+        let within = |n: &Nat| rem_lim.as_ref().is_none_or(|l| n <= l);
+        let mut lvls = Vec::with_capacity(pre.max(1));
+        lvls.push(if pre > 0 {
+            self.lvl_s(0, &need)
+        } else {
+            self.init_qt(&need)
+        });
+        let mut spans = vec![Nat::ONE];
+        while dot_s_cap(&lvls.last().unwrap().1, &seeds, &need) < need
+            && rem_lim.as_ref().is_none_or(|l| spans.last().unwrap() < l)
+        {
+            let nxt = if lvls.len() < pre {
+                self.lvl_s(lvls.len(), &need)
+            } else {
+                let (q, t) = lvls.last().unwrap();
+                next_qt_lvl(q, t, &red, &need, h)
+            };
+            lvls.push(nxt);
+            spans.push(spans.last().unwrap().mul_ref(&Nat::from_u64(2)));
+        }
+        if dot_s_cap(&lvls.last().unwrap().1, &seeds, &need) < need {
+            return (None, None);
+        }
+        let (mut cur_p, mut cur_s, mut acc) = (vec![T::ZERO; h], vec![T::ZERO; h], Nat::ZERO);
+        cur_p[0] = T::from_u64_cap(1, &need);
+        let mut cur_deb = T::ZERO;
+        for i in (0..lvls.len()).rev() {
+            let cand_n = acc.add_ref(&spans[i]);
+            if !within(&cand_n) {
+                continue;
+            }
+            let (ref qi, ref ti) = lvls[i];
+            let cand_s = fir_add_s(&cur_s, &fir_mul_s(&cur_p, ti, &red, &need, h), &need);
+            let d = dot_s_cap(&cand_s, &seeds, &need);
+            if d < need {
+                (acc, cur_s, cur_deb) = (cand_n, cand_s, d);
+                cur_p = fir_mul_s(&cur_p, qi, &red, &need, h);
+            }
+        }
+        let ans = acc.add_u64(1);
+        if within(&ans) {
+            let prev_deb = pref_sum.to_nat().add_ref(&cur_deb.to_nat());
+            (Some(ans.add_u64(prefix.len() as u64)), Some(prev_deb))
+        } else {
+            (None, None)
+        }
+    }
+
+    /// Exact cumulative debit `min(cap, sum_{t=0}^{count-1} y_t)` via companion power ladder.
+    #[must_use]
+    pub fn debit(&self, values: &[Nat], count: &Nat, cap: &Nat) -> Nat {
+        if count.is_zero() || cap.is_zero() {
+            return Nat::ZERO;
+        }
+        cap.to_u64().map_or_else(
+            || self.debit_gen(values, count, cap, cap),
+            |cu| self.debit_gen(values, count, &cu, cap),
+        )
     }
 
     /// Smallest `k >= 1` (`<= limit` if given) with `sum_{t=0}^{k-1} y_t >= fuel`, else `None`.
     #[must_use]
     pub fn first_crossing(&self, values: &[Nat], fuel: &Nat, limit: Option<&Nat>) -> Option<Nat> {
-        if fuel.is_zero() || limit.is_some_and(Nat::is_zero) {
-            return None;
-        }
-        let (_, seeds) = self.seeds(values, fuel);
-        let h = Nat::from_u64(self.offset as u64);
-        if &self.debit(values, &h, fuel) >= fuel {
-            let k = bisect_crossing(Some(&h), |m| &self.debit(values, m, fuel) >= fuel)?;
-            return limit.is_none_or(|l| &k <= l).then_some(k);
-        }
-        if seeds.iter().all(Nat::is_zero) {
-            return None;
-        }
-        bisect_crossing(limit, |m| &self.debit(values, m, fuel) >= fuel)
-    }
-}
-
-fn fir_add(a: &[Nat], b: &[Nat], cap: &Nat) -> Vec<Nat> {
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| x.add_ref(y).min_ref(cap).clone())
-        .collect()
-}
-
-fn fir_mul(a: &[Nat], b: &[Nat], red: &[(usize, Nat)], cap: &Nat, h: usize) -> Vec<Nat> {
-    let mut out = vec![Nat::ZERO; 2 * h - 1];
-    for (i, x) in a.iter().enumerate().filter(|(_, x)| !x.is_zero()) {
-        for (j, y) in b.iter().enumerate().filter(|(_, y)| !y.is_zero()) {
-            out[i + j] = out[i + j].add_ref(&x.mul_ref(y)).min_ref(cap).clone();
-        }
-    }
-    for i in (h..(2 * h - 1)).rev() {
-        if !out[i].is_zero() {
-            let x = out[i].clone();
-            for &(j, ref y) in red {
-                out[i - h + j] = out[i - h + j].add_ref(&x.mul_ref(y)).min_ref(cap).clone();
-            }
-        }
-    }
-    out.truncate(h);
-    out
-}
-
-/// Functional unit-weight D0 graph for O(n) cycle crossing and debit queries.
-#[derive(Clone, Debug)]
-pub struct FunctionalCrossing {
-    row_functional: bool,
-    following: Vec<Option<usize>>,
-    depth: Vec<usize>,
-    phase: Vec<usize>,
-    owner: Vec<Option<usize>>,
-    cycles: Vec<Vec<usize>>,
-    order: Vec<usize>,
-    height: usize,
-}
-
-impl FunctionalCrossing {
-    #[must_use]
-    pub fn from_matrix(mat: &NatMatrix) -> Option<Self> {
-        let n = mat.rows;
-        if n == 0 || n != mat.cols {
-            return None;
-        }
-        'mode: for row_mode in [true, false] {
-            let mut following = Vec::with_capacity(n);
-            for a in 0..n {
-                let mut found = None;
-                for b in 0..n {
-                    let v = if row_mode {
-                        mat.get(a, b)
-                    } else {
-                        mat.get(b, a)
-                    };
-                    if !v.is_zero() {
-                        if !v.is_one() || found.is_some() {
-                            continue 'mode;
-                        }
-                        found = Some(b);
-                    }
-                }
-                following.push(found);
-            }
-            let (mut depth, mut phase, mut owner, mut cycles, mut order) = (
-                vec![usize::MAX; n],
-                vec![0; n],
-                vec![None; n],
-                Vec::new(),
-                Vec::new(),
-            );
-            for start in 0..n {
-                if depth[start] != usize::MAX {
-                    continue;
-                }
-                let (mut path, mut cur_opt) = (Vec::new(), Some(start));
-                while let Some(cur) = cur_opt.filter(|&c| depth[c] == usize::MAX) {
-                    if let Some(pivot) = path.iter().position(|&v| v == cur) {
-                        let cyc = path.split_off(pivot);
-                        for (pos, &v) in cyc.iter().enumerate() {
-                            (depth[v], phase[v], owner[v]) = (0, pos, Some(cycles.len()));
-                        }
-                        cycles.push(cyc);
-                        break;
-                    }
-                    path.push(cur);
-                    cur_opt = following[cur];
-                }
-                for &v in path.iter().rev() {
-                    (depth[v], phase[v], owner[v]) = following[v]
-                        .map_or((1, 0, None), |nxt| (depth[nxt] + 1, phase[nxt], owner[nxt]));
-                    order.push(v);
-                }
-            }
-            let height = depth
-                .iter()
-                .copied()
-                .filter(|&d| d != usize::MAX)
-                .max()
-                .unwrap_or(0);
-            return Some(Self {
-                row_functional: row_mode,
-                following,
-                depth,
-                phase,
-                owner,
-                cycles,
-                order,
-                height,
-            });
-        }
-        None
+        self.first_crossing_with_prev(values, fuel, limit).0
     }
 
-    fn cum_debit(&self, b_row: &[Nat], u_vals: &[Nat], count: &Nat) -> Nat {
-        let (sv, w) = if self.row_functional {
-            (u_vals, b_row)
-        } else {
-            (b_row, u_vals)
-        };
-        let prefixes: Vec<Vec<Nat>> = self
-            .cycles
-            .iter()
-            .map(|c| {
-                let mut p = vec![Nat::ZERO];
-                for &v in c {
-                    p.push(p.last().unwrap().add_ref(&sv[v]));
-                }
-                p
-            })
-            .collect();
-        let mut tails = vec![Nat::ZERO; sv.len()];
-        for &v in &self.order {
-            tails[v] =
-                self.following[v].map_or_else(|| sv[v].clone(), |nxt| sv[v].add_ref(&tails[nxt]));
-        }
-        let mut total = Nat::ZERO;
-        for (i, wi) in w.iter().enumerate().filter(|(_, wi)| !wi.is_zero()) {
-            let d = self.depth[i];
-            let s = if *count < Nat::from_u64(d as u64) {
-                let mut e = Some(i);
-                for _ in 0..count.to_usize().unwrap() {
-                    e = e.and_then(|v| self.following[v]);
-                }
-                e.map_or_else(
-                    || tails[i].clone(),
-                    |v| tails[i].sub_checked(&tails[v]).unwrap(),
-                )
-            } else if let Some(cid) = self.owner[i] {
-                let (pref, len) = (&prefixes[cid], prefixes[cid].len() - 1);
-                let (whole, tail) = count
-                    .sub_u64_checked(d as u64)
-                    .unwrap()
-                    .div_rem_u64(len as u64);
-                let (st, en) = (self.phase[i], self.phase[i] + tail as usize);
-                let extra = if en <= len {
-                    pref[en].sub_checked(&pref[st]).unwrap()
-                } else {
-                    pref[len]
-                        .sub_checked(&pref[st])
-                        .unwrap()
-                        .add_ref(&pref[en - len])
-                };
-                tails[i].add_ref(&whole.mul_ref(&pref[len])).add_ref(&extra)
-            } else {
-                tails[i].clone()
-            };
-            total.add_assign_owned(&wi.mul_ref(&s));
-        }
-        total
-    }
-
-    fn first_crossing(
+    pub(super) fn first_crossing_with_prev(
         &self,
-        b_row: &[Nat],
-        u_vals: &[Nat],
+        values: &[Nat],
         fuel: &Nat,
         limit: Option<&Nat>,
-    ) -> Option<Nat> {
+    ) -> (Option<Nat>, Option<Nat>) {
         if fuel.is_zero() || limit.is_some_and(Nat::is_zero) {
-            return None;
+            return (None, None);
         }
-        let (sv, w) = if self.row_functional {
-            (u_vals, b_row)
-        } else {
-            (b_row, u_vals)
-        };
-        let h_nat = Nat::from_u64(self.height as u64);
-        if &self.cum_debit(b_row, u_vals, &h_nat) >= fuel {
-            let k = bisect_crossing(Some(&h_nat), |m| &self.cum_debit(b_row, u_vals, m) >= fuel)?;
-            return limit.is_none_or(|l| &k <= l).then_some(k);
-        }
-        let grows = w.iter().enumerate().any(|(j, wt)| {
-            !wt.is_zero()
-                && self.owner[j]
-                    .is_some_and(|cid| self.cycles[cid].iter().any(|&v| !sv[v].is_zero()))
-        });
-        if !grows {
-            return None;
-        }
-        bisect_crossing(limit, |m| &self.cum_debit(b_row, u_vals, m) >= fuel)
+        fuel.to_u64().map_or_else(
+            || self.crossing_gen(values, fuel, fuel, limit),
+            |fu| self.crossing_gen(values, &fu, fuel, limit),
+        )
     }
 }
 
@@ -543,7 +543,7 @@ enum ShortcutKind {
         u_live: Vec<Nat>,
     },
     PositiveFir {
-        clock: PositiveFirClock,
+        clock: Arc<PositiveFirClock>,
         u_live: Vec<Nat>,
     },
 }
@@ -555,6 +555,8 @@ impl ShortcutKind {
         u_live: &[Nat],
         func_opt: Option<&FunctionalCrossing>,
         min_fir: usize,
+        cache_key: Option<(FirCacheKey, &[Nat])>,
+        live_idx: &[usize],
     ) -> Option<Self> {
         let Some((idx, b0)) = b_live.iter().enumerate().find(|(_, v)| !v.is_zero()) else {
             return Some(Self::Geometric {
@@ -580,43 +582,55 @@ impl ShortcutKind {
                 u_live: u_live.to_vec(),
             });
         }
-        PositiveFirClock::recognize(m_live, b_live, min_fir).map(|clock| Self::PositiveFir {
-            clock,
+        let clock = PositiveFirClock::recognize(m_live, b_live, min_fir)?;
+        if let Some((key, orig_row)) = cache_key {
+            let mut mapped = clock.clone();
+            mapped.indices = clock.indices.iter().map(|&li| live_idx[li]).collect();
+            store_cached_fir(key, orig_row, Arc::new(mapped));
+        }
+        Some(Self::PositiveFir {
+            clock: Arc::new(clock),
             u_live: u_live.to_vec(),
         })
     }
 
-    fn first_crossing(&self, fuel: &Nat, limit: Option<&Nat>) -> Option<Nat> {
+    fn first_crossing_prev(&self, fuel: &Nat, limit: Option<&Nat>) -> (Option<Nat>, Option<Nat>) {
         if fuel.is_zero() || limit.is_some_and(Nat::is_zero) {
-            return None;
+            return (None, None);
         }
         match self {
-            Self::Geometric { d0, .. } if d0.is_zero() => None,
-            Self::Geometric { d0, q } if q.is_zero() => {
-                (d0 >= fuel && limit.is_none_or(|l| l >= &Nat::ONE)).then_some(Nat::ONE)
-            }
+            Self::Geometric { d0, .. } if d0.is_zero() => (None, None),
+            Self::Geometric { d0, q } if q.is_zero() => (
+                (d0 >= fuel && limit.is_none_or(|l| l >= &Nat::ONE)).then_some(Nat::ONE),
+                None,
+            ),
             Self::Geometric { d0, q } if q.is_one() => {
                 let k = ceil_div_nat(fuel, d0);
-                limit.is_none_or(|l| &k <= l).then_some(k)
+                (limit.is_none_or(|l| &k <= l).then_some(k), None)
             }
             Self::Geometric { d0, q } => {
                 let qm1 = q.sub_u64_checked(1).unwrap();
                 let k = ceil_log_nat(q, &Nat::ONE.add_ref(&ceil_div_nat(&fuel.mul_ref(&qm1), d0)));
-                limit.is_none_or(|l| &k <= l).then_some(k)
+                (limit.is_none_or(|l| &k <= l).then_some(k), None)
             }
             Self::Nilpotent { coeffs } if !coeffs.is_empty() => {
                 let ub = BitBudget::unbounded();
-                bisect_crossing(limit, |k| {
-                    eval_nilpotent_budget(coeffs, k, fuel, &ub).unwrap() >= *fuel
-                })
+                (
+                    bisect_crossing(limit, |k| {
+                        eval_nilpotent_budget(coeffs, k, fuel, &ub).unwrap() >= *fuel
+                    }),
+                    None,
+                )
             }
-            Self::Nilpotent { .. } => None,
+            Self::Nilpotent { .. } => (None, None),
             Self::Functional {
                 graph,
                 b_live,
                 u_live,
-            } => graph.first_crossing(b_live, u_live, fuel, limit),
-            Self::PositiveFir { clock, u_live } => clock.first_crossing(u_live, fuel, limit),
+            } => (graph.first_crossing(b_live, u_live, fuel, limit), None),
+            Self::PositiveFir { clock, u_live } => {
+                clock.first_crossing_with_prev(u_live, fuel, limit)
+            }
         }
     }
 
@@ -744,33 +758,101 @@ pub fn try_shortcut_reservoir_step(
     sv_hit: Option<&Nat>,
     budget: &BitBudget,
 ) -> Result<Option<ReservoirShortcutOutcome>, EvalError> {
-    let width = m_mat.rows;
-    let mut live: Vec<bool> = u_state.iter().map(|v| !v.is_zero()).collect();
-    while (0..width).any(|c| {
-        live[c]
-            && (0..width).any(|r| {
-                !live[r] && !m_mat.get(r, c).is_zero() && {
-                    live[r] = true;
-                    true
+    let (w, min_fir) = (m_mat.rows, if m_mat.rows > 16 { 1 } else { 4 });
+    let mut live_mask = 0u64;
+    if w <= 64 {
+        let mut init_m = 0u64;
+        for (i, v) in u_state.iter().enumerate() {
+            if !v.is_zero() {
+                init_m |= 1u64 << i;
+            }
+        }
+        if init_m == 0 {
+            return Ok(None);
+        }
+        live_mask = init_m;
+        let mut frontier = init_m;
+        while frontier != 0 {
+            let c = frontier.trailing_zeros() as usize;
+            frontier &= frontier - 1;
+            for r in 0..w {
+                if ((live_mask >> r) & 1) == 0 && !m_mat.data[r * w + c].is_zero() {
+                    live_mask |= 1u64 << r;
+                    frontier |= 1u64 << r;
                 }
-            })
-    }) {}
-    let live_idx: Vec<usize> = (0..width).filter(|&i| live[i]).collect();
+            }
+        }
+        // Fast path: 1-row cached PositiveFirClock hit skips submatrix + FunctionalCrossing entirely!
+        if debit_rows.len() == 1 {
+            if let Some(clock) = lookup_cached_fir((m_mat.hash, live_mask, min_fir), &debit_rows[0])
+            {
+                return finish_single_fir(
+                    m_mat,
+                    &clock,
+                    u_state,
+                    &avail[0],
+                    &max_deb_stop[0],
+                    rem,
+                    sv_hit,
+                    budget,
+                );
+            }
+        }
+    }
+    let live_idx: Vec<usize> = if w <= 64 {
+        (0..w).filter(|&i| ((live_mask >> i) & 1) != 0).collect()
+    } else {
+        let mut live: Vec<bool> = u_state.iter().map(|v| !v.is_zero()).collect();
+        let mut st: Vec<usize> = (0..w).filter(|&i| live[i]).collect();
+        while let Some(c) = st.pop() {
+            for (r, seen) in live.iter_mut().enumerate().take(w) {
+                if !*seen && !m_mat.data[r * w + c].is_zero() {
+                    *seen = true;
+                    st.push(r);
+                }
+            }
+        }
+        (0..w).filter(|&i| live[i]).collect()
+    };
     if live_idx.is_empty() {
         return Ok(None);
     }
-    let m_live = m_mat.submatrix(&live_idx);
-    let u_live: Vec<Nat> = live_idx.iter().map(|&i| u_state[i].clone()).collect();
-    let (func_opt, min_fir) = (
-        FunctionalCrossing::from_matrix(&m_live),
-        if width > 16 { 1 } else { 4 },
-    );
+    let (m_owned, u_owned) = if live_idx.len() == w {
+        (None, None)
+    } else {
+        (
+            Some(m_mat.submatrix(&live_idx)),
+            Some(
+                live_idx
+                    .iter()
+                    .map(|&i| u_state[i].clone())
+                    .collect::<Vec<_>>(),
+            ),
+        )
+    };
+    let m_live = m_owned.as_ref().unwrap_or(m_mat);
+    let u_live = u_owned.as_deref().unwrap_or(u_state);
+    let func_opt = FunctionalCrossing::from_matrix(m_live);
     let mut shortcuts = Vec::with_capacity(debit_rows.len());
     for row in debit_rows {
-        let b_live: Vec<Nat> = live_idx.iter().map(|&i| row[i].clone()).collect();
-        let Some(sc) =
-            ShortcutKind::recognize(&m_live, &b_live, &u_live, func_opt.as_ref(), min_fir)
-        else {
+        let b_owned;
+        let b_live: &[Nat] = if m_owned.is_none() {
+            row
+        } else {
+            b_owned = live_idx.iter().map(|&i| row[i].clone()).collect::<Vec<_>>();
+            &b_owned
+        };
+        let ck = (w <= 64 && debit_rows.len() == 1)
+            .then_some(((m_mat.hash, live_mask, min_fir), row.as_slice()));
+        let Some(sc) = ShortcutKind::recognize(
+            m_live,
+            b_live,
+            u_live,
+            func_opt.as_ref(),
+            min_fir,
+            ck,
+            &live_idx,
+        ) else {
             return Ok(None);
         };
         shortcuts.push(sc);
@@ -790,104 +872,39 @@ pub fn try_shortcut_reservoir_step(
         }
         if debits.len() == shortcuts.len() {
             return Ok(Some(ReservoirShortcutOutcome::Stopped {
-                next_u: m_mat.apply_power(u_state, t, budget)?,
+                next_u: apply_power_sparse_fast(m_mat, u_state, t, budget)?,
                 next_debits: debits,
                 steps: t.clone(),
             }));
         }
         debits.clear();
     }
+    let mut saved_prev = None;
     for (r, sc) in shortcuts.iter().enumerate() {
-        if let Some(kc) = sc.first_crossing(&avail[r].add_u64(1), Some(&rem_lim)) {
-            k_safe = k_safe.min(kc.sub_u64_checked(1).unwrap());
+        let (kc, prev_d) = sc.first_crossing_prev(&avail[r].add_u64(1), Some(&rem_lim));
+        if let Some(kc) = kc {
+            let ks = kc.sub_u64_checked(1).unwrap();
+            if ks < k_safe {
+                k_safe = ks;
+                saved_prev = (shortcuts.len() == 1).then_some(prev_d).flatten();
+            }
         }
     }
-    for (r, sc) in shortcuts.iter().enumerate() {
-        debits.push(sc.cum_debit(&k_safe, &avail[r].add_u64(1), budget)?);
+    if let (1, Some(pd)) = (shortcuts.len(), saved_prev) {
+        debits.push(pd);
+    } else {
+        for (r, sc) in shortcuts.iter().enumerate() {
+            debits.push(sc.cum_debit(&k_safe, &avail[r].add_u64(1), budget)?);
+        }
     }
     let next_u = if k_safe.is_zero() {
         u_state.to_vec()
     } else {
-        m_mat.apply_power(u_state, &k_safe, budget)?
+        apply_power_sparse_fast(m_mat, u_state, &k_safe, budget)?
     };
     Ok(Some(ReservoirShortcutOutcome::Jumped {
         next_u,
         debits,
         steps: k_safe,
     }))
-}
-
-pub(crate) fn step_md(
-    m: &NatMatrix,
-    d: &[Vec<Nat>],
-    s: &[Nat],
-    cap: Option<&Nat>,
-) -> (Vec<Nat>, Vec<Nat>) {
-    let w = m.rows;
-    (
-        (0..w)
-            .map(|r| dot_nat_cap(&m.data[r * w..(r + 1) * w], s, cap))
-            .collect(),
-        d.iter().map(|r| dot_nat_cap(r, s, cap)).collect(),
-    )
-}
-
-pub(crate) fn add_deb_mul(
-    dst: &mut [Vec<Nat>],
-    sr: &[Vec<Nat>],
-    m: &NatMatrix,
-    cap: Option<&Nat>,
-    bgt: &BitBudget,
-) -> Result<(), EvalError> {
-    for (row, r) in dst.iter_mut().zip(sr) {
-        for (a, b) in row.iter_mut().zip(row_mul_mat(r, m)) {
-            a.add_assign_owned(&b);
-            *a = cap.map_or_else(|| a.clone(), |c| a.min_ref(c).clone());
-            bgt.check_value_bits(a.bit_len())?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn sq_md(
-    m: &NatMatrix,
-    d: &[Vec<Nat>],
-    cap: Option<&Nat>,
-    bgt: &BitBudget,
-) -> Result<(NatMatrix, Vec<Vec<Nat>>), EvalError> {
-    let mut nd = d.to_vec();
-    add_deb_mul(&mut nd, d, m, cap, bgt)?;
-    let mut nm = m.mul_mat(m, bgt)?;
-    if let Some(c) = cap {
-        nm.data.iter_mut().for_each(|v| *v = v.min_ref(c).clone());
-    }
-    Ok((nm, nd))
-}
-
-pub(crate) fn pow_reservoir_step(
-    mut pm: NatMatrix,
-    mut pd: Vec<Vec<Nat>>,
-    s: &[Nat],
-    k: &Nat,
-    cap: Option<&Nat>,
-    bgt: &BitBudget,
-) -> Result<(Vec<Nat>, Vec<Nat>), EvalError> {
-    let (bytes, bits) = (k.to_le_bytes(), k.bit_len());
-    let (mut cd, mut cu) = (vec![Nat::ZERO; pd.len()], s.to_vec());
-    for bi in 0..bits {
-        if ((bytes[(bi / 8) as usize] >> (bi % 8)) & 1) == 1 {
-            let (nu, ex) = step_md(&pm, &pd, &cu, cap);
-            for (a, b) in cd.iter_mut().zip(&ex) {
-                a.add_assign_owned(b);
-                *a = cap.map_or_else(|| a.clone(), |c| a.min_ref(c).clone());
-                bgt.check_value_bits(a.bit_len())?;
-            }
-            cu = nu;
-            crate::literal::check_state_budget(&cu, bgt)?;
-        }
-        if bi + 1 < bits {
-            (pm, pd) = sq_md(&pm, &pd, cap, bgt)?;
-        }
-    }
-    Ok((cu, cd))
 }
