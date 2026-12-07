@@ -1,8 +1,10 @@
 pub mod algebraic_ring;
 pub mod bounds;
+pub mod cfinite_positivity;
 mod cone_algebra;
 mod cone_eval;
 pub mod cone_unroll;
+pub mod cvass_never;
 pub mod dynamic;
 pub mod fast_census;
 pub mod grading;
@@ -12,6 +14,7 @@ pub mod phase;
 pub mod plan;
 pub mod poly_roots;
 pub mod positive_fir;
+pub mod rational_spectrum;
 pub mod resources;
 pub mod returns;
 mod returns_loops;
@@ -21,9 +24,14 @@ pub use bounds::{
     classify_bounds, find_small_potential, first_zero_saturated, try_eval_produced_reservoir,
     try_prove_never_after_horizon, BoundCertificate, BoundKind, FiniteSupplyProfile,
 };
+pub use cfinite_positivity::{
+    count_real_roots_in, isolate_real_roots, poly_eval_dyadic_sign, CFiniteRecurrence, Dyadic,
+    DyadicInterval,
+};
 pub use cone_unroll::{
     compile_cone_branch_plan, is_cone_closed_l0, try_eval_cone_unroll, ConeBranchPlan,
 };
+pub use cvass_never::{try_prove_never_cvass_mod, verify_farkas_cert, NeverCertificate};
 pub use dynamic::{eval_l0_dynamic, fit_newton_if_exact, NewtonPoly};
 pub use grading::{
     compile_grading_plan, find_maximal_rational_grading, try_eval_graded, verify_grading,
@@ -38,6 +46,10 @@ pub use periodic_block::{
 pub use phase::eval_l0_collaborative;
 pub use plan::{DeltaPlan, DormantPlan, L0Plan, L0PlanExt, L0PlanKind, PostPass1};
 pub use positive_fir::{try_shortcut_reservoir_step, PositiveFirClock};
+pub use rational_spectrum::{
+    analyze_rational_spectrum, berkowitz_charpoly, berkowitz_charpoly_nat,
+    factor_rational_spectrum, try_eval_cyclotomic_power, RationalSpectrum,
+};
 pub use resources::{eval_l0_component, eval_pure_d0};
 pub use returns::try_eval_finite_returns;
 pub use scc_dag::{

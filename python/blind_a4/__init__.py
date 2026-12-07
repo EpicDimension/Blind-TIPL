@@ -6,7 +6,7 @@ import os
 
 from ._bridge import DEFAULT_MAX_INSTRUCTIONS, FORMAT_ID, Call
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 __all__ = [
     "__version__",

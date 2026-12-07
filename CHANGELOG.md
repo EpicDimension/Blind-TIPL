@@ -3,6 +3,16 @@
 All notable changes to **Blind-A4** are documented in this file.
 Measured gate numbers and head-to-head comparisons are maintained in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
+## [1.2.1] — Exact Matrix Semigroup Growth, Hybrid-WCC Path Peeling, `CVASS` Never Prover, `EFMDD`, Rational Spectrum & Order-5 C-Finite Positivity
+
+- **L6 — Exact Zero-Float Matrix Semigroup Growth (`d0/semigroup_growth.rs`)**: Implemented the exact `O(m W^3)` Mandel–Simon / Weber–Seidl (EDA/IDA) / Jungers–Protasov–Blondel trichotomy (`Zero` / `Bounded` / `Polynomial(d)` / `Exponential`), wired into `PersistentGuardFlow` (`d0/mortality.rs`, enabling self-verified `PolyJumpSummary` leaps for polynomial-growth `GuardFlowD0` phases violating `sum <= 1`) and `Pool::inspect` (`inspect.rs`).
+- **L7a — Bottom-Up Hybrid-WCC Path-Expression Peeling (`hierarchy/path_expr.rs`)**: Peels disjoint private `k`-state-idempotent WCCs bottom-up across `depth = 1..4` `CallNode` chains (collapsing empty-body `CALL(t|g|c)[]` to exact `(t|g|c)`), wired into `hierarchy/mod.rs` and `census.rs`.
+- **L3 — Exact `CVASS` (Farkas Dual) + `Mod-m` + Recurrent Guard-Lock `Never` Prover (`l0/cvass_never.rs`)**: Exact integer two-phase Bland rational simplex + independent arbitrary-precision verifier (`verify_farkas_cert`) + `Mod-m` + `LoAT`-style guard-lock certificates, wired into `pool/stop_fast.rs` (zero heuristic `Never`).
+- **L5 — `LeafMatrix v2` Edge-Factored Matrix Decision Diagram (`d0/edge_dd.rs`)**: `EVBDD`/`MEDDLY`/`LIMDD`-inspired canonical `EdgeDd` compiling `k = 11..=64` independent additive guards into `<= k + 1` nodes and `1` terminal while keeping `LeafMatrix` v1 & `LeafMatrixHash` 100% bit-identical for `rel <= 8`; wired as `quotient_hash` fallback in `inspect.rs`.
+- **L1 — Division-Free Berkowitz & Periodic Rational Spectrum (`l0/rational_spectrum.rs`)**: Exact `chi_M(lambda) in Z[lambda]`, cyclotomic torsion `Phi_d(lambda)` (`d in {2..24}`), and unipotent lift `M^p` wired into `d0/power.rs`.
+- **L4 — Exact Zero-Float Order `d <= 5` C-Finite Positivity & First-Zero (`l0/cfinite_positivity.rs`)**: Exact primitive Sturm chains in dyadic intervals `[a / 2^s, b / 2^s]`, Vieta/Rouché subdominant modulus bounds, and explicit dominance thresholds `N_0` extending `l0/algebraic_ring.rs` to order `1..=5`.
+- Documented in [`docs/adr/0013-v121-semigroup-growth-edge-dd-cvass-tarjan-and-cfinite.md`](docs/adr/0013-v121-semigroup-growth-edge-dd-cvass-tarjan-and-cfinite.md).
+
 ## [1.2.0] — Waves 21–26: Engine Composition, Structural `inspect`, Universal `Never`, Fast Census/WAL, Quotient Sequence Search & Stdio MCP
 
 - **Wave 21 — Derived-IR Unified `Pool` Caching, WCC Call Splitting, `L2+` Barrier Lifting & L0 SCC Condensation DAG:**

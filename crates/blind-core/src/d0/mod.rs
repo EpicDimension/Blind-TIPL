@@ -1,4 +1,5 @@
 pub mod crt;
+pub mod edge_dd;
 pub mod guard_flow;
 pub mod leaf_algebra;
 pub mod leaf_matrix;
@@ -7,12 +8,17 @@ pub mod matrix;
 pub mod mortality;
 pub mod power;
 pub mod scc;
+pub mod semigroup_growth;
 pub mod support;
 pub mod synth_search;
 pub mod synthesis;
 pub mod unipotent;
 
 pub use crt::{ComponentOrbitPlan, CrtQueryResult, CrtQueryResult128, MAX_COMP_ORBIT};
+pub use edge_dd::{
+    compile_edge_dd, EdgeDd, EdgeDdHash, EdgeNode, EdgeOp, EdgeRef, EDGE_DD_TERMINAL,
+    MAX_EDGE_DD_NODES,
+};
 pub use guard_flow::{GuardFlowPlan, PredicateEvalResult};
 pub use leaf_algebra::{
     compile_leaf_matrix_symbolic, compose_step, essential_vars, normalize_dead_ports,
@@ -34,6 +40,10 @@ pub use power::{
     UnipotentPlan,
 };
 pub use scc::try_apply_scc_power;
+pub use semigroup_growth::{
+    classify_guarded_d0_ops_growth, classify_semigroup_growth, poly_growth_bits_within_budget,
+    SemigroupGrowth,
+};
 pub use support::{MaskKey, SupportGraph, SupportHash, SupportMatrix, SupportNode};
 pub use synth_search::{
     canonical_search_leaf, canonical_search_matrix, canonical_search_signed,

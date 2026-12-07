@@ -4,6 +4,7 @@ pub mod inductive;
 pub mod lift;
 pub mod macro_lower;
 pub mod partial_auto;
+pub mod path_expr;
 pub mod siblings;
 pub mod stop;
 pub mod summary;
@@ -333,6 +334,11 @@ fn eval_single_component(
             steps,
             stop_variable,
         )? {
+            return Ok(res);
+        }
+        if let Some(res) =
+            path_expr::try_eval_path_expr(pool, region, initial, steps, stop_variable)?
+        {
             return Ok(res);
         }
     }

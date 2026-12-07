@@ -513,6 +513,13 @@ impl MatrixPowerPlan {
             if let Some(edges) = w.as_functional_graph() {
                 return apply_functional_power(&edges, wx, steps, budget);
             }
+            if steps.bit_len() > 24 && w.rows <= 12 {
+                if let Some(res) =
+                    crate::l0::rational_spectrum::try_eval_cyclotomic_power(w, wx, steps, budget)?
+                {
+                    return Ok(res);
+                }
+            }
             if let Some(ref tp) = transient {
                 if let Some(res) = tp.apply_with(w, wx, steps, budget, |c, cx, cs| {
                     c.apply_power(cx, cs, budget)

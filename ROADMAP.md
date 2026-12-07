@@ -94,6 +94,15 @@ See [`docs/adr/0012-engine-composition-structural-inspect-never-and-sequence-sea
 - **Wave 25 (Completed) — Deterministic Quotient Sequence Search & Algorithmic Probability Atlas:** `SequenceAtlas` with exact zero-float dyadic Solomonoff weights (`blind-store/src/seq_search.rs`), `blind search-seq` CLI, and Python `SequenceAtlas` / `search_sequence` (`python/blind_a4/search.py`, PyO3/ctypes parity).
 - **Wave 26 (`v1.2.0`, Completed) — Exact Quadratic Algebraic Ring, `PositiveFirClock` Ladder & Zero-Dep Stdio MCP Server:** Exact $\mathbb{Z}[z]/(z^2 - pz + q)$ powering & threshold-crossing (`l0/algebraic_ring.rs`), precompiled companion ladder in `PositiveFirClock` (`l0/positive_fir.rs`), and zero-extra-dep JSON-RPC 2.0 stdio `blind mcp` server (`blind-cli/src/mcp.rs`).
 
-### Deferred Future Backlog (Post-`v1.2.0`)
+### `v1.2.1` (Completed) — Exact Semigroup Growth, Hybrid-WCC Path Peeling, `CVASS` Never, `EFMDD`, Rational Spectrum & Order-5 C-Finite Positivity
+See [`docs/adr/0013-v121-semigroup-growth-edge-dd-cvass-tarjan-and-cfinite.md`](docs/adr/0013-v121-semigroup-growth-edge-dd-cvass-tarjan-and-cfinite.md) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md):
+- **L6 (`d0/semigroup_growth.rs`, `d0/mortality.rs`, `inspect.rs`)**: Exact zero-float `O(m W^3)` matrix semigroup growth trichotomy (`Zero`/`Bounded`/`Polynomial(d)`/`Exponential`) via Mandel–Simon / Weber–Seidl EDA/IDA on $G \times G$ / Jungers–Protasov–Blondel, unlocking `PolyJumpSummary` leaps in `PersistentGuardFlow` and exact `GrowthLaw` in `Pool::inspect`.
+- **L7a (`hierarchy/path_expr.rs`, `hierarchy/mod.rs`, `census.rs`)**: Bottom-up hybrid-WCC path-expression peeling of private `k`-state-idempotent WCCs (collapsing empty-body `CALL`s to exact flat ops while preserving canonical `PortSignature` and compacted `local_to_parent`).
+- **L3 (`l0/cvass_never.rs`, `pool/stop_fast.rs`)**: Exact `CVASS` Farkas dual (fast-path + two-phase Bland rational simplex) + `Mod-m` + 3-step `RecurrentGuardLock` `Never` prover with independent exact certificate verification.
+- **L5 (`d0/edge_dd.rs`, `inspect.rs`)**: Edge-factored `EdgeDd` (`EFMDD`) breaking the `k = 11` `LeafMatrix` v1 barrier up to `k = 64` in `<= k + 1` nodes and 1 terminal while keeping `LeafMatrixHash` bit-identical for `rel <= 8`.
+- **L1 (`l0/rational_spectrum.rs`, `d0/power.rs`)**: Division-free Berkowitz characteristic polynomial + cyclotomic torsion extraction lifting unit-root-torsion `M` to unipotent `M^p` for $O(W^3)$ powering up to $T = 2^{512}$.
+- **L4 (`l0/cfinite_positivity.rs`)**: Exact zero-float order `d <= 5` C-finite positivity & first-zero solver via primitive dyadic Sturm chains and Vieta/Rouché subdominant modulus bounds up to $T = 2^{96}$.
+
+### Deferred Future Backlog (Post-`v1.2.1`)
+- Block 3 infrastructure: `SuccinctQuotientStore` (Elias–Fano / minimal perfect hashing for multi-million-PID read-only snapshots) + `Pippenger`/`egglog` matrix synthesis optimization.
 - Residual deep 64-bit coupled hierarchy and nonlinear multi-delta L0 frontier cases.
-- Optional Python/CLI exposure of `StratifiedMmapIndex` read-only base snapshots for multi-million-PID shared corpora.

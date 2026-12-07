@@ -6,6 +6,9 @@ use std::cell::RefCell;
 
 use crate::d0::guard_flow::{GuardFlowPlan, PredicateEvalResult};
 use crate::d0::matrix::NatMatrix;
+use crate::d0::semigroup_growth::{
+    classify_guarded_d0_ops_growth, poly_growth_bits_within_budget, SemigroupGrowth,
+};
 use crate::d0::support::MaskKey;
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -399,8 +402,46 @@ fn sum_within_budget(state: &[Nat], budget: &BitBudget) -> bool {
     true
 }
 
+/// Exact general linear jump summary (`M * state`) for polynomial/bounded `GuardFlowD0`
+/// phases whose columns may have weight > 1 (certified via Jungers–Protasov–Blondel growth).
+#[derive(Clone, Debug)]
+pub struct PolyJumpSummary {
+    pub steps: u128,
+    pub triggered: bool,
+    pub terminated: bool,
+    pub matrix: NatMatrix,
+}
+
+impl PolyJumpSummary {
+    pub fn apply(
+        &self,
+        state: &[Nat],
+        sv: Option<usize>,
+        budget: &BitBudget,
+    ) -> Result<PredicateEvalResult, EvalError> {
+        let out = self.matrix.mul_vec(state, budget)?;
+        let steps = Nat::from_u128(self.steps);
+        let first_zero = if self.terminated {
+            StopResult::Found(steps.clone())
+        } else if sv.is_some() {
+            StopResult::UpTo(steps.clone())
+        } else {
+            StopResult::Never
+        };
+        Ok(PredicateEvalResult {
+            eval: EvalResult {
+                values: out,
+                steps,
+                first_zero,
+                terminated: self.terminated,
+            },
+            triggered: self.triggered,
+        })
+    }
+}
+
 /// Persistent guarded-D0 phase engine retaining compiled faces, CRT orbits, trigger DNF,
-/// and exact self-verified sub-stochastic dormant jump summaries across phase transitions.
+/// and exact self-verified dormant jump summaries (both sub-stochastic and polynomial-growth).
 #[derive(Clone, Debug)]
 pub struct PersistentGuardFlow {
     pub ops: Vec<CompactOp>,
@@ -409,8 +450,10 @@ pub struct PersistentGuardFlow {
     pub delta_cone: Vec<CompactOp>,
     pub triggers: Option<SmallVec<[u64; 8]>>,
     pub sum_non_increasing: bool,
+    pub growth: SemigroupGrowth,
     seen_entries: FxHashMap<(u64, Option<usize>), u32>,
     pub jumps: FxHashMap<(u64, Option<usize>), DormantJumpSummary>,
+    pub poly_jumps: FxHashMap<(u64, Option<usize>), PolyJumpSummary>,
     pub jump_hits: u64,
     pub jump_misses: u64,
 }
@@ -425,6 +468,13 @@ impl PersistentGuardFlow {
     ) -> Self {
         let d0_sub: Vec<CompactOp> = ops.iter().copied().filter(|op| !op.is_delta()).collect();
         let sum_non_increasing = width <= 64 && is_sum_non_increasing(&d0_sub);
+        let growth = if sum_non_increasing {
+            SemigroupGrowth::Bounded
+        } else if width <= 32 {
+            classify_guarded_d0_ops_growth(&d0_sub, width)
+        } else {
+            SemigroupGrowth::Exponential
+        };
         Self {
             ops,
             width,
@@ -432,8 +482,10 @@ impl PersistentGuardFlow {
             delta_cone,
             triggers,
             sum_non_increasing,
+            growth,
             seen_entries: FxHashMap::default(),
             jumps: FxHashMap::default(),
+            poly_jumps: FxHashMap::default(),
             jump_hits: 0,
             jump_misses: 0,
         }
@@ -461,6 +513,19 @@ impl PersistentGuardFlow {
                     return Ok(summary.apply(state, sv));
                 }
             }
+        } else if let Some(deg) = self.growth.poly_degree() {
+            if let Some(summary) = self.poly_jumps.get(&(entry_w0, sv)) {
+                let rem_ok = rem.to_u128().is_none_or(|r| r >= summary.steps);
+                let steps_nat = Nat::from_u128(summary.steps);
+                if rem_ok
+                    && poly_growth_bits_within_budget(deg, self.width, &steps_nat, state, budget)
+                {
+                    if let Ok(applied) = summary.apply(state, sv, budget) {
+                        self.jump_hits += 1;
+                        return Ok(applied);
+                    }
+                }
+            }
         }
         self.jump_misses += 1;
 
@@ -473,24 +538,109 @@ impl PersistentGuardFlow {
                 .evaluate_until_predicate(state, rem, sv, budget, |m| any_delta_fn(cone, w, m))?
         };
 
-        if self.sum_non_increasing
+        if (self.sum_non_increasing || self.growth.is_at_most_polynomial())
             && (res.triggered || res.eval.terminated)
-            && self.jumps.len() < MAX_JUMPS_PER_GF
+            && self.jumps.len() + self.poly_jumps.len() < MAX_JUMPS_PER_GF
         {
             if let Some(k) = res.eval.steps.to_u128().filter(|&k| k >= 32) {
                 let key = (entry_w0, sv);
                 let seen = self.seen_entries.entry(key).or_insert(0);
                 *seen = seen.saturating_add(1);
-                if *seen == 2 && !self.jumps.contains_key(&key) {
-                    if let Some(summary) =
-                        self.probe_sub_stochastic_jump(entry_w0, k, sv, &res, any_delta_fn)
-                    {
-                        self.jumps.insert(key, summary);
+                if *seen == 2
+                    && !self.jumps.contains_key(&key)
+                    && !self.poly_jumps.contains_key(&key)
+                {
+                    if self.sum_non_increasing {
+                        if let Some(summary) =
+                            self.probe_sub_stochastic_jump(entry_w0, k, sv, &res, any_delta_fn)
+                        {
+                            self.jumps.insert(key, summary);
+                        }
+                    } else if self.width <= 16 {
+                        if let Some(summary) =
+                            self.probe_poly_jump(entry_w0, k, sv, state, &res, budget, any_delta_fn)
+                        {
+                            self.poly_jumps.insert(key, summary);
+                        }
                     }
                 }
             }
         }
         Ok(res)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn probe_poly_jump(
+        &mut self,
+        entry_w0: u64,
+        k: u128,
+        sv: Option<usize>,
+        sample_state: &[Nat],
+        expected: &PredicateEvalResult,
+        budget: &BitBudget,
+        any_delta_fn: fn(&[CompactOp], usize, &MaskKey) -> bool,
+    ) -> Option<PolyJumpSummary> {
+        // Because GuardedD0 face transitions depend ONLY on Boolean support `entry_w0`,
+        // evaluating `base = [1 if bit else 0]` and `base + e_j` for each active column `j`
+        // extracts the exact k-step linear operator `M` via `col(j) = f(base + e_j) - f(base)`.
+        let w = self.width;
+        let k_nat = Nat::from_u128(k);
+        let base: Vec<Nat> = (0..w)
+            .map(|c| {
+                if ((entry_w0 >> c) & 1) != 0 {
+                    Nat::ONE
+                } else {
+                    Nat::ZERO
+                }
+            })
+            .collect();
+        let eval_one = |gf: &mut GuardFlowPlan, inp: &[Nat]| -> Option<PredicateEvalResult> {
+            if let Some(ref trigs) = self.triggers {
+                gf.evaluate_until_conjunctions(inp, &k_nat, sv, budget, trigs)
+                    .ok()
+            } else {
+                let cone = &self.delta_cone;
+                gf.evaluate_until_predicate(inp, &k_nat, sv, budget, |m| any_delta_fn(cone, w, m))
+                    .ok()
+            }
+        };
+        let base_res = eval_one(&mut self.gf, &base)?;
+        if base_res.eval.steps != k_nat
+            || base_res.triggered != expected.triggered
+            || base_res.eval.terminated != expected.eval.terminated
+        {
+            return None;
+        }
+        let mut dense = vec![Nat::ZERO; w * w];
+        for c in 0..w {
+            if ((entry_w0 >> c) & 1) == 0 {
+                continue;
+            }
+            let mut probe = base.clone();
+            probe[c] = Nat::from_u64(2);
+            let pres = eval_one(&mut self.gf, &probe)?;
+            if pres.eval.steps != k_nat
+                || pres.triggered != expected.triggered
+                || pres.eval.terminated != expected.eval.terminated
+            {
+                return None;
+            }
+            for r in 0..w {
+                let diff = pres.eval.values[r].sub_checked(&base_res.eval.values[r])?;
+                dense[r * w + c] = diff;
+            }
+        }
+        let matrix = NatMatrix::from_dense(w, w, dense);
+        let check = matrix.mul_vec(sample_state, budget).ok()?;
+        if check != expected.eval.values {
+            return None;
+        }
+        Some(PolyJumpSummary {
+            steps: k,
+            triggered: expected.triggered,
+            terminated: expected.eval.terminated,
+            matrix,
+        })
     }
 
     fn probe_sub_stochastic_jump(

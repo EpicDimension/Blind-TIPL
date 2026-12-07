@@ -6,7 +6,10 @@ use blind_ir::{
 use serde::Serialize;
 
 use crate::census::{classify_region_engine, EngineClass};
-use crate::d0::{compile_leaf_matrix, LeafMatrixHash, MatrixHash, NatMatrix, SupportMatrix};
+use crate::d0::{
+    classify_guarded_d0_ops_growth, compile_edge_dd, compile_leaf_matrix, LeafMatrixHash,
+    MatrixHash, NatMatrix, SemigroupGrowth, SupportMatrix,
+};
 use crate::hierarchy::lift::{classify_hierarchy_kind, HierarchyClass};
 use crate::hierarchy::macro_lower::{is_macro_lowerable, try_macro_lower_child_flat_direct};
 use crate::hierarchy::partial_auto::{
@@ -654,9 +657,13 @@ impl Pool {
                 .as_deref()
                 .filter(|o| !o.iter().any(CompactOp::is_delta))
             {
-                compile_leaf_matrix(ops, w, qb).map_or((ir.ir_hash.0, None, None), |lm| {
+                if let Some(lm) = compile_leaf_matrix(ops, w, qb) {
                     (lm.hash.0, None, Some(lm.hash))
-                })
+                } else if let Some(ed) = compile_edge_dd(ops, w, None) {
+                    (ed.hash.0, None, None)
+                } else {
+                    (ir.ir_hash.0, None, None)
+                }
             } else if ir.has_calls {
                 (quotient_key(ir).0, None, None)
             } else {
@@ -714,6 +721,13 @@ impl Pool {
         let (immortal_never_vars, finite_mortal_vars, conditional_stop_vars) =
             compute_mortality(ir, pruned_flat.as_deref(), d0_mat.as_ref());
 
+        let gf_semigroup_growth = if engine == EngineClass::GuardFlowD0 {
+            pruned_flat
+                .as_deref()
+                .map(|ops| classify_guarded_d0_ops_growth(ops, w))
+        } else {
+            None
+        };
         let mut components = Vec::with_capacity(sccs.len());
         let mut scc_growth = Vec::with_capacity(sccs.len());
         for (sid, vars) in sccs.iter().enumerate() {
@@ -722,6 +736,14 @@ impl Pool {
                 .any(|&u| !matches!(scc_growth[u], GrowthLaw::Zero | GrowthLaw::BoundedFinite));
             let growth = if let Some(ref m) = d0_mat {
                 classify_d0_scc_growth(m, vars, has_pers_up)
+            } else if let Some(sg) = gf_semigroup_growth {
+                match sg {
+                    SemigroupGrowth::Zero => GrowthLaw::Zero,
+                    SemigroupGrowth::Bounded => GrowthLaw::Constant,
+                    SemigroupGrowth::Polynomial(1) => GrowthLaw::Affine,
+                    SemigroupGrowth::Polynomial(d) => GrowthLaw::Polynomial(d as usize),
+                    SemigroupGrowth::Exponential => GrowthLaw::Exponential,
+                }
             } else if vars.iter().all(|v| finite_mortal_vars.contains(v))
                 || bound_cert.as_ref().is_some_and(|c| {
                     c.kind == BoundKind::TotalFlow

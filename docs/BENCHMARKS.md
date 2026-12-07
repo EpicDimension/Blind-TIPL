@@ -29,6 +29,16 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
 .\target\release\blind.exe census --start 1 --count 1000000 --quotient
 ```
 
+## Verified v1.2.1 Block 1 & 2 Verification (`L6`, `L7a`, `L3`, `L5`, `L1`, `L4`)
+
+Measured on `v1.2.1` release build (`blind.exe`, `blind_a4._core` PyO3 `abi3-py310` + `blind_ffi.dll` ctypes parity, `cargo test --workspace --release -- --test-threads=1` 100% PASS including `wave27_v121_blocks12` 7/7, 56/56 PyO3 + 56/56 `BLIND_A4_FORCE_CTYPES=1` Python `unittest` PASS including the 15,000-PID differential fuzz campaign, `clippy -D warnings`, `wasm32`, `ruff`, `OVER_1000=0`):
+
+- **Census L0 `1..1,000,000`:** `18.04 ms` (**`55,430,529 PIDs/s`**), **`100.0000%` covered** (`0 GeneralL0`).
+- **Census Canonical `1..1,000,000`:** `230.70 ms` (**`4,334,632 PIDs/s`**), **`100.0000%` covered** (`0 GeneralL0`, `0 GeneralHierarchical`).
+- **Census Canonical 32-bit `50k` (`4,293,967,296 + 50k`, `--quotient`):** `27.77 ms` (`1,800,498 PIDs/s`), `GeneralHierarchical` **`66 -> 55`** (`0.11%` of total), `GeneralL0 1`.
+- **Census Canonical 64-bit `50k` (`2^64 - 10^6 + 50k`, `--quotient`):** `GeneralHierarchical` reduced to **`165`** (`0.33%` of total), `GeneralL0 6` (`0.01%`), `PureD0Unguarded` `3.35x`, `GuardFlowD0` `1.73x`.
+- **North Star `benchmarks/run.py --mode quick` (zero regressions):** `pid7_hot_stop 0.50 us`, `fib_2x2_T200_bigint 1.20 us`, `guard_flow_cycle_T1e9 0.70 us`, `perm_12_cycle_T1e9 1.30 us`, `pid1771_T1e12_stop 2.60 us`, `loops_1879_2402_2420_T500 2.10 us`, `xd_divmod_1e9_7 2.90 us`, `xd_binomial_inv2_5e9 2.60 us`, `xd_stern_brocot_1e9_7 3.20 us`, `50_pids_warm_ram_eval 87.90 us`, `200_mixed_pids_analyze_eval_T5 132.80 us` (**`1,506,024 PIDs/s`**, `146.5 KiB` RAM).
+
 ## Verified v1.2.0 Final Gate Census, Full Benchmarks & Blind-A3 v8 Comparison
 
 Measured on merged `master` (`blind.exe` v1.2.0 release build + `blind_a4._core` PyO3 `abi3-py310` native extension + `python -B benchmarks/run.py --mode full` + `python -B benchmarks/compare_a3.py --mode full` + 6×1M censuses + `cargo test --workspace --release` + 56/56 PyO3 & 56/56 `BLIND_A4_FORCE_CTYPES=1` Python tests) across Waves 21–26:

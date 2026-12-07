@@ -5,6 +5,7 @@ use crate::hierarchy::macro_lower::is_macro_lowerable;
 use crate::hierarchy::partial_auto::{
     is_finite_prefix_controller_region, is_idempotent_call_region, is_partial_auto_extractable,
 };
+use crate::hierarchy::path_expr::is_path_expr_peelable;
 use crate::l0::cone_unroll::{canonicalize_l0_ops, is_cone_closed_l0_prechecked};
 use crate::l0::grading::{compile_grading_plan, KerFaceKind};
 use crate::l0::periodic_block::{analyze_core_outer_quotient, is_outer_d0_quotient_covered};
@@ -189,7 +190,7 @@ fn hierarchy_sub_slot(ir: &RegionIr, cls: HierarchyClass) -> usize {
         HierarchyClass::AutonomousCalls => 1,
         HierarchyClass::ConstantTimerLinear => 2,
         HierarchyClass::GeneralHierarchical
-            if is_bounded_macro_l0(ir) || is_macro_lowerable(ir) =>
+            if is_bounded_macro_l0(ir) || is_macro_lowerable(ir) || is_path_expr_peelable(ir) =>
         {
             3
         }
