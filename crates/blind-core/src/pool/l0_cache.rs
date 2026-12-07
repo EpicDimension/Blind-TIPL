@@ -9,11 +9,8 @@ use crate::d0::guard_flow::PredicateEvalResult;
 use crate::d0::{eval_dormant_d0_persistent_precomputed, MaskKey};
 use crate::l0::bounds::try_prove_never_after_horizon;
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
-use crate::l0::grading::try_eval_graded;
 use crate::l0::pair::try_eval_synchronized_pair;
-use crate::l0::periodic_block::{
-    try_eval_periodic_block, try_eval_quotient_components, try_eval_wave18_l0,
-};
+use crate::l0::periodic_block::{try_eval_wave18_l0, try_eval_wave18_with_plan};
 use crate::l0::phase::eval_l0_collaborative;
 use crate::l0::plan::{
     any_delta_can_fire_ops, deg2_nonneg_horizon, eval_deg2_i128, probe_fast_deg12, DeltaPlan,
@@ -402,20 +399,16 @@ impl Pool {
         dyn_en: bool,
         w18: &Wave18Plan,
     ) -> Result<Option<EvalResult>, EvalError> {
-        if let Some(res) =
-            try_eval_quotient_components(&w18.periodic.quotient, state, rem, sv, budget, dyn_en)?
-        {
-            return Ok(Some(res));
-        }
-        if let Some(ref gplan) = w18.grading {
-            if let Some(res) = try_eval_graded(ops, state, rem, sv, budget, dyn_en, gplan)? {
-                return Ok(Some(res));
-            }
-        }
-        if dyn_en && *rem > Nat::from_u64(16) {
-            return try_eval_periodic_block(ops, state, rem, sv, budget, dyn_en, &w18.periodic);
-        }
-        Ok(None)
+        try_eval_wave18_with_plan(
+            ops,
+            state,
+            rem,
+            sv,
+            budget,
+            dyn_en,
+            &w18.periodic,
+            w18.grading.as_ref(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

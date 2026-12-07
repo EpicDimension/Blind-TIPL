@@ -556,10 +556,12 @@ impl Pool {
             let removed_bytes = match victim {
                 EvictKey::Matrix(h) => {
                     self.dirty_matrices.remove(&h);
+                    self.ephemeral_matrices.remove(&h);
                     evict_m!(self.matrix_cache, h)
                 }
                 EvictKey::Support(h) => {
                     self.dirty_supports.remove(&h);
+                    self.ephemeral_supports.remove(&h);
                     evict_m!(self.support_cache, h)
                 }
                 EvictKey::LeafMatrix(h) => evict_m!(self.leaf_matrices, h),

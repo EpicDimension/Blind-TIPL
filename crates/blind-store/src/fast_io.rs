@@ -495,11 +495,13 @@ pub(crate) fn save_pool_to_path_fast(
     } else {
         st.save_pool_inner_stats(pool, false)?
     };
+    let cached_payload = st.payload_tracker.borrow().payload_bytes;
     let payload_bytes = if delta_only && sync_mode == SyncMode::Normal {
-        st.payload_tracker
-            .borrow()
-            .payload_bytes
-            .unwrap_or(stats.written_bytes)
+        match cached_payload {
+            Some(b) => b,
+            None if stats.written_bytes > 0 => stats.written_bytes,
+            None => st.payload_bytes()?,
+        }
     } else {
         st.payload_bytes()?
     };

@@ -104,11 +104,17 @@ impl Pool {
     }
 
     pub fn matrix_entries(&self) -> impl Iterator<Item = (&MatrixHash, &Arc<NatMatrix>)> {
-        self.matrix_cache.iter().map(|(h, e)| (h, &e.value))
+        self.matrix_cache
+            .iter()
+            .filter(|(h, _)| !self.ephemeral_matrices.contains(*h))
+            .map(|(h, e)| (h, &e.value))
     }
 
     pub fn support_entries(&self) -> impl Iterator<Item = (&SupportHash, &SupportGraph)> {
-        self.support_cache.iter().map(|(h, e)| (h, &e.value))
+        self.support_cache
+            .iter()
+            .filter(|(h, _)| !self.ephemeral_supports.contains(*h))
+            .map(|(h, e)| (h, &e.value))
     }
 
     pub fn summary_entries(&self) -> impl Iterator<Item = (&IrHash, &ChildSummary)> {
@@ -168,7 +174,11 @@ impl Pool {
     }
 
     pub fn power_plan_entries(&self) -> impl Iterator<Item = (&MatrixHash, &MatrixPowerPlan)> {
-        self.power_cache.plans.iter().map(|(h, e)| (h, &e.plan))
+        self.power_cache
+            .plans
+            .iter()
+            .filter(|(h, _)| !self.ephemeral_matrices.contains(*h))
+            .map(|(h, e)| (h, &e.plan))
     }
 
     pub fn dirty_power_plan_entries(
@@ -183,6 +193,7 @@ impl Pool {
         self.power_cache
             .products
             .iter()
+            .filter(|((h, _), _)| !self.ephemeral_matrices.contains(h))
             .map(|(k, e)| (k, e.matrix.as_ref()))
     }
 
@@ -501,5 +512,80 @@ impl Pool {
 
     pub fn note_disk_save(&mut self, count: u64) {
         self.stats.disk_saves += count;
+    }
+
+    pub(crate) fn intern_matrix_and_support_opt(
+        &mut self,
+        mat: NatMatrix,
+        persist: bool,
+    ) -> (MatrixHash, SupportHash, Arc<NatMatrix>) {
+        let mhash = mat.hash;
+        let now = self.tick();
+        let mat_arc = if let Some(entry) = self.matrix_cache.get_mut(&mhash) {
+            entry.last_used = now;
+            let arc = Arc::clone(&entry.value);
+            self.stats.matrix_hits += 1;
+            if persist && self.ephemeral_matrices.remove(&mhash) {
+                self.dirty_matrices.insert(mhash);
+            }
+            self.record_touch(now, EvictKey::Matrix(mhash));
+            arc
+        } else {
+            if persist {
+                self.stats.matrix_misses += 1;
+            }
+            let bytes = mat.approx_bytes();
+            let arc = Arc::new(mat);
+            self.tracked_bytes += bytes;
+            self.matrix_cache.insert(
+                mhash,
+                CacheEntry {
+                    value: Arc::clone(&arc),
+                    bytes,
+                    last_used: now,
+                },
+            );
+            if persist {
+                self.dirty_matrices.insert(mhash);
+            } else {
+                self.ephemeral_matrices.insert(mhash);
+            }
+            self.record_touch(now, EvictKey::Matrix(mhash));
+            arc
+        };
+
+        let smat = crate::d0::SupportMatrix::from_nat_matrix(&mat_arc);
+        let shash = smat.hash;
+        if let Some(entry) = self.support_cache.get_mut(&shash) {
+            entry.last_used = now;
+            self.stats.support_hits += 1;
+            if persist && self.ephemeral_supports.remove(&shash) {
+                self.dirty_supports.insert(shash);
+            }
+            self.record_touch(now, EvictKey::Support(shash));
+        } else {
+            if persist {
+                self.stats.support_misses += 1;
+            }
+            let sgraph = SupportGraph::new(smat);
+            let bytes = sgraph.approx_bytes();
+            self.tracked_bytes += bytes;
+            self.support_cache.insert(
+                shash,
+                CacheEntry {
+                    value: sgraph,
+                    bytes,
+                    last_used: now,
+                },
+            );
+            if persist {
+                self.dirty_supports.insert(shash);
+            } else {
+                self.ephemeral_supports.insert(shash);
+            }
+            self.record_touch(now, EvictKey::Support(shash));
+        }
+
+        (mhash, shash, mat_arc)
     }
 }

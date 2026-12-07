@@ -56,6 +56,8 @@ pub struct Pool {
     dirty_irs: FxHashSet<IrHash>,
     dirty_matrices: FxHashSet<MatrixHash>,
     dirty_supports: FxHashSet<SupportHash>,
+    ephemeral_matrices: FxHashSet<MatrixHash>,
+    ephemeral_supports: FxHashSet<SupportHash>,
     dirty_summaries: FxHashSet<IrHash>,
     dirty_d0_links: FxHashSet<IrHash>,
     dirty_pid_index: FxHashSet<(Nat, Limits)>,
@@ -107,6 +109,8 @@ impl Pool {
             dirty_irs: FxHashSet::default(),
             dirty_matrices: FxHashSet::default(),
             dirty_supports: FxHashSet::default(),
+            ephemeral_matrices: FxHashSet::default(),
+            ephemeral_supports: FxHashSet::default(),
             dirty_summaries: FxHashSet::default(),
             dirty_d0_links: FxHashSet::default(),
             dirty_pid_index: FxHashSet::default(),
@@ -301,56 +305,7 @@ impl Pool {
         &mut self,
         mat: NatMatrix,
     ) -> (MatrixHash, SupportHash, Arc<NatMatrix>) {
-        let mhash = mat.hash;
-        let now = self.tick();
-        let mat_arc = if let Some(entry) = self.matrix_cache.get_mut(&mhash) {
-            entry.last_used = now;
-            let arc = Arc::clone(&entry.value);
-            self.stats.matrix_hits += 1;
-            self.record_touch(now, EvictKey::Matrix(mhash));
-            arc
-        } else {
-            self.stats.matrix_misses += 1;
-            let bytes = mat.approx_bytes();
-            let arc = Arc::new(mat);
-            self.tracked_bytes += bytes;
-            self.matrix_cache.insert(
-                mhash,
-                CacheEntry {
-                    value: Arc::clone(&arc),
-                    bytes,
-                    last_used: now,
-                },
-            );
-            self.dirty_matrices.insert(mhash);
-            self.record_touch(now, EvictKey::Matrix(mhash));
-            arc
-        };
-
-        let smat = SupportMatrix::from_nat_matrix(&mat_arc);
-        let shash = smat.hash;
-        if let Some(entry) = self.support_cache.get_mut(&shash) {
-            entry.last_used = now;
-            self.stats.support_hits += 1;
-            self.record_touch(now, EvictKey::Support(shash));
-        } else {
-            self.stats.support_misses += 1;
-            let sgraph = SupportGraph::new(smat);
-            let bytes = sgraph.approx_bytes();
-            self.tracked_bytes += bytes;
-            self.support_cache.insert(
-                shash,
-                CacheEntry {
-                    value: sgraph,
-                    bytes,
-                    last_used: now,
-                },
-            );
-            self.dirty_supports.insert(shash);
-            self.record_touch(now, EvictKey::Support(shash));
-        }
-
-        (mhash, shash, mat_arc)
+        self.intern_matrix_and_support_opt(mat, true)
     }
 
     #[must_use]
@@ -466,6 +421,7 @@ impl Pool {
 
     fn build_and_insert_child_summary(&mut self, region: &RegionIr, now: u64) -> ChildSummary {
         let ir_hash = region.ir_hash;
+        let persist = self.is_canonical_ir(&ir_hash);
         self.stats.summary_misses += 1;
 
         // Need to split borrow cleanly using a temporary collection or building matrix outside.
@@ -479,7 +435,7 @@ impl Pool {
             (mhash, shash, arc)
         });
         if let Some(mat) = built_mat {
-            self.intern_matrix_and_support(mat);
+            self.intern_matrix_and_support_opt(mat, persist);
         }
         let bytes = summary.approx_bytes();
         self.tracked_bytes += bytes;
@@ -491,7 +447,7 @@ impl Pool {
                 last_used: now,
             },
         );
-        if self.is_canonical_ir(&ir_hash) {
+        if persist {
             self.dirty_summaries.insert(ir_hash);
         }
         self.record_touch(now, EvictKey::Summary(ir_hash));
@@ -526,7 +482,7 @@ impl Pool {
             pair
         } else {
             let mat = NatMatrix::from_d0_ops(ops, width);
-            let (mh, sh, _) = self.intern_matrix_and_support(mat);
+            let (mh, sh, _) = self.intern_matrix_and_support_opt(mat, persist);
             self.d0_ir_to_pair.insert(ir_hash, (mh, sh));
             if persist {
                 self.dirty_d0_links.insert(ir_hash);
@@ -542,7 +498,7 @@ impl Pool {
         if let Some(sv) = stop_variable {
             if !self.matrix_cache.contains_key(&mhash) || !self.support_cache.contains_key(&shash) {
                 let mat = NatMatrix::from_d0_ops(ops, width);
-                self.intern_matrix_and_support(mat);
+                self.intern_matrix_and_support_opt(mat, persist);
             } else {
                 let now = self.tick();
                 if let Some(me) = self.matrix_cache.get_mut(&mhash) {
@@ -572,11 +528,13 @@ impl Pool {
                 || sentry.value.nodes.len() != old_nodes_len
                 || sentry.value.first_zeros.len() != old_fz_len
                 || !sentry.value.dirty_first_zeros.is_empty();
-            if dirty {
-                self.dirty_supports.insert(shash);
+            if persist {
+                if dirty {
+                    self.dirty_supports.insert(shash);
+                }
+                self.first_zero_hits += d_hits;
+                self.first_zero_misses += d_misses;
             }
-            self.first_zero_hits += d_hits;
-            self.first_zero_misses += d_misses;
             self.tracked_bytes = self.tracked_bytes.saturating_sub(old_bytes) + new_bytes;
             self.enforce_budget();
 
@@ -584,7 +542,7 @@ impl Pool {
                 StopResult::Found(t) if &t <= steps => (t.clone(), StopResult::Found(t), true),
                 known => (steps.clone(), known, false),
             };
-            let values = self.run_power_cached(&mat, initial, &t_eval)?;
+            let values = self.run_power_cached_opt(&mat, initial, &t_eval, persist)?;
             return Ok(EvalResult {
                 values,
                 steps: t_eval,
@@ -602,10 +560,10 @@ impl Pool {
             arc
         } else {
             let mat = NatMatrix::from_d0_ops(ops, width);
-            self.intern_matrix_and_support(mat).2
+            self.intern_matrix_and_support_opt(mat, persist).2
         };
 
-        let values = self.run_power_cached(&mat, initial, steps)?;
+        let values = self.run_power_cached_opt(&mat, initial, steps, persist)?;
         Ok(EvalResult {
             values,
             steps: steps.clone(),
@@ -614,13 +572,15 @@ impl Pool {
         })
     }
 
-    fn run_power_cached(
+    fn run_power_cached_opt(
         &mut self,
         mat: &NatMatrix,
         initial: &[Nat],
         steps: &Nat,
+        persist: bool,
     ) -> Result<Vec<Nat>, EvalError> {
         let now = self.tick();
+        let plan_misses_before = self.power_cache.plan_misses;
         let had_prod = self
             .power_cache
             .products
@@ -642,7 +602,11 @@ impl Pool {
                 return Err(err);
             }
         };
-        self.note_power_mutations(mat.hash, steps, had_prod, prev_plan_sig);
+        if persist {
+            self.note_power_mutations(mat.hash, steps, had_prod, prev_plan_sig);
+        } else {
+            self.power_cache.plan_misses = plan_misses_before;
+        }
         self.record_power_touches(&touches);
         self.enforce_budget();
         Ok(values)
@@ -654,13 +618,14 @@ impl Pool {
         initial: &[Nat],
         steps: &Nat,
     ) -> Result<Vec<Nat>, EvalError> {
-        self.run_power_cached(mat, initial, steps)
+        self.run_power_cached_opt(mat, initial, steps, true)
     }
 
     pub(crate) fn get_or_build_support_for_d0(&mut self, region: &RegionIr) -> SupportGraph {
         if let Some(ops) = region.flat_ops() {
+            let persist = self.is_canonical_ir(&region.ir_hash);
             let mat = NatMatrix::from_d0_ops(ops, region.width);
-            let (_, sh, _) = self.intern_matrix_and_support(mat);
+            let (_, sh, _) = self.intern_matrix_and_support_opt(mat, persist);
             self.enforce_budget();
             return self.support_cache[&sh].value.clone();
         }

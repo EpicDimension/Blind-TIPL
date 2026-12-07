@@ -312,8 +312,11 @@ fn resolve_pure_d0(
             .map(Arc::clone)
             .unwrap_or_else(|| {
                 let m = NatMatrix::from_d0_ops(child.flat_ops().unwrap(), child.width);
-                pool.intern_matrix_and_support(permute_nat_matrix_to_canon(&m, &norm.canon_to_orig))
-                    .2
+                pool.intern_matrix_and_support_opt(
+                    permute_nat_matrix_to_canon(&m, &norm.canon_to_orig),
+                    false,
+                )
+                .2
             });
         let sg = pool
             .get_support(&support_hash)
@@ -366,9 +369,9 @@ fn resolve_pure_d0(
     }
     let (mc, mf) = resolve_tree_matrices(child, &vals, &norm.canon_to_orig, &budget)?;
     let uo = unipotent_order_up_to_three(&mc);
-    let (mh, sh, cm) = pool.intern_matrix_and_support(mc);
+    let (mh, sh, cm) = pool.intern_matrix_and_support_opt(mc, false);
     let (fmh, fm_arc) = mf.map_or((None, None), |f| {
-        let (fh, _, fa) = pool.intern_matrix_and_support(f);
+        let (fh, _, fa) = pool.intern_matrix_and_support_opt(f, false);
         (Some(fh), Some(fa))
     });
     let sg = pool.get_support(&sh)?.clone();

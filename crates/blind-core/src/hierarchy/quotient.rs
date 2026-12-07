@@ -435,7 +435,10 @@ fn mutate_guarded(
     mat: NatMatrix,
     f: impl FnOnce(&mut GuardedD0CacheEntry, MatrixHash),
 ) -> Arc<NatMatrix> {
-    let ((mh, _, arc), bk) = (p.intern_matrix_and_support(mat), guard_bkey(gk, rel));
+    let ((mh, _, arc), bk) = (
+        p.intern_matrix_and_support_opt(mat, false),
+        guard_bkey(gk, rel),
+    );
     let init = || ((gk, rel.clone()), GuardedD0CacheEntry::default());
     let upd = |(_, g): &mut GuardedBucket| {
         f(g, mh);
@@ -477,7 +480,7 @@ impl Pool {
             return (norm, hit);
         }
         let s = build_quotient_summary_with(region, &norm.canon_to_orig, |m| {
-            self.intern_matrix_and_support(m)
+            self.intern_matrix_and_support_opt(m, false)
         });
         self.with_qctx(|c| {
             c.stats.summary_misses += 1;
