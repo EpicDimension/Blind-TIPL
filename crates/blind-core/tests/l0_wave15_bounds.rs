@@ -192,7 +192,7 @@ fn coexistence_1m_32b_64b_census_reduction_and_parity() {
             let engine = blind_core::census::classify_region_engine(&ir);
             if engine == EngineClass::GeneralL0 {
                 post += 1;
-            } else if parity_checked < 3 {
+            } else if engine == EngineClass::PostPass1PrefixL0 && parity_checked < 3 {
                 // Verify literal parity on real decoded coexistence-collapsed witnesses.
                 let init: Vec<u64> = (0..w).map(|i| ((i as u64 + 1) % 3) + 1).collect();
                 assert_coex_tail_parity(ops, w, &init, 12);

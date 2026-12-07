@@ -466,6 +466,19 @@ fn print_census_markdown(report: &CensusReport) {
             );
         }
     }
+    if !report.l0_frontier.is_empty() {
+        println!("\n| L0 Frontier Sub-Class | Count | Share (Frontier) | Share (Total) | Samples |\n|---|---:|---:|---:|---|");
+        for e in &report.l0_frontier {
+            println!(
+                "| {} | {} | {:.2}% | {:.2}% | {} |",
+                e.label,
+                e.count,
+                e.percentage,
+                e.total_percentage,
+                e.samples.join(", ")
+            );
+        }
+    }
     if let Some(ref q) = report.quotient {
         let d0_ratio = quotient_ratio(q.d0_total, q.d0_unique_matrices);
         println!(
@@ -537,15 +550,36 @@ fn print_census_json(report: &CensusReport) {
         let samples_json: Vec<String> = e.samples.iter().map(|s| format!("\"{s}\"")).collect();
         println!("    {{\"class\": \"{}\", \"count\": {}, \"percentage\": {:.4}, \"samples\": [{}]}}{comma}", e.label, e.count, e.percentage, samples_json.join(", "));
     }
-    let (has_hier, has_quot) = (
+    let (has_hier, has_l0, has_quot) = (
         !report.hierarchy_breakdown.is_empty(),
+        !report.l0_frontier.is_empty(),
         report.quotient.is_some(),
     );
-    println!("  ]{}", if has_hier || has_quot { "," } else { "" });
+    println!(
+        "  ]{}",
+        if has_hier || has_l0 || has_quot {
+            ","
+        } else {
+            ""
+        }
+    );
     if has_hier {
         println!("  \"hierarchy_breakdown\": {{");
         for (idx, e) in report.hierarchy_breakdown.iter().enumerate() {
             let comma = if idx + 1 < report.hierarchy_breakdown.len() {
+                ","
+            } else {
+                ""
+            };
+            let samples_json: Vec<String> = e.samples.iter().map(|s| format!("\"{s}\"")).collect();
+            println!("    \"{}\": {{\"count\": {}, \"percentage\": {:.4}, \"total_percentage\": {:.4}, \"samples\": [{}]}}{comma}", e.label, e.count, e.percentage, e.total_percentage, samples_json.join(", "));
+        }
+        println!("  }}{}", if has_l0 || has_quot { "," } else { "" });
+    }
+    if has_l0 {
+        println!("  \"l0_frontier\": {{");
+        for (idx, e) in report.l0_frontier.iter().enumerate() {
+            let comma = if idx + 1 < report.l0_frontier.len() {
                 ","
             } else {
                 ""

@@ -1,6 +1,8 @@
 pub mod bounds;
 pub mod dynamic;
+pub mod grading;
 pub mod pair;
+pub mod periodic_block;
 pub mod phase;
 pub mod plan;
 pub mod poly_roots;
@@ -14,7 +16,16 @@ pub use bounds::{
     try_prove_never_after_horizon, BoundCertificate, BoundKind, FiniteSupplyProfile,
 };
 pub use dynamic::{eval_l0_dynamic, fit_newton_if_exact, NewtonPoly};
+pub use grading::{
+    compile_grading_plan, find_maximal_rational_grading, try_eval_graded, verify_grading,
+    GradingLayer, GradingPlan, KerFaceKind,
+};
 pub use pair::try_eval_synchronized_pair;
+pub use periodic_block::{
+    analyze_core_outer_quotient, compile_periodic_block_plan, is_outer_d0_quotient_covered,
+    try_eval_periodic_block, try_eval_quotient_components, CoreOuterQuotient, PeriodicBlockPlan,
+    SubComponent,
+};
 pub use phase::eval_l0_collaborative;
 pub use plan::{DeltaPlan, DormantPlan, L0Plan, L0PlanExt, L0PlanKind, PostPass1};
 pub use positive_fir::{try_shortcut_reservoir_step, PositiveFirClock};
