@@ -1,3 +1,4 @@
+pub mod algebraic_ring;
 pub mod bounds;
 pub mod dynamic;
 pub mod grading;
