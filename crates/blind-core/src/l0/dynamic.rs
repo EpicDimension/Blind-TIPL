@@ -1,6 +1,7 @@
 use blind_bigint::{BitBudget, Nat, SignedInt};
 use blind_ir::CompactOp;
 
+use crate::l0::poly_roots::{earliest_zero, same_sign_horizon, sign_of};
 use crate::literal::{check_state_budget, step_ops_nat};
 use crate::types::{EvalError, EvalResult, StopResult};
 
@@ -80,91 +81,42 @@ impl NewtonPoly {
     /// keeps the exact same sign (`>0`, `==0`, `<0`) as `self.eval(0)` for all `k in 0..=k_max`.
     #[must_use]
     pub fn same_sign_horizon(&self, cap: &Nat) -> Option<Nat> {
-        let v0 = &self.c[0];
-        if self.is_identically_zero() {
-            return None;
-        }
-        let nondec = self.c.iter().skip(1).all(|ci| !ci.is_negative());
-        let noninc = self.c.iter().skip(1).all(|ci| !ci.is_positive());
-        if nondec || noninc {
-            if (nondec && v0.is_positive()) || (noninc && v0.is_negative()) {
-                return None;
-            }
-            let dir = if nondec { 1i8 } else { -1i8 };
-            if v0.is_zero() {
-                return self
-                    .c
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .find(|(_, ci)| sign_of(ci) == dir)
-                    .map(|(idx, _)| Nat::from_u64((idx - 1) as u64));
-            }
-            return Some(bisect_last_fn(cap, |k| sign_of(&self.eval(k)) == -dir));
-        }
-
-        let deriv = self.delta();
-        let deriv_cap = deriv
-            .same_sign_horizon(cap)
-            .map_or_else(|| cap.clone(), |h| h.add_u64(1).min_ref(cap).clone());
-        let d0 = deriv.eval(&Nat::ZERO);
-        let target_sign = sign_of(v0);
-        if d0.is_zero() || target_sign == 0 {
-            return Some(Nat::ZERO);
-        }
-        if (target_sign > 0 && d0.is_positive()) || (target_sign < 0 && d0.is_negative()) {
-            return Some(deriv_cap);
-        }
-        Some(bisect_last_fn(&deriv_cap, |k| {
-            sign_of(&self.eval(k)) == target_sign
-        }))
+        same_sign_horizon(self, cap)
     }
 
-    /// Find earliest integer `k in 1..=limit` where `P(k) == 0`, if guaranteed monotonic or concave on `0..=limit`.
+    /// Find earliest integer `k in 0..=limit` where `P(k) == 0`, if guaranteed same-sign before zero.
     #[must_use]
     pub fn earliest_zero(&self, limit: &Nat) -> Option<Nat> {
-        if self.c[0].is_zero() {
-            return Some(Nat::ZERO);
-        }
-        if limit.is_zero() {
-            return None;
-        }
-        let candidate = self.same_sign_horizon(limit)?.add_u64(1);
-        (&candidate <= limit && self.eval(&candidate).is_zero()).then_some(candidate)
+        earliest_zero(self, limit)
     }
 }
 
-fn bisect_last_fn<F>(cap: &Nat, pred: F) -> Nat
-where
-    F: Fn(&Nat) -> bool,
-{
+fn bisect_last_fn<F: Fn(&Nat) -> bool>(cap: &Nat, pred: F) -> Nat {
     if !pred(&Nat::ZERO) {
         return Nat::ZERO;
     }
-    let mut low = Nat::ZERO;
-    let mut high = cap.clone();
-    let mut probe = Nat::ONE;
+    let (mut lo, mut hi, mut probe) = (Nat::ZERO, cap.clone(), Nat::ONE);
     while &probe <= cap {
         if pred(&probe) {
-            low = probe.clone();
+            lo = probe.clone();
             if &probe == cap {
                 return cap.clone();
             }
             probe = probe.mul_ref(&Nat::from_u64(2)).min_ref(cap).clone();
         } else {
-            high = probe;
+            hi = probe;
             break;
         }
     }
-    while low.add_u64(1) < high {
-        let (mid, _) = low.add_ref(&high).div_rem_u64(2);
+    while lo.add_u64(1) < hi {
+        let mid = lo.add_ref(&hi).div_rem_u64(2).0;
         if pred(&mid) {
-            low = mid;
+            lo = mid;
         } else {
-            high = mid;
+            hi = mid;
         }
     }
-    low
+    lo
 }
 
 fn eval_res(values: Vec<Nat>, steps: Nat, first_zero: StopResult, terminated: bool) -> EvalResult {
@@ -693,10 +645,6 @@ impl GeoExpr {
         }
         check_mono(&mono_cap)
     }
-}
-
-fn sign_of(v: &SignedInt) -> i8 {
-    i8::from(v.is_positive()) - i8::from(v.is_negative())
 }
 
 fn exact_int_ratio_ge2(num: &SignedInt, den: &SignedInt) -> Option<Nat> {
