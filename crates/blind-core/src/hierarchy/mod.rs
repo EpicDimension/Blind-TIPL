@@ -279,6 +279,11 @@ fn eval_single_component(
         {
             return Ok(res);
         }
+        if let Some(res) =
+            inductive::feedback::early_split(pool, region, initial, steps, stop_variable, &budget)?
+        {
+            return Ok(res);
+        }
         if let Some(res) = try_eval_autonomous_calls(pool, region, initial, steps, stop_variable)? {
             return Ok(res);
         }

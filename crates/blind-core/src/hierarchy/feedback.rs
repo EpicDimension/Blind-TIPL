@@ -5,6 +5,7 @@ use blind_ir::{region_from_flat_ops, CompactOp, RegionIr, RegionItem};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use super::feedback_split::try_run_split;
 use super::l2_compose::{
     const_poly, div_ex, fit_polys, np_off, np_scale, poly_fence_horizon, poly_sv_check,
     sym_eval_call_poly, try_proj_cycle_multi_phase, z, Z,
@@ -584,6 +585,20 @@ fn check_curves(
     Ok(Some((res, found || rem.is_zero())))
 }
 
+/// Fast-path core-vs-payload split before autonomous call stripping.
+pub fn early_split(
+    pool: &mut Pool,
+    region: &RegionIr,
+    initial: &[Nat],
+    steps: &Nat,
+    sv: Option<usize>,
+    budget: &BitBudget,
+) -> Result<Option<EvalResult>, EvalError> {
+    let (mut st, mut done, mut rem) = (initial.to_vec(), Nat::ZERO, steps.clone());
+    let out = try_run_split(pool, region, &mut st, &mut done, &mut rem, sv, budget, true)?;
+    Ok(out.and_then(|(r, d)| d.then_some(r)))
+}
+
 /// Fast-path feedback accelerator starting from `initial`.
 pub fn early(
     pool: &mut Pool,
@@ -593,6 +608,9 @@ pub fn early(
     sv: Option<usize>,
     budget: &BitBudget,
 ) -> Result<Option<EvalResult>, EvalError> {
+    if let Some(res) = early_split(pool, region, initial, steps, sv, budget)? {
+        return Ok(Some(res));
+    }
     let (mut st, mut done, mut rem) = (initial.to_vec(), Nat::ZERO, steps.clone());
     let out = step(pool, region, &mut st, &mut done, &mut rem, sv, budget)?;
     Ok(out.and_then(|(r, d)| d.then_some(r)))
@@ -610,6 +628,9 @@ pub fn step(
 ) -> Result<Option<(EvalResult, bool)>, EvalError> {
     if !region.has_calls || region.width > 128 || rem.to_u64().is_some_and(|t| t < 8) {
         return Ok(None);
+    }
+    if let Some(hit) = try_run_split(pool, region, state, done, rem, sv, budget, false)? {
+        return Ok(Some(hit));
     }
     let id: Vec<u32> = (0..region.width as u32).collect();
     let Some(body) = build_body(region, &id, 0, &mut 0) else {
@@ -766,6 +787,7 @@ fn try_proj_cycle(
     let mut cidx = [usize::MAX; 64];
     coords.iter().enumerate().for_each(|(i, &v)| cidx[v] = i);
     let (mut seen, mut phs, mut ret, mut start) = (FxHashMap::default(), Vec::new(), 0, None);
+    let mut inc_streak = [0u8; 32];
     for pass in 0..128 {
         if ss.iter().any(|v| v.bit_len() > 1024) {
             return Ok(None);
@@ -774,7 +796,8 @@ fn try_proj_cycle(
             start = Some(prev);
             break;
         }
-        seen.insert(ss.clone(), pass);
+        let prev_ss = ss.clone();
+        seen.insert(prev_ss.clone(), pass);
         let mut rows = Vec::new();
         if !trace_slice(body, &mut ss, &cidx, &mut rows) || ret + rows.len() > 384 {
             return Ok(None);
@@ -784,6 +807,13 @@ fn try_proj_cycle(
         for (i, &v) in coords.iter().enumerate() {
             if (exact >> v) & 1 == 0 {
                 ss[i] = bn(&ss[i]);
+            } else if ss[i] > prev_ss[i] {
+                inc_streak[i] += 1;
+                if inc_streak[i] >= 6 {
+                    return Ok(None);
+                }
+            } else {
+                inc_streak[i] = 0;
             }
         }
     }
