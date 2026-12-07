@@ -1,0 +1,635 @@
+//! Zero-extra-dependency JSON-RPC 2.0 stdio MCP server (`blind mcp`).
+//!
+//! Maintains a persistent warm `Pool` + optional WAL v5 `DiskStore` across tool calls and serves
+//! bounded, paginated JSON responses for all 6 Blind-A4 MCP tools.
+
+use blind_bigint::Nat;
+use blind_codec::{decode, Limits};
+use blind_core::census::{classify_region_engine, run_census_with_options};
+use blind_core::{Pool, PoolConfig, StopResult};
+use blind_store::{DiskStore, SequenceAtlas};
+use clap::Args;
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+use crate::search_cmd::{io_result_to_json, orbit_result_to_json, parse_io_pairs, parse_nat_list};
+use crate::{format_nodes, hex16, parse_matrix_tokens, synth_nat_core, synth_signed_core};
+
+const DEFAULT_MAX_DIGITS: usize = 256;
+const MAX_SEARCH_COUNT: u64 = 50_000;
+const MAX_CENSUS_COUNT: u64 = 250_000;
+const MAX_PAGE_LIMIT: usize = 100;
+
+#[derive(Args)]
+pub(crate) struct McpArgs {
+    /// Optional SQLite WAL v5 cache path loaded on startup and flushed on shutdown
+    #[arg(long)]
+    pub(crate) db: Option<PathBuf>,
+    /// Maximum RAM budget in MiB for the persistent evaluation Pool
+    #[arg(long, default_value_t = 256)]
+    pub(crate) max_ram_mb: usize,
+}
+
+pub(crate) struct McpState {
+    pool: Pool,
+    store: Option<DiskStore>,
+}
+
+impl McpState {
+    fn open(args: &McpArgs) -> Result<Self, Box<dyn std::error::Error>> {
+        let cfg = PoolConfig {
+            max_ram_bytes: args.max_ram_mb.max(1) * 1024 * 1024,
+            ..PoolConfig::default()
+        };
+        let mut pool = Pool::new(cfg);
+        let store = if let Some(ref db_path) = args.db {
+            let st = DiskStore::open(db_path)?;
+            let _ = st.load_into_pool(&mut pool)?;
+            Some(st)
+        } else {
+            None
+        };
+        Ok(Self { pool, store })
+    }
+
+    fn flush(&mut self) {
+        if let Some(ref mut st) = self.store {
+            let _ = st.save_pool_delta(&mut self.pool);
+        }
+    }
+}
+
+pub(crate) fn run_mcp(args: McpArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let mut state = McpState::open(&args)?;
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+
+    for line_res in stdin.lock().lines() {
+        let line = line_res?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(resp) = handle_jsonrpc_line(&mut state, &line) {
+            writeln!(out, "{resp}")?;
+            out.flush()?;
+        }
+    }
+    state.flush();
+    Ok(())
+}
+
+fn rpc_ok(id: Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message.into() }
+    })
+}
+
+fn handle_jsonrpc_line(state: &mut McpState, line: &str) -> Option<Value> {
+    let req: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => return Some(rpc_err(Value::Null, -32700, format!("parse error: {e}"))),
+    };
+    let id = req.get("id").cloned();
+    let Some(method) = req.get("method").and_then(Value::as_str) else {
+        return id.map(|i| rpc_err(i, -32600, "invalid request: missing method"));
+    };
+    let params = req.get("params").cloned().unwrap_or(Value::Null);
+
+    // JSON-RPC 2.0 notifications omit `id` and expect no response.
+    let req_id = id?;
+
+    let resp = match method {
+        "initialize" => rpc_ok(
+            req_id,
+            json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": {
+                    "name": "blind-a4",
+                    "version": env!("CARGO_PKG_VERSION"),
+                }
+            }),
+        ),
+        "ping" => rpc_ok(req_id, json!({})),
+        "tools/list" => rpc_ok(req_id, json!({ "tools": tools_schema() })),
+        "tools/call" => handle_tool_call(state, req_id, &params),
+        _ => rpc_err(req_id, -32601, format!("method not found: {method}")),
+    };
+    Some(resp)
+}
+
+fn tools_schema() -> Value {
+    json!([
+        {
+            "name": "blind_evaluate",
+            "description": "Evaluate a Blind-A4 PID on a nonnegative integer input vector for `steps` passes with optional `stop` variable.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pid": { "type": "string", "description": "Positive decimal PID" },
+                    "input": { "type": "array", "items": { "type": "string" }, "description": "Nonnegative integer inputs (padded with 0 to width)" },
+                    "steps": { "type": "string", "default": "1" },
+                    "stop": { "type": "integer", "minimum": 0 },
+                    "l0": { "type": "boolean" },
+                    "d0": { "type": "boolean" },
+                    "depth": { "type": "integer", "minimum": 0 },
+                    "deltas": { "type": "integer", "minimum": 0 },
+                    "max_digits": { "type": "integer", "minimum": 16, "default": 256 }
+                },
+                "required": ["pid"]
+            }
+        },
+        {
+            "name": "blind_first_zero",
+            "description": "Find the earliest step <= `steps` at which variable `stop` becomes zero (`found`, `up_to`, or `never`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pid": { "type": "string" },
+                    "input": { "type": "array", "items": { "type": "string" } },
+                    "steps": { "type": "string", "default": "1000" },
+                    "stop": { "type": "integer", "minimum": 0 },
+                    "l0": { "type": "boolean" },
+                    "d0": { "type": "boolean" },
+                    "depth": { "type": "integer", "minimum": 0 },
+                    "deltas": { "type": "integer", "minimum": 0 },
+                    "max_digits": { "type": "integer", "minimum": 16, "default": 256 }
+                },
+                "required": ["pid", "stop"]
+            }
+        },
+        {
+            "name": "blind_inspect",
+            "description": "Inspect a PID's canonical IR structure, width, depth, ports, engine classification, and formatted tree.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pid": { "type": "string" },
+                    "l0": { "type": "boolean" },
+                    "d0": { "type": "boolean" },
+                    "depth": { "type": "integer", "minimum": 0 },
+                    "deltas": { "type": "integer", "minimum": 0 },
+                    "max_ops": { "type": "integer", "minimum": 1, "default": 1000 }
+                },
+                "required": ["pid"]
+            }
+        },
+        {
+            "name": "blind_search_sequence",
+            "description": "Search quotient clusters over a PID range by orbit prefix or I/O pairs with exact zero-float dyadic Solomonoff prior weights and divergence predictions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "start": { "type": "string", "default": "1" },
+                    "count": { "type": "integer", "minimum": 1, "maximum": 50000, "default": 500 },
+                    "l0": { "type": "boolean" },
+                    "d0": { "type": "boolean" },
+                    "depth": { "type": "integer", "minimum": 0 },
+                    "deltas": { "type": "integer", "minimum": 0 },
+                    "seed": { "type": "array", "items": { "type": "string" } },
+                    "var": { "type": "integer", "minimum": 0, "default": 0 },
+                    "prefix": { "type": "array", "items": { "type": "string" } },
+                    "io": { "type": "string", "description": "Semicolon-separated 'in->out' pairs" },
+                    "steps": { "type": "string", "default": "1" },
+                    "probe": { "type": "array", "items": { "type": "string" } },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
+                }
+            }
+        },
+        {
+            "name": "blind_census",
+            "description": "Run a bounded structural engine coverage census over `[start, start + count)` with paginated class breakdown.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "start": { "type": "string", "default": "1" },
+                    "count": { "type": "integer", "minimum": 1, "maximum": 250000, "default": 1000 },
+                    "l0": { "type": "boolean" },
+                    "d0": { "type": "boolean" },
+                    "depth": { "type": "integer", "minimum": 0 },
+                    "deltas": { "type": "integer", "minimum": 0 },
+                    "samples": { "type": "integer", "minimum": 0, "maximum": 20, "default": 3 },
+                    "quotient": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
+                }
+            }
+        },
+        {
+            "name": "blind_synth_matrix",
+            "description": "Synthesize a canonical D0/L0 PID realizing an integer square transition matrix.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "matrix": { "type": "string", "description": "Square matrix e.g. '[[1,1],[1,0]]'" },
+                    "signed": { "type": "boolean", "default": false },
+                    "shortest": { "type": "boolean", "default": false },
+                    "canonical": { "type": "boolean", "default": false },
+                    "max_ops": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["matrix"]
+            }
+        }
+    ])
+}
+
+fn handle_tool_call(state: &mut McpState, req_id: Value, params: &Value) -> Value {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return rpc_err(req_id, -32602, "tools/call requires params.name");
+    };
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let res = match name {
+        "blind_evaluate" => handle_evaluate(state, &args),
+        "blind_first_zero" => handle_first_zero(state, &args),
+        "blind_inspect" => handle_inspect(state, &args),
+        "blind_search_sequence" => handle_search_sequence(state, &args),
+        "blind_census" => handle_census(&args),
+        "blind_synth_matrix" => handle_synth_matrix(&args),
+        _ => return rpc_err(req_id, -32602, format!("unknown tool: {name}")),
+    };
+    match res {
+        Ok(payload) => rpc_ok(
+            req_id,
+            json!({
+                "content": [{ "type": "text", "text": serde_json::to_string(&payload).unwrap_or_default() }],
+                "isError": false
+            }),
+        ),
+        Err(msg) => rpc_ok(
+            req_id,
+            json!({
+                "content": [{ "type": "text", "text": json!({ "error": msg }).to_string() }],
+                "isError": true
+            }),
+        ),
+    }
+}
+
+fn parse_nat_field(args: &Value, key: &str, default: Option<&str>) -> Result<Nat, String> {
+    match args.get(key) {
+        Some(Value::String(s)) => Nat::from_decimal_str(s.trim()),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .map(Nat::from_u64)
+            .ok_or_else(|| format!("{key} must be a nonnegative integer")),
+        None => match default {
+            Some(d) => Nat::from_decimal_str(d),
+            None => Err(format!("missing required field '{key}'")),
+        },
+        _ => Err(format!("{key} must be a decimal string or integer")),
+    }
+}
+
+fn parse_nat_array(args: &Value, key: &str) -> Result<Vec<Nat>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(s)) => parse_nat_list(s),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| match v {
+                Value::String(s) => Nat::from_decimal_str(s.trim()),
+                Value::Number(n) => n
+                    .as_u64()
+                    .map(Nat::from_u64)
+                    .ok_or_else(|| format!("{key} entries must be nonnegative integers")),
+                _ => Err(format!("{key} entries must be strings or integers")),
+            })
+            .collect(),
+        _ => Err(format!("{key} must be an array or comma-separated string")),
+    }
+}
+
+fn parse_limits(args: &Value) -> Result<Limits, String> {
+    let l0 = args.get("l0").and_then(Value::as_bool).unwrap_or(false);
+    let d0 = args.get("d0").and_then(Value::as_bool).unwrap_or(false);
+    let depth = args
+        .get("depth")
+        .and_then(Value::as_u64)
+        .or_else(|| l0.then_some(0));
+    let deltas = args
+        .get("deltas")
+        .and_then(Value::as_u64)
+        .or_else(|| d0.then_some(0));
+    let lim = Limits {
+        max_depth: depth,
+        max_deltas: deltas,
+        ..Limits::default()
+    };
+    lim.validate().map_err(|e| e.to_string())?;
+    Ok(lim)
+}
+
+fn format_bounded_nat(n: &Nat, max_digits: usize) -> Value {
+    let bits = n.bit_len();
+    let max_d = max_digits.max(16);
+    if bits > (max_d as u64).saturating_mul(4).saturating_add(64) {
+        return json!({ "truncated": true, "bit_len": bits });
+    }
+    let s = n.to_decimal_string();
+    if s.len() <= max_d {
+        Value::String(s)
+    } else {
+        let keep = (max_d / 2).max(8);
+        json!({
+            "truncated": true,
+            "bit_len": bits,
+            "digits": s.len(),
+            "prefix": &s[..keep],
+            "suffix": &s[s.len() - keep..],
+        })
+    }
+}
+
+fn format_stop(sr: &StopResult, max_digits: usize) -> Value {
+    match sr {
+        StopResult::Found(t) => {
+            json!({ "kind": "found", "step": format_bounded_nat(t, max_digits) })
+        }
+        StopResult::UpTo(t) => {
+            json!({ "kind": "up_to", "step": format_bounded_nat(t, max_digits) })
+        }
+        StopResult::Never => json!({ "kind": "never" }),
+    }
+}
+
+fn handle_evaluate(state: &mut McpState, args: &Value) -> Result<Value, String> {
+    let pid = parse_nat_field(args, "pid", None)?;
+    let lim = parse_limits(args)?;
+    let steps = parse_nat_field(args, "steps", Some("1"))?;
+    let stop = args.get("stop").and_then(Value::as_u64).map(|v| v as usize);
+    let max_digits = args
+        .get("max_digits")
+        .and_then(Value::as_u64)
+        .map_or(DEFAULT_MAX_DIGITS, |v| (v as usize).max(16));
+    let raw_in = parse_nat_array(args, "input")?;
+
+    let ir = state
+        .pool
+        .analyze(&pid, &lim, None)
+        .map_err(|e| e.to_string())?;
+    if raw_in.len() > ir.width {
+        return Err(format!(
+            "input length {} exceeds program width {}",
+            raw_in.len(),
+            ir.width
+        ));
+    }
+    let mut initial = raw_in;
+    initial.resize(ir.width, Nat::ZERO);
+    let res = state
+        .pool
+        .evaluate(&ir, &initial, &steps, stop)
+        .map_err(|e| e.to_string())?;
+    let vals: Vec<Value> = res
+        .values
+        .iter()
+        .map(|v| format_bounded_nat(v, max_digits))
+        .collect();
+    Ok(json!({
+        "pid": pid.to_decimal_string(),
+        "width": ir.width,
+        "values": vals,
+        "steps": format_bounded_nat(&res.steps, max_digits),
+        "first_zero": format_stop(&res.first_zero, max_digits),
+        "terminated": res.terminated,
+    }))
+}
+
+fn handle_first_zero(state: &mut McpState, args: &Value) -> Result<Value, String> {
+    let pid = parse_nat_field(args, "pid", None)?;
+    let lim = parse_limits(args)?;
+    let steps = parse_nat_field(args, "steps", Some("1000"))?;
+    let stop = args
+        .get("stop")
+        .and_then(Value::as_u64)
+        .ok_or("missing required integer field 'stop'")? as usize;
+    let max_digits = args
+        .get("max_digits")
+        .and_then(Value::as_u64)
+        .map_or(DEFAULT_MAX_DIGITS, |v| (v as usize).max(16));
+    let raw_in = parse_nat_array(args, "input")?;
+
+    let ir = state
+        .pool
+        .analyze(&pid, &lim, None)
+        .map_err(|e| e.to_string())?;
+    if stop >= ir.width {
+        return Err(format!(
+            "stop variable {stop} out of range for width {}",
+            ir.width
+        ));
+    }
+    if raw_in.len() > ir.width {
+        return Err(format!(
+            "input length {} exceeds program width {}",
+            raw_in.len(),
+            ir.width
+        ));
+    }
+    let mut initial = raw_in;
+    initial.resize(ir.width, Nat::ZERO);
+    let sr = state
+        .pool
+        .first_zero_until(&ir, &initial, &steps, stop)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "pid": pid.to_decimal_string(),
+        "width": ir.width,
+        "stop": stop,
+        "first_zero": format_stop(&sr, max_digits),
+    }))
+}
+
+/// Inspect a PID via simulation-free `Pool::inspect` (`ProgramCertificate`).
+fn handle_inspect(state: &mut McpState, args: &Value) -> Result<Value, String> {
+    let pid = parse_nat_field(args, "pid", None)?;
+    let lim = parse_limits(args)?;
+    let max_ops = args
+        .get("max_ops")
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(1, 10_000));
+    let cert = state
+        .pool
+        .inspect(&pid, &lim, max_ops)
+        .map_err(|e| e.to_string())?;
+    let ir = state
+        .pool
+        .analyze(&pid, &lim, max_ops)
+        .map_err(|e| e.to_string())?;
+    let engine = classify_region_engine(&ir);
+    let nodes = decode(&pid, &lim, max_ops).map_err(|e| e.to_string())?;
+    let mut val = serde_json::to_value(&cert).map_err(|e| e.to_string())?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("pid".into(), Value::String(pid.to_decimal_string()));
+        obj.insert("engine_class".into(), Value::String(engine.label()));
+        obj.insert("tree".into(), Value::String(format_nodes(&nodes, 0)));
+    }
+    Ok(val)
+}
+
+fn handle_search_sequence(state: &mut McpState, args: &Value) -> Result<Value, String> {
+    let start = parse_nat_field(args, "start", Some("1"))?;
+    let count = args
+        .get("count")
+        .and_then(Value::as_u64)
+        .unwrap_or(500)
+        .clamp(1, MAX_SEARCH_COUNT);
+    let lim = parse_limits(args)?;
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(10, |v| (v as usize).clamp(1, MAX_PAGE_LIMIT));
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let fetch = offset.saturating_add(limit);
+
+    let mut atlas = SequenceAtlas::new(lim);
+    atlas.index_range(&mut state.pool, &start, count);
+
+    let mut out = if let Some(io_raw) = args.get("io").and_then(Value::as_str) {
+        let pairs = parse_io_pairs(io_raw)?;
+        let steps = parse_nat_field(args, "steps", Some("1"))?;
+        let probe = if args.get("probe").is_some() {
+            Some(parse_nat_array(args, "probe")?)
+        } else {
+            None
+        };
+        let res = atlas.query_io(&mut state.pool, &pairs, &steps, probe.as_deref(), fetch);
+        io_result_to_json(&res)
+    } else {
+        let seed = if args.get("seed").is_some() {
+            parse_nat_array(args, "seed")?
+        } else {
+            vec![Nat::ONE, Nat::ONE]
+        };
+        let var = args.get("var").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let prefix = parse_nat_array(args, "prefix")?;
+        let res = atlas.query_orbit(&mut state.pool, &seed, var, &prefix, fetch);
+        orbit_result_to_json(&res)
+    };
+
+    if let Some(obj) = out.as_object_mut() {
+        for field in ["matches", "next_predictions", "probe_predictions"] {
+            if let Some(Value::Array(arr)) = obj.get_mut(field) {
+                let page: Vec<Value> = arr.iter().skip(offset).take(limit).cloned().collect();
+                *arr = page;
+            }
+        }
+        obj.insert("offset".to_string(), json!(offset));
+        obj.insert("limit".to_string(), json!(limit));
+    }
+    Ok(out)
+}
+
+fn handle_census(args: &Value) -> Result<Value, String> {
+    let start = parse_nat_field(args, "start", Some("1"))?;
+    let count = args
+        .get("count")
+        .and_then(Value::as_u64)
+        .unwrap_or(1000)
+        .clamp(1, MAX_CENSUS_COUNT);
+    let lim = parse_limits(args)?;
+    let samples = args
+        .get("samples")
+        .and_then(Value::as_u64)
+        .map_or(3, |v| (v as usize).min(20));
+    let quotient = args
+        .get("quotient")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(20, |v| (v as usize).clamp(1, MAX_PAGE_LIMIT));
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+
+    let report = run_census_with_options(&start, count, &lim, samples, None, quotient);
+    let total_classes = report.classes.len();
+    let classes: Vec<Value> = report
+        .classes
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|c| {
+            json!({
+                "class": c.label,
+                "count": c.count,
+                "percentage": c.percentage,
+                "samples": c.samples,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "start": report.start.to_decimal_string(),
+        "count": report.count,
+        "total_decoded": report.total_decoded,
+        "decode_errors": report.decode_errors,
+        "elapsed_ms": report.elapsed_ms,
+        "pids_per_sec": report.pids_per_sec,
+        "total_classes": total_classes,
+        "offset": offset,
+        "limit": limit,
+        "classes": classes,
+    }))
+}
+
+fn handle_synth_matrix(args: &Value) -> Result<Value, String> {
+    let matrix = args
+        .get("matrix")
+        .and_then(Value::as_str)
+        .ok_or("missing required string field 'matrix'")?;
+    let signed = args.get("signed").and_then(Value::as_bool).unwrap_or(false);
+    let shortest = args
+        .get("shortest")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let canonical = args
+        .get("canonical")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let max_ops = args
+        .get("max_ops")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+
+    let (n, tokens) = parse_matrix_tokens(matrix, signed).map_err(|e| e.to_string())?;
+    let (syn, mat_hash, _, proved, _, _) = if signed {
+        let data = tokens
+            .iter()
+            .map(|t| t.parse::<i64>().map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        synth_signed_core(n, &data, canonical, max_ops)?
+    } else {
+        let data = tokens
+            .iter()
+            .map(|t| Nat::from_decimal_str(t))
+            .collect::<Result<Vec<_>, _>>()?;
+        synth_nat_core(n, data, shortest, canonical, max_ops)?
+    };
+    let ops: Vec<Value> = syn
+        .ops
+        .iter()
+        .map(|op| json!([op.src_slice(), op.guard_slice(), op.target_slice()]))
+        .collect();
+    Ok(json!({
+        "pid": syn.pid.to_decimal_string(),
+        "width": syn.width,
+        "auxiliaries": syn.auxiliaries,
+        "indexmap": syn.indexmap,
+        "ops": ops,
+        "matrix_hash": mat_hash.as_ref().map(hex16),
+        "signed": signed,
+        "proved": proved,
+    }))
+}

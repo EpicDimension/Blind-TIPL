@@ -469,8 +469,7 @@ mod tests {
 
         let store = DiskStore::open(&db).unwrap();
         let mut tr = WindowFlushTracker::new(&db);
-        let wal_len = std::fs::metadata(&tr.wal_path).map_or(0, |m| m.len());
-        if wal_len < 32 {
+        if std::fs::metadata(&tr.wal_path).map_or(0, |m| m.len()) < 32 {
             std::fs::write(&tr.wal_path, vec![0u8; 64]).unwrap();
         }
         tr.check_checkpoint(&store, 32);
