@@ -1,4 +1,5 @@
 mod repl;
+mod ui;
 
 use blind_bigint::Nat;
 use blind_codec::{decode, translate, Limits, Node};
@@ -40,6 +41,8 @@ enum Commands {
     SynthMatrix(SynthMatrixArgs),
     /// Compile canonical ROBDD LeafMatrix for a flat D0 PID (and optionally resynthesize)
     LeafMatrix(LeafMatrixArgs),
+    /// Launch local loopback-only web UI for matrix/LeafMatrix synthesis and DB reverse lookup
+    Ui(ui::UiArgs),
 }
 
 #[derive(Args)]
@@ -162,7 +165,23 @@ fn format_row(r: &blind_codec::Row) -> String {
     }
 }
 
-fn format_nodes(nodes: &[Node], indent: usize) -> String {
+pub(crate) fn leaf_from_pid(pid: &Nat, lim: &Limits) -> Result<blind_core::d0::LeafMatrix, String> {
+    let ir = lower_tree(&decode(pid, lim, None).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if ir.depth > 0 || ir.has_calls {
+        return Err("leaf-matrix requires a flat depth-0 program without calls".into());
+    }
+    let raw = ir.flat_ops().unwrap_or(&[]);
+    let pruned = ir.has_deltas.then(|| prune_dead_at_cut(raw, ir.width));
+    let ops = pruned.as_deref().unwrap_or(raw);
+    if ops.iter().any(CompactOp::is_delta) {
+        return Err("leaf-matrix does not support programs with live deltas".into());
+    }
+    compile_leaf_matrix(ops, ir.width, 12)
+        .ok_or_else(|| "failed to compile LeafMatrix (too many guard variables)".into())
+}
+
+pub(crate) fn format_nodes(nodes: &[Node], indent: usize) -> String {
     let (mut out, pad) = (String::new(), "\t".repeat(indent));
     for node in nodes {
         match node {
@@ -245,6 +264,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::SynthMatrix(a) => run_synth_matrix(a)?,
         Commands::LeafMatrix(a) => run_leaf_matrix(a)?,
+        Commands::Ui(a) => ui::run_ui(a)?,
     }
     Ok(())
 }
@@ -290,47 +310,18 @@ fn run_eval(a: EvalArgs) -> Result<(), Box<dyn std::error::Error>> {
 
 fn run_synth_matrix(a: SynthMatrixArgs) -> Result<(), Box<dyn std::error::Error>> {
     let (n, tokens) = parse_matrix_tokens(&a.matrix, a.signed)?;
-    let (syn, mat_hash, limits, proved) = if a.signed {
+    let (syn, mat_hash, limits, proved, _, _) = if a.signed {
         let data = tokens
             .iter()
             .map(|t| t.parse::<i64>())
             .collect::<Result<Vec<_>, _>>()?;
-        if a.canonical {
-            let res = canonical_search_signed(n, &data, a.max_ops, 200_000)?;
-            (res.synthesis, None, Limits::l0(), Some(res.proved))
-        } else {
-            (
-                synthesize_signed_matrix(n, &data, a.max_ops)?,
-                None,
-                Limits::l0(),
-                None,
-            )
-        }
+        synth_signed_core(n, &data, a.canonical, a.max_ops)?
     } else {
         let data = tokens
             .iter()
             .map(|t| Nat::from_decimal_str(t))
             .collect::<Result<Vec<_>, _>>()?;
-        let mat = NatMatrix::from_dense(n, n, data);
-        if a.canonical {
-            let res = canonical_search_matrix(&mat, a.max_ops, 200_000)?;
-            (
-                res.synthesis,
-                Some(mat.hash.0),
-                Limits::d0(),
-                Some(res.proved),
-            )
-        } else {
-            let syn = a
-                .shortest
-                .then(|| shortest_matrix_word(&mat, 200_000, a.max_ops))
-                .flatten();
-            let syn = match syn {
-                Some(s) => s,
-                None => synthesize_matrix(&mat, a.max_ops)?,
-            };
-            (syn, Some(mat.hash.0), Limits::d0(), None)
-        }
+        synth_nat_core(n, data, a.shortest, a.canonical, a.max_ops)?
     };
     if a.json {
         print_synth_json(&syn, mat_hash.as_ref(), a.signed, proved);
@@ -340,6 +331,66 @@ fn run_synth_matrix(a: SynthMatrixArgs) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+pub(crate) type SynthTuple = (
+    MatrixSynthesis,
+    Option<[u8; 16]>,
+    Limits,
+    Option<bool>,
+    bool,
+    Option<usize>,
+);
+
+pub(crate) fn synth_signed_core(
+    n: usize,
+    data: &[i64],
+    canonical: bool,
+    max_ops: Option<usize>,
+) -> Result<SynthTuple, String> {
+    if canonical {
+        let r = canonical_search_signed(n, data, max_ops, 200_000).map_err(|e| e.to_string())?;
+        Ok((
+            r.synthesis,
+            None,
+            Limits::l0(),
+            Some(r.proved),
+            false,
+            Some(r.branches),
+        ))
+    } else {
+        let s = synthesize_signed_matrix(n, data, max_ops).map_err(|e| e.to_string())?;
+        Ok((s, None, Limits::l0(), None, false, None))
+    }
+}
+
+pub(crate) fn synth_nat_core(
+    n: usize,
+    data: Vec<Nat>,
+    shortest: bool,
+    canonical: bool,
+    max_ops: Option<usize>,
+) -> Result<SynthTuple, String> {
+    let mat = NatMatrix::from_dense(n, n, data);
+    if canonical {
+        let r = canonical_search_matrix(&mat, max_ops, 200_000).map_err(|e| e.to_string())?;
+        Ok((
+            r.synthesis,
+            Some(mat.hash.0),
+            Limits::d0(),
+            Some(r.proved),
+            false,
+            Some(r.branches),
+        ))
+    } else if let Some(s) = shortest
+        .then(|| shortest_matrix_word(&mat, 200_000, max_ops))
+        .flatten()
+    {
+        Ok((s, Some(mat.hash.0), Limits::d0(), None, true, None))
+    } else {
+        let s = synthesize_matrix(&mat, max_ops).map_err(|e| e.to_string())?;
+        Ok((s, Some(mat.hash.0), Limits::d0(), None, false, None))
+    }
+}
+
 fn run_leaf_matrix(a: LeafMatrixArgs) -> Result<(), Box<dyn std::error::Error>> {
     let lim = Limits {
         max_depth: a.depth.or_else(|| a.l0.then_some(0)),
@@ -347,23 +398,7 @@ fn run_leaf_matrix(a: LeafMatrixArgs) -> Result<(), Box<dyn std::error::Error>> 
         ..Limits::default()
     };
     lim.validate()?;
-    let ir = lower_tree(&decode(&Nat::from_decimal_str(&a.pid)?, &lim, None)?)?;
-    if ir.depth > 0 || ir.has_calls {
-        return Err("leaf-matrix requires a flat depth-0 program without calls".into());
-    }
-    let raw_ops = ir.flat_ops().unwrap_or(&[]);
-    let pruned;
-    let ops = if ir.has_deltas {
-        pruned = prune_dead_at_cut(raw_ops, ir.width);
-        if pruned.iter().any(CompactOp::is_delta) {
-            return Err("leaf-matrix does not support programs with live deltas".into());
-        }
-        &pruned[..]
-    } else {
-        raw_ops
-    };
-    let lm = compile_leaf_matrix(ops, ir.width, 12)
-        .ok_or("failed to compile LeafMatrix (too many guard variables)")?;
+    let lm = leaf_from_pid(&Nat::from_decimal_str(&a.pid)?, &lim)?;
     let (hash_hex, formatted) = (hex16(&lm.hash.0), format_leaf_matrix(&lm));
     let syn = a
         .resynth
@@ -534,7 +569,7 @@ fn print_census_json(report: &CensusReport) {
     println!("}}");
 }
 
-fn hex16(bytes: &[u8; 16]) -> String {
+pub(crate) fn hex16(bytes: &[u8; 16]) -> String {
     let mut s = String::with_capacity(32);
     for b in bytes {
         use core::fmt::Write;
@@ -602,7 +637,7 @@ fn parse_matrix_tokens(
     Ok((n, rows.into_iter().flatten().collect()))
 }
 
-fn format_ops_json(ops: &[CompactOp]) -> String {
+pub(crate) fn format_ops_json(ops: &[CompactOp]) -> String {
     let fmt_u32 = |xs: &[u32]| xs.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     ops.iter()
         .map(|op| {
@@ -659,6 +694,22 @@ fn print_synth_text(
     Ok(())
 }
 
+pub(crate) fn json_esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
 fn print_leaf_matrix_json(
     width: usize,
     hash_hex: &str,
@@ -667,7 +718,7 @@ fn print_leaf_matrix_json(
     formatted: &str,
     syn: Option<&MatrixSynthesis>,
 ) {
-    let escaped = formatted.replace('\\', "\\\\").replace('"', "\\\"");
+    let escaped = json_esc(formatted);
     println!("{{\n  \"width\": {width},\n  \"hash_hex\": \"{hash_hex}\",\n  \"node_count\": {node_count},\n  \"root\": {root},");
     if let Some(s) = syn {
         let idx: Vec<String> = s.indexmap.iter().map(u32::to_string).collect();
