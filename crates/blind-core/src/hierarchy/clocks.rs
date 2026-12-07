@@ -503,7 +503,11 @@ pub fn try_eval_payment_calendar(
     }))
 }
 
-fn build_child_orbit(child: &RegionIr, sub_in: &[Nat], child_sv: usize) -> Option<ChildOrbit> {
+pub(crate) fn build_child_orbit(
+    child: &RegionIr,
+    sub_in: &[Nat],
+    child_sv: usize,
+) -> Option<ChildOrbit> {
     let ops = child.flat_ops()?;
     if child.width > 24 || ops.len() > 96 {
         return None;
@@ -583,6 +587,56 @@ impl<'a> ClockQuery<'a> {
         Ok(res.values[self.paid_slot].clone())
     }
 
+    fn ray_first_tick_reaching(&self, wanted: &Nat, horizon: &Nat) -> Option<Option<Nat>> {
+        let ops = self.driver_region.flat_ops()?;
+        if ops.len() > 64 || self.driver_region.width > 32 {
+            return None;
+        }
+        let (mut at, mut st) = (Nat::ZERO, self.driver_init.to_vec());
+        if &st[self.paid_slot] >= wanted {
+            return Some(Some(Nat::ZERO));
+        }
+        let dz = |a: &Nat, b: &Nat| SignedInt::from_nat(a).sub_ref(&SignedInt::from_nat(b));
+        for _ in 0..6 {
+            if &at >= horizon {
+                return Some(None);
+            }
+            let rem = horizon.sub_checked(&at).unwrap();
+            let mut next = st.clone();
+            step_ops_nat(ops, &mut next);
+            let d: Vec<_> = next.iter().zip(&st).map(|(a, b)| dz(a, b)).collect();
+            if d[self.paid_slot].is_negative() {
+                return None;
+            }
+            if let Some(mk) = rem.sub_u64_checked(1).filter(|x| !x.is_zero()) {
+                if let Some(len) = verify_linear_jump(ops, &st, &d, &mk) {
+                    let cur_paid = &st[self.paid_slot];
+                    if let Some(rate) = d[self.paid_slot].to_nat().filter(|r| !r.is_zero()) {
+                        let end_paid = cur_paid.add_ref(&rate.mul_ref(&len));
+                        if &end_paid >= wanted {
+                            let need = wanted.sub_checked(cur_paid).unwrap_or(Nat::ZERO);
+                            let (q, r) = need.div_rem(&rate);
+                            let off = if r.is_zero() { q } else { q.add_u64(1) };
+                            return Some(Some(at.add_ref(&off)));
+                        }
+                    }
+                    let lz = SignedInt::from_nat(&len);
+                    for (sv, di) in st.iter_mut().zip(&d) {
+                        *sv = SignedInt::from_nat(sv).add_ref(&di.mul_ref(&lz)).to_nat()?;
+                    }
+                    at = at.add_ref(&len);
+                    continue;
+                }
+            }
+            st = next;
+            at = at.add_u64(1);
+            if &st[self.paid_slot] >= wanted {
+                return Some(Some(at));
+            }
+        }
+        (&at == horizon).then_some(None)
+    }
+
     pub fn first_tick_reaching(
         &self,
         pool: &mut Pool,
@@ -592,6 +646,11 @@ impl<'a> ClockQuery<'a> {
     ) -> Result<Option<Nat>, EvalError> {
         if wanted.is_zero() {
             return Ok(Some(Nat::ZERO));
+        }
+        if lo.is_zero() && horizon.to_u64().is_none_or(|h| h >= 16) {
+            if let Some(hit) = self.ray_first_tick_reaching(wanted, horizon) {
+                return Ok(hit);
+            }
         }
         let mut hi = horizon.clone();
         if lo >= hi {

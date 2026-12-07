@@ -1,5 +1,9 @@
 #[path = "feedback.rs"]
 pub mod feedback;
+#[path = "feedback_clock.rs"]
+pub mod feedback_clock;
+#[path = "feedback_split.rs"]
+pub mod feedback_split;
 #[path = "l2_compose.rs"]
 pub mod l2_compose;
 #[path = "lower.rs"]
@@ -778,7 +782,11 @@ pub(crate) fn step_symbolic_ops(
             shrink_horizon(k_safe, &diff, cap);
             let pick_s0 = !diff.c[0].is_positive();
             if let Some(tr) = trace.as_deref_mut() {
-                tr.push(u8::from(pick_s0));
+                tr.push(if diff.is_identically_zero() {
+                    2
+                } else {
+                    u8::from(pick_s0)
+                });
             }
             let min_poly = if pick_s0 {
                 cur[s0].clone()

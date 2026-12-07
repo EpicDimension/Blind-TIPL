@@ -535,6 +535,24 @@ pub(crate) fn eval_pure_d0_poly_or_tree(
     }
 }
 
+fn trace_compat(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| x == y || x == 2 || y == 2)
+}
+
+fn trace_merge(acc: &mut [u8], rhs: &[u8]) -> bool {
+    if acc.len() != rhs.len() {
+        return false;
+    }
+    for (a, &b) in acc.iter_mut().zip(rhs) {
+        if *a == 2 {
+            *a = b;
+        } else if b != 2 && *a != b {
+            return false;
+        }
+    }
+    true
+}
+
 fn affine_step(
     ops: &[CompactOp],
     s: &mut [NewtonPoly],
@@ -554,7 +572,7 @@ fn try_affine_flat_delta_from_base(
     sx: &mut SymCtx<'_>,
 ) -> Option<(Vec<NewtonPoly>, NewtonPoly)> {
     let (deg, mut ks1, mut n1) = (sx.deg, sx.ks.clone(), base.to_vec());
-    let tr0 = affine_step(ops, &mut n1, &mut ks1, sx.cap)?;
+    let mut tr0 = affine_step(ops, &mut n1, &mut ks1, sx.cap)?;
     if n1 == base {
         gl.is_none_or(|g| check_nonneg(&[base[g].clone()], &mut ks1, sx.cap, true))
             .then_some(())?;
@@ -567,7 +585,8 @@ fn try_affine_flat_delta_from_base(
         .any(|dv| !dv.is_identically_zero() && td(dv) + td(t_rem) > deg))
     .then_some(())?;
     let mut n2 = n1.clone();
-    let ok2 = affine_step(ops, &mut n2, &mut ks1, sx.cap)? == tr0
+    let tr1 = affine_step(ops, &mut n2, &mut ks1, sx.cap)?;
+    let ok2 = trace_merge(&mut tr0, &tr1)
         && n2
             .iter()
             .zip(&n1)
@@ -606,7 +625,8 @@ fn try_affine_flat_delta_from_base(
         base.iter().zip(&d).map(|(bv, dv)| one(bv, dv)).collect()
     };
     let mut last_s = step_lin(&sub_one_poly(&done_rem, &mut ks1, sx.cap)?)?;
-    (affine_step(ops, &mut last_s, &mut ks1, sx.cap)? == tr0).then_some(())?;
+    let tr_last = affine_step(ops, &mut last_s, &mut ks1, sx.cap)?;
+    trace_compat(&tr0, &tr_last).then_some(())?;
     let out = step_lin(&done_rem)?;
     check_nonneg(&out, &mut ks1, sx.cap, false).then_some(())?;
     *sx.ks = ks1;
