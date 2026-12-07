@@ -29,6 +29,82 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
 .\target\release\blind.exe census --start 1 --count 1000000 --quotient
 ```
 
+## Verified v1.2.0 Final Gate Census, Full Benchmarks & Blind-A3 v8 Comparison
+
+Measured on merged `master` (`blind.exe` v1.2.0 release build + `blind_a4._core` PyO3 `abi3-py310` native extension + `python -B benchmarks/run.py --mode full` + `python -B benchmarks/compare_a3.py --mode full` + 6×1M censuses + `cargo test --workspace --release` + 56/56 PyO3 & 56/56 `BLIND_A4_FORCE_CTYPES=1` Python tests) across Waves 21–26:
+
+### 6×1M Censuses (`v1.2.0`, Zero Decode Errors)
+
+- **L0 `1..1,000,000`:** **`17.32 ms` (`57,751,725 PIDs/s`, `25.6x` faster than `v1.1.0`)**, **`100.0000%` covered** — `GeneralL0` **`7 -> 0` (`-100.00%`)** (`7 ConeClosedL0`, `173 GradedKerFaceL0`).
+- **L0 32-bit Tail `1M` (`4,293,967,296`):** **`80.50 ms` (`12,422,916 PIDs/s`, `5.90x` faster than `v1.1.0`)**, `GeneralL0` **`843 -> 181` (`-78.53%`, `99.9819%` covered)** (`662 ConeClosedL0`, `2,910 GradedKerFaceL0`, `30 OuterD0QuotientL0`).
+- **L0 64-bit Tail `1M` (`18,446,744,073,708,551,616`):** **`721.34 ms` (`1,386,313 PIDs/s`, `1.43x` faster than `v1.1.0`)**, `GeneralL0` **`7,417 -> 2,047` (`-72.40%`, `99.7953%` covered)** (`5,370 ConeClosedL0`, `10,906 GradedKerFaceL0`, `537 OuterD0QuotientL0`).
+- **Canonical `1..1,000,000` + Quotient:** **`300.00 ms` (`3,333,313 PIDs/s`, `1.56x` faster than `v1.1.0`)**, **`100.0000%` covered** — **`0 GeneralHierarchical` & `0 GeneralL0`** (`AutonomousCalls 169,963`, `BoundedMacroL0 138,616`, `PureD0Tree 102,965`, `ConstantTimerLinear 1,619`, `FinitePrefixController 1,136`, `PartialAutonomousCalls 34`, `GradedKerFaceL0 26`), `PureD0Unguarded` `15.75x`, `GuardFlowD0` ROBDD `1.81x`.
+- **Canonical 32-bit Tail `1M` + Quotient:** **`494.03 ms` (`2,024,178 PIDs/s`, `1.36x` faster than `v1.1.0`)**, `GeneralHierarchical` **`850 -> 441` (`-48.12%`, `0.04%` of total)** (`BoundedMacroL0 301,331`, `FinitePrefixController 5,948`, `PartialAutonomousCalls 679`), `GeneralL0` **`201 -> 49` (`-75.62%`, `0.0049%` of total)** (`152 ConeClosedL0`), `PureD0Unguarded` `9.43x`, `GuardFlowD0` `1.67x`.
+- **Canonical 64-bit Tail `1M` + Quotient:** **`1,500.95 ms` (`666,245 PIDs/s`)**, `GeneralHierarchical` **`7,875 -> 3,354` (`-57.41%`, `0.34%` of total)** (`BoundedMacroL0 514,077`, `FinitePrefixController 25,576`, `PartialAutonomousCalls 1,448`), `GeneralL0` **`1,365 -> 428` (`-68.64%`, `0.04%` of total)** (`937 ConeClosedL0`), `PureD0Unguarded` `6.11x`, `GuardFlowD0` `1.71x`.
+
+### North Star `benchmarks/run.py --mode full` vs v1.1.0 (`Overall Geomean Speedup: 2.077x`, 0 Suite Regressions `> 2%`)
+
+- **Suite Geomeans vs `v1.1.0`:** `d0_core` **`0.991x`**, `l0_deltas` **`1.545x`**, `hierarchy_xd` **`4.370x`**, `mnemotechnics` **`2.058x`**, `throughput_corpus` **`0.999x`**.
+
+| Suite | Case | p50 (us) | p95 (us) | Speedup vs v1.1.0 | Extra |
+|---|---|---:|---:|---:|---|
+| d0_core | pid7_hot_stop | 0.40 | 0.70 | 1.00x | |
+| d0_core | fib_2x2_T200_bigint | 1.00 | 1.20 | 1.00x | |
+| d0_core | guard_flow_cycle_T1e9 | 0.70 | 0.80 | 1.00x | |
+| d0_core | perm_12_cycle_T1e9 | 1.20 | 1.30 | 1.08x | |
+| d0_core | d0_scc_12var_T1e9 | 2.15 | 2.40 | 0.88x | |
+| l0_deltas | pid1771_T1e12_stop | 2.60 | 2.70 | 1.15x | |
+| l0_deltas | loops_1879_2402_2420_T500 | 2.20 | 2.40 | **5.86x** | Wave 21 `scc_dag` + `res_fast` |
+| l0_deltas | quadratic_induction_T1e6 | 8.40 | 9.50 | 1.01x | |
+| l0_deltas | dormant_delta_d0_wake_T5183 | 53.75 | 56.90 | 1.08x | |
+| l0_deltas | dormant_delta_crt_1M_steps | 77.90 | 82.50 | **1.19x** | |
+| hierarchy_xd | xd_divmod_1e9_7 | 2.60 | 3.60 | **1.38x** | |
+| hierarchy_xd | script_arithmetic.xd | 11.20 | 13.10 | **17.89x** | Deferred `Path.resolve` + AST cache |
+| hierarchy_xd | xd_triangular_100k | 3.10 | 7.90 | 0.84x | |
+| hierarchy_xd | xd_binomial_inv2_5e9 | 2.50 | 2.80 | 0.80x | |
+| hierarchy_xd | script_binomial_inverse.xd | 9.80 | 10.20 | **19.25x** | Deferred `Path.resolve` + AST cache |
+| hierarchy_xd | xd_stern_brocot_1e9_7 | 3.00 | 3.30 | **1.90x** | |
+| hierarchy_xd | script_stern_brocot.xd | 10.10 | 10.80 | **17.17x** | Deferred `Path.resolve` + AST cache |
+| hierarchy_xd | script_counter_machine.xd | 13.00 | 13.90 | **12.74x** | Deferred `Path.resolve` + AST cache |
+| mnemotechnics | 50_pids_cold_cook_and_save | 1917.60 | 1917.60 | 0.96x | RAM=56.8 KiB (`-11.5%`), Disk=2.9 KiB |
+| mnemotechnics | 50_pids_warm_ram_eval | 92.95 | 98.60 | 1.04x | RAM=56.8 KiB, Disk=2.9 KiB |
+| mnemotechnics | 50_pids_sqlite_wal_reload_eval | 965.90 | 1076.10 | 0.96x | RAM=56.8 KiB, Disk=2.9 KiB |
+| mnemotechnics | 50_plus_10_incremental_delta_save | 2274.40 | 2476.00 | **5.67x** | `NO_CKPT_ON_CLOSE` WAL v5 |
+| mnemotechnics | attached_wal_incremental_flush_10 | 1600.70 | 1863.50 | **6.82x** | `NO_CKPT_ON_CLOSE` WAL v5 |
+| throughput_corpus | 200_mixed_pids_analyze_eval_T5 | 134.60 | 143.50 | 1.00x | RAM=146.5 KiB (`-25.3%`), **1,485,884 PIDs/s** |
+
+### Full `Blind-A3 v8` Head-to-Head (`compare_a3.py --mode full`, **`9.65x` Geomean, `27/27` Parity OK, `0` Timeouts**)
+
+| Suite | Case | Blind-A4 p50 (us) | Blind-A3 p50 (us) | Speedup A4/A3 | Status |
+|---|---|---:|---:|---:|---|
+| core | pid7_T2_stop0 | 0.40 | 2.90 | 7.25x | parity OK |
+| core | v6_12var_T1_ones | 0.50 | 4.30 | 8.60x | parity OK |
+| core | fib_2x2_T200 | 1.10 | 3.30 | 3.00x | parity OK |
+| core | d0_scc_12var_T1e9 | 2.00 | 4.80 | 2.40x | parity OK |
+| core | unipotent_12var_T2p96 | 10.40 | 12.70 | 1.22x | parity OK |
+| core | unipotent_12var_T2p512 | 17.10 | 16.90 | 0.99x | parity OK |
+| core | pid1771_T1e12_stop2 | 2.80 | 31.60 | 11.29x | parity OK |
+| core | xd_divmod_1e9_7 | 4.40 | 112.10 | **25.48x** | parity OK |
+| core | xd_stern_brocot_1e9_7 | 3.20 | 356.20 | **111.31x** | parity OK |
+| a3_hard | l0_18446744073689374622_T1e6 | 1.50 | 67.60 | **45.07x** | parity OK |
+| a3_hard | l0_18446744073689374622_T1e18 | 1.50 | 69.50 | **46.33x** | parity OK |
+| a3_hard | l0_frontier_slice_T1e6 | 0.30 | 0.90 | 3.00x | parity OK |
+| a3_hard | coexist_1039958 | 0.90 | 26.60 | **29.56x** | parity OK |
+| a3_hard | coexist_5535814 | 0.90 | 23.20 | **25.78x** | parity OK |
+| a3_hard | pay_ring_T2p96 | 2.30 | 8.20 | 3.57x | parity OK |
+| a3_hard | pay_siblings | 3.60 | 9.80 | 2.72x | parity OK |
+| a3_hard | fb_variable_T2p64 | 16.60 | 160.30 | 9.66x | parity OK |
+| a3_hard | fb_coupled_T1e6 | 3.00 | 34.40 | **11.47x** | parity OK |
+| a3_hard | fb_guard_cut_returns_partial | 13.40 | 79.00 | 5.90x | parity OK |
+| a3_hard | fb_large_interior_cut_replenish | 15.50 | 80.50 | 5.19x | parity OK |
+| a3_hard | fb_root_samples_nested | 33.40 | 153.50 | **4.60x** | parity OK |
+| a3_hard | clk_rearmed_T2p96 | 21.70 | 472.20 | **21.76x** | parity OK |
+| a3_hard | clk_recharge_T2p96 | 9.80 | 24.30 | 2.48x | parity OK |
+| a3_hard | tanda4_alt_2p96 | 2.40 | 100.85 | **42.02x** | parity OK |
+| a3_hard | stop_dag_10279_T2p96 | 1.60 | 37.40 | **23.37x** | parity OK |
+| a3_hard | stop_dag_1633_T2p96 | 1.50 | 36.10 | **24.07x** | parity OK |
+| a3_hard | pos_fir_h4_T100 | 24.40 | 585.00 | **23.98x** | parity OK |
+
 ## Verified v1.1.0 Gate 20 Census, Full Benchmarks & Blind-A3 v8 Comparison
 
 Measured on merged `master` (`blind.exe` v1.1.0 release build + `blind_a4._core` PyO3 `abi3-py310` native extension + `python -B benchmarks/run.py --mode full` + `python -B benchmarks/compare_a3.py --mode full` + 6×1M censuses + 180-PID `GeneralL0` parity audit) across Waves 17–20:

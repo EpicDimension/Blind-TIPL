@@ -66,11 +66,17 @@ Following `v1.1.0` (ADR 0011), six architectural opportunities remained across W
 4. **Zero-Bloat & `< 1,000` LOC Discipline:** Zero new external crate dependencies; every tracked `.rs`, `.py`, and `.html` file remains strictly `< 1,000` raw lines, `wasm32-unknown-unknown` builds clean, and PyO3 + `BLIND_A4_FORCE_CTYPES=1` maintain 100% parity.
 
 ## Consequences & Final `v1.2.0` Gate Metrics
-- **Gate A Verified Highlights (`master` `2422f55`):**
-  - Whole `.xd` scripts (p50): `script_arithmetic.xd` **`10.10 us`**, `script_binomial_inverse.xd` **`8.40 us`**, `script_stern_brocot.xd` **`9.60 us`**, `script_counter_machine.xd` **`13.20 us`**.
-  - Incremental WAL v5 (p50): `50_plus_10_incremental_delta_save` **`2.69 ms`**, `attached_wal_incremental_flush_10` **`2.12 ms`**.
-  - Warm hierarchy spot-checks: `tanda4_alt_2p96` **`2.23 us`** (PyO3) / **`1.66 us`** (Rust), `PID 4293974908` `T=2^96` **`1.41 us`** (PyO3) / **`0.77 us`** (Rust).
-- **Final `v1.2.0` Full Benchmarks (`benchmarks/run.py --mode full`):** `TBD (filled by Final v1.2.0 Gate)`
-- **Final `v1.2.0` Head-to-Head vs `Blind-A3` (`benchmarks/compare_a3.py --mode full`):** `TBD (filled by Final v1.2.0 Gate)`
-- **Final `v1.2.0` 6×1M Census Tables (Canonical + L0 across `1..1M`, 32-bit tail, 64-bit tail):** `TBD (filled by Final v1.2.0 Gate)`
-- Complete measured tables will be recorded in [`docs/BENCHMARKS.md`](../BENCHMARKS.md).
+- **Final `v1.2.0` Full Benchmarks (`benchmarks/run.py --mode full` vs `v1.1.0`, `2.077x` overall geomean, `0` suite regressions `> 2%`):**
+  - Suite geomeans: `d0_core` `0.991x`, `l0_deltas` **`1.545x`** (`loops_1879_2402_2420_T500` `12.90 -> 2.20 us`, `5.86x`), `hierarchy_xd` **`4.370x`** (whole `.xd` scripts `165–200 us -> 9.8–13.0 us`, `12.7x–19.3x`), `mnemotechnics` **`2.058x`** (`50_plus_10_incremental_delta_save` `12.90 -> 2.27 ms`, `5.67x`; `attached_wal_incremental_flush_10` `10.92 -> 1.60 ms`, `6.82x`; RAM `64.2 -> 56.8 KiB`, `-11.5%`), `throughput_corpus` `0.999x` (`134.60 us`, `1.486M PIDs/s`, RAM `196.0 -> 146.5 KiB`, `-25.3%`).
+- **Final `v1.2.0` Head-to-Head vs `Blind-A3 v8` (`benchmarks/compare_a3.py --mode full`):**
+  - **`27/27` parity OK, `0` timeouts, Geometric mean speedup (A4/A3): `9.65x`** (up from `5.92x` in `v1.1.0`).
+  - Highlights: `tanda4_alt_2p96` **`2.40 us`** (`42.02x` vs A3, `21.1x` vs `v1.1.0`), `pos_fir_h4_T100` **`24.40 us`** (`23.98x` vs A3, `4.75x` vs `v1.1.0`), `fb_root_samples_nested` **`33.40 us`** (`4.60x` vs A3), `l0_18446744073689374622_T1e6`/`T1e18` **`1.50 us`** (`45.1x`/`46.3x` vs A3), `coexist_1039958`/`5535814` **`0.90 us`** (`29.6x`/`25.8x` vs A3).
+- **Final `v1.2.0` 6×1M Censuses (`blind.exe census`, zero decode errors):**
+  - **L0 `1..1M`:** **`17.32 ms` (`57.75M PIDs/s`, `25.6x` vs `v1.1.0`)**, **`0 GeneralL0` (`100.0000%` closed)** (`7 ConeClosedL0`).
+  - **L0 32-bit (`4,293,967,296..+1M`):** **`80.50 ms` (`12.42M PIDs/s`, `5.90x` vs `v1.1.0`)**, `GeneralL0` **`843 -> 181` (`-78.53%`, `99.9819%` closed)** (`662 ConeClosedL0`).
+  - **L0 64-bit (`18,446,744,073,708,551,616..+1M`):** **`721.34 ms` (`1.39M PIDs/s`, `1.43x` vs `v1.1.0`)**, `GeneralL0` **`7,417 -> 2,047` (`-72.40%`, `99.7953%` closed)** (`5,370 ConeClosedL0`).
+  - **Canonical `1..1M` `--quotient`:** **`300.00 ms` (`3.33M PIDs/s`, `1.56x` vs `v1.1.0`)**, **`0 GeneralHierarchical` & `0 GeneralL0` (`100.0000%` closed)**.
+  - **Canonical 32-bit `--quotient`:** **`494.03 ms` (`2.02M PIDs/s`, `1.36x` vs `v1.1.0`)**, `GeneralHierarchical` **`850 -> 441` (`-48.12%`)**, `GeneralL0` **`201 -> 49` (`-75.62%`)**.
+  - **Canonical 64-bit `--quotient`:** **`1,500.95 ms` (`666k PIDs/s`)**, `GeneralHierarchical` **`7,875 -> 3,354` (`-57.41%`)**, `GeneralL0` **`1,365 -> 428` (`-68.64%`)**.
+- **Test & Static Verification:** `0` tracked `.rs`/`.py`/`.html` files `>= 1,000` LOC (max `998`), `ruff check .`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `wasm32-unknown-unknown`, `cargo test --workspace --release -- --test-threads=1` (100% PASS), Python `unittest` **56/56 PASS (0 skips)** under both PyO3 and `BLIND_A4_FORCE_CTYPES=1`.
+- Complete measured tables are recorded in [`docs/BENCHMARKS.md`](../BENCHMARKS.md).
