@@ -351,6 +351,7 @@ pub(crate) enum EvictKey {
     GuardedD0([u8; 16]),
     LowerPlan(IrHash),
     ProjCycle(IrHash),
+    L0Plan(IrHash),
 }
 
 pub(crate) struct PoolQCtx<'a> {
@@ -367,6 +368,7 @@ pub(crate) struct PoolQCtx<'a> {
 pub(super) struct EvictHeap {
     heap: BinaryHeap<Reverse<(u64, EvictKey)>>,
     pub(super) qcache: HierQuotientCache,
+    pub(super) l0_plans: super::l0_cache::L0PlanCache,
 }
 
 impl EvictHeap {
@@ -417,6 +419,7 @@ impl Pool {
             + self.power_cache.plans.len()
             + self.power_cache.products.len()
             + self.evict_heap.qcache.len()
+            + self.evict_heap.l0_plans.len()
     }
 
     #[inline]
@@ -514,6 +517,7 @@ impl Pool {
         push_all!(self.evict_heap.qcache.guarded_d0, EvictKey::GuardedD0);
         push_all!(self.evict_heap.qcache.lower_plans, EvictKey::LowerPlan);
         push_all!(self.evict_heap.qcache.proj_cycles, EvictKey::ProjCycle);
+        push_all!(self.evict_heap.l0_plans.entries, EvictKey::L0Plan);
         for (&id, key) in &self.power_cache.product_ids {
             if let Some(pe) = self.power_cache.products.get(key) {
                 items.push(Reverse((pe.last_used, EvictKey::PowerProduct(id))));
@@ -611,6 +615,7 @@ impl Pool {
                 EvictKey::GuardedD0(k) => evict_m!(self.evict_heap.qcache.guarded_d0, k),
                 EvictKey::LowerPlan(h) => evict_m!(self.evict_heap.qcache.lower_plans, h),
                 EvictKey::ProjCycle(h) => evict_m!(self.evict_heap.qcache.proj_cycles, h),
+                EvictKey::L0Plan(h) => evict_m!(self.evict_heap.l0_plans.entries, h),
             };
             self.tracked_bytes = self.tracked_bytes.saturating_sub(removed_bytes);
             self.stats.evictions += 1;

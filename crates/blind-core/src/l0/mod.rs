@@ -2,6 +2,7 @@ pub mod bounds;
 pub mod dynamic;
 pub mod pair;
 pub mod phase;
+pub mod plan;
 pub mod poly_roots;
 pub mod positive_fir;
 pub mod resources;
@@ -15,6 +16,7 @@ pub use bounds::{
 pub use dynamic::{eval_l0_dynamic, fit_newton_if_exact, NewtonPoly};
 pub use pair::try_eval_synchronized_pair;
 pub use phase::eval_l0_collaborative;
+pub use plan::{DeltaPlan, DormantPlan, L0Plan, L0PlanExt, L0PlanKind, PostPass1};
 pub use positive_fir::{try_shortcut_reservoir_step, PositiveFirClock};
 pub use resources::{eval_l0_component, eval_pure_d0};
 pub use returns::try_eval_finite_returns;

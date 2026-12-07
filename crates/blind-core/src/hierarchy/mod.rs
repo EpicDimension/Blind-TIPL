@@ -14,7 +14,6 @@ use blind_ir::{
 use smallvec::SmallVec;
 
 use crate::hierarchy::lift::{collect_item_vars, compute_written_vars, has_no_duplicates};
-use crate::l0::eval_l0_collaborative;
 use crate::literal::{check_state_budget, step_ops_nat, try_step_ops_u64};
 use crate::pool::Pool;
 use crate::types::{EvalError, EvalResult, StopResult};
@@ -251,15 +250,7 @@ fn eval_flat_cached(
     if !region.has_deltas && !region.has_guards {
         return pool.eval_pure_d0_cached(h, ops, w, initial, steps, stop_variable);
     }
-    eval_l0_collaborative(
-        ops,
-        w,
-        initial,
-        steps,
-        stop_variable,
-        &budget,
-        pool.config().enable_dynamic_induction,
-    )
+    pool.eval_l0_cached(region, ops, initial, steps, stop_variable)
 }
 
 fn eval_single_component(
