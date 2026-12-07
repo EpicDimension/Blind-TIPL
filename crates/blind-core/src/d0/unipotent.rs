@@ -150,11 +150,12 @@ impl UnipotentPlan {
         let max_k = steps.to_u64().map_or(d, |t| (t as usize).min(d));
         let (mut out, mut cur, mut next) = (x.to_vec(), x.to_vec(), vec![Nat::ZERO; self.width]);
         let mut binom = Nat::ONE;
+        let mut factor = steps.clone();
         for k in 1..=max_k {
             if !self.mul_n(&cur, &mut next, b)? {
                 break;
             }
-            binom = next_binomial(steps, k, &binom, b)?;
+            step_binomial_in_place(steps, k, &mut factor, &mut binom, b)?;
             for &r in &self.active_rows {
                 add_prod(&mut out[r as usize], &binom, &next[r as usize], b)?;
             }
@@ -185,10 +186,22 @@ impl UnipotentPlan {
 #[inline]
 fn add_prod(acc: &mut Nat, a: &Nat, b: &Nat, budget: &BitBudget) -> Res<()> {
     if !a.is_zero() && !b.is_zero() {
-        match (a.is_one(), b.is_one()) {
-            (true, _) => acc.add_assign_owned(b),
-            (_, true) => acc.add_assign_owned(a),
-            _ => acc.add_assign_owned(&a.checked_mul_budget(b, budget)?),
+        if let Some(bv) = b.to_u64() {
+            let min_bits = a
+                .bit_len()
+                .saturating_add((64 - bv.leading_zeros()) as u64)
+                .saturating_sub(1);
+            budget.check_value_bits(min_bits)?;
+            acc.add_mul_u64_assign(a, bv);
+        } else if let Some(av) = a.to_u64() {
+            let min_bits = b
+                .bit_len()
+                .saturating_add((64 - av.leading_zeros()) as u64)
+                .saturating_sub(1);
+            budget.check_value_bits(min_bits)?;
+            acc.add_mul_u64_assign(b, av);
+        } else {
+            acc.add_assign_val(a.checked_mul_budget(b, budget)?);
         }
         budget.check_value_bits(acc.bit_len())?;
     }
@@ -214,11 +227,8 @@ fn mul_row_u64(row: &[(u32, u32, u64)], cur: &[Nat], b: &BitBudget) -> Res<Nat> 
     Ok(Nat::from_u128(acc))
 }
 
-pub(crate) fn next_binomial(s: &Nat, k: usize, prev: &Nat, b: &BitBudget) -> Res<Nat> {
-    if k == 1 {
-        b.check_value_bits(s.bit_len())?;
-        return Ok(s.clone());
-    }
+#[inline]
+fn check_binomial_budget(s: &Nat, k: usize, b: &BitBudget) -> Res<()> {
     if let Some(lim) = b.max_value_bits {
         if s.bit_len().saturating_mul(k as u64) > lim {
             let ke = s.sub_u64_checked(k as u64).unwrap_or(Nat::ZERO);
@@ -231,11 +241,27 @@ pub(crate) fn next_binomial(s: &Nat, k: usize, prev: &Nat, b: &BitBudget) -> Res
             }
         }
     }
-    let f = s.sub_u64_checked((k - 1) as u64).unwrap();
-    let (next, rem) = prev.mul_ref(&f).div_rem_u64(k as u64);
-    debug_assert_eq!(rem, 0);
-    b.check_value_bits(next.bit_len())?;
-    Ok(next)
+    Ok(())
+}
+
+fn step_binomial_in_place(
+    s: &Nat,
+    k: usize,
+    factor: &mut Nat,
+    binom: &mut Nat,
+    b: &BitBudget,
+) -> Res<()> {
+    if k == 1 {
+        b.check_value_bits(s.bit_len())?;
+        *binom = s.clone();
+        return Ok(());
+    }
+    check_binomial_budget(s, k, b)?;
+    factor.sub_u64_assign(1);
+    binom.mul_assign_ref(factor);
+    binom.div_u64_assign(k as u64);
+    b.check_value_bits(binom.bit_len())?;
+    Ok(())
 }
 
 pub fn try_apply_unipotent_power(
@@ -294,5 +320,30 @@ mod tests {
         assert!(matches!(bplan.edges, SparseEdges::Nat(_)));
         let exp = bmat.apply_binary_power_vec(&bx, &n(10), &b).unwrap();
         assert_eq!(bplan.apply_vec(&bx, &n(10), &b).unwrap(), exp);
+
+        // Warm timing on exact compare_a3 `unipotent_12var_T2p96` / `T2p512` 11x11 Jordan core
+        let mut jd = vec![Nat::ZERO; 121];
+        for i in 0..11 {
+            jd[i * 11 + i] = Nat::ONE;
+            if i + 1 < 11 {
+                jd[(i + 1) * 11 + i] = Nat::ONE;
+            }
+        }
+        let jplan = UnipotentPlan::detect(&NatMatrix::from_dense(11, 11, jd)).unwrap();
+        let jx = vec![Nat::ONE; 11];
+        let iters = 500u32;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let out = jplan.apply_vec(&jx, &t96, &b).unwrap();
+            std::hint::black_box(out);
+        }
+        let us96 = t0.elapsed().as_nanos() as u64 / (u64::from(iters) * 1000);
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let out = jplan.apply_vec(&jx, &t512, &b).unwrap();
+            std::hint::black_box(out);
+        }
+        let us512 = t1.elapsed().as_nanos() as u64 / (u64::from(iters) * 1000);
+        eprintln!("[wave19-bigint] unipotent_12var_T2p96={us96}us, T2p512={us512}us");
     }
 }

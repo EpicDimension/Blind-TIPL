@@ -115,19 +115,7 @@ impl Nat {
 
     #[inline]
     pub fn add_assign_ref(&mut self, rhs: &Self) {
-        match (self, rhs) {
-            (Self::Small(a), Self::Small(b)) => {
-                if let Some(sum) = a.checked_add(*b) {
-                    *a = sum;
-                } else {
-                    let sum = (*a as u128) + (*b as u128);
-                    *self_rebind_big(a) = Self::from_u128(sum);
-                }
-            }
-            (lhs, rhs) => {
-                *lhs = lhs.add_ref(rhs);
-            }
-        }
+        self.add_assign_owned(rhs);
     }
 
     #[inline]
@@ -265,9 +253,69 @@ impl Nat {
         match self {
             Self::Small(a) => (Self::Small(a / divisor), a % divisor),
             Self::Big(b) => {
-                let d = BigUint::from(divisor);
-                let (q, r) = b.div_rem(&d);
-                (Self::from_biguint(q), r.to_u64().unwrap_or(0))
+                if divisor == 1 {
+                    return (self.clone(), 0);
+                }
+                if divisor.is_power_of_two() {
+                    let shift = divisor.trailing_zeros();
+                    let low = b.iter_u64_digits().next().unwrap_or(0);
+                    let rem = low & (divisor - 1);
+                    return (Self::from_biguint(&**b >> shift), rem);
+                }
+                let rem = rem_biguint_u64(b, divisor);
+                let q = &**b / divisor;
+                (Self::from_biguint(q), rem)
+            }
+        }
+    }
+
+    /// In-place Euclidean division by `divisor > 0`, returning the remainder without
+    /// allocating a divisor or remainder `BigUint`.
+    #[inline]
+    pub fn div_rem_u64_assign(&mut self, divisor: u64) -> u64 {
+        assert!(divisor > 0, "division by zero");
+        match self {
+            Self::Small(a) => {
+                let r = *a % divisor;
+                *a /= divisor;
+                r
+            }
+            Self::Big(b) => {
+                if divisor == 1 {
+                    return 0;
+                }
+                let rem = rem_biguint_u64(b, divisor);
+                if divisor.is_power_of_two() {
+                    **b >>= divisor.trailing_zeros();
+                } else {
+                    **b /= divisor;
+                }
+                if let Some(s) = b.to_u64() {
+                    *self = Self::Small(s);
+                }
+                rem
+            }
+        }
+    }
+
+    /// In-place floor division by `divisor > 0` without computing remainder or allocating.
+    #[inline]
+    pub fn div_u64_assign(&mut self, divisor: u64) {
+        assert!(divisor > 0, "division by zero");
+        match self {
+            Self::Small(a) => *a /= divisor,
+            Self::Big(b) => {
+                if divisor == 1 {
+                    return;
+                }
+                if divisor.is_power_of_two() {
+                    **b >>= divisor.trailing_zeros();
+                } else {
+                    **b /= divisor;
+                }
+                if let Some(s) = b.to_u64() {
+                    *self = Self::Small(s);
+                }
             }
         }
     }
@@ -279,9 +327,9 @@ impl Nat {
         match (self, divisor) {
             (Self::Small(a), Self::Small(b)) => (Self::Small(a / b), Self::Small(a % b)),
             (Self::Small(_), Self::Big(_)) => (Self::ZERO, self.clone()),
-            (Self::Big(a), Self::Small(b)) => {
-                let (q, r) = a.div_rem(&BigUint::from(*b));
-                (Self::from_biguint(q), Self::from_biguint(r))
+            (Self::Big(_), Self::Small(b)) => {
+                let (q, r) = self.div_rem_u64(*b);
+                (q, Self::Small(r))
             }
             (Self::Big(a), Self::Big(b)) => {
                 let (q, r) = a.div_rem(b);
@@ -364,34 +412,188 @@ const fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
     a
 }
 
-// Helper for Small->Big promotion inside add_assign_ref without borrow-checker friction.
 #[inline]
-fn self_rebind_big(_: &mut u64) -> &mut Nat {
-    unreachable!()
+fn rem_biguint_u64(b: &BigUint, divisor: u64) -> u64 {
+    if divisor == 1 {
+        return 0;
+    }
+    if divisor.is_power_of_two() {
+        let low = b.iter_u64_digits().next().unwrap_or(0);
+        return low & (divisor - 1);
+    }
+    if divisor <= u32::MAX as u64 {
+        let mut rem: u64 = 0;
+        for limb in b.iter_u32_digits().rev() {
+            rem = ((rem << 32) | (limb as u64)) % divisor;
+        }
+        rem
+    } else {
+        let d = divisor as u128;
+        let mut rem: u128 = 0;
+        for limb in b.iter_u64_digits().rev() {
+            rem = ((rem << 64) | (limb as u128)) % d;
+        }
+        rem as u64
+    }
 }
 
 impl Nat {
     #[inline]
     pub fn add_assign_owned(&mut self, rhs: &Self) {
-        if let (Self::Small(a), Self::Small(b)) = (&mut *self, rhs) {
-            if let Some(sum) = a.checked_add(*b) {
-                *a = sum;
-                return;
+        match (self, rhs) {
+            (_, Self::Small(0)) => {}
+            (lhs @ Self::Small(0), r) => *lhs = r.clone(),
+            (lhs @ Self::Small(_), Self::Small(b)) => {
+                let Self::Small(a) = *lhs else { unreachable!() };
+                if let Some(sum) = a.checked_add(*b) {
+                    *lhs = Self::Small(sum);
+                } else {
+                    *lhs = Self::from_u128((a as u128) + (*b as u128));
+                }
             }
-            let sum = (*a as u128) + (*b as u128);
-            *self = Self::from_u128(sum);
+            (Self::Big(a), Self::Small(b)) => {
+                **a += *b;
+            }
+            (Self::Big(a), Self::Big(b)) => {
+                **a += &**b;
+            }
+            (lhs @ Self::Small(_), Self::Big(b)) => {
+                let Self::Small(a) = *lhs else { unreachable!() };
+                *lhs = Self::Big(Box::new(&**b + a));
+            }
+        }
+    }
+
+    /// In-place addition consuming `rhs` to reuse its `Box<BigUint>` when `self` is `Small`.
+    #[inline]
+    pub fn add_assign_val(&mut self, rhs: Self) {
+        match (self, rhs) {
+            (_, Self::Small(0)) => {}
+            (lhs @ Self::Small(0), r) => *lhs = r,
+            (lhs @ Self::Small(_), Self::Small(b)) => {
+                let Self::Small(a) = *lhs else { unreachable!() };
+                if let Some(sum) = a.checked_add(b) {
+                    *lhs = Self::Small(sum);
+                } else {
+                    *lhs = Self::from_u128((a as u128) + (b as u128));
+                }
+            }
+            (Self::Big(a), Self::Small(b)) => {
+                **a += b;
+            }
+            (Self::Big(a), Self::Big(b)) => {
+                **a += &*b;
+            }
+            (lhs @ Self::Small(_), Self::Big(mut b)) => {
+                let Self::Small(a) = *lhs else { unreachable!() };
+                *b += a;
+                *lhs = Self::Big(b);
+            }
+        }
+    }
+
+    /// In-place fused accumulate `self += base * factor` avoiding intermediate `Box` churn.
+    #[inline]
+    pub fn add_mul_u64_assign(&mut self, base: &Self, factor: u64) {
+        if factor == 0 || base.is_zero() {
             return;
         }
-        *self = self.add_ref(rhs);
+        if factor == 1 {
+            self.add_assign_owned(base);
+            return;
+        }
+        match (self, base) {
+            (Self::Big(acc), Self::Big(b)) => {
+                if factor == 2 {
+                    **acc += &**b;
+                    **acc += &**b;
+                } else {
+                    **acc += &**b * factor;
+                }
+            }
+            (Self::Big(acc), Self::Small(b)) => {
+                **acc += (*b as u128) * (factor as u128);
+            }
+            (lhs @ Self::Small(_), Self::Big(b)) => {
+                let Self::Small(a) = *lhs else { unreachable!() };
+                let mut prod = &**b * factor;
+                if a != 0 {
+                    prod += a;
+                }
+                *lhs = Self::Big(Box::new(prod));
+            }
+            (lhs @ Self::Small(_), Self::Small(b)) => {
+                let Self::Small(a) = *lhs else { unreachable!() };
+                let prod = (*b as u128) * (factor as u128);
+                if let Some(sum) = prod.checked_add(a as u128) {
+                    *lhs = Self::from_u128(sum);
+                } else {
+                    let mut big = BigUint::from(prod);
+                    big += a;
+                    *lhs = Self::Big(Box::new(big));
+                }
+            }
+        }
+    }
+
+    /// In-place multiplication `self *= rhs`, avoiding `Box` re-wrapping when `self` stays `Big`.
+    #[inline]
+    pub fn mul_assign_ref(&mut self, rhs: &Self) {
+        match (self, rhs) {
+            (Self::Small(0), _) | (_, Self::Small(1)) => {}
+            (lhs, Self::Small(0)) => *lhs = Self::ZERO,
+            (lhs @ Self::Small(1), r) => *lhs = r.clone(),
+            (lhs @ Self::Small(_), Self::Small(b)) => {
+                let Self::Small(a) = *lhs else { unreachable!() };
+                *lhs = match a.checked_mul(*b) {
+                    Some(prod) => Self::Small(prod),
+                    None => Self::from_u128((a as u128) * (*b as u128)),
+                };
+            }
+            (Self::Big(a), Self::Small(b)) => {
+                **a *= *b;
+            }
+            (Self::Big(a), Self::Big(b)) => {
+                **a *= &**b;
+            }
+            (lhs @ Self::Small(_), Self::Big(b)) => {
+                let Self::Small(a) = *lhs else { unreachable!() };
+                *lhs = Self::Big(Box::new(&**b * a));
+            }
+        }
+    }
+
+    /// In-place subtraction `self -= rhs` (panics on underflow), normalizing `Big -> Small`.
+    #[inline]
+    pub fn sub_u64_assign(&mut self, rhs: u64) {
+        match self {
+            Self::Small(a) => *a = a.checked_sub(rhs).expect("Nat underflow"),
+            Self::Big(a) => {
+                **a -= rhs;
+                if let Some(s) = a.to_u64() {
+                    *self = Self::Small(s);
+                }
+            }
+        }
     }
 
     #[inline]
     pub fn sub_assign_ref(&mut self, rhs: &Self) {
-        if let (Self::Small(a), Self::Small(b)) = (&mut *self, rhs) {
-            *a = a.checked_sub(*b).expect("Nat underflow");
-            return;
+        match (self, rhs) {
+            (Self::Small(a), Self::Small(b)) => {
+                *a = a.checked_sub(*b).expect("Nat underflow");
+            }
+            (Self::Small(_), Self::Big(_)) => panic!("Nat underflow"),
+            (lhs @ Self::Big(_), Self::Small(b)) => lhs.sub_u64_assign(*b),
+            (lhs @ Self::Big(_), Self::Big(b)) => {
+                let Self::Big(a) = lhs else { unreachable!() };
+                assert!(**a >= **b, "Nat underflow");
+                **a -= &**b;
+                if let Some(s) = a.to_u64() {
+                    *lhs = Self::Small(s);
+                }
+            }
         }
-        *self = self.sub_checked(rhs).expect("Nat underflow");
     }
 }
 
