@@ -2,9 +2,34 @@ use blind_bigint::Nat;
 use blind_core::d0::{MatrixHash, SupportGraph, SupportHash};
 use blind_core::Pool;
 use blind_ir::IrHash;
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
 use rustc_hash::FxHashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Upper bound on `-wal` size below which `SyncMode::Normal` skips auto-checkpoint on close.
+pub(crate) const WAL_NO_CKPT_LIMIT_BYTES: u64 = 4 * 1024 * 1024;
+
+pub(crate) fn wal_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push("-wal");
+    PathBuf::from(os)
+}
+
+/// Skip the ~9 ms synchronous close-time WAL auto-checkpoint when `SyncMode::Normal` is active
+/// and `<path>-wal` stays below `WAL_NO_CKPT_LIMIT_BYTES`. `SyncMode::Full` is never altered.
+pub(crate) fn configure_wal_close_policy(conn: &Connection, path: &Path, sync_mode: SyncMode) {
+    if sync_mode != SyncMode::Normal {
+        return;
+    }
+    let wal_len = std::fs::metadata(wal_path_for(path))
+        .ok()
+        .map_or(0, |m| m.len());
+    let _ = conn.set_db_config(
+        DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        wal_len < WAL_NO_CKPT_LIMIT_BYTES,
+    );
+}
 
 use crate::codec_bin::{
     decode_first_zero_key, decode_mask, decode_matrix, decode_orbit_node, decode_region,
@@ -23,6 +48,9 @@ use crate::schema::{
 use crate::select::{load_all_hier_entries, load_all_power_entries};
 use crate::{read_hash16, unix_now, DiskStats, StoreError};
 
+const PRAGMAS_NORMAL: &str = "PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 67108864;";
+const PRAGMAS_FULL: &str = "PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 67108864;";
+
 /// Fast SQLite WAL connection initializer:
 /// - Queries `PRAGMA user_version` first; if already `SCHEMA_VERSION` (5), skips all DDL.
 /// - Applies `synchronous`, `temp_store=MEMORY`, `cache_size`, and `mmap_size` BEFORE switching
@@ -34,13 +62,13 @@ pub(crate) fn init_connection_fast(
 ) -> Result<bool, StoreError> {
     conn.pragma_update(None, "busy_timeout", 5000)?;
     let current_ver: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let pragmas = format!(
-        "PRAGMA synchronous = {}; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 67108864;",
-        sync_mode.as_pragma()
-    );
+    let pragmas = match sync_mode {
+        SyncMode::Normal => PRAGMAS_NORMAL,
+        SyncMode::Full => PRAGMAS_FULL,
+    };
 
     if current_ver == SCHEMA_VERSION {
-        conn.execute_batch(&pragmas)?;
+        conn.execute_batch(pragmas)?;
         let jm: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         if !jm.eq_ignore_ascii_case("wal") {
             conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -66,7 +94,7 @@ pub(crate) fn init_connection_fast(
             "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 67108864;",
         )?;
     } else {
-        conn.execute_batch(&pragmas)?;
+        conn.execute_batch(pragmas)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
     }
     let tx = conn.unchecked_transaction()?;
@@ -81,10 +109,23 @@ pub(crate) fn init_connection_fast(
 }
 
 /// Fast read-only connection open for `Pool.load()` / `load_selected()` — skips DDL, write locks,
-/// and WAL auto-checkpointing on close.
+/// and WAL auto-checkpointing on close. When an uncheckpointed `<path>-wal` exists on disk, opens
+/// RW with `NO_CKPT_ON_CLOSE` + `PRAGMA query_only = ON` (falling back to `READ_ONLY` only if OS
+/// permissions reject RW) so SQLite can map `-shm` cleanly without checkpointing on close.
 pub(crate) fn open_readonly_fast(path: &Path) -> Result<Connection, StoreError> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags)?;
+    let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = if wal_path_for(path).exists() {
+        let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        match Connection::open_with_flags(path, rw_flags) {
+            Ok(c) => {
+                let _ = c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+                c
+            }
+            Err(_) => Connection::open_with_flags(path, ro_flags)?,
+        }
+    } else {
+        Connection::open_with_flags(path, ro_flags)?
+    };
     conn.execute_batch(
         "PRAGMA busy_timeout = 5000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 67108864;",
     )?;
@@ -410,7 +451,7 @@ pub(crate) fn save_pool_to_path_fast(
     pool: &mut Pool,
     delta_only: bool,
 ) -> Result<(DeltaSaveStats, usize), StoreError> {
-    let wal_exists = Path::new(&format!("{}-wal", path.display())).exists();
+    let wal_exists = wal_path_for(path).exists();
     let is_brand_new = !wal_exists
         && match std::fs::metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
@@ -436,6 +477,7 @@ pub(crate) fn save_pool_to_path_fast(
         // Switch header to WAL v2 (no -wal/-shm created; all data already in main .sqlite file).
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        configure_wal_close_policy(&conn, path, SyncMode::Normal);
         let payload_bytes = if r_hier == 0 {
             stats.written_bytes
         } else {
@@ -453,12 +495,37 @@ pub(crate) fn save_pool_to_path_fast(
     } else {
         st.save_pool_inner_stats(pool, false)?
     };
-    let payload_bytes = st.payload_bytes()?;
+    let payload_bytes = if delta_only && sync_mode == SyncMode::Normal {
+        st.payload_tracker
+            .borrow()
+            .payload_bytes
+            .unwrap_or(stats.written_bytes)
+    } else {
+        st.payload_bytes()?
+    };
     Ok((stats, payload_bytes))
 }
 
 /// Fast batched save inside a single transaction with zero-scan exact payload tracking on fresh DBs.
 pub(crate) fn save_pool_fast(
+    conn: &mut Connection,
+    tracker: &mut EntryTracker,
+    pt: &mut PayloadTracker,
+    pool: &mut Pool,
+    delta_only: bool,
+    skip_wal_hdr_sync: bool,
+) -> Result<DeltaSaveStats, StoreError> {
+    if skip_wal_hdr_sync {
+        conn.pragma_update(None, "synchronous", "OFF")?;
+    }
+    let res = save_pool_fast_inner(conn, tracker, pt, pool, delta_only);
+    if skip_wal_hdr_sync {
+        let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    }
+    res
+}
+
+fn save_pool_fast_inner(
     conn: &mut Connection,
     tracker: &mut EntryTracker,
     pt: &mut PayloadTracker,

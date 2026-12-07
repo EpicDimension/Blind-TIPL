@@ -13,14 +13,15 @@ use blind_ir::IrHash;
 use core::fmt;
 use rusqlite::{params, Connection};
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::codec_bin::{decode_matrix, decode_region};
 use crate::entries::EntryTracker;
 use crate::fast_io::{
-    init_connection_fast, load_into_pool_fast, open_readonly_fast, query_payload_bytes_fast,
-    query_stats_fast, save_pool_fast, save_pool_to_path_fast, PayloadTracker,
+    configure_wal_close_policy, init_connection_fast, load_into_pool_fast, open_readonly_fast,
+    query_payload_bytes_fast, query_stats_fast, save_pool_fast, save_pool_to_path_fast,
+    wal_path_for, PayloadTracker, WAL_NO_CKPT_LIMIT_BYTES,
 };
 pub(crate) use crate::schema::encode_limits;
 
@@ -92,6 +93,9 @@ pub(crate) fn read_hash16(bytes: &[u8], label: &str) -> Result<[u8; 16], StoreEr
 /// Versioned SQLite WAL disk store for canonical mathematical mnemotechnics.
 pub struct DiskStore {
     pub(crate) conn: Connection,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) sync_mode: SyncMode,
+    pub(crate) readonly: bool,
     pub(crate) tracker: RefCell<EntryTracker>,
     pub(crate) payload_tracker: RefCell<PayloadTracker>,
     last_delta: DeltaSaveStats,
@@ -103,15 +107,22 @@ impl DiskStore {
     }
 
     pub fn open_with_sync(path: impl AsRef<Path>, sync_mode: SyncMode) -> Result<Self, StoreError> {
-        if let Some(parent) = path.as_ref().parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
+        let p = path.as_ref();
+        if !p.exists() {
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
             }
         }
-        let conn = Connection::open(path)?;
+        let conn = Connection::open(p)?;
         let was_fresh = init_connection_fast(&conn, sync_mode)?;
+        configure_wal_close_policy(&conn, p, sync_mode);
         Ok(Self {
             conn,
+            path: Some(p.to_path_buf()),
+            sync_mode,
+            readonly: false,
             tracker: RefCell::new(EntryTracker::default()),
             payload_tracker: RefCell::new(PayloadTracker::new(was_fresh)),
             last_delta: DeltaSaveStats::default(),
@@ -125,6 +136,9 @@ impl DiskStore {
             if let Ok(conn) = open_readonly_fast(p) {
                 return Ok(Self {
                     conn,
+                    path: Some(p.to_path_buf()),
+                    sync_mode: SyncMode::Normal,
+                    readonly: true,
                     tracker: RefCell::new(EntryTracker::default()),
                     payload_tracker: RefCell::new(PayloadTracker::new(false)),
                     last_delta: DeltaSaveStats::default(),
@@ -206,9 +220,28 @@ impl DiskStore {
         pool: &mut Pool,
         delta_only: bool,
     ) -> Result<DeltaSaveStats, StoreError> {
+        let skip_wal_hdr_sync = delta_only
+            && !self.readonly
+            && self.sync_mode == SyncMode::Normal
+            && self.path.as_ref().is_some_and(|p| {
+                std::fs::metadata(wal_path_for(p))
+                    .map_or(true, |m| m.len() < WAL_NO_CKPT_LIMIT_BYTES)
+            });
         let tracker = self.tracker.get_mut();
         let pt = self.payload_tracker.get_mut();
-        let stats = save_pool_fast(&mut self.conn, tracker, pt, pool, delta_only)?;
+        let stats = save_pool_fast(
+            &mut self.conn,
+            tracker,
+            pt,
+            pool,
+            delta_only,
+            skip_wal_hdr_sync,
+        )?;
+        if !self.readonly && self.sync_mode == SyncMode::Normal {
+            if let Some(ref p) = self.path {
+                configure_wal_close_policy(&self.conn, p, self.sync_mode);
+            }
+        }
         self.last_delta = stats;
         Ok(stats)
     }
