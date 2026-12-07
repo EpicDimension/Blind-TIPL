@@ -9,6 +9,7 @@ use crate::d0::{GuardFlowPlan, MaskKey, NatMatrix};
 use crate::l0::bounds::try_prove_never_after_horizon;
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
 use crate::l0::pair::try_eval_synchronized_pair;
+use crate::l0::periodic_block::try_eval_wave18_l0;
 use crate::l0::resources::{eval_l0_component, eval_nat_matrix, eval_pure_d0};
 use crate::l0::returns::try_eval_finite_returns;
 use crate::literal::{check_state_budget, step_ops_nat};
@@ -107,6 +108,7 @@ pub fn eval_l0_collaborative(
     let mut current_ops: Vec<CompactOp> = prune_dead_at_cut(ops, width);
     let mut cached_gf: Option<GuardFlowPlan> = None;
     let mut poly_cooldown: usize = 0;
+    let mut tried_w18 = false;
 
     while !rem.is_zero() {
         // (a) Dead-op pruning and read-only guard stripping at current `state`.
@@ -122,6 +124,7 @@ pub fn eval_l0_collaborative(
             current_ops = prune_dead_at_cut(&current_ops, width);
             cached_gf = None;
             poly_cooldown = 0;
+            tried_w18 = false;
         }
         if current_ops.is_empty() {
             // Remaining passes are complete no-ops, and stop_variable (if any) is nonzero.
@@ -178,6 +181,7 @@ pub fn eval_l0_collaborative(
             current_ops = tail_ops;
             cached_gf = None;
             poly_cooldown = 0;
+            tried_w18 = false;
             continue;
         }
 
@@ -275,6 +279,27 @@ pub fn eval_l0_collaborative(
                         &done,
                         tail,
                     ));
+                }
+                if !tried_w18 {
+                    tried_w18 = true;
+                    if let Some(tail) = try_eval_wave18_l0(
+                        &current_ops,
+                        width,
+                        &state,
+                        &rem,
+                        stop_variable,
+                        budget,
+                        enable_dynamic,
+                    )? {
+                        return Ok(combine_tail_checked(
+                            &current_ops,
+                            width,
+                            stop_variable,
+                            budget,
+                            &done,
+                            tail,
+                        ));
+                    }
                 }
                 // Step a bounded active burst, returning immediately to (a)-(c) if deltas go dormant
                 // or a newly zeroed variable renders an instruction permanently dead.
@@ -661,22 +686,6 @@ mod tests {
 
     #[test]
     fn dormant_d0_wakes_delta_then_returns_to_d0_cycle() {
-        // Phase 1 (D0): x0 <-> x1 swaps until x2 (guard? Let's make a D0 counter x0 -> x1... wait):
-        // Use a guarded D0 phase + delta + pure D0 tail:
-        //   op0: (0, 1 -> 4) [delta: dormant while x0 == 0 or x1 == 0]
-        //   op1: (2 -> 3) [guard 2]
-        //   op2: (3 -> 2) [guard 3]
-        //   Wait: let's have D0 countdown fill x0 after N steps? Even simpler:
-        //   In pass: (3 -> 0) [guard 2] only fires after x2 becomes > 0?
-        //   Let's build a 3-state D0 shift chain that wakes up x2 after 3 passes, firing delta (2, 4 -> 5),
-        //   which drains x4=10 once (Wait: 2, 4 -> 5 moves min(x2, x4) = 1 into x5!), then x2=0,
-        //   leaving a pure D0 cycle (6 -> 7), (7 -> 6)!
-        // Shift chain of length 3:
-        //   (2 -> 3), (1 -> 2), (0 -> 1) with initial [5, 0, 0, 0, 10, 0, 1, 0]:
-        //   Pass 1: x0->x1 => [0, 5, 0, 0, ...]
-        //   Pass 2: x1->x2 => [0, 0, 5, 0, ...]
-        //   Pass 3: delta (2, 4 -> 5) fires!! x2=5, x4=10 => x2=0, x4=5, x5=5!
-        //   Then x0, x1, x2, x3 are all 0 => dead ops pruned => pure D0 cycle (6<->7)!
         let ops = vec![
             CompactOp::from_slices(&[2, 4], &[], &[5]),
             CompactOp::from_slices(&[2], &[], &[3]),
@@ -689,13 +698,9 @@ mod tests {
         check_parity(&ops, 9, &[5, 0, 0, 0, 10, 0, 1, 0, 0], 40, None);
         check_parity(&ops, 9, &[5, 0, 0, 0, 10, 0, 1, 0, 0], 40, Some(6));
         check_parity(&ops, 9, &[5, 0, 0, 0, 10, 0, 1, 0, 0], 40, Some(2));
-
-        // Also check huge horizon T = 10_000_000 proves Never on x5 after it becomes positive,
-        // or Never on x4 (which stays 5 forever after pass 3)!
-        let budget = BitBudget::default();
         let init: Vec<Nat> = [5, 0, 0, 0, 10, 0, 1, 0, 0]
-            .iter()
-            .map(|&v| Nat::from_u64(v))
+            .into_iter()
+            .map(Nat::from_u64)
             .collect();
         let res = eval_l0_collaborative(
             &ops,
@@ -703,20 +708,17 @@ mod tests {
             &init,
             &Nat::from_u64(10_000_000),
             Some(4),
-            &budget,
+            &BitBudget::default(),
             true,
         )
         .unwrap();
-        assert!(!res.terminated);
-        assert_eq!(res.first_zero, StopResult::Never);
+        assert!(!res.terminated && res.first_zero == StopResult::Never);
         assert_eq!(res.values[4], Nat::from_u64(5));
         assert_eq!(res.values[5], Nat::from_u64(5));
     }
 
     #[test]
     fn intrapass_d0_wakes_delta_immediately() {
-        // (0 -> 1) feeds (1, 2 -> 3) in the SAME pass!
-        // At entry x1 == 0, so naive entry-mask delta check would miss pass 1.
         let ops = vec![
             CompactOp::from_slices(&[0], &[], &[1]),
             CompactOp::from_slices(&[1, 2], &[], &[3]),
@@ -728,25 +730,6 @@ mod tests {
 
     #[test]
     fn general_l0_quadratic_induction_t1e6_and_handoff_to_d0() {
-        // GeneralL0: delta (0, 1 -> 5), (5 -> 1) subtracts x1 from x0 while preserving x1;
-        // (2 -> 1, 4), (4 -> 2) increments x1 by x2=1;
-        // plus an independent D0 cycle (6 -> 7), (7 -> 6) and a delta (0, 6 -> 8)?
-        // Keep it clean: GeneralL0 where TWO deltas or a delta with cyclic target appears:
-        // Wait: (0, 1 -> 5), (5 -> 1) has `1` as target of D0 `(5 -> 1)` and `(2 -> 1, 4)` (cyclic)!
-        // Let's also add a dummy self-feeding delta (6, 7 -> 6, 7) with x6=0, or test GeneralL0 directly:
-        // Actually in (0, 1 -> 5), (5 -> 1), `5` is target of delta, and `1` is target of `5 -> 1` so `1` is in a cycle!
-        // Wait: `0` is `is_finite` (`0` has no incoming edge), so `classify_l0_topology` returns `ResourceLoop`!
-        // To make it `GeneralL0` (neither source in finite closure): feed `0` from a delta or cycle `(0, 1 -> 5), (5 -> 0)`?
-        // Better: `(3 -> 0, 6), (6 -> 3)`? No, `(0 -> 0)`? Use `(0, 1 -> 5), (5 -> 1), (2 -> 1, 4), (4 -> 2), (8, 9 -> 8)`
-        // where `8` is both a source and target of delta `(8, 9 -> 8)` and `9` is in a cycle `(9 -> 10), (10 -> 9)`!
-        //Wait: let's keep `8=0` so `(8, 9 -> 8)` is pruned, OR keep `8=100, 9=1` so `(8, 9 -> 8)` drains `9`?
-        // If `8=1_000_000` and `9=1` and `(9 -> 10), (10 -> 9)`... then `9` oscillates `[1, 0, 1, 0]`:
-        // Every 2 steps `8` loses `1`, `9` is cyclic!
-        // Actually, for pure quadratic induction as `GeneralL0`:
-        // `(0, 1 -> 5), (5 -> 1), (2 -> 1, 4), (4 -> 2)` PLUS `(0 -> 6)`? No, `(5 -> 1)` keeps `0` finite.
-        // How to make `0` non-finite while preserving quadratic countdown:
-        // Add a dead self-loop `(7 -> 0)` with `x7 = 0`? Pruning removes `(7 -> 0)`!
-        // Add a live op `(0, 7 -> 0)` with `x7 = 0`? Pruned!
         let ops = vec![
             CompactOp::from_slices(&[0, 1], &[], &[5]),
             CompactOp::from_slices(&[5], &[], &[1]),

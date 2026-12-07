@@ -1,4 +1,5 @@
 pub(crate) mod evict;
+pub mod l0_cache;
 mod persist;
 
 pub use evict::{

@@ -403,7 +403,7 @@ pub fn fit_newton_if_exact(
     fit_newton_strided(samples, width, deg, 1)
 }
 
-fn fit_newton_strided(
+pub(crate) fn fit_newton_strided(
     samples: &[Vec<Nat>],
     width: usize,
     deg: usize,
@@ -430,7 +430,7 @@ fn fit_newton_strided(
     Some(polys)
 }
 
-trait SymVal: Clone {
+pub(crate) trait SymVal: Clone {
     type Ctx;
     fn zero_like(&self) -> Self;
     fn add_val(&self, rhs: &Self) -> Self;
@@ -458,7 +458,7 @@ impl SymVal for NewtonPoly {
     }
 }
 
-fn step_symbolic_pass<T: SymVal>(
+pub(crate) fn step_symbolic_pass<T: SymVal>(
     ops: &[CompactOp],
     cur: &mut [T],
     ctx: &T::Ctx,

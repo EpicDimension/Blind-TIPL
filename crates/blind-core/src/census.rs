@@ -1,6 +1,8 @@
 use crate::d0::leaf_matrix::compile_leaf_matrix;
 use crate::d0::matrix::NatMatrix;
 use crate::hierarchy::lift::{classify_hierarchy_kind, HierarchyClass};
+use crate::l0::grading::{compile_grading_plan, KerFaceKind};
+use crate::l0::periodic_block::{analyze_core_outer_quotient, is_outer_d0_quotient_covered};
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
 use blind_ir::{
@@ -27,6 +29,8 @@ pub enum EngineClass {
     ResourceLoopMixed,
     SynchronizedPairL0,
     PostPass1PrefixL0,
+    GradedKerFaceL0,
+    OuterD0QuotientL0,
     GeneralL0,
     Hierarchical(usize),
 }
@@ -45,6 +49,8 @@ impl EngineClass {
             Self::ResourceLoopMixed => "ResourceLoopMixed".to_string(),
             Self::SynchronizedPairL0 => "SynchronizedPairL0".to_string(),
             Self::PostPass1PrefixL0 => "PostPass1PrefixL0".to_string(),
+            Self::GradedKerFaceL0 => "GradedKerFaceL0".to_string(),
+            Self::OuterD0QuotientL0 => "OuterD0QuotientL0".to_string(),
             Self::GeneralL0 => "GeneralL0".to_string(),
             Self::Hierarchical(d) => format!("Hierarchical({d})"),
         }
@@ -97,6 +103,16 @@ pub struct QuotientSummary {
     pub guard_flow_top_classes: Vec<QuotientClass>,
 }
 
+/// Sub-class aggregate metrics for Wave 18 L0 coverage & remaining `GeneralL0` frontier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct L0FrontierStats {
+    pub label: String,
+    pub count: u64,
+    pub percentage: f64,
+    pub total_percentage: f64,
+    pub samples: Vec<String>,
+}
+
 /// Summary report returned by `run_census`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CensusReport {
@@ -108,6 +124,7 @@ pub struct CensusReport {
     pub pids_per_sec: f64,
     pub classes: Vec<CensusClassStats>,
     pub hierarchy_breakdown: Vec<HierarchyBreakdownStats>,
+    pub l0_frontier: Vec<L0FrontierStats>,
     pub quotient: Option<QuotientSummary>,
 }
 
@@ -161,50 +178,96 @@ fn hierarchy_label_rank(label: &str) -> usize {
     }
 }
 
+const L0_FRONTIER_LABELS: [&str; 7] = [
+    "GradedKerFacePureD0",
+    "GradedKerFaceCoveredL0",
+    "OuterD0Disjoint",
+    "OuterD0DownstreamCore",
+    "GeneralL0GradedResidual",
+    "GeneralL0GuardedCoupled",
+    "GeneralL0UnguardedCoupled",
+];
+
 /// Classify a `RegionIr` into its execution engine family without cooking matrices.
 #[must_use]
 pub fn classify_region_engine(ir: &RegionIr) -> EngineClass {
+    classify_region_engine_with_l0_slot(ir).0
+}
+
+fn classify_region_engine_with_l0_slot(ir: &RegionIr) -> (EngineClass, Option<usize>) {
     if ir.depth > 0 || ir.has_calls {
-        return EngineClass::Hierarchical(ir.depth.max(1));
+        return (EngineClass::Hierarchical(ir.depth.max(1)), None);
     }
     let Some(ops) = ir.flat_ops() else {
-        return EngineClass::TrivialNoOp;
+        return (EngineClass::TrivialNoOp, None);
     };
     if ops.is_empty() || ir.width == 0 {
-        return EngineClass::TrivialNoOp;
+        return (EngineClass::TrivialNoOp, None);
     }
     if !ir.has_deltas {
-        return if ir.has_guards {
+        let cls = if ir.has_guards {
             EngineClass::GuardFlowD0
         } else {
             EngineClass::PureD0Unguarded
         };
+        return (cls, None);
     }
     match classify_l0_topology(ops, ir.width) {
         L0Topology::PureD0 => {
             let pruned = prune_dead_at_cut(ops, ir.width);
-            if pruned.iter().any(|op| op.nguard > 0) {
+            let cls = if pruned.iter().any(|op| op.nguard > 0) {
                 EngineClass::GuardFlowD0
             } else {
                 EngineClass::PureD0Unguarded
-            }
+            };
+            (cls, None)
         }
-        L0Topology::Nonrenewable => EngineClass::NonrenewableL0,
-        L0Topology::FiniteSupply { .. } => EngineClass::FiniteSupplyL0,
-        L0Topology::ResourceLoop { kind, .. } => match kind {
-            ResourceLoopKind::DeltaClosed => EngineClass::ResourceLoopDeltaClosed,
-            ResourceLoopKind::AutonomousD0 => EngineClass::ResourceLoopAutonomousD0,
-            ResourceLoopKind::Mixed => EngineClass::ResourceLoopMixed,
-        },
+        L0Topology::Nonrenewable => (EngineClass::NonrenewableL0, None),
+        L0Topology::FiniteSupply { .. } => (EngineClass::FiniteSupplyL0, None),
+        L0Topology::ResourceLoop { kind, .. } => {
+            let cls = match kind {
+                ResourceLoopKind::DeltaClosed => EngineClass::ResourceLoopDeltaClosed,
+                ResourceLoopKind::AutonomousD0 => EngineClass::ResourceLoopAutonomousD0,
+                ResourceLoopKind::Mixed => EngineClass::ResourceLoopMixed,
+            };
+            (cls, None)
+        }
         L0Topology::GeneralL0 => {
             let pruned = prune_dead_at_cut(ops, ir.width);
             if is_synchronized_pair_covered(&pruned, ir.width, pruned.len() < ops.len()) {
-                EngineClass::SynchronizedPairL0
-            } else if is_post_pass1_or_finite_prefix_covered(&pruned, ir.width) {
-                EngineClass::PostPass1PrefixL0
-            } else {
-                EngineClass::GeneralL0
+                return (EngineClass::SynchronizedPairL0, None);
             }
+            if is_post_pass1_or_finite_prefix_covered(&pruned, ir.width) {
+                return (EngineClass::PostPass1PrefixL0, None);
+            }
+            let gplan = compile_grading_plan(&pruned, ir.width);
+            if let Some(ref gp) = gplan {
+                match gp.final_kind {
+                    KerFaceKind::PureD0 => return (EngineClass::GradedKerFaceL0, Some(0)),
+                    KerFaceKind::CoveredL0 => return (EngineClass::GradedKerFaceL0, Some(1)),
+                    KerFaceKind::ReducedDelta => {}
+                }
+            }
+            if is_outer_d0_quotient_covered(&pruned, ir.width) {
+                let slot = if analyze_core_outer_quotient(&pruned, ir.width)
+                    .disjoint_components
+                    .len()
+                    >= 2
+                {
+                    2
+                } else {
+                    3
+                };
+                return (EngineClass::OuterD0QuotientL0, Some(slot));
+            }
+            let slot = if gplan.is_some() {
+                4
+            } else if pruned.iter().any(|o| o.nguard > 0) {
+                5
+            } else {
+                6
+            };
+            (EngineClass::GeneralL0, Some(slot))
         }
     }
 }
@@ -318,6 +381,8 @@ struct WorkerPartial {
     counts: BTreeMap<EngineClass, (u64, Vec<String>)>,
     hier_counts: [u64; 5],
     hier_samples: [Vec<String>; 5],
+    l0_counts: [u64; 7],
+    l0_samples: [Vec<String>; 7],
     total_decoded: u64,
     decode_errors: u64,
     d0_total: u64,
@@ -336,6 +401,8 @@ fn run_census_chunk(
     let mut counts: BTreeMap<EngineClass, (u64, Vec<String>)> = BTreeMap::new();
     let mut hier_counts = [0u64; 5];
     let mut hier_samples: [Vec<String>; 5] = std::array::from_fn(|_| Vec::new());
+    let mut l0_counts = [0u64; 7];
+    let mut l0_samples: [Vec<String>; 7] = std::array::from_fn(|_| Vec::new());
     let mut total_decoded = 0u64;
     let mut decode_errors = 0u64;
     let mut d0_total = 0u64;
@@ -348,11 +415,17 @@ fn run_census_chunk(
         match decode(&pid, limits, None).and_then(|nodes| lower_tree(&nodes)) {
             Ok(ir) => {
                 total_decoded += 1;
-                let cls = classify_region_engine(&ir);
+                let (cls, l0_slot) = classify_region_engine_with_l0_slot(&ir);
                 let entry = counts.entry(cls).or_insert_with(|| (0, Vec::new()));
                 entry.0 += 1;
                 if entry.1.len() < sample_cap {
                     entry.1.push(pid.to_decimal_string());
+                }
+                if let Some(slot) = l0_slot {
+                    l0_counts[slot] += 1;
+                    if l0_samples[slot].len() < sample_cap {
+                        l0_samples[slot].push(pid.to_decimal_string());
+                    }
                 }
                 if matches!(cls, EngineClass::Hierarchical(_)) {
                     let hcls = classify_hierarchy_kind(&ir);
@@ -395,6 +468,8 @@ fn run_census_chunk(
         counts,
         hier_counts,
         hier_samples,
+        l0_counts,
+        l0_samples,
         total_decoded,
         decode_errors,
         d0_total,
@@ -485,6 +560,8 @@ pub fn run_census_with_options(
     let mut counts: BTreeMap<EngineClass, (u64, Vec<String>)> = BTreeMap::new();
     let mut hier_counts = [0u64; 5];
     let mut hier_samples: [Vec<String>; 5] = std::array::from_fn(|_| Vec::new());
+    let mut l0_counts = [0u64; 7];
+    let mut l0_samples: [Vec<String>; 7] = std::array::from_fn(|_| Vec::new());
     let mut total_decoded = 0u64;
     let mut decode_errors = 0u64;
     let mut d0_total = 0u64;
@@ -508,6 +585,13 @@ pub fn run_census_with_options(
             if hier_samples[slot].len() < sample_cap {
                 let need = sample_cap - hier_samples[slot].len();
                 hier_samples[slot].extend(p.hier_samples[slot].iter().take(need).cloned());
+            }
+        }
+        for slot in 0..7 {
+            l0_counts[slot] += p.l0_counts[slot];
+            if l0_samples[slot].len() < sample_cap {
+                let need = sample_cap - l0_samples[slot].len();
+                l0_samples[slot].extend(p.l0_samples[slot].iter().take(need).cloned());
             }
         }
         if with_quotient {
@@ -597,6 +681,29 @@ pub fn run_census_with_options(
         list
     };
 
+    let l0_total: u64 = l0_counts.iter().sum();
+    let l0_frontier = if l0_total == 0 {
+        Vec::new()
+    } else {
+        let mut list: Vec<L0FrontierStats> = L0_FRONTIER_LABELS
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, _)| l0_counts[*idx] > 0)
+            .map(|(idx, label)| {
+                let cnt = l0_counts[idx];
+                L0FrontierStats {
+                    label: label.to_string(),
+                    count: cnt,
+                    percentage: (cnt as f64) * 100.0 / (l0_total as f64),
+                    total_percentage: (cnt as f64) * 100.0 / denom,
+                    samples: std::mem::take(&mut l0_samples[idx]),
+                }
+            })
+            .collect();
+        list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));
+        list
+    };
+
     let quotient = if with_quotient {
         let (d0_unique_matrices, d0_top_classes) = build_top_classes(d0_map);
         let (guard_flow_unique_classes, guard_flow_top_classes) = build_top_classes(gf_map);
@@ -621,6 +728,7 @@ pub fn run_census_with_options(
         pids_per_sec,
         classes,
         hierarchy_breakdown,
+        l0_frontier,
         quotient,
     }
 }
