@@ -238,9 +238,15 @@ where
                 (outcome, proven_never) = (DynamicLeapOutcome::Jumped, pn);
                 break 'search;
             }
-            if period == 1
+            if (period == 1 || period == 2)
                 && deg == 1
-                && try_jump_geo_affine(&ctx, &samples, &mut cur, &mut proven_never)?
+                && try_jump_geo_affine(
+                    &ctx,
+                    &samples[offset..],
+                    period,
+                    &mut cur,
+                    &mut proven_never,
+                )?
             {
                 outcome = DynamicLeapOutcome::Jumped;
                 break 'search;
@@ -660,28 +666,59 @@ fn exact_int_ratio_ge2(num: &SignedInt, den: &SignedInt) -> Option<Nat> {
     (rem.is_zero() && q >= Nat::from_u64(2)).then_some(q)
 }
 
-fn fit_geo_affine(samples: &[Vec<Nat>], width: usize) -> Option<(Nat, SignedInt, Vec<GeoExpr>)> {
-    let sl = &samples[samples.len() - 3..];
+fn exact_div_si(num: &SignedInt, den: &SignedInt) -> Option<SignedInt> {
+    let neg = num.is_negative() ^ den.is_negative();
+    let an = if num.is_negative() {
+        num.neg_ref()
+    } else {
+        num.clone()
+    }
+    .to_nat()?;
+    let ad = if den.is_negative() {
+        den.neg_ref()
+    } else {
+        den.clone()
+    }
+    .to_nat()
+    .filter(|d| !d.is_zero())?;
+    let (q, rem) = an.div_rem(&ad);
+    rem.is_zero().then(|| {
+        let sq = SignedInt::from_nat(&q);
+        if neg {
+            sq.neg_ref()
+        } else {
+            sq
+        }
+    })
+}
+
+fn fit_geo_affine(
+    samples: &[Vec<Nat>],
+    width: usize,
+    period: usize,
+) -> Option<(Nat, SignedInt, Vec<GeoExpr>)> {
+    let base = samples.len().checked_sub(2 * period + 1)?;
+    let sl = [
+        &samples[base],
+        &samples[base + period],
+        &samples[base + 2 * period],
+    ];
     let diff = |s: usize, v: usize| {
         SignedInt::from_nat(&sl[s + 1][v]).sub_ref(&SignedInt::from_nat(&sl[s][v]))
     };
     let r = (0..width).find_map(|v| exact_int_ratio_ge2(&diff(1, v), &diff(0, v)))?;
-    let r_s = SignedInt::from_nat(&r);
-    let denom = r_s.sub_ref(&SignedInt::ONE);
+    let denom = SignedInt::from_nat(&r).sub_ref(&SignedInt::ONE);
     let mut exprs = Vec::with_capacity(width);
     for (v, s0) in sl[0].iter().enumerate().take(width) {
         let y0 = SignedInt::from_nat(s0);
         let (d0, d1) = (diff(0, v), diff(1, v));
-        let expr = if d0.is_zero() && d1.is_zero() {
-            GeoExpr::new(SignedInt::ZERO, SignedInt::ZERO, y0.mul_ref(&denom))
-        } else if d1 == d0 {
-            GeoExpr::new(SignedInt::ZERO, d0.mul_ref(&denom), y0.mul_ref(&denom))
-        } else if d1 == r_s.mul_ref(&d0) {
-            GeoExpr::new(d0.clone(), SignedInt::ZERO, y0.mul_ref(&denom).sub_ref(&d0))
-        } else {
-            return None;
-        };
-        exprs.push(expr);
+        let a = exact_div_si(&d1.sub_ref(&d0), &denom)?;
+        let k_int = d0.sub_ref(&a);
+        exprs.push(GeoExpr::new(
+            a.clone(),
+            k_int.mul_ref(&denom),
+            y0.mul_ref(&denom).sub_ref(&a),
+        ));
     }
     Some((r, denom, exprs))
 }
@@ -727,18 +764,27 @@ fn resolve_jump_cycles<T: SymVal>(
 fn try_jump_geo_affine(
     ctx: &DynCtx<'_>,
     samples: &[Vec<Nat>],
+    period: usize,
     cur_state: &mut DynCursor,
     proven_never: &mut bool,
 ) -> Result<bool, EvalError> {
-    let Some((r, denom, exprs)) = fit_geo_affine(samples, cur_state.state.len()) else {
+    let Some((r, denom, exprs)) = fit_geo_affine(samples, cur_state.state.len(), period) else {
         return Ok(false);
     };
     let m = 2u64;
-    let mut cur = exprs.clone();
-    let mut k_safe = cur_state.rem.add_u64(m);
-    let mut valid_forever = true;
-    if !step_symbolic_pass(ctx.ops, &mut cur, &r, &mut k_safe, &mut valid_forever) {
+    let (rem_cycles, _) = cur_state.rem.div_rem_u64(period as u64);
+    if rem_cycles.is_zero() {
         return Ok(false);
+    }
+    let mut cur = exprs.clone();
+    let mut k_safe = rem_cycles.add_u64(m);
+    let mut valid_forever = true;
+    let mut sub_phases = Vec::with_capacity(period);
+    for _ in 0..period {
+        sub_phases.push(cur.clone());
+        if !step_symbolic_pass(ctx.ops, &mut cur, &r, &mut k_safe, &mut valid_forever) {
+            return Ok(false);
+        }
     }
     let r_s = SignedInt::from_nat(&r);
     if !exprs
@@ -749,12 +795,12 @@ fn try_jump_geo_affine(
         return Ok(false);
     }
     let Some((actual_jump, sv_never)) = resolve_jump_cycles(
-        core::slice::from_ref(&exprs),
+        &sub_phases,
         &r,
         &k_safe,
         valid_forever,
         m,
-        &cur_state.rem,
+        &rem_cycles,
         ctx.stop_variable,
     ) else {
         return Ok(false);
@@ -769,7 +815,7 @@ fn try_jump_geo_affine(
     let capped_jump = if has_geo_var {
         Nat::from_u64(bit_cap).min_ref(&actual_jump).clone()
     } else {
-        actual_jump
+        actual_jump.clone()
     };
     let mut padded = *ctx.budget;
     padded.max_value_bits = padded.max_value_bits.map(|l| l.saturating_add(128));
@@ -815,10 +861,17 @@ fn try_jump_geo_affine(
         Err(e) => return Err(e),
     };
 
+    let p_nat = Nat::from_u64(period as u64);
+    let jump_steps = chosen_jump.mul_ref(&p_nat);
     cur_state.state = next_state;
-    cur_state.done = cur_state.done.add_ref(&chosen_jump);
-    cur_state.rem = cur_state.rem.sub_checked(&chosen_jump).unwrap();
-    if sv_never && cur_state.rem.is_zero() {
+    cur_state.done = cur_state.done.add_ref(&jump_steps);
+    cur_state.rem = cur_state.rem.sub_checked(&jump_steps).unwrap();
+    if sv_never && chosen_jump == actual_jump && cur_state.rem < p_nat {
+        while !cur_state.rem.is_zero() {
+            if cur_state.step_one(ctx)?.is_some() {
+                return Ok(true);
+            }
+        }
         *proven_never = true;
     }
     Ok(true)
@@ -843,17 +896,16 @@ mod tests {
     }
 
     fn assert_lit(ops: &[CompactOp], w: usize, init: &[u64], t: u64, sv: Option<usize>) {
-        let region = region_from_flat_ops(ops.to_vec(), w);
-        let init_nat = nats(init);
-        let fast = run(ops, w, &init_nat, t, sv);
-        let lit = eval_region_literal(
-            &region,
-            &init_nat,
-            &Nat::from_u64(t),
-            sv,
-            &BitBudget::default(),
-        )
-        .unwrap();
+        let (reg, x0, tn, b) = (
+            region_from_flat_ops(ops.to_vec(), w),
+            nats(init),
+            Nat::from_u64(t),
+            BitBudget::default(),
+        );
+        let (fast, lit) = (
+            run(ops, w, &x0, t, sv),
+            eval_region_literal(&reg, &x0, &tn, sv, &b).unwrap(),
+        );
         assert_eq!(
             (fast.values, fast.steps, fast.terminated),
             (lit.values, lit.steps, lit.terminated)
@@ -869,8 +921,7 @@ mod tests {
         ];
         let res = run(&ops, 5, &nats(&[10, 3, 0, 0, 0]), 1_000_000, Some(0));
         assert_eq!(res.first_zero, StopResult::Never);
-        assert!(!res.terminated);
-        assert_eq!(res.values[4], Nat::from_u64(3_000_000));
+        assert!(!res.terminated && res.values[4] == Nat::from_u64(3_000_000));
     }
 
     #[test]
@@ -888,13 +939,8 @@ mod tests {
             assert_lit(&ops, 8, &[1, 10, 0, 200, 0, 0, 1, 0], t, None);
             assert_lit(&ops, 8, &[1, 10, 0, 200, 0, 0, 1, 0], t, Some(3));
         }
-        let res = run(
-            &ops,
-            8,
-            &nats(&[1, 2, 0, 500_000, 0, 0, 1, 0]),
-            1_000_000,
-            Some(3),
-        );
+        let x0 = nats(&[1, 2, 0, 500_000, 0, 0, 1, 0]);
+        let res = run(&ops, 8, &x0, 1_000_000, Some(3));
         assert!(res.terminated && res.values[3].is_zero());
     }
 
@@ -908,29 +954,22 @@ mod tests {
         assert_lit(&ops, 4, &[1000, 1, 0, 0], 15, Some(0));
         assert_lit(&ops, 4, &[1000, 1, 0, 0], 15, None);
         let b = BitBudget::default();
-        let big_v0 = Nat::from_u64(10).pow_u64_budget(30, &b).unwrap();
-        let res = run(
-            &ops,
-            4,
-            &[big_v0, Nat::ONE, Nat::ZERO, Nat::ZERO],
-            50,
-            Some(0),
-        );
+        let big = [
+            Nat::from_u64(10).pow_u64_budget(30, &b).unwrap(),
+            Nat::ONE,
+            Nat::ZERO,
+            Nat::ZERO,
+        ];
+        let res = run(&ops, 4, &big, 50, Some(0));
         assert_eq!(res.first_zero, StopResult::UpTo(Nat::from_u64(50)));
         assert_eq!(res.values[1], Nat::from_u64(1u64 << 50));
         let tiny = BitBudget {
             max_value_bits: Some(64),
             ..b
         };
+        let x = nats(&[1u64 << 60, 1, 0, 0]);
         assert!(matches!(
-            eval_l0_dynamic(
-                &ops,
-                4,
-                &nats(&[1u64 << 60, 1, 0, 0]),
-                &Nat::from_u64(500),
-                None,
-                &tiny
-            ),
+            eval_l0_dynamic(&ops, 4, &x, &Nat::from_u64(500), None, &tiny),
             Err(EvalError::Budget(_))
         ));
     }

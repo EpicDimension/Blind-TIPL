@@ -106,6 +106,17 @@ pub fn try_apply_scc_power(
         return Ok(Some(out));
     }
 
+    // Case A2: Connected block-triangular condensation DAG (`sccs.len() >= 2`).
+    // Exploit Tarjan topological SCC ordering & DAG reachability so diagonal blocks stay
+    // small and upper-triangular / unreachable blocks are never computed.
+    if sccs.len() >= 2 {
+        let max_scc = sccs.iter().map(Vec::len).max().unwrap_or(0);
+        if !(n >= 12 && max_scc >= 8 && nnz * 4 < n * n) {
+            let res = apply_block_triangular_power(m, x, steps, &adj, sccs, budget)?;
+            return Ok(Some(res));
+        }
+    }
+
     // Case B: Sparse CSR binary power for wide sparse matrices (rows >= 8, nonzero density < 25%).
     if n >= 8 && nnz * 4 < n * n {
         let csr = CsrMatrix::from_nat_matrix(m, nnz);
@@ -114,6 +125,339 @@ pub fn try_apply_scc_power(
     }
 
     Ok(None)
+}
+
+#[derive(Clone)]
+enum TriBlock {
+    Zero,
+    Identity(usize),
+    Scalar(Nat),
+    Dense(NatMatrix),
+}
+
+impl TriBlock {
+    fn from_sub(m: &NatMatrix, rows: &[usize], cols: &[usize]) -> Self {
+        let (nr, nc) = (rows.len(), cols.len());
+        if nr == 1 && nc == 1 {
+            let v = m.get(rows[0], cols[0]);
+            return if v.is_zero() {
+                Self::Zero
+            } else {
+                Self::Scalar(v.clone())
+            };
+        }
+        let mut data = Vec::with_capacity(nr * nc);
+        let (mut any_nz, mut is_id) = (false, nr == nc);
+        for (ri, &r) in rows.iter().enumerate() {
+            for (ci, &c) in cols.iter().enumerate() {
+                let v = m.get(r, c);
+                if !v.is_zero() {
+                    any_nz = true;
+                }
+                if is_id && ((ri == ci && !v.is_one()) || (ri != ci && !v.is_zero())) {
+                    is_id = false;
+                }
+                data.push(v.clone());
+            }
+        }
+        if !any_nz {
+            Self::Zero
+        } else if is_id {
+            Self::Identity(nr)
+        } else {
+            Self::Dense(NatMatrix::from_dense(nr, nc, data))
+        }
+    }
+
+    fn to_dense(&self, nr: usize, nc: usize) -> NatMatrix {
+        match self {
+            Self::Zero => NatMatrix::zeros(nr, nc),
+            Self::Identity(d) => NatMatrix::identity(*d),
+            Self::Scalar(v) => NatMatrix::from_dense(1, 1, vec![v.clone()]),
+            Self::Dense(m) => m.clone(),
+        }
+    }
+
+    fn total_bits(&self) -> u64 {
+        match self {
+            Self::Zero => 0,
+            Self::Identity(d) => *d as u64,
+            Self::Scalar(v) => v.bit_len(),
+            Self::Dense(m) => m
+                .data
+                .iter()
+                .map(Nat::bit_len)
+                .fold(0u64, u64::saturating_add),
+        }
+    }
+
+    fn mul_vec(&self, v: &[Nat], budget: &BitBudget) -> Result<Vec<Nat>, EvalError> {
+        match self {
+            Self::Zero => Ok(Vec::new()),
+            Self::Identity(_) => Ok(v.to_vec()),
+            Self::Scalar(s) => {
+                let val = if v[0].is_zero() {
+                    Nat::ZERO
+                } else if s.is_one() {
+                    v[0].clone()
+                } else {
+                    s.checked_mul_budget(&v[0], budget)?
+                };
+                budget.check_value_bits(val.bit_len())?;
+                Ok(vec![val])
+            }
+            Self::Dense(m) => m.mul_vec(v, budget),
+        }
+    }
+}
+
+fn scale_dense(m: &NatMatrix, s: &Nat, budget: &BitBudget) -> Result<TriBlock, EvalError> {
+    if s.is_zero() {
+        return Ok(TriBlock::Zero);
+    }
+    if s.is_one() {
+        return Ok(TriBlock::Dense(m.clone()));
+    }
+    let mut data = Vec::with_capacity(m.data.len());
+    for v in &m.data {
+        let p = if v.is_zero() {
+            Nat::ZERO
+        } else {
+            v.checked_mul_budget(s, budget)?
+        };
+        budget.check_value_bits(p.bit_len())?;
+        data.push(p);
+    }
+    Ok(TriBlock::Dense(NatMatrix::from_dense(m.rows, m.cols, data)))
+}
+
+fn mul_tri_block(a: &TriBlock, b: &TriBlock, budget: &BitBudget) -> Result<TriBlock, EvalError> {
+    match (a, b) {
+        (TriBlock::Zero, _) | (_, TriBlock::Zero) => Ok(TriBlock::Zero),
+        (TriBlock::Identity(_), x) | (x, TriBlock::Identity(_)) => Ok(x.clone()),
+        (TriBlock::Scalar(x), TriBlock::Scalar(y)) => {
+            let p = if x.is_one() {
+                y.clone()
+            } else if y.is_one() {
+                x.clone()
+            } else {
+                x.checked_mul_budget(y, budget)?
+            };
+            budget.check_value_bits(p.bit_len())?;
+            Ok(TriBlock::Scalar(p))
+        }
+        (TriBlock::Scalar(s), TriBlock::Dense(m)) | (TriBlock::Dense(m), TriBlock::Scalar(s)) => {
+            scale_dense(m, s, budget)
+        }
+        (TriBlock::Dense(ma), TriBlock::Dense(mb)) => {
+            let prod = ma.mul_mat(mb, budget)?;
+            if prod.rows == 1 && prod.cols == 1 {
+                Ok(if prod.data[0].is_zero() {
+                    TriBlock::Zero
+                } else {
+                    TriBlock::Scalar(prod.data[0].clone())
+                })
+            } else if prod.is_zero() {
+                Ok(TriBlock::Zero)
+            } else if prod.is_identity() {
+                Ok(TriBlock::Identity(prod.rows))
+            } else {
+                Ok(TriBlock::Dense(prod))
+            }
+        }
+    }
+}
+
+fn add_tri_block(
+    acc: &mut TriBlock,
+    term: TriBlock,
+    nr: usize,
+    nc: usize,
+    budget: &BitBudget,
+) -> Result<(), EvalError> {
+    if matches!(term, TriBlock::Zero) {
+        return Ok(());
+    }
+    if matches!(acc, TriBlock::Zero) {
+        *acc = term;
+        return Ok(());
+    }
+    if let (TriBlock::Scalar(a), TriBlock::Scalar(b)) = (acc as &mut TriBlock, &term) {
+        a.add_assign_owned(b);
+        budget.check_value_bits(a.bit_len())?;
+        return Ok(());
+    }
+    let mut lhs = acc.to_dense(nr, nc);
+    let rhs = term.to_dense(nr, nc);
+    for (d, s) in lhs.data.iter_mut().zip(&rhs.data) {
+        if !s.is_zero() {
+            d.add_assign_owned(s);
+            budget.check_value_bits(d.bit_len())?;
+        }
+    }
+    *acc = TriBlock::Dense(NatMatrix::from_dense(nr, nc, lhs.data));
+    Ok(())
+}
+
+struct TriMat {
+    dims: Vec<usize>,
+    reaches: Vec<Vec<bool>>,
+    blocks: Vec<Vec<TriBlock>>,
+}
+
+impl TriMat {
+    fn mul_vec(
+        &self,
+        x_blocks: &[Vec<Nat>],
+        budget: &BitBudget,
+    ) -> Result<Vec<Vec<Nat>>, EvalError> {
+        let k = self.dims.len();
+        let mut out = Vec::with_capacity(k);
+        for r in 0..k {
+            let mut acc = vec![Nat::ZERO; self.dims[r]];
+            for (c, xb) in x_blocks.iter().enumerate().take(r + 1) {
+                if !self.reaches[c][r]
+                    || matches!(self.blocks[r][c], TriBlock::Zero)
+                    || xb.iter().all(Nat::is_zero)
+                {
+                    continue;
+                }
+                let contrib = self.blocks[r][c].mul_vec(xb, budget)?;
+                for (dst, src) in acc.iter_mut().zip(contrib) {
+                    if !src.is_zero() {
+                        dst.add_assign_owned(&src);
+                        budget.check_value_bits(dst.bit_len())?;
+                    }
+                }
+            }
+            out.push(acc);
+        }
+        Ok(out)
+    }
+
+    fn square(&self, budget: &BitBudget) -> Result<Self, EvalError> {
+        let k = self.dims.len();
+        let mut next = Vec::with_capacity(k);
+        let mut total_bits = 0u64;
+        for r in 0..k {
+            let mut row = Vec::with_capacity(r + 1);
+            for c in 0..=r {
+                if !self.reaches[c][r] {
+                    row.push(TriBlock::Zero);
+                    continue;
+                }
+                let blk = if r == c {
+                    mul_tri_block(&self.blocks[r][r], &self.blocks[r][r], budget)?
+                } else {
+                    let mut acc = TriBlock::Zero;
+                    for mid in c..=r {
+                        if self.reaches[c][mid] && self.reaches[mid][r] {
+                            let prod =
+                                mul_tri_block(&self.blocks[r][mid], &self.blocks[mid][c], budget)?;
+                            add_tri_block(&mut acc, prod, self.dims[r], self.dims[c], budget)?;
+                        }
+                    }
+                    acc
+                };
+                total_bits = total_bits.saturating_add(blk.total_bits());
+                row.push(blk);
+            }
+            next.push(row);
+        }
+        budget.check_matrix_bits(total_bits)?;
+        Ok(Self {
+            dims: self.dims.clone(),
+            reaches: self.reaches.clone(),
+            blocks: next,
+        })
+    }
+}
+
+fn apply_block_triangular_power(
+    m: &NatMatrix,
+    x: &[Nat],
+    steps: &Nat,
+    adj: &[Vec<usize>],
+    sccs_rev: Vec<Vec<usize>>,
+    budget: &BitBudget,
+) -> Result<Vec<Nat>, EvalError> {
+    let n = m.rows;
+    let mut topo_sccs: Vec<Vec<usize>> = sccs_rev.into_iter().rev().collect();
+    for scc in &mut topo_sccs {
+        scc.sort_unstable();
+    }
+    let k = topo_sccs.len();
+    let mut node_to_scc = vec![0usize; n];
+    for (sid, scc) in topo_sccs.iter().enumerate() {
+        for &v in scc {
+            node_to_scc[v] = sid;
+        }
+    }
+    let mut reaches = vec![vec![false; k]; k];
+    for (sid, row) in reaches.iter_mut().enumerate() {
+        row[sid] = true;
+    }
+    for (u, nbrs) in adj.iter().enumerate() {
+        let su = node_to_scc[u];
+        for &v in nbrs {
+            let sv = node_to_scc[v];
+            debug_assert!(su <= sv);
+            reaches[su][sv] = true;
+        }
+    }
+    for i in (0..k).rev() {
+        for j in (i + 1)..k {
+            if reaches[i][j] {
+                for dst in (j + 1)..k {
+                    if reaches[j][dst] {
+                        reaches[i][dst] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let dims: Vec<usize> = topo_sccs.iter().map(Vec::len).collect();
+    let mut blocks = Vec::with_capacity(k);
+    for r in 0..k {
+        let mut row = Vec::with_capacity(r + 1);
+        for c in 0..=r {
+            if reaches[c][r] {
+                row.push(TriBlock::from_sub(m, &topo_sccs[r], &topo_sccs[c]));
+            } else {
+                row.push(TriBlock::Zero);
+            }
+        }
+        blocks.push(row);
+    }
+
+    let mut base = TriMat {
+        dims,
+        reaches,
+        blocks,
+    };
+    let mut cur: Vec<Vec<Nat>> = topo_sccs
+        .iter()
+        .map(|scc| scc.iter().map(|&v| x[v].clone()).collect())
+        .collect();
+    let bytes = steps.to_le_bytes();
+    let total_bits = steps.bit_len();
+    for bit_idx in 0..total_bits {
+        let byte = bytes[(bit_idx / 8) as usize];
+        if ((byte >> (bit_idx % 8)) & 1) == 1 {
+            cur = base.mul_vec(&cur, budget)?;
+        }
+        if bit_idx + 1 < total_bits {
+            base = base.square(budget)?;
+        }
+    }
+    let mut out = vec![Nat::ZERO; n];
+    for (scc, vals) in topo_sccs.into_iter().zip(cur) {
+        for (orig_v, val) in scc.into_iter().zip(vals) {
+            out[orig_v] = val;
+        }
+    }
+    Ok(out)
 }
 
 fn connected_components(undir: &[Vec<usize>]) -> Vec<Vec<usize>> {
@@ -142,7 +486,7 @@ fn connected_components(undir: &[Vec<usize>]) -> Vec<Vec<usize>> {
     comps
 }
 
-fn tarjan_scc(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(crate) fn tarjan_scc(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
     struct State<'a> {
         adj: &'a [Vec<usize>],
         index: usize,
