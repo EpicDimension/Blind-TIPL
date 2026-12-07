@@ -17,7 +17,7 @@ const MAX_SUPPORT_OPS: usize = 128;
 const MAX_SUPPORT_BOUND: u64 = 128;
 const MAX_SUPPORT_WORK: i32 = 8192;
 const MAX_CACHED_SUPPORT_EDGES: usize = 16;
-const MAX_CACHED_DATE_SLICES: usize = 8;
+pub(crate) const MAX_CACHED_DATE_SLICES: usize = 8;
 
 /// Backward call-tree slice projected onto transitive dependencies of `stop_variable`.
 #[derive(Clone, Debug)]
@@ -773,9 +773,33 @@ pub fn first_zero_until(
             return Ok(sr);
         }
     }
-    let res = match try_date_slice_eval(pool, region, initial, &eff_steps, stop_var)? {
-        Some(r) => r,
-        None => eval_region_with_pool(pool, region, initial, &eff_steps, Some(stop_var))?,
+    let budget_upto = match crate::pool::stop_fast::try_first_zero_fast(
+        pool, region, initial, &eff_steps, stop_var,
+    )? {
+        crate::pool::stop_fast::FastStopOutcome::Resolved(sr) => {
+            return Ok(if dag_proven && matches!(sr, StopResult::UpTo(_)) {
+                StopResult::Never
+            } else {
+                sr
+            });
+        }
+        crate::pool::stop_fast::FastStopOutcome::Fallback { budget_upto } => budget_upto,
+    };
+    let eval_res = match try_date_slice_eval(pool, region, initial, &eff_steps, stop_var) {
+        Ok(Some(r)) => Ok(r),
+        Ok(None) => eval_region_with_pool(pool, region, initial, &eff_steps, Some(stop_var)),
+        Err(e) => Err(e),
+    };
+    let res = match eval_res {
+        Ok(r) => r,
+        Err(EvalError::Budget(_)) if budget_upto.is_some() => {
+            return Ok(if dag_proven {
+                StopResult::Never
+            } else {
+                StopResult::UpTo(budget_upto.unwrap())
+            });
+        }
+        Err(e) => return Err(e),
     };
     Ok(if dag_proven && !res.terminated {
         StopResult::Never

@@ -4,6 +4,7 @@ use core::fmt;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::d0::crt::{ComponentOrbitPlan, CrtQueryResult128};
 use crate::d0::matrix::NatMatrix;
 use crate::types::StopResult;
 
@@ -188,6 +189,80 @@ impl SupportMatrix {
             }
         }
         next
+    }
+
+    /// Backward dependency cone of `target` for `width <= 64`: all variables with a path to `target`.
+    #[must_use]
+    pub fn backward_cone_u64(&self, target: usize) -> u64 {
+        debug_assert!(self.width <= 64);
+        if target >= self.width {
+            return 0;
+        }
+        let mut cone = 1u64 << target;
+        loop {
+            let mut next = cone;
+            for (c, col) in self.cols_reach.iter().enumerate().take(self.width) {
+                if ((next >> c) & 1) == 0 && (col.words[0] & cone) != 0 {
+                    next |= 1u64 << c;
+                }
+            }
+            if next == cone {
+                return cone;
+            }
+            cone = next;
+        }
+    }
+
+    /// Backward dependency cone of `target` for arbitrary width.
+    #[must_use]
+    pub fn backward_cone(&self, target: usize) -> MaskKey {
+        if self.width <= 64 {
+            return MaskKey::from_u64(self.backward_cone_u64(target));
+        }
+        let mut cone = MaskKey::zeros(self.width);
+        if target >= self.width {
+            return cone;
+        }
+        cone.set(target);
+        loop {
+            let mut changed = false;
+            for (c, col) in self.cols_reach.iter().enumerate().take(self.width) {
+                if !cone.test(c)
+                    && col
+                        .words
+                        .iter()
+                        .zip(&cone.words)
+                        .any(|(&a, &b)| (a & b) != 0)
+                {
+                    cone.set(c);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return cone;
+            }
+        }
+    }
+
+    /// Restrict `SupportMatrix` columns and targets to `cone` (`width <= 64`).
+    #[must_use]
+    pub fn restrict_to_cone_u64(&self, cone: u64) -> Self {
+        debug_assert!(self.width <= 64);
+        let cols_reach = (0..self.width)
+            .map(|c| {
+                let m = if ((cone >> c) & 1) != 0 {
+                    self.cols_reach[c].words[0] & cone
+                } else {
+                    0
+                };
+                MaskKey::from_u64(m)
+            })
+            .collect();
+        Self {
+            width: self.width,
+            cols_reach,
+            hash: self.hash,
+        }
     }
 
     #[must_use]
@@ -489,7 +564,56 @@ impl SupportGraph {
         (self.first_zero_hits, self.first_zero_misses)
     }
 
+    /// Exact cone-sliced + CRT-accelerated `first_zero` without mutating orbit tables.
+    /// Slices to `backward_cone(stop_var)` so unrelated high-period components never stall queries.
+    #[must_use]
+    pub fn first_zero_cone_crt(&self, start: &MaskKey, stop_var: usize) -> StopResult {
+        if stop_var >= self.matrix.width || !start.test(stop_var) {
+            return StopResult::Found(Nat::ZERO);
+        }
+        if self.matrix.width <= 64 && start.words.len() == 1 {
+            let cone = self.matrix.backward_cone_u64(stop_var);
+            let start_c = start.words[0] & cone;
+            let sliced = self.matrix.restrict_to_cone_u64(cone);
+            if let Some(plan) =
+                ComponentOrbitPlan::from_support_u64(&sliced, self.matrix.width, start_c)
+            {
+                match plan.earliest_any_event_u128(0, u128::MAX, Some(stop_var), 0, &[]) {
+                    CrtQueryResult128::HitAt(t) => return StopResult::Found(Nat::from_u128(t)),
+                    CrtQueryResult128::ProvenNever => return StopResult::Never,
+                    CrtQueryResult128::NoneInWindow | CrtQueryResult128::TooComplex => {}
+                }
+            }
+            let stop_bit = 1u64 << stop_var;
+            let mut seen = FxHashSet::default();
+            let mut cur = start_c;
+            let mut step = 0u64;
+            while seen.insert(cur) {
+                if (cur & stop_bit) == 0 {
+                    return StopResult::Found(Nat::from_u64(step));
+                }
+                cur = sliced.step_u64(cur);
+                step += 1;
+            }
+            return StopResult::Never;
+        }
+        let cone = self.matrix.backward_cone(stop_var);
+        let mut seen = FxHashSet::default();
+        let mut cur = start.bit_and(&cone);
+        let mut step = 0u64;
+        while seen.insert(cur.clone()) {
+            if !cur.test(stop_var) {
+                return StopResult::Found(Nat::from_u64(step));
+            }
+            cur = self.matrix.step(&cur).bit_and(&cone);
+            step += 1;
+        }
+        StopResult::Never
+    }
+
     /// Exact first-zero query on the support orbit from `start`, using cached facts when present.
+    /// For wide graphs (`width > 8`), uses backward cone slicing + CRT so unrelated high-period
+    /// components never stall queries; for compact graphs (`width <= 8`), populates `nodes`/`cycles`.
     pub fn first_zero(&mut self, start: &MaskKey, stop_var: usize) -> StopResult {
         if !start.test(stop_var) {
             return StopResult::Found(Nat::ZERO);
@@ -500,33 +624,37 @@ impl SupportGraph {
             return cached.clone();
         }
         self.first_zero_misses += 1;
-        self.ensure_orbit(start);
-        let dist = self.nodes.get(start).unwrap().dist_to_cycle;
-        let mut cur = start;
-        let mut out = None;
-        for step in 0..dist {
-            if !cur.test(stop_var) {
-                out = Some(StopResult::Found(Nat::from_u64(step as u64)));
-                break;
-            }
-            cur = &self.nodes[cur].next;
-        }
-        let result = match out {
-            Some(found) => found,
-            None => {
-                let cyc_entry = &self.nodes[cur];
-                let cyc = &self.cycles[cyc_entry.cycle_id];
-                let clen = cyc.len();
-                let offset = cyc_entry.cycle_offset;
-                let mut found = StopResult::Never;
-                for d in 0..clen {
-                    let m = &cyc[(offset + d) % clen];
-                    if !m.test(stop_var) {
-                        found = StopResult::Found(Nat::from_u64((dist + d) as u64));
-                        break;
-                    }
+        let result = if self.matrix.width > 8 {
+            self.first_zero_cone_crt(start, stop_var)
+        } else {
+            self.ensure_orbit(start);
+            let dist = self.nodes.get(start).unwrap().dist_to_cycle;
+            let mut cur = start;
+            let mut out = None;
+            for step in 0..dist {
+                if !cur.test(stop_var) {
+                    out = Some(StopResult::Found(Nat::from_u64(step as u64)));
+                    break;
                 }
-                found
+                cur = &self.nodes[cur].next;
+            }
+            match out {
+                Some(found) => found,
+                None => {
+                    let cyc_entry = &self.nodes[cur];
+                    let cyc = &self.cycles[cyc_entry.cycle_id];
+                    let clen = cyc.len();
+                    let offset = cyc_entry.cycle_offset;
+                    let mut found = StopResult::Never;
+                    for d in 0..clen {
+                        let m = &cyc[(offset + d) % clen];
+                        if !m.test(stop_var) {
+                            found = StopResult::Found(Nat::from_u64((dist + d) as u64));
+                            break;
+                        }
+                    }
+                    found
+                }
             }
         };
         self.first_zeros.insert(key.clone(), result.clone());

@@ -396,6 +396,7 @@ fn profile_split(region: &RegionIr) -> Option<SplitPlan> {
 }
 
 enum CutOutcome {
+    NeverCut,
     NoCut,
     Cut(Nat),
     Decline,
@@ -409,7 +410,7 @@ fn eval_cut(
     len: &Nat,
 ) -> Result<CutOutcome, EvalError> {
     let Some((guard, ri)) = plan.clip else {
-        return Ok(CutOutcome::NoCut);
+        return Ok(CutOutcome::NeverCut);
     };
     if st[guard].is_zero() {
         return Ok(CutOutcome::NoCut);
@@ -428,7 +429,11 @@ fn eval_cut(
         Err(e) => return Err(e),
     };
     if !res.terminated {
-        return Ok(CutOutcome::NoCut);
+        return Ok(if matches!(res.first_zero, StopResult::Never) {
+            CutOutcome::NeverCut
+        } else {
+            CutOutcome::NoCut
+        });
     }
     Ok(
         match clocks[ri].first(&res.steps, len, &Nat::ZERO, Some(&limit)) {
@@ -438,7 +443,8 @@ fn eval_cut(
     )
 }
 
-type PayStopRes = (Option<Nat>, bool, Option<(Nat, Vec<Nat>)>);
+/// `(hit_step, unconditional_never, clock_never, cached_eval)`
+type PayStopRes = (Option<Nat>, bool, bool, Option<(Nat, Vec<Nat>)>);
 
 fn sample_payload_stop(
     pool: &mut Pool,
@@ -450,14 +456,19 @@ fn sample_payload_stop(
     absorbing: bool,
 ) -> Result<Option<PayStopRes>, EvalError> {
     if prefix.is_zero() {
-        return Ok(Some((None, false, None)));
+        return Ok(Some((None, false, false, None)));
     }
     let Some(lsv) = pay.local_of(stop) else {
-        return Ok(Some((None, true, None)));
+        return Ok(Some((None, true, true, None)));
     };
     let entry = pay.entry(st);
     if entry[lsv].is_zero() {
-        return Ok(Some((Some(Nat::ZERO), false, Some((Nat::ZERO, entry)))));
+        return Ok(Some((
+            Some(Nat::ZERO),
+            false,
+            false,
+            Some((Nat::ZERO, entry)),
+        )));
     }
     if !absorbing && pay.region.width <= 24 {
         let orb = if !pay.region.has_deltas {
@@ -471,19 +482,19 @@ fn sample_payload_stop(
         } else {
             build_child_orbit(&pay.region, &entry, lsv)
         };
-        if let Some((hit, never)) = orb.and_then(|o| clk.sampled(&o, prefix)) {
-            return Ok(Some((hit, never, None)));
+        if let Some((hit, uncond_never, clk_never)) = orb.and_then(|o| clk.sampled(&o, prefix)) {
+            return Ok(Some((hit, uncond_never, clk_never, None)));
         }
     }
     let limit = clk.ticks(prefix);
     if limit.is_zero() {
-        return Ok(Some((None, false, Some((Nat::ZERO, entry)))));
+        return Ok(Some((None, false, false, Some((Nat::ZERO, entry)))));
     }
     let (mut prior, mut tick, mut cur) = (Nat::ZERO, Nat::ZERO, entry);
     for _ in 0..5 {
         let rem = limit.sub_checked(&tick).unwrap();
         if rem.is_zero() {
-            return Ok(Some((None, false, Some((tick, cur)))));
+            return Ok(Some((None, false, false, Some((tick, cur)))));
         }
         let res = match eval_call_fast(pool, &pay.region, &cur, &rem, Some(lsv)) {
             Ok(r) => r,
@@ -491,40 +502,43 @@ fn sample_payload_stop(
             Err(e) => return Err(e),
         };
         if !res.terminated {
-            return Ok(Some((
-                None,
-                matches!(res.first_zero, StopResult::Never) && tick.is_zero(),
-                Some((limit, res.values)),
-            )));
+            let uncond = matches!(res.first_zero, StopResult::Never) && tick.is_zero();
+            return Ok(Some((None, uncond, uncond, Some((limit, res.values)))));
         }
         let wanted = tick.add_ref(&res.steps);
         let Some(root) = clk.first(&wanted, prefix, &prior, Some(&limit)) else {
-            return Ok(Some((None, false, None)));
+            return Ok(Some((None, false, false, None)));
         };
         let actual = clk.ticks(&root);
         if actual == wanted {
-            return Ok(Some((Some(root), false, Some((actual, res.values)))));
+            return Ok(Some((Some(root), false, false, Some((actual, res.values)))));
         }
         if absorbing {
-            return Ok(Some((Some(root), false, None)));
+            return Ok(Some((Some(root), false, false, None)));
         }
         let dt = actual.sub_checked(&tick).unwrap();
         cur = eval_call_fast(pool, &pay.region, &cur, &dt, None)?.values;
         if cur[lsv].is_zero() {
-            return Ok(Some((Some(root), false, Some((actual, cur)))));
+            return Ok(Some((Some(root), false, false, Some((actual, cur)))));
         }
         if actual == limit {
-            return Ok(Some((None, false, Some((limit, cur)))));
+            return Ok(Some((None, false, false, Some((limit, cur)))));
         }
         (prior, tick) = (root, actual);
     }
     Ok(None)
 }
 
-fn finish_split(vals: Vec<Nat>, total: Nat, sv: Option<usize>, found: bool) -> EvalResult {
+fn finish_split(
+    vals: Vec<Nat>,
+    total: Nat,
+    sv: Option<usize>,
+    found: bool,
+    proven_never: bool,
+) -> EvalResult {
     let first_zero = if found {
         StopResult::Found(total.clone())
-    } else if sv.is_none() {
+    } else if sv.is_none() || proven_never {
         StopResult::Never
     } else {
         StopResult::UpTo(total.clone())
@@ -565,7 +579,7 @@ pub(crate) fn try_run_split(
         if remaining.is_zero() {
             break;
         }
-        let Some((len, first, second, pays)) =
+        let Some((len, first, second, pays, core_forever)) =
             affine_core(&plan.core, &plan.reads, &cur, &remaining)
         else {
             break;
@@ -576,12 +590,15 @@ pub(crate) fn try_run_split(
             .iter()
             .map(|p| p.affine_clock(&pays))
             .collect();
-        let (mut prefix, did_cut) = match eval_cut(pool, &plan, &cur, &clocks, &len)? {
+        let (mut prefix, did_cut, never_cut) = match eval_cut(pool, &plan, &cur, &clocks, &len)? {
             CutOutcome::Decline => break,
-            CutOutcome::NoCut => (len, false),
-            CutOutcome::Cut(c) => (c.sub_u64_checked(1).unwrap(), true),
+            CutOutcome::NeverCut => (len, false, true),
+            CutOutcome::NoCut => (len, false, false),
+            CutOutcome::Cut(c) => (c.sub_u64_checked(1).unwrap(), true, false),
         };
+        let regime_forever = core_forever && !did_cut && never_cut;
         let mut found = false;
+        let mut proven_never = false;
         let mut cached_pay: Option<(usize, Nat, Vec<Nat>)> = None;
         if let (Some(stop), false) = (sv, prefix.is_zero()) {
             if let Some(oi) = plan
@@ -590,7 +607,7 @@ pub(crate) fn try_run_split(
                 .position(|p| ((p.sources >> stop) & 1) != 0)
             {
                 let abs = ((plan.payloads[oi].targets >> stop) & 1) == 0;
-                let Some((hit, _, eval_cache)) = sample_payload_stop(
+                let Some((hit, uncond_never, clk_never, eval_cache)) = sample_payload_stop(
                     pool,
                     &plan.payloads[oi],
                     &clocks[oi],
@@ -607,6 +624,8 @@ pub(crate) fn try_run_split(
                 }
                 if let Some(d) = hit.filter(|d| d <= &prefix) {
                     (prefix, found) = (d, true);
+                } else if uncond_never || (clk_never && regime_forever) {
+                    proven_never = true;
                 }
             } else {
                 let poly = NewtonPoly {
@@ -619,6 +638,7 @@ pub(crate) fn try_run_split(
                 match poly_sv_check(&poly, &prefix) {
                     (Some(d), _, _) if d <= prefix => (prefix, found) = (d, true),
                     (None, Some(h), _) if h < prefix => break,
+                    (None, None, true) if regime_forever => proven_never = true,
                     _ => {}
                 }
             }
@@ -670,7 +690,10 @@ pub(crate) fn try_run_split(
         if found || &elapsed == rem {
             state.clone_from_slice(&cur);
             (*done, *rem) = (done.add_ref(&elapsed), rem.sub_checked(&elapsed).unwrap());
-            return Ok(Some((finish_split(cur, done.clone(), sv, found), true)));
+            return Ok(Some((
+                finish_split(cur, done.clone(), sv, found, proven_never),
+                true,
+            )));
         }
         if did_cut {
             step_region_with_pool(pool, region, &mut cur)?;
@@ -680,7 +703,10 @@ pub(crate) fn try_run_split(
             if hit || &elapsed == rem {
                 state.clone_from_slice(&cur);
                 (*done, *rem) = (done.add_ref(&elapsed), rem.sub_checked(&elapsed).unwrap());
-                return Ok(Some((finish_split(cur, done.clone(), sv, hit), true)));
+                return Ok(Some((
+                    finish_split(cur, done.clone(), sv, hit, false),
+                    true,
+                )));
             }
         }
     }
@@ -688,7 +714,7 @@ pub(crate) fn try_run_split(
         state.clone_from_slice(&cur);
         (*done, *rem) = (done.add_ref(&elapsed), rem.sub_checked(&elapsed).unwrap());
         return Ok(Some((
-            finish_split(Vec::new(), Nat::ZERO, None, false),
+            finish_split(Vec::new(), Nat::ZERO, None, false, false),
             false,
         )));
     }

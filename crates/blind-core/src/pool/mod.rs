@@ -1,6 +1,7 @@
 pub(crate) mod evict;
 pub mod l0_cache;
 mod persist;
+pub(crate) mod stop_fast;
 
 pub use evict::{
     CachedCalendar, CachedChildOrbit, ChildOrbit, ChildPayment, CompiledCalendar, HierEntry,

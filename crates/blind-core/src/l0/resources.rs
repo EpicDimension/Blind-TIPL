@@ -610,16 +610,18 @@ fn try_eval_reservoir_semigroup(
             .iter()
             .zip(&one_pass_deb)
             .all(|(r, d)| debit_is_constant(r, &m_mat, &u_state, d, budget));
-    let sv_hit = stop_variable
-        .filter(|&s| u1 != u_state && !is_res[s])
-        .and_then(|sv| {
+    let (sv_hit, sv_u_never) = match stop_variable.filter(|&s| u1 != u_state && !is_res[s]) {
+        Some(sv) => {
             let sg = sgraph_opt
                 .get_or_insert_with(|| SupportGraph::new(SupportMatrix::from_nat_matrix(&m_mat)));
             match sg.first_zero(&start_mask, sv) {
-                StopResult::Found(t) if t <= rem => Some(t),
-                _ => None,
+                StopResult::Found(t) if t <= rem => (Some(t), false),
+                StopResult::Never => (None, true),
+                _ => (None, false),
             }
-        });
+        }
+        None => (None, false),
+    };
 
     if debit_const {
         if u1 == u_state && one_pass_deb.iter().all(Nat::is_zero) {
@@ -764,6 +766,15 @@ fn try_eval_reservoir_semigroup(
             )?;
             return Ok(Some(offset_tail(&done, tail)));
         }
+    }
+    let proven_never = stop_variable.is_some_and(|sv| {
+        (debit_const
+            && one_pass_deb.iter().all(Nat::is_zero)
+            && (is_res[sv] || u1 == u_state || sv_u_never))
+            || crate::l0::bounds::try_prove_never_after_horizon(ops, width, &state, sv, budget)
+    });
+    if proven_never {
+        return Ok(Some(mk_res(state, done, StopResult::Never, false)));
     }
     Ok(Some(unfinished_res(state, done, stop_variable)))
 }

@@ -162,14 +162,23 @@ impl PaidClock {
         }
     }
 
-    pub(crate) fn sampled(&self, orbit: &ChildOrbit, horizon: &Nat) -> Option<(Option<Nat>, bool)> {
+    /// Returns `(hit_step, unconditional_never, clock_never)`.
+    /// - `unconditional_never`: child orbit has zero zeros anywhere (holds regardless of clock regime).
+    /// - `clock_never`: this `PaidClock` misses all zeros of `orbit` forever (valid iff core regime holds forever).
+    pub(crate) fn sampled(
+        &self,
+        orbit: &ChildOrbit,
+        horizon: &Nat,
+    ) -> Option<(Option<Nat>, bool, bool)> {
         if !orbit.zeros.iter().any(|&is_z| is_z) {
-            return Some((None, true));
+            return Some((None, true, true));
         }
         if let Self::Affine { first, change } = self {
             if change.is_zero() {
                 let a = first.to_nat()?;
-                return Some((orbit.stride_nat(&Nat::ZERO, &a, &Nat::ONE, horizon), false));
+                let hit = orbit.stride_nat(&Nat::ZERO, &a, &Nat::ONE, horizon);
+                let clk_never = hit.is_none() && stride_never_hits(orbit, &Nat::ZERO, &a);
+                return Some((hit, false, clk_never));
             }
         }
         for (tick, &is_zero) in orbit.zeros.iter().enumerate().take(orbit.prefix).skip(1) {
@@ -177,7 +186,7 @@ impl PaidClock {
                 let tn = Nat::from_u64(tick as u64);
                 if let Some(d) = self.first(&tn, horizon, &Nat::ZERO, None) {
                     if self.ticks(&d) == tn {
-                        return Some((Some(d), false));
+                        return Some((Some(d), false, false));
                     }
                 }
             }
@@ -188,11 +197,11 @@ impl PaidClock {
             &Nat::ZERO,
             None,
         ) else {
-            return Some((None, false));
+            return Some((None, false, false));
         };
         let start = if s0.is_zero() { Nat::ONE } else { s0 };
         if &start > horizon {
-            return Some((None, false));
+            return Some((None, false, false));
         }
         let period = orbit.period() as u64;
         let rem_cnt = horizon.sub_checked(&start).unwrap().add_u64(1);
@@ -211,14 +220,15 @@ impl PaidClock {
                     .div_rem_u64(period)
                     .1;
                 let mut st = (am + bm * start.div_rem_u64(period).1) % period;
+                let full_cycle = rem_cnt.to_u64().is_none_or(|r| r >= lim);
                 let cnt = rem_cnt.to_u64().map_or(lim, |r| r.min(lim));
                 for off in 0..cnt {
                     if orbit.zeros[orbit.prefix + ph as usize] {
-                        return Some((Some(start.add_u64(off)), false));
+                        return Some((Some(start.add_u64(off)), false, false));
                     }
                     (ph, st) = ((ph + st) % period, (st + bm) % period);
                 }
-                Some((None, false))
+                Some((None, false, full_cycle))
             }
             Self::Poly { coeffs } => {
                 let mut diffs: Vec<u64> = (0..coeffs.len())
@@ -232,19 +242,51 @@ impl PaidClock {
                 let pm = (orbit.prefix as u64) % period;
                 for off in 0..cnt.min(4096) {
                     if orbit.zeros[orbit.prefix + ((diffs[0] + period - pm) % period) as usize] {
-                        return Some((Some(start.add_u64(off)), false));
+                        return Some((Some(start.add_u64(off)), false, false));
                     }
                     for j in 0..diffs.len() - 1 {
                         diffs[j] = (diffs[j] + diffs[j + 1]) % period;
                     }
                     if diffs == init {
-                        return Some((None, false));
+                        return Some((None, false, true));
                     }
                 }
-                (cnt <= 4096).then_some((None, false))
+                (cnt <= 4096).then_some((None, false, false))
             }
         }
     }
+}
+
+/// Exact unbounded check: returns `true` iff `base + k * inc` never lands on any zero of `orbit`
+/// for any `k >= 1`.
+pub(crate) fn stride_never_hits(orbit: &ChildOrbit, base: &Nat, inc: &Nat) -> bool {
+    if inc.is_zero() {
+        return !orbit.empty(base);
+    }
+    let period = orbit.period() as u64;
+    let inc_mod = inc.div_rem_u64(period).1;
+    let div = gcd_u64(period, inc_mod);
+    let base_mod = base.div_rem_u64(period).1;
+    for (at, &is_zero) in orbit.zeros.iter().enumerate() {
+        if !is_zero {
+            continue;
+        }
+        if at < orbit.prefix {
+            let at_n = Nat::from_u64(at as u64);
+            if base <= &at_n {
+                let (q, r) = at_n.sub_checked(base).unwrap().div_rem(inc);
+                if r.is_zero() && !q.is_zero() {
+                    return false;
+                }
+            }
+        } else {
+            let res_mod = ((at as u64 % period) + period - base_mod) % period;
+            if res_mod.is_multiple_of(div) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub(crate) struct CoreCall {
@@ -264,6 +306,7 @@ struct AffineReplay {
     vals: Vec<Z>,
     rates: Vec<Z>,
     last: Nat,
+    unbounded: bool,
     work: usize,
 }
 
@@ -276,7 +319,7 @@ fn adj_z(arr: &mut [Z], op: &CompactOp, amt: &Z) {
     }
 }
 
-fn hold_cond(a: &Z, b: &Z, c: &Z, p: &Z, pr: &Z, last: &mut Nat) -> bool {
+fn hold_cond(a: &Z, b: &Z, c: &Z, p: &Z, pr: &Z, last: &mut Nat, unb: &mut bool) -> bool {
     let (av, bv) = if c.is_negative() {
         (
             a.add_ref(&c.mul_ref(&p.sub_ref(&Z::ONE))),
@@ -289,6 +332,7 @@ fn hold_cond(a: &Z, b: &Z, c: &Z, p: &Z, pr: &Z, last: &mut Nat) -> bool {
         return false;
     }
     if bv.is_negative() {
+        *unb = false;
         let lim = av.div_floor(&bv.neg_ref()).to_nat().unwrap();
         *last = last.min_ref(&lim).clone();
     }
@@ -301,6 +345,7 @@ impl AffineReplay {
             vals,
             rates,
             last,
+            unbounded: true,
             work: 2048,
         }
     }
@@ -310,6 +355,7 @@ impl AffineReplay {
             return Err(());
         }
         if rate.is_negative() {
+            self.unbounded = false;
             let b = off.div_floor(&rate.neg_ref()).to_nat().ok_or(())?;
             self.last = self.last.min_ref(&b).clone();
         }
@@ -325,6 +371,7 @@ impl AffineReplay {
             return Ok(true);
         }
         if !rate.is_zero() {
+            self.unbounded = false;
             self.last = Nat::ZERO;
         }
         Ok(false)
@@ -382,7 +429,8 @@ impl AffineReplay {
             .map(|(b, a)| b.sub_ref(a))
             .collect();
         let (mut off, mut out, mut inn) = (self.vals.clone(), self.rates.clone(), mot.clone());
-        let (mut last, mut paid, mut pr) = (self.last.clone(), q.clone(), qr.clone());
+        let (mut last, mut unb, mut paid, mut pr) =
+            (self.last.clone(), self.unbounded, q.clone(), qr.clone());
         if !split {
             if let Some(g) = call.guard.filter(|&g| mot[g].is_negative()) {
                 let dr = mot[g].neg_ref();
@@ -395,6 +443,7 @@ impl AffineReplay {
                     }
                     let df = cut_r.sub_ref(&pr);
                     if df.is_negative() {
+                        unb = false;
                         let b = cut
                             .sub_ref(&paid)
                             .div_floor(&df.neg_ref())
@@ -403,6 +452,7 @@ impl AffineReplay {
                         last = last.min_ref(&b).clone();
                     }
                     if pr.is_negative() {
+                        unb = false;
                         let b = paid
                             .sub_ref(&Z::ONE)
                             .div_floor(&pr.neg_ref())
@@ -414,9 +464,9 @@ impl AffineReplay {
             }
         }
         let mut cons: Vec<(Z, Z, Z)> = Vec::new();
-        let mut fence = |a: Z, b: Z, c: Z, l: &mut Nat| -> bool {
+        let mut fence = |a: Z, b: Z, c: Z, l: &mut Nat, u: &mut bool| -> bool {
             if !split {
-                hold_cond(&a, &b, &c, &paid, &pr, l)
+                hold_cond(&a, &b, &c, &paid, &pr, l, u)
             } else if a.is_negative() {
                 false
             } else {
@@ -430,6 +480,7 @@ impl AffineReplay {
                 out[g].clone(),
                 inn[g].clone(),
                 &mut last,
+                &mut unb,
             ) {
                 return Ok(None);
             }
@@ -439,14 +490,14 @@ impl AffineReplay {
                 let gi = g as usize;
                 let (a, b, c) = (off[gi].clone(), out[gi].clone(), inn[gi].clone());
                 if a.is_zero() {
-                    if !fence(a.clone(), b.clone(), c.clone(), &mut last)
-                        || !fence(a.neg_ref(), b.neg_ref(), c.neg_ref(), &mut last)
+                    if !fence(a.clone(), b.clone(), c.clone(), &mut last, &mut unb)
+                        || !fence(a.neg_ref(), b.neg_ref(), c.neg_ref(), &mut last, &mut unb)
                     {
                         return Ok(None);
                     }
                     continue 'rows;
                 }
-                if !fence(a.sub_ref(&Z::ONE), b, c, &mut last) {
+                if !fence(a.sub_ref(&Z::ONE), b, c, &mut last, &mut unb) {
                     return Ok(None);
                 }
             }
@@ -464,6 +515,7 @@ impl AffineReplay {
                     out[hi].sub_ref(&out[lo]),
                     inn[hi].sub_ref(&inn[lo]),
                     &mut last,
+                    &mut unb,
                 ) {
                     return Ok(None);
                 }
@@ -487,25 +539,33 @@ impl AffineReplay {
                 }
             }
             (paid, pr) = lims.iter().min().unwrap().clone();
-            let ok = hold_cond(&paid.sub_ref(&Z::ONE), &pr, &Z::ZERO, &paid, &pr, &mut last)
-                && lims.iter().all(|(a, b)| {
-                    hold_cond(
-                        &a.sub_ref(&paid),
-                        &b.sub_ref(&pr),
-                        &Z::ZERO,
-                        &paid,
-                        &pr,
-                        &mut last,
-                    )
-                })
-                && cons
-                    .iter()
-                    .all(|(a, b, c)| hold_cond(a, b, c, &paid, &pr, &mut last));
+            let ok = hold_cond(
+                &paid.sub_ref(&Z::ONE),
+                &pr,
+                &Z::ZERO,
+                &paid,
+                &pr,
+                &mut last,
+                &mut unb,
+            ) && lims.iter().all(|(a, b)| {
+                hold_cond(
+                    &a.sub_ref(&paid),
+                    &b.sub_ref(&pr),
+                    &Z::ZERO,
+                    &paid,
+                    &pr,
+                    &mut last,
+                    &mut unb,
+                )
+            }) && cons
+                .iter()
+                .all(|(a, b, c)| hold_cond(a, b, c, &paid, &pr, &mut last, &mut unb));
             if !ok {
                 return Ok(None);
             }
         }
         self.last = last;
+        self.unbounded = unb;
         for (v, amt) in mot.iter().enumerate() {
             if !amt.is_zero() {
                 self.vals[v] = self.vals[v].add_ref(&paid.mul_ref(amt));
@@ -516,7 +576,12 @@ impl AffineReplay {
     }
 
     fn tranches(&mut self, call: &CoreCall, q: &Z, sl: &Z) -> Option<(Z, Z)> {
-        let (sv, sr, s_last) = (self.vals.clone(), self.rates.clone(), self.last.clone());
+        let (sv, sr, s_last, s_unb) = (
+            self.vals.clone(),
+            self.rates.clone(),
+            self.last.clone(),
+            self.unbounded,
+        );
         let (mut paid, mut pr) = (Z::ZERO, Z::ZERO);
         let res = (|| -> Result<Option<(Z, Z)>, ()> {
             for _ in 0..3 {
@@ -554,7 +619,7 @@ impl AffineReplay {
         if let Ok(Some(ans)) = res {
             return Some(ans);
         }
-        (self.vals, self.rates, self.last) = (sv, sr, s_last);
+        (self.vals, self.rates, self.last, self.unbounded) = (sv, sr, s_last, s_unb);
         None
     }
 
@@ -651,7 +716,7 @@ impl AffineReplay {
     }
 }
 
-pub(crate) type AffineCoreProof = (Nat, Vec<Z>, Vec<Z>, Vec<(Z, Z)>);
+pub(crate) type AffineCoreProof = (Nat, Vec<Z>, Vec<Z>, Vec<(Z, Z)>, bool);
 
 pub(crate) fn affine_core(
     body: &[CoreOp],
@@ -678,5 +743,5 @@ pub(crate) fn affine_core(
         .map(|(b, a)| b.sub_ref(a))
         .collect();
     (rep.vals == exact.vals && reads.iter().all(|&v| second[v].is_zero()))
-        .then(|| (rep.last.add_u64(1), first, second, pays))
+        .then(|| (rep.last.add_u64(1), first, second, pays, rep.unbounded))
 }

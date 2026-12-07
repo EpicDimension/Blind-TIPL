@@ -4,6 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::d0::{MaskKey, NatMatrix};
+use crate::hierarchy::inductive::feedback_clock::stride_never_hits;
 use crate::hierarchy::macro_lower::try_macro_lower_child_flat_direct;
 use crate::hierarchy::{eval_call_fast, eval_region_with_pool};
 use crate::literal::step_ops_nat;
@@ -617,7 +618,7 @@ impl<'a> ClockQuery<'a> {
                 return None;
             }
             if let Some(mk) = rem.sub_u64_checked(1).filter(|x| !x.is_zero()) {
-                if let Some(len) = verify_linear_jump(ops, &st, &d, &mk) {
+                if let Some((len, _)) = verify_linear_jump(ops, &st, &d, &mk) {
                     let cur_paid = &st[self.paid_slot];
                     if let Some(rate) = d[self.paid_slot].to_nat().filter(|r| !r.is_zero()) {
                         let end_paid = cur_paid.add_ref(&rate.mul_ref(&len));
@@ -692,9 +693,9 @@ impl<'a> ClockQuery<'a> {
         &self,
         orbit: &ChildOrbit,
         horizon: &Nat,
-    ) -> Option<Result<Option<Nat>, EvalError>> {
+    ) -> Option<Result<StopResult, EvalError>> {
         if !orbit.zeros.iter().any(|&z| z) {
-            return Some(Ok(None));
+            return Some(Ok(StopResult::Never));
         }
         let ops = self.driver_region.flat_ops()?;
         if ops.len() > 96 || self.driver_region.width > 40 {
@@ -714,7 +715,7 @@ impl<'a> ClockQuery<'a> {
         orbit: &ChildOrbit,
         horizon: &Nat,
         budget: usize,
-    ) -> Option<Result<Option<Nat>, EvalError>> {
+    ) -> Option<Result<StopResult, EvalError>> {
         let (pref, modu) = (orbit.prefix as u64, orbit.period() as u64);
         let cap = pref.max(1);
         let pair = |v: &Nat| {
@@ -748,13 +749,13 @@ impl<'a> ClockQuery<'a> {
                 pref + (r + modu - (pref % modu)) % modu
             };
             if orbit.empty(&Nat::from_u64(tick)) {
-                return Some(Ok(Some(Nat::from_u64(at))));
+                return Some(Ok(StopResult::Found(Nat::from_u64(at))));
             }
             if !seen.insert(st.clone()) {
-                return Some(Ok(None));
+                return Some(Ok(StopResult::Never));
             }
         }
-        (horizon <= &Nat::from_u64(bound)).then_some(Ok(None))
+        (horizon <= &Nat::from_u64(bound)).then(|| Ok(StopResult::UpTo(horizon.clone())))
     }
 
     fn sample_periodic(
@@ -763,7 +764,7 @@ impl<'a> ClockQuery<'a> {
         orbit: &ChildOrbit,
         horizon: &Nat,
         budget: usize,
-    ) -> Option<Result<Option<Nat>, EvalError>> {
+    ) -> Option<Result<StopResult, EvalError>> {
         let (mut st, mut prev_d, mut t, mut taken) =
             (self.driver_init.to_vec(), None, Nat::ZERO, 0);
         let dz = |a: &Nat, b: &Nat| SignedInt::from_nat(a).sub_ref(&SignedInt::from_nat(b));
@@ -773,18 +774,24 @@ impl<'a> ClockQuery<'a> {
             taken += 1;
             let nt = t.add_u64(1);
             if orbit.empty(&next[self.paid_slot]) {
-                return Some(Ok(Some(nt)));
+                return Some(Ok(StopResult::Found(nt)));
             }
             let d: Vec<_> = next.iter().zip(&st).map(|(a, b)| dz(a, b)).collect();
             if prev_d.as_ref() == Some(&d) {
                 let rem = horizon.sub_checked(&t).unwrap().sub_u64_checked(1);
-                if let Some(jump) = rem
+                if let Some((jump, unb)) = rem
                     .filter(|x| !x.is_zero())
                     .and_then(|mk| verify_linear_jump(ops, &st, &d, &mk))
                 {
                     let inc = d[self.paid_slot].to_nat()?;
                     if let Some(j) = orbit.stride_nat(&st[self.paid_slot], &inc, &Nat::ONE, &jump) {
-                        return Some(Ok(Some(t.add_ref(&j))));
+                        return Some(Ok(StopResult::Found(t.add_ref(&j))));
+                    }
+                    if unb
+                        && t.add_ref(&jump) == *horizon
+                        && stride_never_hits(orbit, &st[self.paid_slot], &inc)
+                    {
+                        return Some(Ok(StopResult::Never));
                     }
                     t = t.add_ref(&jump);
                     let jz = SignedInt::from_nat(&jump);
@@ -797,16 +804,22 @@ impl<'a> ClockQuery<'a> {
             }
             (prev_d, st, t) = (Some(d), next, nt);
         }
-        (&t == horizon).then_some(Ok(None))
+        (&t == horizon).then(|| Ok(StopResult::UpTo(horizon.clone())))
     }
 }
 
-fn verify_linear_jump(ops: &[CompactOp], s: &[Nat], d: &[SignedInt], max_k: &Nat) -> Option<Nat> {
+fn verify_linear_jump(
+    ops: &[CompactOp],
+    s: &[Nat],
+    d: &[SignedInt],
+    max_k: &Nat,
+) -> Option<(Nat, bool)> {
     type Z = SignedInt;
-    let mut km = max_k.clone();
+    let (mut km, mut unb) = (max_k.clone(), true);
     let mut cap = |a0: &Z, a1: &Z| -> Option<()> {
         (!a0.is_negative()).then_some(())?;
         if a1.is_negative() {
+            unb = false;
             let b = a0.div_floor(&a1.neg_ref()).to_nat().unwrap();
             (!b.is_zero()).then_some(())?;
             km = km.min_ref(&b).clone();
@@ -856,7 +869,7 @@ fn verify_linear_jump(ops: &[CompactOp], s: &[Nat], d: &[SignedInt], max_k: &Nat
         .iter()
         .zip(s.iter().zip(d))
         .all(|([c0, c1], (sv, dv))| c0 == &Z::from_nat(sv).add_ref(dv) && c1 == dv);
-    ok.then(|| km.add_u64(1))
+    ok.then(|| (km.add_u64(1), unb))
 }
 
 fn var_targeted_in_region(region: &RegionIr, v: u32) -> bool {
@@ -865,11 +878,11 @@ fn var_targeted_in_region(region: &RegionIr, v: u32) -> bool {
         RegionItem::CallNode {
             counter,
             child,
-            local_to_parent,
+            local_to_parent: l2p,
             ..
         } => {
             *counter == Some(v)
-                || local_to_parent
+                || l2p
                     .iter()
                     .enumerate()
                     .any(|(li, &pv)| pv == v && var_targeted_in_region(child, li as u32))
@@ -900,8 +913,6 @@ pub fn resolve_autonomous_child_stop(
     if child.width <= 24
         && (child.flat_ops().is_some() || try_macro_lower_child_flat_direct(child).is_some())
     {
-        // Orbits are purely support-mask-determined only when `child` has no delta subtractions;
-        // when `child.has_deltas`, `(2, 1)` vs `(1, 1)` share the same support mask yet differ.
         let orb = if !crate::hierarchy::lift::has_deltas_anywhere(child) {
             pool.get_or_build_child_orbit(child.ir_hash, mask, child_sv, 4, || {
                 build_child_orbit(child, sub_in, child_sv)
@@ -910,12 +921,13 @@ pub fn resolve_autonomous_child_stop(
             build_child_orbit(child, sub_in, child_sv)
         };
         if let Some(res) = orb.and_then(|o| clock.sample_orbit(&o, horizon)) {
-            return Ok(Some(res?.map_or(StopResult::Never, StopResult::Found)));
+            return Ok(Some(res?));
         }
     }
+    let upto = || Ok(Some(StopResult::UpTo(horizon.clone())));
     let limit = clock.ticks(pool, horizon)?;
     if limit.is_zero() {
-        return Ok(Some(StopResult::Never));
+        return upto();
     }
     let absorbing = !child.ports.writes.contains(&(child_sv as u32))
         || !var_targeted_in_region(child, child_sv as u32);
@@ -925,12 +937,12 @@ pub fn resolve_autonomous_child_stop(
             StopResult::Never => return Ok(Some(StopResult::Never)),
             StopResult::Found(z) if absorbing => {
                 if z > limit {
-                    return Ok(Some(StopResult::Never));
+                    return upto();
                 }
                 return Ok(Some(
                     clock
                         .first_tick_reaching(pool, &z, horizon, Nat::ZERO)?
-                        .map_or(StopResult::Never, StopResult::Found),
+                        .map_or_else(|| StopResult::UpTo(horizon.clone()), StopResult::Found),
                 ));
             }
             _ => {}
@@ -940,17 +952,18 @@ pub fn resolve_autonomous_child_stop(
     for _ in 0..8 {
         let rem = limit.sub_checked(&cur_tick).unwrap();
         if rem.is_zero() {
-            return Ok(Some(StopResult::Never));
+            return upto();
         }
         let delta = match eval_call_fast(pool, child, &cur_sub, &rem, Some(child_sv))?.first_zero {
             StopResult::Found(d) => d,
-            StopResult::Never => return Ok(cur_tick.is_zero().then_some(StopResult::Never)),
+            StopResult::Never => return Ok(Some(StopResult::Never)),
+            StopResult::UpTo(u) if u == rem => return upto(),
             StopResult::UpTo(_) => return Ok(None),
         };
         let wanted = cur_tick.add_ref(&delta);
         let Some(root) = clock.first_tick_reaching(pool, &wanted, horizon, prior_root.clone())?
         else {
-            return Ok(Some(StopResult::Never));
+            return upto();
         };
         let actual = clock.ticks(pool, &root)?;
         if actual == wanted || absorbing {
