@@ -5,7 +5,7 @@ use blind_ir::decompose::{
 use blind_ir::{classify_l0_topology, prune_dead_at_cut, CompactOp, L0Topology};
 use smallvec::SmallVec;
 
-use crate::d0::{GuardFlowPlan, MaskKey, NatMatrix};
+use crate::d0::{eval_dormant_d0_persistent, MaskKey, NatMatrix};
 use crate::l0::bounds::try_prove_never_after_horizon;
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
 use crate::l0::pair::try_eval_synchronized_pair;
@@ -106,7 +106,6 @@ pub fn eval_l0_collaborative(
     let mut done = Nat::ZERO;
     let mut rem = steps.clone();
     let mut current_ops: Vec<CompactOp> = prune_dead_at_cut(ops, width);
-    let mut cached_gf: Option<GuardFlowPlan> = None;
     let mut poly_cooldown: usize = 0;
     let mut tried_w18 = false;
 
@@ -122,7 +121,6 @@ pub fn eval_l0_collaborative(
                 break;
             }
             current_ops = prune_dead_at_cut(&current_ops, width);
-            cached_gf = None;
             poly_cooldown = 0;
             tried_w18 = false;
         }
@@ -179,33 +177,25 @@ pub fn eval_l0_collaborative(
                 break;
             }
             current_ops = tail_ops;
-            cached_gf = None;
             poly_cooldown = 0;
             tried_w18 = false;
             continue;
         }
 
-        // (c) Dormant-delta D0 handoff: check if ANY delta can fire during the next pass.
+        // (c) Dormant-delta D0 handoff via persistent GuardFlowPlan + jump cache.
         let entry_mask = MaskKey::from_state(&state);
         if !any_delta_can_fire_in_pass(&current_ops, width, &entry_mask) {
-            let delta_cone = delta_trigger_cone(&current_ops, width);
-            let gf = cached_gf.get_or_insert_with(|| {
-                let d0_sub: Vec<CompactOp> = current_ops
-                    .iter()
-                    .copied()
-                    .filter(|op| !op.is_delta())
-                    .collect();
-                GuardFlowPlan::new(d0_sub, width)
-            });
-
-            let pred_res =
-                if let Some(triggers) = try_extract_trigger_conjunctions(&delta_cone, width) {
-                    gf.evaluate_until_conjunctions(&state, &rem, stop_variable, budget, &triggers)?
-                } else {
-                    gf.evaluate_until_predicate(&state, &rem, stop_variable, budget, |mask| {
-                        any_delta_can_fire_in_pass(&delta_cone, width, mask)
-                    })?
-                };
+            let pred_res = eval_dormant_d0_persistent(
+                &current_ops,
+                width,
+                &state,
+                &rem,
+                stop_variable,
+                budget,
+                delta_trigger_cone,
+                try_extract_trigger_conjunctions,
+                any_delta_can_fire_in_pass,
+            )?;
 
             if pred_res.eval.terminated || !pred_res.triggered || pred_res.eval.steps == rem {
                 return Ok(combine_tail(&done, pred_res.eval));

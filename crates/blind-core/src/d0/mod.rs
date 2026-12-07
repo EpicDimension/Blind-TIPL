@@ -1,8 +1,10 @@
 pub mod crt;
 pub mod guard_flow;
+pub mod leaf_algebra;
 pub mod leaf_matrix;
 pub mod leaf_synth;
 pub mod matrix;
+pub mod mortality;
 pub mod power;
 pub mod scc;
 pub mod support;
@@ -12,11 +14,20 @@ pub mod unipotent;
 
 pub use crt::{ComponentOrbitPlan, CrtQueryResult, CrtQueryResult128, MAX_COMP_ORBIT};
 pub use guard_flow::{GuardFlowPlan, PredicateEvalResult};
+pub use leaf_algebra::{
+    compile_leaf_matrix_symbolic, compose_step, essential_vars, normalize_dead_ports,
+    restrict_zero_vars, MAX_BDD_NODES, MAX_SYMBOLIC_LEAF_REL_VARS,
+};
 pub use leaf_matrix::{
     compile_leaf_matrix, format_leaf_matrix, parse_leaf_matrix, synthesize_leaf_matrix, LeafMatrix,
     LeafMatrixHash, LeafNode,
 };
 pub use matrix::{MatrixHash, NatMatrix};
+pub use mortality::{
+    analyze_d0_mortality, eval_dormant_d0_persistent, eval_dormant_d0_persistent_precomputed,
+    is_sum_non_increasing, prove_d0_never, DormantJumpSummary, MonomialRigidity, MortalityReport,
+    PersistentGuardFlow,
+};
 pub use power::{
     apply_cayley_hamilton, should_use_cayley_hamilton, try_apply_unipotent_power,
     CayleyHamiltonPlan, MatrixPowerCache, MatrixPowerPlan, PreparedMatrix, TransientPeelPlan,

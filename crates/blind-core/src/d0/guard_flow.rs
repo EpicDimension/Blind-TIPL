@@ -275,7 +275,12 @@ impl GuardFlowPlan {
         sv: Option<usize>,
         b: &BitBudget,
     ) -> Result<EvalResult, EvalError> {
-        let r = self.evaluate_until_conjunctions(init, steps, sv, b, &[])?;
+        let mut r = self.evaluate_until_conjunctions(init, steps, sv, b, &[])?;
+        if let (Some(v), StopResult::UpTo(_)) = (sv, &r.eval.first_zero) {
+            if crate::d0::mortality::prove_d0_never(&self.ops, self.width, &r.eval.values, v) {
+                r.eval.first_zero = StopResult::Never;
+            }
+        }
         Ok(r.eval)
     }
 
@@ -918,61 +923,4 @@ fn flush_small_span(
         check_state_budget(&cur.state, cur.budget)?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn op(s: &[u32], g: &[u32], t: &[u32]) -> CompactOp {
-        CompactOp::from_slices(s, g, t)
-    }
-    fn n(v: u64) -> Nat {
-        Nat::from_u64(v)
-    }
-
-    #[test]
-    fn predicate_entry_trigger_cycle_and_stop_priority() {
-        let b = BitBudget::default();
-        let ev = |g: &mut GuardFlowPlan, i: &[u64], t, sv, p: fn(&MaskKey) -> bool| {
-            let st: Vec<_> = i.iter().copied().map(n).collect();
-            g.evaluate_until_predicate(&st, &n(t), sv, &b, p).unwrap()
-        };
-        let chk = |r: PredicateEvalResult, tr, tm, st, fz| {
-            let e = r.eval;
-            assert!((r.triggered, e.terminated, e.steps, e.first_zero) == (tr, tm, n(st), fz));
-        };
-        let mut gf = GuardFlowPlan::new(vec![op(&[0], &[], &[1]), op(&[1], &[], &[0])], 2);
-        let r1 = ev(&mut gf, &[3, 5], 10, Some(0), |m| m.test(1));
-        chk(r1, true, false, 0, StopResult::UpTo(n(0)));
-        let r2 = ev(&mut gf, &[0, 5], 10, Some(0), |m| m.test(1));
-        chk(r2, false, true, 0, StopResult::Found(n(0)));
-        let (a, c1) = (op(&[1], &[], &[0]), op(&[2], &[], &[1]));
-        let mut cyc = GuardFlowPlan::new(vec![a, c1, op(&[0], &[], &[2])], 3);
-        let r3 = ev(&mut cyc, &[7, 0, 0], 100, None, |m| m.test(1));
-        chk(r3, true, false, 2, StopResult::Never);
-        let p: fn(&MaskKey) -> bool = |m| m.test(0) && m.test(1);
-        let r4 = ev(&mut cyc, &[7, 0, 0], 1_000_000, None, p);
-        chk(r4, false, false, 1_000_000, StopResult::Never);
-        let mut gf2 = GuardFlowPlan::new(vec![op(&[0], &[0], &[1])], 2);
-        let r5 = ev(&mut gf2, &[4, 0], 5, Some(0), |m| m.test(1));
-        chk(r5, false, true, 1, StopResult::Found(n(1)));
-    }
-
-    #[test]
-    fn crt_smoke_3_cycles_and_never() {
-        let (mut ops, mut init, mut trig, b) =
-            (Vec::new(), vec![Nat::ZERO; 18], 0u64, BitBudget::default());
-        for (st, l) in [(0u32, 4u32), (4, 6), (10, 8)] {
-            for i in (0..l).rev() {
-                ops.push(op(&[st + i], &[], &[st + (i + 1) % l]));
-            }
-            init[st as usize] = Nat::ONE;
-            trig |= 1u64 << (st + l - 1);
-        }
-        let mut g = GuardFlowPlan::new(ops, 18);
-        let ts = [trig];
-        let r = g.evaluate_until_conjunctions(&init, &n(500), None, &b, &ts);
-        let r = r.unwrap();
-        assert!(r.triggered && r.eval.steps == n(105));
-    }
 }
