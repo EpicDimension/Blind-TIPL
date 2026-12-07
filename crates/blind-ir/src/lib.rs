@@ -1,8 +1,13 @@
+pub mod coexistence;
 pub mod decompose;
 pub mod hash;
 pub mod ir;
 pub mod lower;
 
+pub use coexistence::{
+    cook_coexistence, prune_coexistence_prefix, recognize_coexistence, CoexistencePrefix,
+    MAX_COEXISTENCE_PASSES,
+};
 pub use decompose::{
     classify_l0_topology, decompose_region, find_synchronized_pair, has_finite_prefix_to_covered,
     prune_dead_at_cut, prune_post_pass1, ComponentPart, L0Topology, RegionDecomposition,

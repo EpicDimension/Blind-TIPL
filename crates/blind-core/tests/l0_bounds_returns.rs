@@ -102,9 +102,21 @@ fn bounds_total_flow_core_bounded_and_negative_controls() {
         &bgt
     ));
 
-    // Negative control: amplifying + non-draining delta has NO TotalFlow or CoreBounded potential
+    // Negative control: amplifying + non-draining delta has NO TotalFlow or CoreBounded potential (only Rate)
     let amp = vec![op(&[0], &[], &[0, 0]), op(&[0, 1], &[], &[0, 1])];
-    assert!(classify_bounds(&amp, 2).is_none());
+    assert!(find_small_potential(&amp, 2, BoundKind::TotalFlow).is_none());
+    assert!(find_small_potential(&amp, 2, BoundKind::CoreBounded).is_none());
+    assert_eq!(
+        classify_bounds(&amp, 2).map(|c| c.kind),
+        Some(BoundKind::Rate)
+    );
+    // All-4-kinds negative control: unbounded amplification into both delta variables has NO bound
+    let amp_all = vec![
+        op(&[0], &[], &[0, 0]),
+        op(&[1], &[], &[1, 1]),
+        op(&[0, 1], &[], &[0, 1]),
+    ];
+    assert!(classify_bounds(&amp_all, 2).is_none());
     let amp_drop = vec![
         op(&[0], &[], &[1]),
         op(&[1, 2], &[], &[0]),

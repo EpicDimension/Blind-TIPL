@@ -5,8 +5,8 @@ use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
 use blind_ir::{
     classify_l0_topology, find_synchronized_pair, has_finite_prefix_to_covered, lower_tree,
-    prune_dead_at_cut, prune_post_pass1, CompactOp, L0Topology, RegionIr, RegionItem,
-    ResourceLoopKind,
+    prune_coexistence_prefix, prune_dead_at_cut, prune_post_pass1, CompactOp, L0Topology, RegionIr,
+    RegionItem, ResourceLoopKind,
 };
 use core::fmt;
 use rustc_hash::FxHashMap;
@@ -213,6 +213,14 @@ fn is_post_pass1_or_finite_prefix_covered(pruned: &[CompactOp], width: usize) ->
     if let Some(tail) = prune_post_pass1(pruned, width) {
         if !matches!(classify_l0_topology(&tail, width), L0Topology::GeneralL0)
             || is_synchronized_pair_covered(&tail, width, true)
+        {
+            return true;
+        }
+    }
+    if let Some((_, tail)) = prune_coexistence_prefix(pruned, width) {
+        if !matches!(classify_l0_topology(&tail, width), L0Topology::GeneralL0)
+            || is_synchronized_pair_covered(&tail, width, true)
+            || has_finite_prefix_to_covered(&tail, width)
         {
             return true;
         }
