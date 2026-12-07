@@ -592,3 +592,46 @@ fn deadcut_guarded_pair_and_wave7_frontier_sweep() {
         }
     }
 }
+
+#[test]
+fn core_cycle_respects_steps_32_to_48_horizon_and_divmod_xd_parity() {
+    use blind_core::hierarchy::eval_region_with_pool;
+    use blind_core::{Pool, PoolConfig};
+    let bgt = BitBudget::unbounded();
+    // Exact divmod inner body (width = 10, rem=0, go=1, d=2, u=3, one=4, ok=5, b=6, z=7, da=8, q=9)
+    let ops = vec![
+        op(&[0, 2], &[], &[3]),
+        op(&[4], &[], &[5, 6]),
+        op(&[6], &[], &[4]),
+        op(&[5], &[2], &[7]),
+        op(&[3], &[2], &[0, 8]),
+        op(&[3], &[], &[2]),
+        op(&[8], &[], &[2]),
+        op(&[1], &[], &[7]),
+        op(&[5], &[], &[1, 9]),
+    ];
+    let sub_init = [34u64, 1, 1, 0, 1, 0, 0, 0, 0, 0];
+    let r = eval_l0_collaborative(
+        &ops,
+        10,
+        &nats(&sub_init),
+        &Nat::from_u64(34),
+        Some(1),
+        &bgt,
+        true,
+    )
+    .unwrap();
+    assert_eq!(r.steps, Nat::from_u64(34));
+    assert!(!r.terminated);
+    assert_eq!(r.first_zero, StopResult::UpTo(Nat::from_u64(34)));
+    assert_eval_parity(&ops, 10, &sub_init, 34, Some(1), &r, "divmod_34");
+
+    // Full .xd compiled PID: $divmod($add($mul(3, 3), 25), 1)
+    let pid = Nat::from_decimal_str("100433850403040736426109343093623174662203288245579").unwrap();
+    let ir = lower_tree(&decode(&pid, &Limits::default(), None).unwrap()).unwrap();
+    let init = nats(&[3, 3, 0, 0, 25, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0]);
+    let mut pool = Pool::new(PoolConfig::default());
+    let fast = eval_region_with_pool(&mut pool, &ir, &init, &Nat::ONE, None).unwrap();
+    let lit = eval_region_literal(&ir, &init, &Nat::ONE, None, &bgt).unwrap();
+    assert_eq!(fast.values, lit.values);
+}

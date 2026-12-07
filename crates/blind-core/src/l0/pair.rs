@@ -501,10 +501,11 @@ fn try_eval_core_cycle(
             .for_each(|&v| is_core[v as usize] = true)
     });
     let (core_v, wo_v): (Vec<usize>, Vec<usize>) = (0..w).partition(|&v| is_core[v]);
+    let max_probe = steps.to_u64().map_or(48usize, |t| (t as usize).min(48));
     let mut seen: FxHashMap<Vec<Nat>, usize> = FxHashMap::default();
     let mut snaps: Vec<(Vec<Nat>, Vec<Nat>)> = Vec::new();
     let mut st = init.to_vec();
-    for idx in 0..=48usize {
+    for idx in 0..=max_probe {
         let ck: Vec<Nat> = core_v.iter().map(|&v| st[v].clone()).collect();
         let wk: Vec<Nat> = wo_v.iter().map(|&v| st[v].clone()).collect();
         if let Some(&t0) = seen.get(&ck) {
@@ -527,7 +528,10 @@ fn try_eval_core_cycle(
         }
         seen.insert(ck.clone(), idx);
         snaps.push((ck, wk));
-        if idx == 48 {
+        if idx == max_probe {
+            if Nat::from_u64(idx as u64) == *steps {
+                return Ok(Some(mk_res(st, steps.clone(), sv, Some(false))));
+            }
             break;
         }
         step_ops_nat(ops, &mut st);
