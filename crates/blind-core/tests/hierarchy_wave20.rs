@@ -450,6 +450,37 @@ fn wave20_real_general_hierarchical_corpus_parity_and_census_reduction() {
 }
 
 #[test]
+fn wave20_throughput_corpus_200_pids_t5_parity_and_speed() {
+    let limits = Limits::default();
+    let mut pool = Pool::default();
+    let t5 = Nat::from_u64(5);
+    let pids: Vec<Nat> = (1u64..=200).map(Nat::from_u64).collect();
+    // Cold analyze + literal parity across all 200 PIDs at T=5
+    for p in &pids {
+        let ir = pool.analyze(p, &limits, None).unwrap();
+        let init = vec![Nat::ONE; ir.width];
+        assert_parity(&mut pool, &ir, &init, 5, None);
+    }
+    // Warm Rust batch timing (200 mixed PIDs analyze + eval T=5)
+    let iters = 50u32;
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        for p in &pids {
+            let ir = pool.analyze(p, &limits, None).unwrap();
+            let init = vec![Nat::ONE; ir.width];
+            let res = pool.evaluate(&ir, &init, &t5, None).unwrap();
+            assert_eq!(res.values.len(), ir.width);
+        }
+    }
+    let avg_us = t0.elapsed().as_micros() / u128::from(iters);
+    println!("rust_200_mixed_pids_analyze_eval_T5: {avg_us} us");
+    assert!(
+        avg_us < 150,
+        "throughput corpus too slow in Rust: {avg_us} us"
+    );
+}
+
+#[test]
 #[ignore]
 fn wave20_full_1m_canonical_censuses() {
     let limits = Limits::default();

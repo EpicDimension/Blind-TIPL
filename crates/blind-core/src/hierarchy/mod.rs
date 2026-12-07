@@ -66,17 +66,22 @@ pub fn eval_region_with_pool(
             return eval_flat_cached(pool, region, ops, initial, steps, stop_variable);
         }
     }
-    // Fast path for T = 1 root evaluation without stop_variable (common .xd program call):
-    // skip Union-Find decomposition and run one pooled pass directly.
-    if region.has_calls && stop_variable.is_none() && steps.is_one() {
-        let mut state = initial.to_vec();
-        step_region_with_pool(pool, region, &mut state)?;
-        return Ok(EvalResult {
-            values: state,
-            steps: Nat::ONE,
-            first_zero: StopResult::Never,
-            terminated: false,
-        });
+    // Fast path for short-horizon (T <= 8) hierarchical evaluation without stop_variable:
+    // skip Union-Find decomposition and multi-pass analyzers; each inner CALL still uses
+    // full D0/L0/inductive acceleration via `step_region_with_pool`.
+    if region.has_calls && stop_variable.is_none() {
+        if let Some(t) = steps.to_u64().filter(|&t| t <= 8) {
+            let mut state = initial.to_vec();
+            for _ in 0..t {
+                step_region_with_pool(pool, region, &mut state)?;
+            }
+            return Ok(EvalResult {
+                values: state,
+                steps: steps.clone(),
+                first_zero: StopResult::Never,
+                terminated: false,
+            });
+        }
     }
 
     let res = if region.flat_ops().is_some_and(|ops| ops.len() <= 2) {
@@ -422,11 +427,29 @@ pub fn step_region_with_pool(
                 sub_in.clear();
                 sub_in.extend(local_to_parent.iter().map(|&pv| state[pv as usize].clone()));
 
-                let child_res = eval_call_fast(pool, child, &sub_in, &b, guard_local)?;
-                let completed = child_res.steps;
-                for (val, &pv) in child_res.values.into_iter().zip(local_to_parent.iter()) {
-                    state[pv as usize] = val;
-                }
+                let completed = if let (Some(ops), Some(bt)) =
+                    (child.flat_ops(), b.to_u64().filter(|&t| t <= 8))
+                {
+                    let mut done = 0u64;
+                    for _ in 0..bt {
+                        step_ops_nat(ops, &mut sub_in);
+                        done += 1;
+                        check_state_budget(&sub_in, &budget)?;
+                        if guard_local.is_some_and(|gl| sub_in[gl].is_zero()) {
+                            break;
+                        }
+                    }
+                    for (val, &pv) in sub_in.iter().zip(local_to_parent.iter()) {
+                        state[pv as usize] = val.clone();
+                    }
+                    Nat::from_u64(done)
+                } else {
+                    let child_res = eval_call_fast(pool, child, &sub_in, &b, guard_local)?;
+                    for (val, &pv) in child_res.values.into_iter().zip(local_to_parent.iter()) {
+                        state[pv as usize] = val;
+                    }
+                    child_res.steps
+                };
                 state[*timer as usize].sub_assign_ref(&completed);
                 if let Some(cv) = *counter {
                     state[cv as usize].add_assign_owned(&completed);
