@@ -5,6 +5,7 @@ use crate::hierarchy::macro_lower::is_macro_lowerable;
 use crate::hierarchy::partial_auto::{
     is_finite_prefix_controller_region, is_idempotent_call_region, is_partial_auto_extractable,
 };
+use crate::l0::cone_unroll::is_cone_closed_l0;
 use crate::l0::grading::{compile_grading_plan, KerFaceKind};
 use crate::l0::periodic_block::{analyze_core_outer_quotient, is_outer_d0_quotient_covered};
 use blind_bigint::Nat;
@@ -35,6 +36,7 @@ pub enum EngineClass {
     PostPass1PrefixL0,
     GradedKerFaceL0,
     OuterD0QuotientL0,
+    ConeClosedL0,
     GeneralL0,
     Hierarchical(usize),
 }
@@ -55,6 +57,7 @@ impl EngineClass {
             Self::PostPass1PrefixL0 => "PostPass1PrefixL0".to_string(),
             Self::GradedKerFaceL0 => "GradedKerFaceL0".to_string(),
             Self::OuterD0QuotientL0 => "OuterD0QuotientL0".to_string(),
+            Self::ConeClosedL0 => "ConeClosedL0".to_string(),
             Self::GeneralL0 => "GeneralL0".to_string(),
             Self::Hierarchical(d) => format!("Hierarchical({d})"),
         }
@@ -275,6 +278,9 @@ fn classify_region_engine_with_l0_slot(ir: &RegionIr) -> (EngineClass, Option<us
                     3
                 };
                 return (EngineClass::OuterD0QuotientL0, Some(slot));
+            }
+            if is_cone_closed_l0(&pruned, ir.width) {
+                return (EngineClass::ConeClosedL0, None);
             }
             let slot = if gplan.is_some() {
                 4

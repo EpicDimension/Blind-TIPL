@@ -1,4 +1,7 @@
 pub mod bounds;
+mod cone_algebra;
+mod cone_eval;
+pub mod cone_unroll;
 pub mod dynamic;
 pub mod grading;
 pub mod pair;
@@ -15,6 +18,9 @@ pub mod scc_dag;
 pub use bounds::{
     classify_bounds, find_small_potential, first_zero_saturated, try_eval_produced_reservoir,
     try_prove_never_after_horizon, BoundCertificate, BoundKind, FiniteSupplyProfile,
+};
+pub use cone_unroll::{
+    compile_cone_branch_plan, is_cone_closed_l0, try_eval_cone_unroll, ConeBranchPlan,
 };
 pub use dynamic::{eval_l0_dynamic, fit_newton_if_exact, NewtonPoly};
 pub use grading::{

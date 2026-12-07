@@ -511,6 +511,16 @@ pub fn try_eval_periodic_block(
     if steps.is_zero() {
         return Ok(None);
     }
+    if let Some(res) = crate::l0::cone_unroll::try_eval_cone_unroll(
+        ops,
+        plan.width,
+        initial,
+        steps,
+        stop_variable,
+        budget,
+    )? {
+        return Ok(Some(res));
+    }
     if let Some(res) = try_eval_quotient_components(
         &plan.quotient,
         initial,
@@ -690,6 +700,16 @@ pub fn try_eval_wave18_with_plan(
     if steps.is_zero() {
         return Ok(None);
     }
+    if let Some(res) = crate::l0::cone_unroll::try_eval_cone_unroll(
+        ops,
+        pb_plan.width,
+        initial,
+        steps,
+        stop_variable,
+        budget,
+    )? {
+        return Ok(Some(res));
+    }
     if let Some(res) = try_eval_quotient_components(
         &pb_plan.quotient,
         initial,
@@ -749,6 +769,16 @@ pub(crate) fn try_eval_wave18_l0(
     budget: &BitBudget,
     enable_dynamic: bool,
 ) -> Result<Option<EvalResult>, EvalError> {
+    if let Some(res) = crate::l0::cone_unroll::try_eval_cone_unroll(
+        ops,
+        width,
+        initial,
+        steps,
+        stop_variable,
+        budget,
+    )? {
+        return Ok(Some(res));
+    }
     let pb_plan = compile_periodic_block_plan(ops, width);
     if let Some(res) = try_eval_quotient_components(
         &pb_plan.quotient,

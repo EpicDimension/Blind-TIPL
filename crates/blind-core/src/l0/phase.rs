@@ -7,6 +7,7 @@ use smallvec::SmallVec;
 
 use crate::d0::{eval_dormant_d0_persistent, MaskKey, NatMatrix};
 use crate::l0::bounds::try_prove_never_after_horizon;
+use crate::l0::cone_unroll::try_eval_cone_unroll;
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
 use crate::l0::pair::try_eval_synchronized_pair;
 use crate::l0::periodic_block::try_eval_wave18_l0;
@@ -235,6 +236,18 @@ pub fn eval_l0_collaborative(
                 ));
             }
             L0Topology::GeneralL0 => {
+                if let Some(tail) =
+                    try_eval_cone_unroll(&current_ops, width, &state, &rem, stop_variable, budget)?
+                {
+                    return Ok(combine_tail_checked(
+                        &current_ops,
+                        width,
+                        stop_variable,
+                        budget,
+                        &done,
+                        tail,
+                    ));
+                }
                 if let Some(tail) = try_eval_synchronized_pair(
                     &current_ops,
                     width,
