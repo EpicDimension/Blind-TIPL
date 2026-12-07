@@ -388,6 +388,23 @@ fn s_mv_nat(a: &[Si], x: &[Nat], n: usize, bgt: &BitBudget) -> Result<Vec<Nat>, 
     check_state_budget(&out, bgt)?;
     Ok(out)
 }
+fn try_s_mv_nat(
+    a: &[Si],
+    x: &[Nat],
+    n: usize,
+    bgt: &BitBudget,
+) -> Result<Option<Vec<Nat>>, EvalError> {
+    let sx: Vec<Si> = x.iter().map(si).collect();
+    let Some(out) = sm_mv(a, &sx, n)
+        .iter()
+        .map(Si::to_nat)
+        .collect::<Option<Vec<Nat>>>()
+    else {
+        return Ok(None);
+    };
+    check_state_budget(&out, bgt)?;
+    Ok(Some(out))
+}
 fn d0_fp(ops: &[CompactOp], w: usize) -> Option<(usize, Vec<Si>, Vec<Si>)> {
     let (a, mut p) = (smat(ops, w, None), smat(&[], w, None));
     for step in 0..=w {
@@ -405,7 +422,7 @@ fn qzero(val: &Nat, d1: &Si, d2: &Si, up: &Nat) -> Option<Nat> {
         if d1.is_zero() {
             return val.is_zero().then_some(Nat::ONE);
         }
-        let (q, r) = (!d1.is_negative()).then(|| val.div_rem(&tn(&d1.neg_ref())))?;
+        let (q, r) = d1.is_negative().then(|| val.div_rem(&tn(&d1.neg_ref())))?;
         return (r.is_zero() && q >= Nat::ONE && &q <= up).then_some(q);
     }
     let (s2, s4) = (Si::from_i64(2), Si::from_i64(4));
@@ -561,8 +578,19 @@ pub(super) fn try_euclid(ctx: &Ctx<'_>) -> Result<Option<EvalResult>, EvalError>
         if len.is_zero() {
             continue;
         }
-        let (n1, s2) = (s_mv_nat(&rep, &state, w, ctx.bgt)?, Si::from_i64(2));
-        let n2 = s_mv_nat(&rep, &n1, w, ctx.bgt)?;
+        if len.is_one() {
+            if tick(&mut state, &mut rem, Some(&rep))? {
+                return Ok(Some(hit(state, ctx, &rem)));
+            }
+            continue;
+        }
+        let Some(n1) = try_s_mv_nat(&rep, &state, w, ctx.bgt)? else {
+            return Ok(None);
+        };
+        let Some(n2) = try_s_mv_nat(&rep, &n1, w, ctx.bgt)? else {
+            return Ok(None);
+        };
+        let s2 = Si::from_i64(2);
         let tri: Vec<[Si; 3]> = (0..w)
             .map(|i| {
                 let (v0, v1, v2) = (si(&state[i]), si(&n1[i]), si(&n2[i]));
@@ -573,26 +601,30 @@ pub(super) fn try_euclid(ctx: &Ctx<'_>) -> Result<Option<EvalResult>, EvalError>
                 ]
             })
             .collect();
-        let eval_poly = |k: &Nat| -> Result<Vec<Nat>, EvalError> {
-            tri.iter()
-                .map(|t| {
-                    let v = tn(&Si::eval_newton(t, k));
-                    ctx.bgt.check_value_bits(v.bit_len())?;
-                    Ok(v)
-                })
-                .collect()
+        let eval_poly = |k: &Nat| -> Result<Option<Vec<Nat>>, EvalError> {
+            let mut out = Vec::with_capacity(w);
+            for t in &tri {
+                let Some(v) = Si::eval_newton(t, k).to_nat() else {
+                    return Ok(None);
+                };
+                ctx.bgt.check_value_bits(v.bit_len())?;
+                out.push(v);
+            }
+            Ok(Some(out))
         };
         if let Some(root) = ctx
             .sv
             .and_then(|sv| qzero(&state[sv], &tri[sv][1], &tri[sv][2], &len))
         {
-            return Ok(Some(hit(
-                eval_poly(&root)?,
-                ctx,
-                &rem.sub_checked(&root).unwrap(),
-            )));
+            let Some(v) = eval_poly(&root)? else {
+                return Ok(None);
+            };
+            return Ok(Some(hit(v, ctx, &rem.sub_checked(&root).unwrap())));
         }
-        (state, rem) = (eval_poly(&len)?, rem.sub_checked(&len).unwrap());
+        let Some(next) = eval_poly(&len)? else {
+            return Ok(None);
+        };
+        (state, rem) = (next, rem.sub_checked(&len).unwrap());
     }
     Ok(Some(fin_r(state, ctx, &rem, false)))
 }

@@ -203,15 +203,29 @@ impl SignedInt {
         if diffs.is_empty() {
             return Self::ZERO;
         }
+        let eff = diffs.iter().rposition(|c| !c.is_zero()).unwrap_or(0);
+        if eff == 0 || k.is_zero() {
+            return diffs[0].clone();
+        }
         let k_s = Self::from_nat(k);
-        let mut acc = diffs[0].clone();
-        let mut binom = Self::ONE;
-        for (i, coeff) in diffs.iter().enumerate().skip(1) {
+        let mut acc = if diffs[1].is_zero() {
+            diffs[0].clone()
+        } else {
+            diffs[0].add_ref(&diffs[1].mul_ref(&k_s))
+        };
+        if eff == 1 {
+            return acc;
+        }
+        let mut binom = k_s.clone();
+        for (i, coeff) in diffs[..=eff].iter().enumerate().skip(2) {
             let num = k_s.sub_ref(&Self::from_i64((i - 1) as i64));
             binom = binom
                 .mul_ref(&num)
                 .div_exact(i as u64)
                 .expect("exact binomial");
+            if binom.is_zero() {
+                break;
+            }
             if !coeff.is_zero() {
                 acc = acc.add_ref(&coeff.mul_ref(&binom));
             }

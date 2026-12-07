@@ -2,6 +2,7 @@ pub mod bounds;
 pub mod dynamic;
 pub mod pair;
 pub mod phase;
+pub mod poly_roots;
 pub mod positive_fir;
 pub mod resources;
 pub mod returns;
