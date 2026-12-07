@@ -154,15 +154,15 @@ impl LeafMatrix {
     }
 }
 
-struct BddBuilder {
-    width: usize,
+pub(crate) struct BddBuilder {
+    pub(crate) width: usize,
     nodes: Vec<LeafNode>,
     leaf_intern: FxHashMap<MatrixHash, SmallVec<[usize; 1]>>,
     branch_intern: FxHashMap<(u32, usize, usize), usize>,
 }
 
 impl BddBuilder {
-    fn new(width: usize) -> Self {
+    pub(crate) fn new(width: usize) -> Self {
         Self {
             width,
             nodes: Vec::new(),
@@ -171,7 +171,12 @@ impl BddBuilder {
         }
     }
 
-    fn mk_leaf(&mut self, mat: NatMatrix) -> usize {
+    #[inline]
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub(crate) fn mk_leaf(&mut self, mat: NatMatrix) -> usize {
         if let Some(bucket) = self.leaf_intern.get(&mat.hash) {
             for &id in bucket {
                 if matches!(&self.nodes[id], LeafNode::Leaf { mat: e, .. } if e == &mat) {
@@ -185,7 +190,7 @@ impl BddBuilder {
         id
     }
 
-    fn mk_branch(&mut self, var: u32, if_zero: usize, if_pos: usize) -> usize {
+    pub(crate) fn mk_branch(&mut self, var: u32, if_zero: usize, if_pos: usize) -> usize {
         if if_zero == if_pos {
             return if_zero;
         }
@@ -203,14 +208,14 @@ impl BddBuilder {
         id
     }
 
-    fn top_var(&self, node: usize) -> u32 {
+    pub(crate) fn top_var(&self, node: usize) -> u32 {
         match self.nodes[node] {
             LeafNode::Branch { var, .. } => var,
             LeafNode::Leaf { .. } => u32::MAX,
         }
     }
 
-    fn cofactor(&self, node: usize, var: u32) -> (usize, usize) {
+    pub(crate) fn cofactor(&self, node: usize, var: u32) -> (usize, usize) {
         match self.nodes[node] {
             LeafNode::Branch {
                 var: v,
@@ -246,7 +251,7 @@ impl BddBuilder {
     }
 
     /// Re-number reachable nodes in deterministic post-order (`if_zero` before `if_pos`).
-    fn canonicalize(self, root: usize) -> LeafMatrix {
+    pub(crate) fn canonicalize(self, root: usize) -> LeafMatrix {
         let mut remap = vec![usize::MAX; self.nodes.len()];
         let mut out_nodes = Vec::new();
         let mut stack = vec![(root, false)];
@@ -357,8 +362,18 @@ pub fn compile_leaf_matrix(
         }
     }
     let relevant: Vec<u32> = (0..width).filter(|&i| rel[i]).map(|i| i as u32).collect();
-    if relevant.len() > max_relevant_vars || relevant.len() >= (usize::BITS as usize - 1) {
+    if relevant.len() > max_relevant_vars
+        || relevant.len() > crate::d0::leaf_algebra::MAX_SYMBOLIC_LEAF_REL_VARS
+    {
         return None;
+    }
+    if relevant.len() > 8 {
+        return crate::d0::leaf_algebra::compile_leaf_matrix_symbolic(
+            ops,
+            width,
+            max_relevant_vars,
+            crate::d0::leaf_algebra::MAX_BDD_NODES,
+        );
     }
 
     let mut builder = BddBuilder::new(width);
