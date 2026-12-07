@@ -736,6 +736,13 @@ pub fn first_zero_until(
     steps: &Nat,
     stop_var: usize,
 ) -> Result<StopResult, EvalError> {
+    if initial.len() != region.width {
+        return Err(EvalError::InvalidInput(format!(
+            "expected {} initial values, got {}",
+            region.width,
+            initial.len()
+        )));
+    }
     if stop_var >= region.width {
         return Err(EvalError::InvalidInput(format!(
             "stop_variable {stop_var} out of range {}",

@@ -435,6 +435,23 @@ def _parse_buffer_states(states, width: int) -> list[tuple[int, ...]] | None:
     return [vals[r * width : (r + 1) * width] for r in range(rows)]
 
 
+def _pack_bin_req(vals, steps_i: int) -> bytes:
+    parts: list[bytes] = []
+    if steps_i:
+        sb = steps_i.to_bytes((steps_i.bit_length() + 7) >> 3, "little")
+        parts.extend((_PACK_U32(len(sb)), sb))
+    else:
+        parts.append(b"\x00\x00\x00\x00")
+    parts.append(_PACK_U32(len(vals)))
+    for v in vals:
+        if v:
+            vb = v.to_bytes((v.bit_length() + 7) >> 3, "little")
+            parts.extend((_PACK_U32(len(vb)), vb))
+        else:
+            parts.append(b"\x00\x00\x00\x00")
+    return b"".join(parts)
+
+
 class AnalyzedProgram:
     __slots__ = (
         "_pool",
@@ -501,20 +518,7 @@ class AnalyzedProgram:
         if not ptr:
             raise RuntimeError("Pool is closed")
 
-        parts: list[bytes] = []
-        if steps_i:
-            sb = steps_i.to_bytes((steps_i.bit_length() + 7) >> 3, "little")
-            parts.extend((_PACK_U32(len(sb)), sb))
-        else:
-            parts.append(b"\x00\x00\x00\x00")
-        parts.append(_PACK_U32(len(vals)))
-        for v in vals:
-            if v:
-                vb = v.to_bytes((v.bit_length() + 7) >> 3, "little")
-                parts.extend((_PACK_U32(len(vb)), vb))
-            else:
-                parts.append(b"\x00\x00\x00\x00")
-        req = b"".join(parts)
+        req = _pack_bin_req(vals, steps_i)
 
         raw_ptr = pool._eval_bin_fn(ptr, self.program_id, req, len(req), sv, pool._ref_bin_len)
         raw = pool._nat.take_bytes(raw_ptr, pool._bin_len.value)
@@ -617,7 +621,53 @@ class AnalyzedProgram:
         return self._eval_impl(values, steps, None, False)
 
     def first_zero_until(self, values, steps: int, stop_variable: int) -> StopResult:
-        return self.evaluate(values, steps=steps, stop_variable=stop_variable).first_zero
+        if stop_variable is None:
+            raise TypeError("stop_variable must be an integer")
+        sv = stop_variable if type(stop_variable) is int else op_index(stop_variable)
+        n = self.width
+        if not (0 <= sv < n):
+            raise ValueError("stop_variable out of range")
+        pool = self._pool
+        ptr = pool._ptr
+        if not ptr:
+            raise RuntimeError("Pool is closed")
+        steps_i = steps if type(steps) is int else op_index(steps)
+        if steps_i < 0:
+            raise ValueError("steps must be >= 0")
+        vals = tuple(v if type(v) is int else op_index(v) for v in values)
+        if len(vals) != n:
+            raise ValueError(f"expected {n} values, got {len(vals)}")
+        for v in vals:
+            if v < 0:
+                raise ValueError("state values must be nonnegative")
+        req = _pack_bin_req(vals, steps_i)
+        raw_ptr = pool._first_zero_bin_fn(
+            ptr,
+            self.program_id,
+            req,
+            len(req),
+            sv,
+            pool._ref_status,
+            pool._ref_fz,
+            pool._ref_bin_len,
+        )
+        if not raw_ptr:
+            st = int(pool._out_status.value)
+            if st < 0:
+                raise RuntimeError("native first_zero_until failed")
+            return _make_stop(st, int(pool._out_fz.value))
+        raw = pool._nat.take_bytes(raw_ptr, pool._bin_len.value)
+        ok, kind = raw[0], raw[1]
+        payload_len = _UNPACK_U32(raw, 3)[0]
+        payload = raw[7 : 7 + payload_len]
+        if ok == 0:
+            msg = payload.decode("utf-8", errors="replace")
+            if kind == 1:
+                raise BudgetError(msg)
+            if kind == 2:
+                raise DecodeError(msg)
+            raise BlindError(msg)
+        return _make_stop(kind, int.from_bytes(payload, "little") if payload_len else 0)
 
     def evaluate_batch(self, queries) -> list[EvalResult]:
         items = list(queries)
@@ -736,6 +786,7 @@ class Pool:
         self._analyze_u64_fn = nat.lib.blind_pool_analyze_u64
         self._eval_u64_fn = nat.lib.blind_pool_evaluate_u64
         self._eval_bin_fn = nat.lib.blind_pool_evaluate_bin
+        self._first_zero_bin_fn = nat.lib.blind_pool_first_zero_bin
         self._eval_batch_u64_fn = nat.lib.blind_pool_evaluate_batch_u64
         self._in_buf = (ctypes.c_uint64 * 64)()
         self._out_buf = (ctypes.c_uint64 * 64)()

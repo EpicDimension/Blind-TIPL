@@ -145,6 +145,18 @@ class NativeLib:
         ]
         lib.blind_pool_evaluate_bin.restype = c_void_p
 
+        lib.blind_pool_first_zero_bin.argtypes = [
+            c_void_p,
+            c_u64,
+            c_char_p,
+            c_usize,
+            c_i64,
+            c_i32_p,
+            c_u64_p,
+            c_usize_p,
+        ]
+        lib.blind_pool_first_zero_bin.restype = c_void_p
+
         lib.blind_pool_evaluate_batch_u64.argtypes = [
             c_void_p,
             c_u64,
