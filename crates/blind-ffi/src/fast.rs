@@ -2,10 +2,11 @@ use blind_bigint::Nat;
 use blind_codec::Limits;
 use blind_core::{EvalError, EvalResult, StopResult};
 use blind_store::{DiskStore, SyncMode};
-use core::ffi::c_char;
+use core::ffi::{c_char, c_int};
 use serde::Deserialize;
 use smallvec::SmallVec;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 
 use crate::{err_json, read_cstr, to_c_string, BlindPool};
 
@@ -478,6 +479,49 @@ pub unsafe extern "C" fn blind_pool_save_disk_ex(
     .unwrap_or_else(|_| err_json("panic in blind_pool_save_disk_ex"))
 }
 
+/// Attach a persistent SQLite WAL cache to `pool_ptr` with explicit `sync_mode` (`0 = Normal`, `1 = Full`),
+/// hydrate cached entries into RAM, and keep the `DiskStore` connection open for zero-reopen delta flushes.
+/// Returns `0` on success, `-1` on null/invalid pointers, invalid `sync_mode`, or panic, `-2` on invalid UTF-8 path,
+/// and `-3` on SQLite store errors.
+///
+/// # Safety
+/// `pool_ptr` must be a valid non-null `BlindPool` pointer, `path_utf8` must be a valid
+/// null-terminated UTF-8 C string, and `out_loaded` must be a valid writable `u64` pointer.
+#[no_mangle]
+pub unsafe extern "C" fn blind_pool_attach_disk_ex(
+    pool_ptr: *mut BlindPool,
+    path_utf8: *const c_char,
+    sync_mode: u32,
+    out_loaded: *mut u64,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if pool_ptr.is_null() || path_utf8.is_null() || out_loaded.is_null() {
+            return -1;
+        }
+        let mode = match sync_mode {
+            0 => SyncMode::Normal,
+            1 => SyncMode::Full,
+            _ => return -1,
+        };
+        let Ok(path_str) = read_cstr(path_utf8) else {
+            return -2;
+        };
+        let bp = &mut *pool_ptr;
+        bp.attached_disk = None;
+        let path_buf = PathBuf::from(path_str);
+        let Ok(store) = DiskStore::open_with_sync(&path_buf, mode) else {
+            return -3;
+        };
+        let Ok(loaded) = store.load_into_pool(&mut bp.pool) else {
+            return -3;
+        };
+        *out_loaded = loaded as u64;
+        bp.attached_disk = Some((path_buf, store));
+        0
+    }))
+    .unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,6 +851,73 @@ mod tests {
             blind_free_cstr(err_ptr);
             assert!(err_s.contains("\"ok\":false"));
 
+            blind_pool_free(p2);
+        }
+
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+    }
+
+    #[test]
+    fn attach_disk_ex_respects_sync_mode_and_validates_args() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("blind_a4_fast_att_ex_{stamp}.sqlite"));
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+
+        unsafe {
+            let p = blind_pool_new(0, 0);
+            let mut loaded = 999u64;
+            assert_eq!(
+                blind_pool_attach_disk_ex(p, c_path.as_ptr(), 2, &mut loaded),
+                -1
+            );
+            assert_eq!(
+                blind_pool_attach_disk_ex(p, c_path.as_ptr(), 1, &mut loaded),
+                0
+            );
+            assert_eq!(loaded, 0);
+            let store = &(&*p).attached_disk.as_ref().unwrap().1;
+            assert_eq!(store.sync_mode().unwrap(), SyncMode::Full);
+
+            let mut meta = BlindProgramMetaC {
+                program_id: 0,
+                ir_hash_lo: 0,
+                ir_hash_hi: 0,
+                width: 0,
+                depth: 0,
+                flags: 0,
+            };
+            assert_eq!(
+                blind_pool_analyze_u64(p, 7, -1, -1, -1, -1, -1, &mut meta),
+                0
+            );
+            let mut written = 0u64;
+            assert_eq!(crate::blind_pool_flush_disk(p, &mut written), 0);
+            assert!(written >= 2);
+            blind_pool_free(p);
+
+            let p2 = blind_pool_new(0, 0);
+            assert_eq!(
+                blind_pool_attach_disk_ex(p2, c_path.as_ptr(), 0, &mut loaded),
+                0
+            );
+            assert!(loaded >= 2);
+            assert_eq!(
+                (&*p2)
+                    .attached_disk
+                    .as_ref()
+                    .unwrap()
+                    .1
+                    .sync_mode()
+                    .unwrap(),
+                SyncMode::Normal
+            );
             blind_pool_free(p2);
         }
 
