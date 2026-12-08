@@ -1,5 +1,6 @@
 mod inspect_cmd;
 mod mcp;
+mod prove_cmd;
 mod repl;
 mod search_cmd;
 mod ui;
@@ -52,6 +53,8 @@ enum Commands {
     SearchSeq(search_cmd::SearchSeqArgs),
     /// Run a zero-extra-dep JSON-RPC 2.0 stdio MCP server backed by a warm Pool
     Mcp(mcp::McpArgs),
+    /// Emit and independently verify a Never / Growth proof certificate (JSON or Lean 4)
+    Prove(prove_cmd::ProveArgs),
 }
 
 #[derive(Args)]
@@ -277,6 +280,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Ui(a) => ui::run_ui(a)?,
         Commands::SearchSeq(a) => search_cmd::run_search_seq(a)?,
         Commands::Mcp(a) => mcp::run_mcp(a)?,
+        Commands::Prove(a) => prove_cmd::run_prove_cmd(a)?,
     }
     Ok(())
 }

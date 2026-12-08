@@ -1,5 +1,6 @@
 use blind_bigint::Nat;
 use blind_codec::Limits;
+use blind_core::l0::synthesize_program_for_sequence;
 use blind_core::{Pool, PoolConfig};
 use blind_store::{hash16_hex, ClusterMatch, IoSearchResult, OrbitSearchResult, SequenceAtlas};
 use clap::Args;
@@ -49,6 +50,9 @@ pub(crate) struct SearchSeqArgs {
     /// Maximum RAM budget in MiB for the evaluation Pool
     #[arg(long, default_value_t = 256)]
     pub(crate) max_ram_mb: usize,
+    /// Direct algebraic synthesis mode: comma/space-separated sequence (e.g. "1,1,2,3,5,8,13,21")
+    #[arg(long)]
+    pub(crate) synthesize: Option<String>,
     /// Emit structured JSON output
     #[arg(long)]
     pub(crate) json: bool,
@@ -201,6 +205,26 @@ fn print_clusters_table(matches: &[ClusterMatch]) {
 }
 
 pub(crate) fn run_search_seq(a: SearchSeqArgs) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(ref seq_raw) = a.synthesize {
+        let seq = parse_nat_list(seq_raw)?;
+        let res = synthesize_program_for_sequence(&seq, 5, None)
+            .ok_or("could not algebraically synthesize a verified D0 program for this sequence")?;
+        if a.json {
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        } else {
+            println!(
+                "Synthesized D0 PID={} (width={}, ops={}, out_var={}, method={:?}, verified_terms={})\ninit=[{}]",
+                res.pid,
+                res.width,
+                res.ops_count,
+                res.output_var,
+                res.method,
+                res.verified_prefix_len,
+                res.initial_state.join(", ")
+            );
+        }
+        return Ok(());
+    }
     let lim = Limits {
         max_depth: a.depth.or_else(|| a.l0.then_some(0)),
         max_deltas: a.deltas.or_else(|| a.d0.then_some(0)),

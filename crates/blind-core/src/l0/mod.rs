@@ -19,6 +19,7 @@ pub mod resources;
 pub mod returns;
 mod returns_loops;
 pub mod scc_dag;
+pub mod seq_synth;
 pub mod tropical_octagon;
 
 pub use bounds::{
@@ -55,6 +56,10 @@ pub use resources::{eval_l0_component, eval_pure_d0};
 pub use returns::try_eval_finite_returns;
 pub use scc_dag::{
     build_directed_scc_dag, try_eval_scc_dag, try_eval_triangular_core_outer, DirectedSccDag,
+};
+pub use seq_synth::{
+    infer_minimal_cfinite_recurrence, synthesize_program_for_sequence, SeqSynthMethod,
+    SynthesizedSequenceProgram,
 };
 pub use tropical_octagon::{
     find_inductive_dominant_deltas, step_pass_octagon, try_prove_never_octagon,
