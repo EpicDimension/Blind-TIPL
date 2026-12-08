@@ -1,4 +1,5 @@
 pub mod bisim;
+pub mod budget_bound;
 pub mod crt;
 pub mod edge_dd;
 pub mod guard_flow;
@@ -17,6 +18,7 @@ pub mod synthesis;
 pub mod unipotent;
 
 pub use bisim::{behavioral_hash_d0, behavioral_hash_pure_d0_matrix, BehavioralHash};
+pub use budget_bound::check_matrix_power_budget;
 pub use crt::{ComponentOrbitPlan, CrtQueryResult, CrtQueryResult128, MAX_COMP_ORBIT};
 pub use edge_dd::{
     compile_edge_dd, EdgeDd, EdgeDdHash, EdgeNode, EdgeOp, EdgeRef, EDGE_DD_TERMINAL,
