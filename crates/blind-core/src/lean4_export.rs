@@ -41,7 +41,7 @@ pub fn export_lean4_theorem(ops: &[CompactOp], width: usize, initial: &[Nat], ce
 struct LeanCtx<'a> { ops: &'a [CompactOp], width: usize, initial: &'a [Nat], sv: usize }
 #[derive(Clone, Copy, Debug)]
 enum OpBranch { Unchanged, FireOne(usize), FireDelta(usize, usize) }
-struct CompInfo { in_comp_op: Vec<bool>, ro_guards: Vec<usize>, never_src_mask: u8 }
+struct CompInfo { in_comp_op: Vec<bool>, in_comp_var: Vec<bool>, ro_guards: Vec<usize>, never_src_mask: u8 }
 
 fn dedup_guards(op: &CompactOp) -> Vec<usize> {
     let mut out = Vec::new();
@@ -215,8 +215,8 @@ impl LeanCtx<'_> {
         if prefix_steps > 0 { let _ = writeln!(s, "theorem {init_thm} : {pred} (runSteps lockStep initState) := by\n  unfold {pred}\n  decide\n"); }
         else { let _ = writeln!(s, "theorem {init_thm} : {pred} initState := by\n  simp only [{pred}, initState]\n  {}\n", and_omega(cl.len())); }
         self.emit_per_op_inv(s, pred, "", cl.len(), pfx);
-        let proj = if zeros.is_empty() { "" } else { ".1" };
-        self.emit_never_zero_prefixed(s, "lockStep", prefix_steps, &format!("exact ({pfx}_runSteps t initState {init_thm}){proj}"), &format!("exact ({pfx}_runSteps (t - lockStep) (runSteps lockStep initState) {init_thm}){proj}"));
+        let _ = writeln!(s, "theorem {pfx}_implies_pos (st : State) (h : {pred} st) : st.x{} > 0 := by\n  simp only [{pred}] at h; omega\n", self.sv);
+        self.emit_never_zero_prefixed(s, "lockStep", prefix_steps, &format!("exact {pfx}_implies_pos _ ({pfx}_runSteps t initState {init_thm})"), &format!("exact {pfx}_implies_pos _ ({pfx}_runSteps (t - lockStep) (runSteps lockStep initState) {init_thm})"));
     }
 
     fn emit_farkas_dual(&self, s: &mut String, y: &[i64], initial_dot: &str) {
@@ -333,9 +333,10 @@ impl LeanCtx<'_> {
             for &v in op.src_slice() { is_src[v as usize] = true; is_rw[v as usize] = true; }
             for &v in op.target_slice() { is_rw[v as usize] = true; }
         }
-        let ro_guards = (0..self.width).filter(|&v| find(&mut p, v) == rsv && is_g[v] && !is_rw[v]).collect();
+        let in_comp_var: Vec<bool> = (0..self.width).map(|v| find(&mut p, v) == rsv).collect();
+        let ro_guards = (0..self.width).filter(|&v| in_comp_var[v] && is_g[v] && !is_rw[v]).collect();
         let never_src_mask = core_vars.iter().enumerate().take(8).fold(0u8, |m, (ci, &v)| if !is_src[v] { m | (1 << ci) } else { m });
-        CompInfo { in_comp_op, ro_guards, never_src_mask }
+        CompInfo { in_comp_op, in_comp_var, ro_guards, never_src_mask }
     }
 
     fn step_seq(&self, start: &[Nat], count: usize) -> Vec<Vec<Nat>> {
@@ -616,12 +617,16 @@ impl LeanCtx<'_> {
                 let (k, comp) = (core_vars.len(), self.analyze_component(core_vars));
                 let id_sym: Vec<Vec<i64>> = (0..k).map(|i| { let mut v = vec![0i64; k]; v[i] = 1; v }).collect();
                 let (br1, l1_c, l1_s) = self.trace_cone_pass(&comp, core_vars, *zero_mask, *pos_mask, ineqs, &id_sym);
-                let step_m = |m: u64| (0..self.width).fold(0u64, |acc, v| {
+                let step_m = |m: u64| (0..self.width.min(64)).fold(0u64, |acc, v| {
+                    if !comp.in_comp_var[v] { return acc; }
                     let pos = if let Some(ci) = core_vars.iter().position(|&c| c == v) { (0..k).any(|j| l1_c[ci][j] > 0 && ((m >> core_vars[j]) & 1) != 0) }
-                        else { ((m >> v) & 1) != 0 || (0..k).any(|j| l1_s[v][j] > 0 && ((m >> core_vars[j]) & 1) != 0) };
+                        else if v == self.sv { ((m >> v) & 1) != 0 || (0..k).any(|j| l1_s[v][j] > 0 && ((m >> core_vars[j]) & 1) != 0) }
+                        else { false };
                     if pos { acc | (1u64 << v) } else { acc }
                 });
-                let mut seen = vec![s_sat.iter().enumerate().fold(0u64, |a, (v, x)| if x.is_zero() { a } else { a | (1u64 << v) })];
+                let mut seen = vec![s_sat.iter().enumerate().take(64).fold(0u64, |a, (v, x)| {
+                    if comp.in_comp_var[v] && (core_vars.contains(&v) || v == self.sv) && !x.is_zero() { a | (1u64 << v) } else { a }
+                })];
                 let (pre, cyc) = loop {
                     let nxt = step_m(*seen.last().unwrap());
                     if let Some(pos) = seen.iter().position(|&x| x == nxt) { break (pos, seen[pos..].to_vec()); }
@@ -630,23 +635,22 @@ impl LeanCtx<'_> {
                 let (sat_tot, p) = (sat_steps + pre, cyc.len());
                 let mut tracked = comp.ro_guards.clone();
                 for &v in core_vars.iter().chain(core::iter::once(&self.sv)) { if !tracked.contains(&v) { tracked.push(v); } }
-                for &cm in &cyc { for v in 0..self.width { if ((cm >> v) & 1) != 0 && !tracked.contains(&v) { tracked.push(v); } } }
                 let _ = writeln!(s, "def satSteps : Nat := {sat_tot}\n");
                 if sat_tot > 0 { self.emit_prefix_pos(s, "satSteps"); }
                 let c_cl = self.cone_clauses("st", core_vars, &comp.ro_guards, *zero_mask, *pos_mask, ineqs);
                 let _ = writeln!(s, "def coneInv (st : State) : Prop :=\n  {}\n", if c_cl.is_empty() { "True".into() } else { c_cl.join(" ∧ ") });
                 let m_lens: Vec<usize> = cyc.iter().enumerate().map(|(j, &cm)| {
-                    let m_cl: Vec<String> = (0..self.width).filter(|&v| ((cm >> v) & 1) != 0).map(|v| format!("st.x{v} > 0")).collect();
+                    let m_cl: Vec<String> = (0..self.width.min(64)).filter(|&v| ((cm >> v) & 1) != 0).map(|v| format!("st.x{v} > 0")).collect();
                     let _ = writeln!(s, "def maskInv{j} (st : State) : Prop :=\n  {}\n", m_cl.join(" ∧ "));
                     m_cl.len()
                 }).collect();
                 let disj = (0..p).map(|j| format!("maskInv{j} st")).collect::<Vec<_>>().join(" ∨ ");
                 let _ = writeln!(s, "def satInv (st : State) : Prop :=\n  coneInv st ∧ ({disj})\n");
                 if p == 1 { let _ = writeln!(s, "theorem sat_init : satInv (runSteps satSteps initState) := by\n  unfold satInv coneInv maskInv0\n  decide\n"); }
-                else { let _ = writeln!(s, "theorem sat_init : satInv (runSteps satSteps initState) :=\n  ⟨by unfold coneInv; decide, Or.inl (by unfold maskInv0; decide)⟩\n"); }
-                let _ = writeln!(s, "theorem satInv_stepPass (st : State) (h : satInv st) : satInv (stepPass st) := by\n  have ⟨hc, hm⟩ := h\n  simp only [coneInv] at hc\n  unfold stepPass");
+                else { let _ = writeln!(s, "theorem sat_init : satInv (runSteps satSteps initState) := by\n  unfold satInv\n  exact ⟨by unfold coneInv; decide, Or.inl (by unfold maskInv0; decide)⟩\n"); }
+                let _ = writeln!(s, "theorem satInv_stepPass (st : State) (h : satInv st) : satInv (stepPass st) := by\n  simp only [satInv] at h\n  have ⟨hc, hm⟩ := h\n  simp only [coneInv] at hc\n  unfold stepPass");
                 let end_st = self.emit_linear_chain(s, &tracked, &br1, "st", "");
-                let _ = writeln!(s, "  have hc' : coneInv {end_st} := by simp only [coneInv]; {}\n  refine ⟨hc', ?_⟩", and_omega(c_cl.len()));
+                let _ = writeln!(s, "  have hc' : coneInv {end_st} := by simp only [coneInv]; {}\n  unfold satInv\n  refine ⟨hc', ?_⟩", and_omega(c_cl.len()));
                 if p == 1 { let _ = writeln!(s, "  simp only [maskInv0] at *; {}\n", and_omega(m_lens[0])); } else {
                     let wrap = |inner: String, idx: usize| (0..idx).fold(if idx + 1 == p { inner } else { format!("Or.inl ({inner})") }, |a, _| format!("Or.inr ({a})"));
                     for j in 0..p {
@@ -657,7 +661,7 @@ impl LeanCtx<'_> {
                     }
                 }
                 emit_runsteps_ind(s, "satInv", "satInv");
-                let _ = writeln!(s, "theorem satInv_implies_pos (st : State) (h : satInv st) : st.x{} > 0 := by\n  have hm := h.2", self.sv);
+                let _ = writeln!(s, "theorem satInv_implies_pos (st : State) (h : satInv st) : st.x{} > 0 := by\n  simp only [satInv] at h\n  have hm := h.2", self.sv);
                 if p == 1 { let _ = writeln!(s, "  simp only [maskInv0] at hm; omega\n"); } else {
                     for j in 0..p {
                         let ind = " ".repeat(2 + 2 * j);

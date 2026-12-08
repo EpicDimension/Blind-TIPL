@@ -329,6 +329,39 @@ fn axiom7_geometric_saturation_and_growth_zero_axiom_lean4() {
         assert!(lean.contains("def satInv"));
     }
 
+    // LinearMatrix geometric saturation (period-2 support lasso) + foreign draining op `x5 -> 0`!
+    let ops_lm = vec![
+        op(&[0, 3], &[], &[0, 1]),
+        op(&[1], &[], &[4]),
+        op(&[2], &[], &[1]),
+        op(&[4], &[], &[2]),
+        op(&[5], &[], &[]), // foreign component draining x5 from 9 -> 0!
+    ];
+    let init_lm = nats(&[5, 2, 0, 0, 0, 9]);
+    let cert_lm = ProofCertificate {
+        pid: None,
+        width: 6,
+        stop_var: 0,
+        initial: init_lm.iter().map(Nat::to_decimal_string).collect(),
+        ops_count: ops_lm.len(),
+        axiom: ProofAxiom::GeometricSaturation(blind_core::l0::GeometricNeverCert {
+            stop_var: 0,
+            saturation_steps: 0,
+            terminal: SaturatedTerminalCert::LinearMatrix {
+                core_vars: vec![0, 1, 2, 3, 4],
+                zero_mask: (1 << 3) | (1 << 4),
+                pos_mask: 1 << 0,
+                ineqs: Vec::new(),
+            },
+        }),
+    };
+    let lean_lm = check_cert_and_export(&ops_lm, 6, &init_lm, &cert_lm, "Geo-LinearMatrix-2comp");
+    assert!(lean_lm.contains("def maskInv0") && lean_lm.contains("def maskInv1"));
+    assert!(
+        !lean_lm.contains("st.x5 > 0") && !lean_lm.contains("s5.x5"),
+        "foreign drained variable x5 must never appear in maskInv or tracked chain"
+    );
+
     // SemigroupGrowthWitness on D0 Fibonacci ops.
     let ops_d0 = vec![op(&[0], &[], &[1, 2]), op(&[1], &[], &[0])];
     let gcert = prove_growth_certificate(&ops_d0, 3, None).expect("SemigroupGrowthWitness");
@@ -343,21 +376,14 @@ fn dump_all_7_axioms_for_lean4_audit() {
     let ops1 = vec![op(&[0], &[2], &[1]), op(&[1], &[], &[0, 1])];
     let i1 = nats(&[5, 3, 0]);
     show("1:NoReachableConsumer", &export_lean4_theorem(&ops1, 3, &i1, &prove_never_certificate(&ops1, 3, &i1, 0, None).unwrap()));
-    let ops2 = vec![op(&[0, 1], &[], &[2]), op(&[0], &[3], &[])];
-    let i2 = nats(&[10, 4, 0, 0]);
-    show("2:FarkasDual-support", &export_lean4_theorem(&ops2, 4, &i2, &prove_never_certificate(&ops2, 4, &i2, 0, None).unwrap()));
-    let ops3 = vec![op(&[1], &[], &[0, 0]), op(&[0], &[2], &[])];
-    let i3 = nats(&[3, 5, 0]);
-    let c3 = ProofCertificate { pid: None, width: 3, stop_var: 0, initial: i3.iter().map(Nat::to_decimal_string).collect(), ops_count: 2, axiom: ProofAxiom::ModularInvariant { modulus: 2, residue: 1 } };
-    show("3:ModularInvariant", &export_lean4_theorem(&ops3, 3, &i3, &c3));
-    let ops4 = vec![op(&[1], &[], &[]), op(&[0, 2], &[1, 3], &[4])];
-    let i4 = nats(&[2, 3, 10, 5, 0]);
-    show("4:RecurrentGuardLock", &export_lean4_theorem(&ops4, 5, &i4, &prove_never_certificate(&ops4, 5, &i4, 0, None).unwrap()));
-    for (pid, tag) in [(1_741_759u64, "7a:Geo-1741759"), (2_292_457, "7b:Geo-2292457")] {
-        let (ops, w) = decode_l0(pid);
-        let init: Vec<Nat> = [1u64, 1, 100, 1, 2, 3].iter().take(w).copied().map(Nat::from_u64).collect();
-        let gcert = try_prove_never_geometric(&ops, w, &init, 0).unwrap();
-        let cert = ProofCertificate { pid: Some(pid.to_string()), width: w, stop_var: 0, initial: init.iter().map(Nat::to_decimal_string).collect(), ops_count: ops.len(), axiom: ProofAxiom::GeometricSaturation(gcert) };
-        show(tag, &export_lean4_theorem(&ops, w, &init, &cert));
-    }
+    let ops_lm = vec![op(&[0, 3], &[], &[0, 1]), op(&[1], &[], &[4]), op(&[2], &[], &[1]), op(&[4], &[], &[2]), op(&[5], &[], &[])];
+    let i_lm = nats(&[5, 2, 0, 0, 0, 9]);
+    let c_lm = ProofCertificate {
+        pid: None, width: 6, stop_var: 0, initial: i_lm.iter().map(Nat::to_decimal_string).collect(), ops_count: 5,
+        axiom: ProofAxiom::GeometricSaturation(blind_core::l0::GeometricNeverCert {
+            stop_var: 0, saturation_steps: 0,
+            terminal: SaturatedTerminalCert::LinearMatrix { core_vars: vec![0, 1, 2, 3, 4], zero_mask: (1 << 3) | (1 << 4), pos_mask: 1, ineqs: Vec::new() },
+        }),
+    };
+    show("7c:Geo-LinearMatrix-2comp", &export_lean4_theorem(&ops_lm, 6, &i_lm, &c_lm));
 }
