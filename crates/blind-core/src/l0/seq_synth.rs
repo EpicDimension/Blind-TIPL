@@ -11,11 +11,12 @@
 
 use blind_bigint::{BitBudget, Nat, SignedInt};
 use blind_codec::{decode, Limits};
-use blind_ir::lower_tree;
+use blind_ir::{lower_tree, RegionIr};
 use serde::Serialize;
+use std::sync::{Arc, OnceLock};
 
 use crate::d0::{synthesize_matrix_dag, NatMatrix};
-use crate::literal::eval_region_literal;
+use crate::literal::{eval_region_literal, step_ops_nat};
 
 /// Synthesis strategy that produced a verified program for a target integer sequence.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -300,39 +301,25 @@ fn try_synthesize_periodic(
     None
 }
 
-/// Try exact non-negative forward finite-difference Pascal/unipotent synthesis (`deg 1..=4`).
-/// Captures ALL polynomials with non-negative forward differences: `n`, `n^2`, `n^3`, `triangular(n)`,
-/// `a*n^2 + b*n + c` (`a, b, c >= 0`), etc.!
-fn try_synthesize_polynomial_pascal(
-    seq: &[Nat],
-    max_ops: Option<usize>,
-) -> Option<SynthesizedSequenceProgram> {
-    for deg in 1..=4usize {
-        if seq.len() < deg + 3 {
-            break;
-        }
-        // Compute forward difference table in exact `SignedInt`.
-        let mut table: Vec<Vec<SignedInt>> = vec![seq.iter().map(SignedInt::from_nat).collect()];
-        let mut nonneg_ok = true;
-        for _ in 0..=deg {
-            let prev = table.last().unwrap();
-            let mut diff = Vec::with_capacity(prev.len() - 1);
-            for w in prev.windows(2) {
-                let d = w[1].sub_ref(&w[0]);
-                if d.is_negative() {
-                    nonneg_ok = false;
-                }
-                diff.push(d);
-            }
-            table.push(diff);
-        }
-        // Degree `deg` polynomial iff `(deg + 1)`-th differences are identically zero and all initial
-        // forward differences `Δ^0 a_0, ..., Δ^deg a_0` are non-negative!
-        if !nonneg_ok || !table[deg + 1].iter().all(SignedInt::is_zero) {
-            continue;
-        }
+struct CachedPascalTemplate {
+    pid: String,
+    ir: Arc<RegionIr>,
+    ops_count: usize,
+    indexmap: Vec<u32>,
+    out_enc: usize,
+}
+
+static PASCAL_TEMPLATES: [OnceLock<Option<CachedPascalTemplate>>; 4] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+];
+
+fn get_pascal_template(deg: usize) -> Option<&'static CachedPascalTemplate> {
+    let slot = PASCAL_TEMPLATES.get(deg.checked_sub(1)?)?;
+    slot.get_or_init(|| {
         let dim = deg + 1;
-        // Upper bidiagonal Pascal step matrix: `d_i' = d_i + d_{i+1}` for `i < deg`, `d_deg' = d_deg`!
         let mut data = vec![Nat::ZERO; dim * dim];
         for i in 0..dim {
             data[i * dim + i] = Nat::ONE;
@@ -341,20 +328,135 @@ fn try_synthesize_polynomial_pascal(
             }
         }
         let mat = NatMatrix::from_dense(dim, dim, data);
-        let init_p: Vec<Nat> = (0..dim)
-            .map(|k| table[k][0].to_nat().unwrap_or(Nat::ZERO))
-            .collect();
-        if let Some(res) = compile_and_verify_matrix(
-            &mat,
-            &init_p,
-            0,
-            seq,
-            SeqSynthMethod::PolynomialPascalDag { degree: deg },
-            None,
-            max_ops,
-        ) {
-            return Some(res);
+        let syn = synthesize_matrix_dag(&mat, None).ok()?;
+        let lim = Limits::d0();
+        let nodes = decode(&syn.pid, &lim, None).ok()?;
+        let ir = lower_tree(&nodes).ok()?;
+        let out_enc = *syn.indexmap.first()? as usize;
+        if out_enc >= ir.width {
+            return None;
         }
+        Some(CachedPascalTemplate {
+            pid: syn.pid.to_decimal_string(),
+            ir,
+            ops_count: syn.ops.len(),
+            indexmap: syn.indexmap,
+            out_enc,
+        })
+    })
+    .as_ref()
+}
+
+fn verify_cached_pascal(
+    tpl: &CachedPascalTemplate,
+    init_p: &[Nat],
+    seq: &[Nat],
+    deg: usize,
+) -> Option<SynthesizedSequenceProgram> {
+    let mut init_encoded = vec![Nat::ZERO; tpl.ir.width];
+    for (p_idx, val) in init_p.iter().enumerate() {
+        let enc_idx = *tpl.indexmap.get(p_idx)? as usize;
+        if enc_idx >= tpl.ir.width {
+            return None;
+        }
+        init_encoded[enc_idx] = val.clone();
+    }
+    if init_encoded[tpl.out_enc] != seq[0] {
+        return None;
+    }
+    let mut cur = init_encoded.clone();
+    if let Some(ops) = tpl.ir.flat_ops() {
+        for expected in seq.iter().skip(1) {
+            step_ops_nat(ops, &mut cur);
+            if &cur[tpl.out_enc] != expected {
+                return None;
+            }
+        }
+    } else {
+        let bgt = BitBudget::default();
+        for expected in seq.iter().skip(1) {
+            let step_res = eval_region_literal(&tpl.ir, &cur, &Nat::ONE, None, &bgt).ok()?;
+            cur = step_res.values;
+            if &cur[tpl.out_enc] != expected {
+                return None;
+            }
+        }
+    }
+    Some(SynthesizedSequenceProgram {
+        pid: tpl.pid.clone(),
+        width: tpl.ir.width,
+        ops_count: tpl.ops_count,
+        output_var: tpl.out_enc,
+        initial_state: init_encoded.iter().map(Nat::to_decimal_string).collect(),
+        recurrence_coeffs: None,
+        method: SeqSynthMethod::PolynomialPascalDag { degree: deg },
+        verified_prefix_len: seq.len(),
+    })
+}
+
+/// Try exact non-negative forward finite-difference Pascal/unipotent synthesis (`deg 1..=4`).
+/// Captures ALL polynomials with non-negative forward differences: `n`, `n^2`, `n^3`, `triangular(n)`,
+/// `a*n^2 + b*n + c` (`a, b, c >= 0`), etc.!
+fn try_synthesize_polynomial_pascal(
+    seq: &[Nat],
+    max_ops: Option<usize>,
+) -> Option<SynthesizedSequenceProgram> {
+    if seq.len() < 4 {
+        return None;
+    }
+    let mut init_diffs: Vec<Nat> = Vec::with_capacity(5);
+    init_diffs.push(seq[0].clone());
+    let mut prev: Vec<Nat> = Vec::with_capacity(seq.len() - 1);
+    for w in seq.windows(2) {
+        prev.push(w[1].sub_checked(&w[0])?);
+    }
+    init_diffs.push(prev[0].clone());
+
+    for deg in 1..=4usize {
+        if seq.len() < deg + 3 {
+            break;
+        }
+        let mut next: Vec<Nat> = Vec::with_capacity(prev.len() - 1);
+        let mut all_zero = true;
+        for w in prev.windows(2) {
+            let d = w[1].sub_checked(&w[0])?;
+            if !d.is_zero() {
+                all_zero = false;
+            }
+            next.push(d);
+        }
+        if all_zero {
+            let dim = deg + 1;
+            if let Some(tpl) = get_pascal_template(deg) {
+                if max_ops.is_none_or(|cap| tpl.ops_count <= cap) {
+                    if let Some(res) = verify_cached_pascal(tpl, &init_diffs[..dim], seq, deg) {
+                        return Some(res);
+                    }
+                } else {
+                    let mut data = vec![Nat::ZERO; dim * dim];
+                    for i in 0..dim {
+                        data[i * dim + i] = Nat::ONE;
+                        if i + 1 < dim {
+                            data[i * dim + (i + 1)] = Nat::ONE;
+                        }
+                    }
+                    let mat = NatMatrix::from_dense(dim, dim, data);
+                    if let Some(res) = compile_and_verify_matrix(
+                        &mat,
+                        &init_diffs[..dim],
+                        0,
+                        seq,
+                        SeqSynthMethod::PolynomialPascalDag { degree: deg },
+                        None,
+                        max_ops,
+                    ) {
+                        return Some(res);
+                    }
+                }
+            }
+        }
+        init_diffs.push(next[0].clone());
+        prev = next;
     }
     None
 }
@@ -373,7 +475,12 @@ pub fn synthesize_program_for_sequence(
     if let Some(res) = try_synthesize_periodic(seq, max_ops) {
         return Some(res);
     }
-    // 2. Non-negative C-finite companion recurrence (`c[0] == 1` and `c[1..=d] <= 0`, i.e.,
+    // 2. Non-negative forward finite-difference Pascal/unipotent synthesis (`n`, `n^2`, `n^3`, ...)
+    //    in O(N) before Hankel Gaussian elimination!
+    if let Some(res) = try_synthesize_polynomial_pascal(seq, max_ops) {
+        return Some(res);
+    }
+    // 3. Non-negative C-finite companion recurrence (`c[0] == 1` and `c[1..=d] <= 0`, i.e.,
     //    `a_{t+d} = sum_{k=1}^d w_k a_{t+d-k}` with `w_k >= 0`: Fibonacci, Lucas, Tribonacci,
     //    Pell, geometric `r^t`, etc.!).
     if let Some((d, coeffs)) = infer_minimal_cfinite_recurrence(seq, max_order) {
@@ -407,6 +514,5 @@ pub fn synthesize_program_for_sequence(
             }
         }
     }
-    // 3. Non-negative forward finite-difference Pascal/unipotent synthesis (`n`, `n^2`, `n^3`, ...).
-    try_synthesize_polynomial_pascal(seq, max_ops)
+    None
 }
