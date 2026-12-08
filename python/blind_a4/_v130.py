@@ -18,6 +18,7 @@ def prove_never(
     *,
     limits: Limits | None = None,
     lean4: bool = False,
+    smt2: bool = False,
 ) -> dict | None:
     pid_i = _check_int(pid, "pid", 1)
     sv = _check_int(stop_variable, "stop_variable", 0)
@@ -25,18 +26,23 @@ def prove_never(
     if not isinstance(lim, Limits):
         raise TypeError("limits must be Limits or None")
     vals = [str(_check_int(v, "initial value", 0)) for v in initial]
+    flags = (1 if lean4 else 0) | (2 if smt2 else 0)
     nat = get_native()
     ptr = nat.lib.blind_prove_never_json(
         str(pid_i).encode("ascii"),
         json.dumps(vals).encode("utf-8"),
         sv,
         lim.to_json_bytes(),
-        1 if lean4 else 0,
+        flags,
     )
     data = nat.take_json(ptr)
     if not data.get("proven"):
         return None
-    return {"certificate": data["certificate"], "lean4": data.get("lean4")}
+    return {
+        "certificate": data["certificate"],
+        "lean4": data.get("lean4"),
+        "smt2": data.get("smt2"),
+    }
 
 
 def synthesize_sequence(
