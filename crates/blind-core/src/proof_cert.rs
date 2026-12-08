@@ -6,6 +6,8 @@
 //! - `ModularInvariant` (exact residue exclusion `x[sv] ≡ r (mod m)`, `r != 0`)
 //! - `RecurrentGuardLock` (`LoAT`-style permanent consumer lockout after `k` steps)
 //! - `OctagonInvariant` (inductive integer DBM `±x_i ± x_j <= c` over coupled deltas)
+//! - `EuclideanDivisibility` (Axiom 8: exact convex linear-modulus descent & sawtooth/period-2 lock)
+//! - `GeometricSaturation` (Axiom 9: exponential-to-saturated monotone affine-drift / matrix lock)
 //! - `SemigroupGrowthWitness` (Mandel–Simon / Weber–Seidl exact growth law)
 //!
 //! Soundness guarantee: `verify_proof_certificate` is completely independent of the solver that
@@ -19,6 +21,12 @@ use serde::Serialize;
 use crate::d0::classify_guarded_d0_ops_growth;
 use crate::l0::cvass_never::{
     reachable_ops_from_state, try_prove_never_cvass_mod, verify_farkas_cert, NeverCertificate,
+};
+use crate::l0::euclidean_never::{
+    try_prove_never_euclidean, verify_euclidean_never_cert, EuclideanNeverCert,
+};
+use crate::l0::geometric_accel::{
+    try_prove_never_geometric, verify_geometric_never_cert, GeometricNeverCert,
 };
 use crate::l0::tropical_octagon::{
     try_prove_never_octagon, verify_octagon_never_cert, OctagonNeverCert,
@@ -34,6 +42,8 @@ pub enum ProofError {
     InvalidModularInvariant,
     InvalidGuardLock,
     InvalidOctagonInvariant,
+    InvalidEuclideanCertificate,
+    InvalidGeometricCertificate,
     InvalidGrowthWitness,
     ConsumerReachable,
 }
@@ -54,6 +64,8 @@ pub enum ProofAxiom {
     ModularInvariant { modulus: u64, residue: u64 },
     RecurrentGuardLock { prefix_steps: usize },
     OctagonInvariant(OctagonNeverCert),
+    EuclideanDivisibility(EuclideanNeverCert),
+    GeometricSaturation(GeometricNeverCert),
     SemigroupGrowthWitness { growth: String },
 }
 
@@ -108,8 +120,12 @@ pub fn prove_never_certificate(
                 ProofAxiom::RecurrentGuardLock { prefix_steps }
             }
         }
+    } else if let Some(oct) = try_prove_never_octagon(ops, width, initial, stop_var) {
+        ProofAxiom::OctagonInvariant(oct)
+    } else if let Some(euc) = try_prove_never_euclidean(ops, width, initial, stop_var) {
+        ProofAxiom::EuclideanDivisibility(euc)
     } else {
-        ProofAxiom::OctagonInvariant(try_prove_never_octagon(ops, width, initial, stop_var)?)
+        ProofAxiom::GeometricSaturation(try_prove_never_geometric(ops, width, initial, stop_var)?)
     };
 
     let cert = ProofCertificate {
@@ -254,6 +270,18 @@ pub fn verify_proof_certificate(
         ProofAxiom::OctagonInvariant(oct) => {
             if oct.stop_var != sv || !verify_octagon_never_cert(ops, width, initial, oct) {
                 return Err(ProofError::InvalidOctagonInvariant);
+            }
+            Ok(())
+        }
+        ProofAxiom::EuclideanDivisibility(euc) => {
+            if euc.stop_var != sv || !verify_euclidean_never_cert(ops, width, initial, euc) {
+                return Err(ProofError::InvalidEuclideanCertificate);
+            }
+            Ok(())
+        }
+        ProofAxiom::GeometricSaturation(geo) => {
+            if geo.stop_var != sv || !verify_geometric_never_cert(ops, width, initial, geo) {
+                return Err(ProofError::InvalidGeometricCertificate);
             }
             Ok(())
         }
@@ -426,6 +454,37 @@ pub fn export_lean4_theorem(
                 s,
                 "theorem transient_pos : getVar (runSteps {} initState) stopVar > 0 := by native_decide",
                 oct.transient_steps
+            );
+        }
+        ProofAxiom::EuclideanDivisibility(euc) => {
+            let _ = writeln!(
+                s,
+                "-- Axiom 8 (EuclideanDivisibility): transient={}, descent_steps={}, terminal={:?}",
+                euc.transient_steps, euc.descent_steps, euc.terminal
+            );
+            let _ = writeln!(
+                s,
+                "-- Full constructive Lean 4 divisibility proof emitter arrives in Wave 34."
+            );
+            let _ = writeln!(
+                s,
+                "theorem transient_pos : getVar (runSteps {} initState) stopVar > 0 := by native_decide",
+                euc.transient_steps
+            );
+        }
+        ProofAxiom::GeometricSaturation(geo) => {
+            let _ = writeln!(
+                s,
+                "-- Axiom 9 (GeometricSaturation): saturation_steps={}, terminal={:?}",
+                geo.saturation_steps, geo.terminal
+            );
+            let _ = writeln!(
+                s,
+                "-- Full constructive Lean 4 geometric-saturation proof emitter arrives in Wave 34."
+            );
+            let _ = writeln!(
+                s,
+                "theorem init_pos : getVar initState stopVar > 0 := by native_decide"
             );
         }
         ProofAxiom::SemigroupGrowthWitness { growth } => {

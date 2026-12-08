@@ -539,6 +539,11 @@ fn build_solver_recipe(
         EngineClass::ConeClosedL0 => {
             ss(&["FlatL0(ConeUnroll)", "PiecewiseAffineCone", "L0PlanCache"])
         }
+        EngineClass::ParametricClosedL0 => ss(&[
+            "FlatL0(ParametricAxiom)",
+            "EuclideanDivisibility",
+            "GeometricSaturation",
+        ]),
         EngineClass::GeneralL0 => {
             let mut v = ss(&["FlatL0(DynamicInduction)"]);
             if has_grading {

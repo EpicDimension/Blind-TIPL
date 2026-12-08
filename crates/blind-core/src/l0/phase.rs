@@ -10,6 +10,7 @@ use crate::l0::bounds::try_prove_never_after_horizon;
 use crate::l0::cone_unroll::try_eval_cone_unroll;
 use crate::l0::dynamic::{try_dynamic_leap_phase, DynamicLeapOutcome};
 use crate::l0::pair::try_eval_synchronized_pair;
+use crate::l0::parametric_util::try_eval_parametric_l0;
 use crate::l0::periodic_block::try_eval_wave18_l0;
 use crate::l0::resources::{eval_l0_component, eval_nat_matrix, eval_pure_d0};
 use crate::l0::returns::try_eval_finite_returns;
@@ -109,6 +110,7 @@ pub fn eval_l0_collaborative(
     let mut current_ops: Vec<CompactOp> = prune_dead_at_cut(ops, width);
     let mut poly_cooldown: usize = 0;
     let mut tried_w18 = false;
+    let mut tried_param = false;
 
     while !rem.is_zero() {
         // (a) Dead-op pruning and read-only guard stripping at current `state`.
@@ -124,6 +126,7 @@ pub fn eval_l0_collaborative(
             current_ops = prune_dead_at_cut(&current_ops, width);
             poly_cooldown = 0;
             tried_w18 = false;
+            tried_param = false;
         }
         if current_ops.is_empty() {
             // Remaining passes are complete no-ops, and stop_variable (if any) is nonzero.
@@ -180,6 +183,7 @@ pub fn eval_l0_collaborative(
             current_ops = tail_ops;
             poly_cooldown = 0;
             tried_w18 = false;
+            tried_param = false;
             continue;
         }
 
@@ -302,6 +306,12 @@ pub fn eval_l0_collaborative(
                             &done,
                             tail,
                         ));
+                    }
+                }
+                if !tried_param {
+                    tried_param = true;
+                    if let Some(tail) = try_eval_parametric_l0(&current_ops, width, &state, &rem, stop_variable, budget)? {
+                        return Ok(combine_tail_checked(&current_ops, width, stop_variable, budget, &done, tail));
                     }
                 }
                 // Step a bounded active burst, returning immediately to (a)-(c) if deltas go dormant

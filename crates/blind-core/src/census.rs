@@ -8,6 +8,7 @@ use crate::hierarchy::partial_auto::{
 use crate::hierarchy::path_expr::is_path_expr_peelable;
 use crate::l0::cone_unroll::{canonicalize_l0_ops, is_cone_closed_l0_prechecked};
 use crate::l0::grading::{compile_grading_plan, KerFaceKind};
+use crate::l0::parametric_util::is_parametric_closed_l0;
 use crate::l0::periodic_block::{analyze_core_outer_quotient, is_outer_d0_quotient_covered};
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
@@ -54,6 +55,7 @@ pub enum EngineClass {
     GradedKerFaceL0,
     OuterD0QuotientL0,
     ConeClosedL0,
+    ParametricClosedL0,
     GeneralL0,
     Hierarchical(usize),
 }
@@ -339,6 +341,9 @@ fn classify_general_l0_compact(
         });
     if is_cone_closed_l0_prechecked(pruned, width, ker_buf.as_deref()) {
         return (EngineClass::ConeClosedL0, None);
+    }
+    if is_parametric_closed_l0(pruned, width) {
+        return (EngineClass::ParametricClosedL0, None);
     }
     let slot = if grad.is_some() {
         4
