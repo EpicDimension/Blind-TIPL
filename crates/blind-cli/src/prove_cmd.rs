@@ -60,6 +60,20 @@ pub(crate) fn run_prove_cmd(args: ProveArgs) -> Result<(), String> {
         })?;
         verify_proof_certificate(ops, ir.width, &[], &cert)
             .map_err(|e| format!("self-verification failed: {e}"))?;
+        if let Some(lean_path) = args.lean4 {
+            let lean_src = export_lean4_theorem(ops, ir.width, &[], &cert);
+            if lean_path.as_os_str() == "-" {
+                println!("{lean_src}");
+            } else {
+                std::fs::write(&lean_path, lean_src)
+                    .map_err(|e| format!("failed to write {}: {e}", lean_path.display()))?;
+                println!(
+                    "Wrote verified Lean 4 certificate to {}",
+                    lean_path.display()
+                );
+            }
+            return Ok(());
+        }
         if args.json {
             println!(
                 "{}",

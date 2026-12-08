@@ -3,6 +3,7 @@ pub mod d0;
 pub mod hierarchy;
 pub mod inspect;
 pub mod l0;
+pub mod lean4_export;
 pub mod literal;
 pub mod pool;
 pub mod proof_cert;
