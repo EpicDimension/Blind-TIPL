@@ -172,7 +172,38 @@ fn wave37_opt04_recurrent_guard_lock_pid_389701053447688_and_depth_16() {
         );
     }
 
-    // 3. Depth 17 exceeds the 16-step cap -> must not emit unverified RecurrentGuardLock.
+    // 3. Countdown guard-lock regression (`k -> k-1 -> ... -> 0` keeps same support mask until lock!):
+    //    `(((0, 4), (1,), (5,)), ((5,), (1,), (4,)), ((1, 2), (), (3,)), ((3,), (), (2,)))`
+    //    with `x0 = 2^130` (bypasses OctagonDbm cap), `x1 = countdown in {2, 5}`, `x2 = 1`, `x4 = 1`.
+    let cd_ops = vec![
+        op(&[0, 4], &[1], &[5]),
+        op(&[5], &[1], &[4]),
+        op(&[1, 2], &[], &[3]),
+        op(&[3], &[], &[2]),
+    ];
+    let p130 = pow2(130);
+    for &cd in &[2usize, 5usize] {
+        let init_cd = vec![
+            p130.clone(),
+            Nat::from_u64(cd as u64),
+            Nat::ONE,
+            Nat::ZERO,
+            Nat::ONE,
+            Nat::ZERO,
+        ];
+        let c = prove_never_certificate(&cd_ops, 6, &init_cd, 0, None)
+            .unwrap_or_else(|| panic!("countdown guard lock x1={cd} at 2^130 must prove Never"));
+        assert_eq!(c.axiom, ProofAxiom::RecurrentGuardLock { prefix_steps: cd });
+        verify_proof_certificate(&cd_ops, 6, &init_cd, &c).unwrap();
+        let lean_cd = export_lean4_theorem(&cd_ops, 6, &init_cd, &c);
+        assert_clean_lean4(&lean_cd, 0);
+        assert!(lean_cd.contains(&format!("def lockStep : Nat := {cd}")));
+    }
+    // Negative control on countdown: x0 = 4 < x1 = 5 => x0 hits 0 at step 4 -> MUST return None!
+    let init_cd_hit = nats(&[4, 5, 1, 0, 1, 0]);
+    assert!(prove_never_certificate(&cd_ops, 6, &init_cd_hit, 0, None).is_none());
+
+    // 4. Depth 17 exceeds the 16-step cap -> must not emit unverified RecurrentGuardLock.
     let (ops17, w17) = build_n_step_guard_lock(17);
     let mut init17 = vec![Nat::ONE; w17];
     init17[0] = Nat::from_u64(40);

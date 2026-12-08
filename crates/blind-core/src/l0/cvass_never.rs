@@ -635,35 +635,53 @@ pub fn try_prove_never_cvass_mod(
     }
 
     // Recurrent guard-lock probe (`LoAT` style): advance up to 16 exact literal passes;
-    // stop early if `stop_var` hits 0 or the active support bitmask repeats.
+    // stop early only if `stop_var` hits 0, an exact state repeats (deterministic cycle),
+    // or values exceed the bit guard. Repeated support masks skip `reachable_ops_from_state`
+    // without breaking so countdown guards (`k -> k-1 -> ... -> 0`) still lock!
     if ops.len() <= 24 && width <= 32 {
         let mut st = initial.to_vec();
         let mut seen_masks = [0u32; 17];
         seen_masks[0] = support_mask(&st);
+        let mut seen_mask_len = 1usize;
+        let mut seen_states: Vec<Vec<Nat>> = Vec::with_capacity(17);
+        seen_states.push(st.clone());
+        let bit_cap = initial
+            .iter()
+            .map(Nat::bit_len)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(4096);
         for step in 1..=16 {
             step_ops_nat(ops, &mut st);
             if st[stop_var].is_zero() {
                 return None;
             }
-            let mask = support_mask(&st);
-            if seen_masks[..step].contains(&mask) {
+            if seen_states.iter().any(|prev| prev == &st) {
                 break;
             }
-            seen_masks[step] = mask;
-            let r2 = reachable_ops_from_state(ops, width, &st);
-            if !r2
-                .iter()
-                .any(|op| op.src_slice().contains(&(stop_var as u32)))
-            {
-                return Some(NeverCertificate::RecurrentGuardLock { prefix_steps: step });
-            }
-            if step <= 3 {
-                if let Some(y) = find_farkas_never_cert(&r2, width, &st, stop_var) {
-                    if verify_farkas_cert(&y, &r2, &st, stop_var) {
-                        return Some(NeverCertificate::FarkasDual(y));
+            let mask = support_mask(&st);
+            if !seen_masks[..seen_mask_len].contains(&mask) {
+                seen_masks[seen_mask_len] = mask;
+                seen_mask_len += 1;
+                let r2 = reachable_ops_from_state(ops, width, &st);
+                if !r2
+                    .iter()
+                    .any(|op| op.src_slice().contains(&(stop_var as u32)))
+                {
+                    return Some(NeverCertificate::RecurrentGuardLock { prefix_steps: step });
+                }
+                if step <= 3 {
+                    if let Some(y) = find_farkas_never_cert(&r2, width, &st, stop_var) {
+                        if verify_farkas_cert(&y, &r2, &st, stop_var) {
+                            return Some(NeverCertificate::FarkasDual(y));
+                        }
                     }
                 }
             }
+            if st.iter().any(|v| v.bit_len() > bit_cap) {
+                break;
+            }
+            seen_states.push(st.clone());
         }
     }
     None
