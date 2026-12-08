@@ -47,7 +47,7 @@ pub fn encode_pid_key(pid: &Nat, limits: &Limits) -> Vec<u8> {
 }
 
 /// Zero-dependency read-only memory-mapped file view with deterministic Windows/Unix `Drop`.
-struct ReadOnlyMmap {
+pub(crate) struct ReadOnlyMmap {
     #[cfg(any(windows, unix))]
     ptr: *const u8,
     #[cfg(any(windows, unix))]
@@ -204,7 +204,7 @@ mod os_mmap {
 }
 
 impl ReadOnlyMmap {
-    fn open(path: &Path) -> Result<Self, StoreError> {
+    pub(crate) fn open(path: &Path) -> Result<Self, StoreError> {
         #[cfg(any(windows, unix))]
         {
             os_mmap::open_mmap(path)
@@ -217,7 +217,7 @@ impl ReadOnlyMmap {
     }
 
     #[inline]
-    fn as_slice(&self) -> &[u8] {
+    pub(crate) fn as_slice(&self) -> &[u8] {
         #[cfg(any(windows, unix))]
         {
             if self.len == 0 || self.ptr.is_null() {

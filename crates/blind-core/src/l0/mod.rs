@@ -6,6 +6,7 @@ mod cone_eval;
 pub mod cone_unroll;
 pub mod cvass_never;
 pub mod dynamic;
+pub mod ehrhart;
 pub mod fast_census;
 pub mod grading;
 pub mod pair;
@@ -35,6 +36,11 @@ pub use cone_unroll::{
 };
 pub use cvass_never::{try_prove_never_cvass_mod, verify_farkas_cert, NeverCertificate};
 pub use dynamic::{eval_l0_dynamic, fit_newton_if_exact, NewtonPoly};
+pub use ehrhart::{
+    compute_cone_densities, count_lattice_points_in_box, ehrhart_polynomial_lattice_cone,
+    eval_ehrhart_poly, polytope_unit_cube_volume_exact, ConeDensityReport, ExactRatio,
+    LinearHalfspace, Rat,
+};
 pub use grading::{
     compile_grading_plan, find_maximal_rational_grading, try_eval_graded, verify_grading,
     GradingLayer, GradingPlan, KerFaceKind,

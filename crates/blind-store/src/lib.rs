@@ -6,6 +6,7 @@ pub mod power_hier;
 pub mod schema;
 pub mod select;
 pub mod seq_search;
+pub mod succinct_store;
 pub mod window;
 
 use blind_core::d0::MatrixHash;
@@ -39,6 +40,9 @@ pub use crate::select::LoadStats;
 pub use crate::seq_search::{
     hash16_hex, ClusterMatch, DyadicWeight, IoPrediction, IoSearchResult, NextPrediction,
     OrbitSearchResult, QuotientCluster, QuotientMode, SequenceAtlas,
+};
+pub use crate::succinct_store::{
+    CompactMphf, EliasFanoVec, SuccinctCluster, SuccinctQuotientBuilder, SuccinctQuotientStore,
 };
 pub use crate::window::{DiskWindow, DiskWindowStats};
 
