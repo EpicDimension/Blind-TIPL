@@ -164,14 +164,11 @@ pub(super) fn cone_from_spec(
     pos_mask: u8,
     ineqs_raw: &[(Vec<i64>, bool)],
 ) -> Option<Cone> {
+    if k == 0 || k > MAX_CORE_VARS || (zero_mask & pos_mask) != 0 || ineqs_raw.len() > 10 {
+        return None;
+    }
     let valid_bits = if k == 8 { u8::MAX } else { (1u8 << k) - 1 };
-    if k == 0
-        || k > MAX_CORE_VARS
-        || (zero_mask & pos_mask) != 0
-        || (zero_mask & !valid_bits) != 0
-        || (pos_mask & !valid_bits) != 0
-        || ineqs_raw.len() > 10
-    {
+    if (zero_mask & !valid_bits) != 0 || (pos_mask & !valid_bits) != 0 {
         return None;
     }
     let mut ineqs = SmallVec::new();
