@@ -1,3 +1,4 @@
+pub mod bisim;
 pub mod crt;
 pub mod edge_dd;
 pub mod guard_flow;
@@ -10,10 +11,12 @@ pub mod power;
 pub mod scc;
 pub mod semigroup_growth;
 pub mod support;
+pub mod synth_dag;
 pub mod synth_search;
 pub mod synthesis;
 pub mod unipotent;
 
+pub use bisim::{behavioral_hash_d0, behavioral_hash_pure_d0_matrix, BehavioralHash};
 pub use crt::{ComponentOrbitPlan, CrtQueryResult, CrtQueryResult128, MAX_COMP_ORBIT};
 pub use edge_dd::{
     compile_edge_dd, EdgeDd, EdgeDdHash, EdgeNode, EdgeOp, EdgeRef, EDGE_DD_TERMINAL,
@@ -45,6 +48,9 @@ pub use semigroup_growth::{
     SemigroupGrowth,
 };
 pub use support::{MaskKey, SupportGraph, SupportHash, SupportMatrix, SupportNode};
+pub use synth_dag::{
+    dag_improvement_ratio_bps, optimize_d0_ops_local, synthesize_matrix_dag, verify_d0_realization,
+};
 pub use synth_search::{
     canonical_search_leaf, canonical_search_matrix, canonical_search_signed,
     verify_d0_leaf_by_mask_bank, CanonicalSearchResult, SearchConfig,

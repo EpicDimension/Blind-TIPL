@@ -197,3 +197,32 @@ fn io_query_matches_pairs_and_ranks_probe_divergence() {
     let multi = atlas.query_io(&mut pool, &pairs, &Nat::from_u64(3), Some(&probe), 5);
     assert!(multi.matching_clusters > 0);
 }
+
+#[test]
+fn behavioral_quotient_mode_compresses_further_and_conserves_weight() {
+    use blind_store::QuotientMode;
+    let mut pool = Pool::new(PoolConfig::default());
+    let lim = Limits::d0();
+    let mut syn = SequenceAtlas::new(lim);
+    let mut beh = SequenceAtlas::new_with_mode(
+        lim,
+        QuotientMode::Behavioral {
+            observable_ports: 2,
+        },
+    );
+    syn.index_range(&mut pool, &Nat::from_u64(1), 500);
+    beh.index_range(&mut pool, &Nat::from_u64(1), 500);
+    assert_eq!(syn.total_pids(), beh.total_pids());
+    assert_eq!(syn.total_weight(), beh.total_weight());
+    assert!(
+        beh.cluster_count() <= syn.cluster_count(),
+        "behavioral quotient ({}) must compress at least as much as syntactic ({})",
+        beh.cluster_count(),
+        syn.cluster_count()
+    );
+    let mut w_sum = DyadicWeight::ZERO;
+    for c in beh.clusters() {
+        w_sum = w_sum.add(&c.weight);
+    }
+    assert_eq!(w_sum, beh.total_weight());
+}

@@ -12,6 +12,7 @@ use crate::hierarchy::stop::{
 use crate::l0::bounds::{first_zero_saturated, try_eval_core_quotient_first_zero};
 use crate::l0::cvass_never::try_prove_never_cvass_mod;
 use crate::l0::plan::{L0PlanKind, PostPass1};
+use crate::l0::tropical_octagon::try_prove_never_octagon;
 use crate::literal::step_ops_nat;
 use crate::pool::evict::EvictKey;
 use crate::pool::Pool;
@@ -522,7 +523,9 @@ pub(crate) fn try_first_zero_fast(
             StopResult::UpTo(t) => budget_upto = Some(t),
         }
     }
-    if try_prove_never_cvass_mod(ops, w, initial, stop_var).is_some() {
+    if try_prove_never_cvass_mod(ops, w, initial, stop_var).is_some()
+        || try_prove_never_octagon(ops, w, initial, stop_var).is_some()
+    {
         return Ok(FastStopOutcome::Resolved(StopResult::Never));
     }
     Ok(FastStopOutcome::Fallback { budget_upto })

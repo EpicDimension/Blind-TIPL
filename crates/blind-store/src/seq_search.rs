@@ -8,7 +8,7 @@
 use blind_bigint::Nat;
 use blind_codec::Limits;
 use blind_core::census::{classify_region_engine, EngineClass};
-use blind_core::d0::{compile_leaf_matrix, NatMatrix};
+use blind_core::d0::{behavioral_hash_d0, compile_leaf_matrix, NatMatrix};
 use blind_core::Pool;
 use blind_ir::{prune_dead_at_cut, region_from_flat_ops, CompactOp, Hasher128, RegionIr};
 use rustc_hash::FxHashMap;
@@ -311,6 +311,31 @@ pub struct IoSearchResult {
     pub probe_predictions: Vec<IoPrediction>,
 }
 
+/// Quotienting mode for `SequenceAtlas`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuotientMode {
+    /// Collapse exact syntactic / 1-step matrix & ROBDD clones (default, `v1.2.0` compatible).
+    #[default]
+    Syntactic,
+    /// Collapse behavioral D0 bisimulation equivalents on the first `observable_ports` coordinates.
+    Behavioral { observable_ports: usize },
+}
+
+/// Compute a 100% sound semantic quotient hash collapsing provably identical clones.
+fn canonical_quotient_hash_with_mode(ir: &RegionIr, mode: QuotientMode) -> [u8; 16] {
+    if let QuotientMode::Behavioral { observable_ports } = mode {
+        if !ir.has_calls && !ir.has_deltas && observable_ports > 0 && observable_ports <= ir.width {
+            if let Some(ops) = ir.flat_ops() {
+                let obs: Vec<usize> = (0..observable_ports).collect();
+                if let Some(bh) = behavioral_hash_d0(ops, ir.width, &obs) {
+                    return bh.0;
+                }
+            }
+        }
+    }
+    canonical_quotient_hash(ir)
+}
+
 /// Compute a 100% sound semantic quotient hash collapsing provably identical syntactic clones.
 fn canonical_quotient_hash(ir: &RegionIr) -> [u8; 16] {
     let mut h = Hasher128::new();
@@ -364,6 +389,7 @@ fn pad_input(seed: &[Nat], width: usize) -> Option<Vec<Nat>> {
 #[derive(Debug, Clone)]
 pub struct SequenceAtlas {
     limits: Limits,
+    mode: QuotientMode,
     clusters: Vec<QuotientCluster>,
     by_hash: FxHashMap<[u8; 16], usize>,
     total_pids: u64,
@@ -373,13 +399,24 @@ pub struct SequenceAtlas {
 impl SequenceAtlas {
     #[must_use]
     pub fn new(limits: Limits) -> Self {
+        Self::new_with_mode(limits, QuotientMode::Syntactic)
+    }
+
+    #[must_use]
+    pub fn new_with_mode(limits: Limits, mode: QuotientMode) -> Self {
         Self {
             limits,
+            mode,
             clusters: Vec::new(),
             by_hash: FxHashMap::default(),
             total_pids: 0,
             total_weight: DyadicWeight::ZERO,
         }
+    }
+
+    #[must_use]
+    pub const fn mode(&self) -> QuotientMode {
+        self.mode
     }
 
     #[must_use]
@@ -412,7 +449,7 @@ impl SequenceAtlas {
         let ir = pool
             .analyze(pid, &self.limits, None)
             .map_err(|e| e.to_string())?;
-        let qhash = canonical_quotient_hash(&ir);
+        let qhash = canonical_quotient_hash_with_mode(&ir, self.mode);
         let w = DyadicWeight::from_pid(pid);
         self.total_pids += 1;
         self.total_weight = self.total_weight.add(&w);

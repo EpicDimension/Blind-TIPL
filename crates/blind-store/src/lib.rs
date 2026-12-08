@@ -38,7 +38,7 @@ pub use crate::schema::{SyncMode, SCHEMA_VERSION};
 pub use crate::select::LoadStats;
 pub use crate::seq_search::{
     hash16_hex, ClusterMatch, DyadicWeight, IoPrediction, IoSearchResult, NextPrediction,
-    OrbitSearchResult, QuotientCluster, SequenceAtlas,
+    OrbitSearchResult, QuotientCluster, QuotientMode, SequenceAtlas,
 };
 pub use crate::window::{DiskWindow, DiskWindowStats};
 
