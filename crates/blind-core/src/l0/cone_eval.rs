@@ -9,7 +9,7 @@ use blind_ir::{
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::l0::cone_algebra::{swap_work_budget, work_budget_exhausted, MAX_CORE_VARS};
+use crate::l0::cone_algebra::{swap_work_budget, MAX_CORE_VARS};
 use crate::l0::cone_unroll::{
     compile_cone_branch_plan, compile_cone_branch_plan_budgeted, ConeBranchPlan, ConeLeafKind,
 };
@@ -24,7 +24,6 @@ const PLAN_CACHE_CAP: usize = 32;
 const CLOSED_CACHE_CAP: usize = 16384;
 const MAX_GEO_LIT_STEPS: usize = 256;
 const CENSUS_MAX_CONES: usize = 48;
-const CENSUS_PID_BUDGET: u32 = 12_000;
 const CENSUS_BRANCH_BUDGET: u32 = 3_600;
 
 struct WorkBudgetGuard(u32);
@@ -34,25 +33,10 @@ impl Drop for WorkBudgetGuard {
     }
 }
 
-fn with_sub_budget<F: FnOnce() -> bool>(cap: u32, f: F) -> bool {
-    let cur = swap_work_budget(u32::MAX);
-    if cur == 0 {
-        swap_work_budget(0);
-        return false;
-    }
-    let sub = if cur == u32::MAX {
-        u32::MAX
-    } else {
-        cur.min(cap)
-    };
-    swap_work_budget(sub);
-    let ok = f();
-    let rem = swap_work_budget(cur);
-    if cur != u32::MAX {
-        let spent = sub.saturating_sub(rem);
-        swap_work_budget(cur.saturating_sub(spent));
-    }
-    ok
+/// Run a leaf cone-unroll check under an isolated, history-independent FM work budget.
+fn with_independent_budget<F: FnOnce() -> bool>(cap: u32, f: F) -> bool {
+    let _guard = WorkBudgetGuard(swap_work_budget(cap));
+    f()
 }
 
 pub(crate) fn canonicalize_l0_ops(
@@ -219,7 +203,9 @@ fn check_already_covered_l0(ops: &[CompactOp], width: usize, skip_grading: bool)
     CoverCheck::Uncovered
 }
 
-type ClosedCacheMap = FxHashMap<(bool, u8, Vec<CompactOp>), bool>;
+/// Cache key: `(flags, canonical_ops)` where `flags` packs all inputs to `is_cone_closed_core`:
+/// bit 7 = `allow_grading`, bit 6 = `already_prechecked`, bits 3..5 = `ro_budget`, bits 0..2 = `depth`.
+type ClosedCacheMap = FxHashMap<(u8, Vec<CompactOp>), bool>;
 
 thread_local! {
     static CONE_CLOSED_CACHE: RefCell<ClosedCacheMap> = RefCell::new(FxHashMap::default());
@@ -233,7 +219,7 @@ fn is_cone_closed_rec(
     depth: usize,
     prechecked: Option<Option<&[CompactOp]>>,
 ) -> bool {
-    if depth > 4 || work_budget_exhausted() {
+    if depth > 4 {
         return false;
     }
     let pruned_buf: Vec<CompactOp>;
@@ -249,9 +235,7 @@ fn is_cone_closed_rec(
     if allow_grading {
         if let Some(Some(ker_ops)) = prechecked {
             if ker_ops.len() < pruned.len()
-                && with_sub_budget(CENSUS_BRANCH_BUDGET, || {
-                    is_cone_closed_rec(ker_ops, width, ro_budget, false, depth + 1, None)
-                })
+                && is_cone_closed_rec(ker_ops, width, ro_budget, false, depth + 1, None)
             {
                 return true;
             }
@@ -259,17 +243,17 @@ fn is_cone_closed_rec(
     }
     let (cops, cwidth) = canonicalize_l0_ops(pruned, width, true);
     let ro_guards = find_readonly_guards(&cops, cwidth);
-    let cache_ro: u8 = if ro_guards.is_empty() {
-        0
-    } else {
-        ro_budget as u8
-    };
-    let key = (allow_grading, cache_ro, cops);
+    debug_assert!(ro_budget <= MAX_RO_GUARDS && depth <= 4);
+    let flags = (u8::from(allow_grading) << 7)
+        | (u8::from(prechecked.is_some()) << 6)
+        | ((ro_budget as u8) << 3)
+        | (depth as u8);
+    let key = (flags, cops);
     if let Some(hit) = CONE_CLOSED_CACHE.with(|c| c.borrow().get(&key).copied()) {
         return hit;
     }
     let res = is_cone_closed_core(
-        &key.2,
+        &key.1,
         cwidth,
         &ro_guards,
         ro_budget,
@@ -277,15 +261,13 @@ fn is_cone_closed_rec(
         depth,
         prechecked.is_some(),
     );
-    if res || (depth == 0 && !work_budget_exhausted()) {
-        CONE_CLOSED_CACHE.with(|c| {
-            let mut m = c.borrow_mut();
-            if m.len() >= CLOSED_CACHE_CAP {
-                m.clear();
-            }
-            m.insert(key, res);
-        });
-    }
+    CONE_CLOSED_CACHE.with(|c| {
+        let mut m = c.borrow_mut();
+        if m.len() >= CLOSED_CACHE_CAP {
+            m.clear();
+        }
+        m.insert(key, res);
+    });
     res
 }
 
@@ -304,16 +286,14 @@ fn is_cone_closed_core(
             CoverCheck::GradingResidual(gp) => {
                 if allow_grading
                     && gp.final_ker_ops.len() < pruned.len()
-                    && with_sub_budget(CENSUS_BRANCH_BUDGET, || {
-                        is_cone_closed_rec(
-                            &gp.final_ker_ops,
-                            width,
-                            ro_budget,
-                            false,
-                            depth + 1,
-                            None,
-                        )
-                    })
+                    && is_cone_closed_rec(
+                        &gp.final_ker_ops,
+                        width,
+                        ro_budget,
+                        false,
+                        depth + 1,
+                        None,
+                    )
                 {
                     return true;
                 }
@@ -328,16 +308,11 @@ fn is_cone_closed_core(
         let next_budget = ro_budget - ro_guards.len();
         let mut seen: SmallVec<[Vec<CompactOp>; 8]> = SmallVec::new();
         for mask in (0..(1u32 << ro_guards.len())).rev() {
-            if work_budget_exhausted() {
-                return false;
-            }
             let branch = prune_dead_at_cut(&apply_ro_guard_mask(pruned, ro_guards, mask), width);
             if seen.iter().any(|prev| prev == &branch) {
                 continue;
             }
-            if !with_sub_budget(CENSUS_BRANCH_BUDGET, || {
-                is_cone_closed_rec(&branch, width, next_budget, allow_grading, depth + 1, None)
-            }) {
+            if !is_cone_closed_rec(&branch, width, next_budget, allow_grading, depth + 1, None) {
                 return false;
             }
             seen.push(branch);
@@ -373,7 +348,7 @@ fn is_cone_closed_core(
     {
         return true;
     }
-    with_sub_budget(CENSUS_BRANCH_BUDGET, || {
+    with_independent_budget(CENSUS_BRANCH_BUDGET, || {
         compile_cone_branch_plan_budgeted(pruned, width, CENSUS_MAX_CONES, false).is_some()
     })
 }
@@ -388,7 +363,6 @@ pub(crate) fn is_cone_closed_l0_prechecked(
     if pruned.is_empty() || width == 0 {
         return true;
     }
-    let _guard = WorkBudgetGuard(swap_work_budget(CENSUS_PID_BUDGET));
     is_cone_closed_rec(pruned, width, MAX_RO_GUARDS, true, 0, Some(ker_ops))
 }
 
@@ -399,7 +373,6 @@ pub fn is_cone_closed_l0(ops: &[CompactOp], width: usize) -> bool {
     if ops.is_empty() || width == 0 {
         return true;
     }
-    let _guard = WorkBudgetGuard(swap_work_budget(CENSUS_PID_BUDGET));
     is_cone_closed_rec(ops, width, MAX_RO_GUARDS, true, 0, None)
 }
 
