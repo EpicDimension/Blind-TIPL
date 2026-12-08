@@ -3,6 +3,7 @@ mod mcp;
 mod prove_cmd;
 mod repl;
 mod search_cmd;
+mod store_cmd;
 mod ui;
 
 use blind_bigint::Nat;
@@ -58,6 +59,8 @@ enum Commands {
     Prove(prove_cmd::ProveArgs),
     /// Sweep a PID range and build an immutable Elias-Fano + MPHF `BLNDSUCC` snapshot
     SweepSuccinct(SweepSuccinctArgs),
+    /// Build or query immutable `BLNDSUCC` v1 succinct stores
+    Store(store_cmd::StoreArgs),
 }
 
 #[derive(Args)]
@@ -357,6 +360,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if clusters > 0 { bytes as f64 / clusters as f64 } else { 0.0 }
             );
         }
+        Commands::Store(a) => store_cmd::run_store_cmd(a)?,
     }
     Ok(())
 }
