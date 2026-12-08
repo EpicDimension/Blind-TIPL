@@ -6,32 +6,44 @@ scores use exact `fractions.Fraction` / integer arithmetic (zero floats).
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
-from operator import index as op_index
 
 from . import Call, Limits, Pool, SequenceAtlas, decode, encode, synthesize_sequence
+from .chemistry import (
+    BidirectionalSynthesizer,
+    Molecule,
+    _check_int,
+    _extract_succinct_pids,
+    _iter_triples,
+    _next_unused,
+    _normalize_and_validate_tree,
+    _remap_tree,
+    _tree_vars,
+    behavioral_signature_hash,
+    compose_call_loop,
+    compose_feedback,
+    compose_guarded,
+    compose_parallel,
+    compose_sequential,
+    compute_behavioral_hash,
+    synthesize_nonlinear,
+)
 from .search import _dyadic_from_pid, _dyadic_parts, _fraction_to_decimal, _pad_input
 
 __all__ = [
-    "ActiveScientist", "ComposedMolecule", "Hypothesis", "IrreducibleAtom",
-    "build_compositional_library", "compose_call_nested", "compose_sequential",
-    "extract_irreducible_atoms", "to_json_safe",
+    "ActiveScientist", "BidirectionalSynthesizer", "ComposedMolecule", "Hypothesis",
+    "IrreducibleAtom", "Molecule", "behavioral_signature_hash", "build_compositional_library",
+    "compose_call_loop", "compose_call_nested", "compose_feedback", "compose_guarded",
+    "compose_parallel", "compose_sequential", "compute_behavioral_hash",
+    "extract_irreducible_atoms", "synthesize_nonlinear", "to_json_safe",
 ]
 
 _L0_LIMITS = Limits(max_depth=0)
 _D0_LIMITS = Limits(max_deltas=0)
 _UNRESTRICTED_LIMITS = Limits()
 _GROWTH_BASE = {"Zero": 0, "Constant": 1, "BoundedFinite": 2, "Affine": 4, "Unknown": 6, "Exponential": 7}
-
-
-def _check_int(value: object, name: str, min_val: int = 0) -> int:
-    if isinstance(value, bool):
-        raise TypeError(f"{name} must be an integer, not bool")
-    if (iv := op_index(value)) < min_val:
-        raise ValueError(f"{name} must be >= {min_val}")
-    return iv
 
 
 def _format_tag(raw: object) -> str:
@@ -73,49 +85,6 @@ def _is_scc_connected(components: Sequence[Mapping[str, object]]) -> bool:
 
 def _limits_key(lim: Limits) -> tuple[int | None, int | None, int | None, int | None]:
     return (lim.max_depth, lim.max_deltas, lim.max_variables, lim.max_children)
-
-
-def _check_triple(raw: object, max_lens: tuple[int, int, int], blocked: frozenset[int], label: str) -> tuple:
-    if not isinstance(raw, Sequence) or len(raw) != 3:
-        raise ValueError(f"{label} must be a 3-tuple")
-    triple = tuple(tuple(_check_int(v, f"{label} var") for v in g) for g in raw)
-    if not (1 <= len(triple[0]) <= max_lens[0]) or len(triple[1]) > max_lens[1] or len(triple[2]) > max_lens[2]:
-        raise ValueError(f"invalid {label} shape: {triple!r}")
-    all_v = triple[0] + triple[1] + triple[2]
-    if len(set(all_v)) != len(all_v) or blocked.intersection(all_v):
-        raise ValueError(f"invalid {label} variables: {triple!r}")
-    return triple
-
-
-def _normalize_and_validate_tree(tree: Sequence[object], blocked: frozenset[int] = frozenset()) -> tuple:
-    if isinstance(tree, Call) or not isinstance(tree, Sequence) or isinstance(tree, (str, bytes)):
-        raise TypeError("program tree must be a non-empty sequence of AST nodes")
-    if not tree:
-        raise ValueError("program tree must be non-empty")
-    return tuple(
-        Call(hdr := _check_triple(n.header, (1, 1, 1), blocked, "Call header"),
-             _normalize_and_validate_tree(n.body, blocked | frozenset(hdr[0] + hdr[2])))
-        if isinstance(n, Call) else _check_triple(n, (2, 2, 2), blocked, "leaf")
-        for n in tree
-    )
-
-
-def _iter_triples(tree: tuple) -> Iterator[tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]]:
-    for node in tree:
-        if isinstance(node, Call):
-            yield node.header
-            yield from _iter_triples(node.body)
-        else:
-            yield node
-
-
-def _remap_tree(tree: tuple, mapping: Mapping[int, int]) -> tuple:
-    return tuple(
-        Call(tuple(tuple(mapping[v] for v in g) for g in n.header), _remap_tree(n.body, mapping))
-        if isinstance(n, Call)
-        else tuple(tuple(mapping[v] for v in g) for g in n)
-        for n in tree
-    )
 
 
 def to_json_safe(obj: object) -> object:
@@ -220,47 +189,6 @@ def extract_irreducible_atoms(
     ]
     atoms.sort(key=lambda a: (-a.weight, -a.pid_count, a.min_pid))
     return atoms
-
-
-def _next_unused(used: set[int], start: int = 0) -> int:
-    v = start
-    while v in used:
-        v += 1
-    used.add(v)
-    return v
-
-
-def _tree_vars(triples: Sequence[tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]]) -> list[int]:
-    return list(dict.fromkeys(v for t in triples for g in t for v in g))
-
-
-def compose_sequential(
-    tree_a: Sequence[object], tree_b: Sequence[object], *,
-    wire_map: Mapping[int, int] | None = None, shared_vars: int = 1,
-) -> tuple:
-    """Compose `tree_a` followed sequentially by `tree_b` with exact injective wiring."""
-    norm_a, norm_b = _normalize_and_validate_tree(tree_a), _normalize_and_validate_tree(tree_b)
-    ta, tb = list(_iter_triples(norm_a)), list(_iter_triples(norm_b))
-    vars_a, vars_b = _tree_vars(ta), _tree_vars(tb)
-    used, mapping = set(vars_a), {}
-    if wire_map is not None:
-        for raw_src, raw_dst in wire_map.items():
-            src, dst = _check_int(raw_src, "wire_map key"), _check_int(raw_dst, "wire_map value")
-            mapping[src] = dst
-            used.add(dst)
-        if len(set(mapping.values())) != len(mapping):
-            raise ValueError("wire_map must be injective")
-    elif (k := _check_int(shared_vars, "shared_vars")) > 0:
-        a_src, a_tgt = list(dict.fromkeys(v for t in ta for v in t[0])), list(dict.fromkeys(v for t in ta for v in t[2]))
-        b_src = list(dict.fromkeys(v for t in tb for v in t[0]))
-        for bv, av in zip(list(dict.fromkeys([*b_src, *vars_b]))[:k], list(dict.fromkeys([*reversed(a_tgt), *reversed(a_src), *vars_a]))[:k]):
-            mapping[bv] = av
-    next_var = (max(used) + 1) if used else 0
-    for vb in vars_b:
-        if vb not in mapping:
-            mapping[vb] = (next_var := _next_unused(used, next_var))
-            next_var += 1
-    return _normalize_and_validate_tree(norm_a + _remap_tree(norm_b, mapping))
 
 
 def compose_call_nested(
@@ -380,8 +308,10 @@ class ActiveScientist:
         self, pool: Pool, *, atlas: SequenceAtlas | None = None, limits: Limits | None = None,
         atlas_start: int = 1, atlas_count: int = 400, include_compositional: bool = True,
         max_molecules: int = 16, initial_sequence: Sequence[int] | None = None,
+        succinct_store: object | None = None,
     ) -> None:
         self.pool = pool
+        self.succinct_store = succinct_store
         self.limits = (atlas.limits if atlas is not None else _L0_LIMITS) if limits is None else limits
         if not isinstance(self.limits, Limits):
             raise TypeError("limits must be Limits or None")
@@ -629,3 +559,35 @@ class ActiveScientist:
                 "weight": _dyadic_from_pid(pid), "raw": alg,
             }
         return None if len(terms) < 2 else self._fallback_atlas_sequence(terms, vi, pt)
+
+    def lookup_succinct(
+        self, behavioral_hash: str, *, limits: Limits | None = None, register: bool = True,
+    ) -> dict[str, object] | None:
+        """O(1) recall from an attached `SuccinctStore` (duck-typed `.lookup_hash(hex32)`)."""
+        if self.succinct_store is None or not hasattr(self.succinct_store, "lookup_hash"):
+            return None
+        bhash = behavioral_hash.strip().lower()
+        raw = self.succinct_store.lookup_hash(bhash)  # type: ignore[attr-defined]
+        if not (pids := _extract_succinct_pids(raw)):
+            return None
+        lim, recalled = (_UNRESTRICTED_LIMITS if limits is None else limits), min(pids)
+        if register:
+            self.add_pid(recalled, limits=lim, source="succinct_store")
+        res: dict[str, object] = {
+            "method": "succinct_store", "behavioral_hash": bhash, "pid": recalled,
+            "pids": pids, "limits": lim, "registered": bool(register),
+        }
+        if isinstance(raw, Mapping):
+            res["succinct_entry"] = dict(raw)
+        return res
+
+    def synthesize_nonlinear(
+        self, target: str | Callable[..., object], *, test_inputs: Sequence[Sequence[int]] | None = None,
+        width: int | None = None, behavioral_hash: str | None = None, register: bool = True,
+    ) -> dict[str, object] | None:
+        """Synthesize a verified nonlinear TIPL molecule via `BidirectionalSynthesizer`."""
+        synth = BidirectionalSynthesizer(self.pool, succinct_store=self.succinct_store, limits=_UNRESTRICTED_LIMITS)
+        res = synth.synthesize(target, test_inputs=test_inputs, width=width, behavioral_hash=behavioral_hash)
+        if res is not None and register and (pid := res.get("pid")) is not None:
+            self.add_pid(int(pid), limits=_UNRESTRICTED_LIMITS, source=f"chemistry:{res['method']}")
+        return res
