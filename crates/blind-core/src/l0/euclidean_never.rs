@@ -677,7 +677,7 @@ pub fn verify_euclidean_never_cert(
             step_lit_pos(&eff, &mut state, sv, period as usize) && check_match(&state, &anchor)
         }
         EuclideanTerminalKind::SawtoothCycle { post_steps_1, post_steps_2 } => {
-            if post_steps_1 > 4 || !step_lit_pos(&eff, &mut state, sv, post_steps_1 as usize) { return false; }
+            if post_steps_1 == 0 || post_steps_1 > 4 || !step_lit_pos(&eff, &mut state, sv, post_steps_1 as usize) { return false; }
             match post_steps_2 {
                 None => check_match(&state, &s0_saved),
                 Some(p2) => {

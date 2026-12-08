@@ -291,6 +291,20 @@ fn proof_certificate_tamper_rejection() {
     assert_eq!(verify_proof_certificate(&ops_e, w_e, &init_e, &bad1), Err(ProofError::InvalidEuclideanCertificate));
     // Valid cert for [1,3,2] must FAIL on divisible state [1,5,2]!
     assert_eq!(verify_proof_certificate(&ops_e, w_e, &nats(&[1, 5, 2]), &cert_e), Err(ProofError::InvalidEuclideanCertificate));
+    // Regression 1: forged 0-step SawtoothCycle on halting state [1,2,2] (hits x2=0 at t=2!) MUST fail!
+    let mut bad_zero_cycle = cert_e.clone();
+    if let ProofAxiom::EuclideanDivisibility(ref mut ec) = bad_zero_cycle.axiom {
+        ec.transient_steps = 0;
+        ec.descent_steps = "0".into();
+        ec.terminal = EuclideanTerminalKind::SawtoothCycle { post_steps_1: 0, post_steps_2: None };
+    }
+    assert_eq!(verify_proof_certificate(&ops_e, w_e, &nats(&[1, 2, 2]), &bad_zero_cycle), Err(ProofError::InvalidEuclideanCertificate));
+    // Regression 2: untrusted cert containing i64::MIN must return Err cleanly (no panic)!
+    let mut bad_i64_min = cert_e.clone();
+    if let ProofAxiom::EuclideanDivisibility(ref mut ec) = bad_i64_min.axiom {
+        ec.descent.ineqs = vec![(vec![i64::MIN, 0, 0], false)];
+    }
+    assert_eq!(verify_proof_certificate(&ops_e, w_e, &init_e, &bad_i64_min), Err(ProofError::InvalidEuclideanCertificate));
 
     // 2) Tamper GeometricSaturation cert (direct ProofAxiom::GeometricSaturation)
     let (_, ops_g, w_g) = decode_l0(1_741_759);
