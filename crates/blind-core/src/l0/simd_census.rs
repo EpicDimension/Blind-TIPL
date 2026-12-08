@@ -54,12 +54,13 @@ const fn class_slot(cls: EngineClass) -> usize {
         EngineClass::GradedKerFaceL0 => 10,
         EngineClass::OuterD0QuotientL0 => 11,
         EngineClass::ConeClosedL0 => 12,
-        EngineClass::GeneralL0 => 13,
-        EngineClass::Hierarchical(_) => 14,
+        EngineClass::ParametricClosedL0 => 13,
+        EngineClass::GeneralL0 => 14,
+        EngineClass::Hierarchical(_) => 15,
     }
 }
 
-const SLOT_CLASSES: [EngineClass; 15] = [
+const SLOT_CLASSES: [EngineClass; 16] = [
     EngineClass::TrivialNoOp,
     EngineClass::PureD0Unguarded,
     EngineClass::GuardFlowD0,
@@ -73,6 +74,7 @@ const SLOT_CLASSES: [EngineClass; 15] = [
     EngineClass::GradedKerFaceL0,
     EngineClass::OuterD0QuotientL0,
     EngineClass::ConeClosedL0,
+    EngineClass::ParametricClosedL0,
     EngineClass::GeneralL0,
     EngineClass::Hierarchical(1),
 ];
@@ -220,6 +222,7 @@ fn is_frontier_class(cls: EngineClass) -> bool {
             | EngineClass::GradedKerFaceL0
             | EngineClass::OuterD0QuotientL0
             | EngineClass::ConeClosedL0
+            | EngineClass::ParametricClosedL0
             | EngineClass::GeneralL0
     )
 }

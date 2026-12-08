@@ -7,9 +7,12 @@ pub mod cone_unroll;
 pub mod cvass_never;
 pub mod dynamic;
 pub mod ehrhart;
+pub mod euclidean_never;
 pub mod fast_census;
+pub mod geometric_accel;
 pub mod grading;
 pub mod pair;
+pub mod parametric_util;
 pub mod periodic_block;
 pub mod phase;
 pub mod plan;
@@ -41,6 +44,17 @@ pub use ehrhart::{
     compute_cone_densities, count_lattice_points_in_box, ehrhart_polynomial_lattice_cone,
     eval_ehrhart_poly, polytope_unit_cube_volume_exact, ConeDensityReport, ExactRatio,
     LinearHalfspace, Rat,
+};
+pub use euclidean_never::{
+    is_euclidean_component_closed, try_eval_euclidean, try_prove_never_euclidean,
+    verify_euclidean_never_cert, EuclideanConeSpec, EuclideanNeverCert, EuclideanTerminalKind,
+};
+pub use geometric_accel::{
+    is_geometric_component_closed, try_eval_geometric, try_prove_never_geometric,
+    verify_geometric_never_cert, GeometricNeverCert, SaturatedTerminalCert,
+};
+pub use parametric_util::{
+    is_parametric_closed_l0, try_eval_parametric_l0, try_prove_never_parametric,
 };
 pub use grading::{
     compile_grading_plan, find_maximal_rational_grading, try_eval_graded, verify_grading,

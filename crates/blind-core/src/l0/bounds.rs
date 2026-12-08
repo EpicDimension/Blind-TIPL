@@ -422,7 +422,9 @@ pub fn try_prove_never_after_horizon(
         return false;
     }
     let live = live_ops_from_state(ops, state);
-    if is_structurally_never(&live, w, sv) {
+    if is_structurally_never(&live, w, sv)
+        || crate::l0::parametric_util::try_prove_never_parametric(&live, w, state, sv)
+    {
         return true;
     }
     let cert = classify_bounds(&live, w);
