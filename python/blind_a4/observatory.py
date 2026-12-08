@@ -14,11 +14,30 @@ from typing import Any
 from urllib.parse import urlparse
 
 import blind_a4 as ba
-from blind_a4 import BudgetError, Call, Limits, Pool, SequenceAtlas
+from blind_a4 import BudgetError, Limits, Pool, SequenceAtlas
+from blind_a4.observatory_api import (
+    ObservatoryV2,
+    build_graph as _build_graph,
+    fmt_growth as _fmt_growth,
+    format_tree as _format_tree,
+    frac_dec as _frac_dec,
+    json_safe as _json_safe,
+    limits_for_mode as _limits_for_mode,
+    parse_int as _parse_int,
+)
 
 _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+_STATIC_DIR = Path(__file__).resolve().with_name("static")
 _HTML_PATH = Path(__file__).resolve().with_name("observatory.html")
-_FRONTIER_PATH = Path(__file__).resolve().parents[2] / "docs" / "research" / "tipl_frontier_data.json"
+_STATIC_ALLOWLIST: dict[str, str] = {
+    "observatory.html": "text/html; charset=utf-8",
+    "observatory.css": "text/css; charset=utf-8",
+    "observatory_core.js": "application/javascript; charset=utf-8",
+    "observatory_v2.js": "application/javascript; charset=utf-8",
+}
+_RESEARCH_DIR = Path(__file__).resolve().parents[2] / "docs" / "research"
+_FRONTIER_PATH = _RESEARCH_DIR / "tipl_frontier_data.json"
+_FRONTIER_V2_PATH = _RESEARCH_DIR / "tipl_frontier_v2_data.json"
 _MAX_BODY, _MAX_SWEEP = 1_048_576, 1_000_000
 _GROWTH_RANK = {
     "Zero": 0, "Constant": 1, "BoundedFinite": 2, "Affine": 3, "Linear": 3,
@@ -30,23 +49,6 @@ _PROBE_GRID: tuple[tuple[int, ...], ...] = (
 )
 
 
-def _limits_for_mode(mode: str | None) -> tuple[str, Limits]:
-    key = (mode or "full").strip().lower()
-    if key in ("full", "l0", "d0"):
-        return key, {"full": Limits(), "l0": Limits(max_depth=0), "d0": Limits(max_deltas=0)}[key]
-    raise ValueError(f"unknown mode {mode!r}; expected 'full', 'l0', or 'd0'")
-
-def _parse_int(val: Any, name: str, min_val: int = 0, max_val: int | None = None) -> int:
-    if isinstance(val, bool):
-        raise ValueError(f"{name} must be an integer")
-    try:
-        iv = int(val)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} must be an integer") from exc
-    if iv < min_val or (max_val is not None and iv > max_val):
-        raise ValueError(f"{name} out of range")
-    return iv
-
 def _fmt_big(val: int) -> dict[str, Any]:
     bits = val.bit_length()
     if bits <= 13_000:
@@ -54,92 +56,15 @@ def _fmt_big(val: int) -> dict[str, Any]:
     approx = int(bits * 0.3010299956639812) + 1
     return {"text": f"~10^{approx - 1:,} ({bits:,} bits)", "bits": bits, "approx_digits": approx, "truncated": True}
 
-def _frac_dec(frac: Fraction, decimals: int = 6) -> str:
-    if frac == 0:
-        return f"0.{'0' * decimals}"
-    s = str((frac.numerator * (10**decimals)) // frac.denominator)
-    return f"0.{'0' * (decimals - len(s))}{s}" if len(s) <= decimals else f"{s[:-decimals]}.{s[-decimals:]}"
-
-def _format_tree(tree: tuple, indent: int = 0) -> str:
-    pad = "  " * indent
-    fmt = lambda op: "(" + " | ".join(", ".join(f"x{v}" for v in grp) for grp in op) + ")"  # noqa: E731
-    return "\n".join(
-        f"{pad}CALL {fmt(n.header)} {{\n{_format_tree(n.body, indent + 1)}\n{pad}}}"
-        if isinstance(n, Call) else f"{pad}{fmt(n)}"
-        for n in tree
-    )
-
-def _extract_edges(tree: tuple) -> list[dict[str, Any]]:
-    seen: set[tuple[int, int, str]] = set()
-    edges: list[dict[str, Any]] = []
-    def add(s: int, d: int, k: str) -> None:
-        if (key := (int(s), int(d), k)) not in seen:
-            seen.add(key)
-            edges.append({"src": key[0], "dst": key[1], "kind": k})
-    def vars_in(nodes: tuple) -> set[int]:
-        return {v for n in nodes for g in (n.header if isinstance(n, Call) else n) for v in g} | {
-            v for n in nodes if isinstance(n, Call) for v in vars_in(n.body)
-        }
-    def walk(nodes: tuple) -> None:
-        for n in nodes:
-            if isinstance(n, Call):
-                hs, hg, ht = n.header
-                bvars = sorted(vars_in(n.body))[:6]
-                [add(s, t, "flow") for s in hs for t in ht]
-                [add(s, bv, "call") for s in hs for bv in bvars]
-                [add(g, s, "guard") for g in hg for s in hs]
-                walk(n.body)
-                continue
-            srcs, guards, tgts = n
-            kind = "delta" if len(srcs) >= 2 else "flow"
-            [add(s, t, kind) for s in srcs for t in tgts]
-            if len(srcs) >= 2 and not tgts:
-                add(srcs[0], srcs[1], "delta")
-            anc = srcs[0] if srcs else (tgts[0] if tgts else None)
-            if anc is not None:
-                [add(g, anc, "guard") for g in guards]
-    walk(tree)
-    return edges
-
-
-def _fmt_growth(gl: Any) -> str:
-    if isinstance(gl, dict) and gl:
-        k, v = next(iter(gl.items()))
-        return f"{k}({v})"
-    return str(gl or "Unknown")
-
-def _build_graph(tree: tuple, info: dict[str, Any]) -> dict[str, Any]:
-    sccs = [{**c, "growth_law": _fmt_growth(c.get("growth_law"))} for c in (info.get("components") or [])]
-    v2scc = {int(v): int(c["scc_id"]) for c in sccs for v in c.get("vars", [])}
-    imm, mort = set(info.get("immortal_never_vars") or []), set(info.get("finite_mortal_vars") or [])
-    cond = set(info.get("conditional_stop_vars") or [])
-    nodes = [
-        {"id": (vid := int(vr["var"])), "role": vr.get("role", "Unknown"), "scc_id": v2scc.get(vid, 0),
-         "status": "immortal" if vid in imm else "mortal" if vid in mort else "conditional" if vid in cond else "neutral"}
-        for vr in (info.get("var_roles") or [])
-    ]
-    return {"nodes": nodes, "edges": _extract_edges(tree), "sccs": sccs}
-
-
-def _json_safe(obj: Any) -> Any:
-    if isinstance(obj, Fraction):
-        return {"num": str(obj.numerator), "den": str(obj.denominator), "decimal": _frac_dec(obj)}
-    if isinstance(obj, int) and not isinstance(obj, bool) and obj.bit_length() > 53:
-        return str(obj)
-    if isinstance(obj, dict):
-        return {str(k): _json_safe(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_json_safe(x) for x in obj]
-    return obj
-
 
 class ObservatoryState:
-    """Thread-safe native engine wrapper and cached atlas for the Observatory."""
+    """Thread-safe native engine wrapper, cached atlas, and v2 API state."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._pool = Pool()
         self._atlas_cache: dict[int, SequenceAtlas] = {}
+        self.v2 = ObservatoryV2(self)
 
     def close(self) -> None:
         with self._lock:
@@ -168,7 +93,11 @@ class ObservatoryState:
                 raise ValueError("initial must be a list of nonnegative integers")
             init = [2] * w if raw_init is None else ([_parse_int(v, "initial", 0) for v in raw_init] + [0] * w)[:w]
             cand = (info.get("conditional_stop_vars") or []) + (info.get("immortal_never_vars") or [])
-            sv = (int(cand[0]) if cand else 0) if body.get("stop_variable") is None else _parse_int(body["stop_variable"], "stop_variable", 0, max(0, w - 1))
+            sv = (
+                (int(cand[0]) if cand else 0)
+                if body.get("stop_variable") is None
+                else _parse_int(body["stop_variable"], "stop_variable", 0, max(0, w - 1))
+            )
             try:
                 ev = ap.evaluate(init, steps=steps, stop_variable=sv)
                 eval_out: dict[str, Any] = {
@@ -177,7 +106,10 @@ class ObservatoryState:
                     "terminated": bool(ev.terminated), "budget_exceeded": False, "budget_message": None,
                 }
             except BudgetError as exc:
-                eval_out = {"steps": str(steps), "values": [], "first_zero": {"kind": "budget", "step": None}, "terminated": False, "budget_exceeded": True, "budget_message": str(exc)}
+                eval_out = {
+                    "steps": str(steps), "values": [], "first_zero": {"kind": "budget", "step": None},
+                    "terminated": False, "budget_exceeded": True, "budget_message": str(exc),
+                }
             try:
                 cones = ba.cone_densities(pid, stop_variable=sv, limits=limits)
             except Exception:
@@ -253,7 +185,7 @@ class ObservatoryState:
         self, pairs: list[tuple[tuple[int, ...], tuple[int, ...]]], steps: int, atlas_count: int
     ) -> dict[str, Any] | None:
         try:
-            from .active_lab import ActiveScientist  # type: ignore[import-not-found]
+            from .active_lab import ActiveScientist
         except Exception:
             return None
         with self._lock:
@@ -347,14 +279,50 @@ class ObservatoryState:
         }
 
 
-def load_frontier_data(path: Path | None = None) -> dict[str, Any]:
+def load_frontier_data(path: Path | None = None, v2_path: Path | None = None) -> dict[str, Any]:
     target = _FRONTIER_PATH if path is None else path
     if not target.exists():
-        return {"ok": True, "available": False, "path": str(target), "data": None, "note": "Frontier dataset not generated yet."}
-    try:
-        return {"ok": True, "available": True, "path": str(target), "data": json.loads(target.read_text(encoding="utf-8"))}
-    except Exception as exc:
-        return {"ok": True, "available": False, "path": str(target), "data": None, "note": str(exc)}
+        res: dict[str, Any] = {
+            "ok": True, "available": False, "path": str(target),
+            "data": None, "note": "Frontier dataset not generated yet.",
+        }
+    else:
+        try:
+            res = {"ok": True, "available": True, "path": str(target), "data": json.loads(target.read_text(encoding="utf-8"))}
+        except Exception as exc:
+            res = {"ok": True, "available": False, "path": str(target), "data": None, "note": str(exc)}
+    v2_target = _FRONTIER_V2_PATH if v2_path is None else v2_path
+    v2_data: Any = None
+    if v2_target.exists():
+        try:
+            v2_data = json.loads(v2_target.read_text(encoding="utf-8"))
+        except Exception:
+            v2_data = None
+    res["v2"] = v2_data
+    res["v2_available"] = v2_data is not None
+    return res
+
+
+def _resolve_static_asset(name: str) -> tuple[Path, str] | None:
+    if not name or "/" in name or "\\" in name or ".." in name:
+        return None
+    ctype = _STATIC_ALLOWLIST.get(name)
+    if ctype is None:
+        return None
+    root = _STATIC_DIR.resolve()
+    target = (root / name).resolve()
+    if target.parent != root or not target.is_file():
+        return None
+    return target, ctype
+
+
+def _read_index_html() -> bytes | None:
+    static_html = _resolve_static_asset("observatory.html")
+    if static_html is not None:
+        return static_html[0].read_bytes()
+    if _HTML_PATH.is_file():
+        return _HTML_PATH.read_bytes()
+    return None
 
 
 def _make_handler(state: ObservatoryState, frontier_path: Path | None = None):
@@ -383,18 +351,31 @@ def _make_handler(state: ObservatoryState, frontier_path: Path | None = None):
             return data
 
         def do_GET(self) -> None:  # noqa: N802
+            raw_path = self.path.split("?", 1)[0].split("#", 1)[0]
             path = urlparse(self.path).path
-            if path in ("/", "/index.html"):
-                self._send(HTTPStatus.OK, "text/html; charset=utf-8", _HTML_PATH.read_bytes())
+            if raw_path in ("/", "/index.html"):
+                html = _read_index_html()
+                if html is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "observatory.html not found"})
+                else:
+                    self._send(HTTPStatus.OK, "text/html; charset=utf-8", html)
+            elif raw_path.startswith("/static/"):
+                asset = _resolve_static_asset(raw_path[len("/static/"):])
+                if asset is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"not found: {raw_path}"})
+                else:
+                    self._send(HTTPStatus.OK, asset[1], asset[0].read_bytes())
             elif path == "/api/health":
                 try:
-                    from . import active_lab as _al  # type: ignore[import-not-found]
+                    from . import active_lab as _al
                     has_active = hasattr(_al, "ActiveScientist")
                 except Exception:
                     has_active = False
                 self._json(HTTPStatus.OK, {
                     "ok": True, "version": ba.__version__, "backend": "ctypes" if ba._USE_CTYPES else "pyo3",
-                    "has_active_lab": has_active, "has_frontier_data": (_FRONTIER_PATH if frontier_path is None else frontier_path).exists(),
+                    "has_active_lab": has_active,
+                    "has_frontier_data": (_FRONTIER_PATH if frontier_path is None else frontier_path).exists(),
+                    "has_frontier_v2": _FRONTIER_V2_PATH.exists(),
                 })
             elif path == "/api/frontier":
                 self._json(HTTPStatus.OK, load_frontier_data(frontier_path))
@@ -403,8 +384,17 @@ def _make_handler(state: ObservatoryState, frontier_path: Path | None = None):
 
         def do_POST(self) -> None:  # noqa: N802
             routes = {
-                "/api/microscope": state.microscope, "/api/prove": state.prove,
-                "/api/lab/synthesize": state.synthesize, "/api/lab/probe": state.probe, "/api/simd-sweep": state.simd_sweep,
+                "/api/microscope": state.microscope,
+                "/api/prove": state.prove,
+                "/api/lab/synthesize": state.synthesize,
+                "/api/active/synth": state.synthesize,
+                "/api/lab/probe": state.probe,
+                "/api/simd-sweep": state.simd_sweep,
+                "/api/sweep": state.simd_sweep,
+                "/api/phase_portrait": state.v2.phase_portrait,
+                "/api/molecule/compose": state.v2.molecule_compose,
+                "/api/challenge/step": state.v2.challenge_step,
+                "/api/export": state.v2.export_program,
             }
             fn = routes.get(urlparse(self.path).path)
             if fn is None:
