@@ -1,0 +1,2740 @@
+{
+  "meta": {
+    "engine": "Blind-A4 v1.3.0",
+    "format_id": "pid-tree-v1",
+    "total_elapsed_sec": 9.252
+  },
+  "periodic_table": {
+    "l0": {
+      "space": "L0",
+      "scan_range": [
+        1,
+        50000
+      ],
+      "elapsed_sec": 1.644,
+      "total_unique_quotient_hashes": 45598,
+      "single_comp_w_le_5_all": 409,
+      "irreducible_nontrivial_atoms": 408,
+      "growth_law_distribution": {
+        "BoundedFinite": 284,
+        "Unknown": 76,
+        "Constant": 25,
+        "Affine": 14,
+        "Polynomial(2)": 9
+      },
+      "sublanguage_distribution": {
+        "FlatL0": 360,
+        "GuardFlowD0": 48
+      },
+      "engine_class_distribution": {
+        "NonrenewableL0": 156,
+        "FiniteSupplyL0": 128,
+        "ResourceLoopDeltaClosed": 69,
+        "GuardFlowD0": 48,
+        "SynchronizedPairL0": 6,
+        "ResourceLoopAutonomousD0": 1
+      },
+      "width_distribution": {
+        "2": 20,
+        "3": 89,
+        "4": 208,
+        "5": 91
+      }
+    },
+    "d0": {
+      "space": "D0",
+      "scan_range": [
+        1,
+        50000
+      ],
+      "elapsed_sec": 2.147,
+      "total_unique_quotient_hashes": 32615,
+      "single_comp_w_le_5_all": 124,
+      "irreducible_nontrivial_atoms": 121,
+      "growth_law_distribution": {
+        "Constant": 77,
+        "Affine": 28,
+        "Polynomial(2)": 16
+      },
+      "sublanguage_distribution": {
+        "GuardFlowD0": 121
+      },
+      "engine_class_distribution": {
+        "GuardFlowD0": 121
+      },
+      "width_distribution": {
+        "2": 5,
+        "3": 76,
+        "4": 27,
+        "5": 13
+      }
+    },
+    "merged": {
+      "irreducible_nontrivial_atoms": 487,
+      "overlap_l0_d0": 42,
+      "growth_law_distribution": {
+        "BoundedFinite": 284,
+        "Constant": 82,
+        "Unknown": 76,
+        "Affine": 29,
+        "Polynomial(2)": 16
+      },
+      "engine_class_distribution": {
+        "NonrenewableL0": 156,
+        "FiniteSupplyL0": 128,
+        "GuardFlowD0": 127,
+        "ResourceLoopDeltaClosed": 69,
+        "SynchronizedPairL0": 6,
+        "ResourceLoopAutonomousD0": 1
+      }
+    },
+    "selection_rule": "Tier 1: highest-multiplicity (tie-break: min L0 PID) canonical representative per (growth_law, engine_class) family; Tier 2: remaining highest-multiplicity atoms to 15."
+  },
+  "atoms": [
+    {
+      "quotient_hash": "b91fb8122428a4a89745eb9d59a5f10d",
+      "pid": 1425,
+      "space": "L0+D0",
+      "l0_pid": 1425,
+      "d0_pid": 362,
+      "width": 2,
+      "op_count": 2,
+      "minimal_sublanguage": "GuardFlowD0",
+      "engine_class": "GuardFlowD0",
+      "growth_law": "Constant",
+      "multiplicity_l0": 2,
+      "multiplicity_d0": 8,
+      "total_multiplicity": 10,
+      "tree_str": "x0 [if x1>0] -> 0; x0 -> x1",
+      "tree_tuple": "(((0,), (1,), ()), ((0,), (), (1,)))",
+      "cone_densities_sv0": {
+        "dim": 2,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/1"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "c12c9df664161a9b1d5341d1883c3d89",
+      "pid": 1335,
+      "space": "L0+D0",
+      "l0_pid": 1335,
+      "d0_pid": 425,
+      "width": 2,
+      "op_count": 2,
+      "minimal_sublanguage": "GuardFlowD0",
+      "engine_class": "GuardFlowD0",
+      "growth_law": "Constant",
+      "multiplicity_l0": 2,
+      "multiplicity_d0": 4,
+      "total_multiplicity": 6,
+      "tree_str": "x0 [if x1>0] -> 0; (x0,x1) -> 0",
+      "tree_tuple": "(((0,), (1,), ()), ((0, 1), (), ()))",
+      "cone_densities_sv0": {
+        "dim": 2,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/1"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "7680732d555434a2301c408b081a70b7",
+      "pid": 38271,
+      "space": "L0+D0",
+      "l0_pid": 38271,
+      "d0_pid": 5285,
+      "width": 2,
+      "op_count": 3,
+      "minimal_sublanguage": "GuardFlowD0",
+      "engine_class": "GuardFlowD0",
+      "growth_law": "Constant",
+      "multiplicity_l0": 2,
+      "multiplicity_d0": 3,
+      "total_multiplicity": 5,
+      "tree_str": "x0 [if x1>0] -> 0; (x0,x1) -> 0; x0 -> 0",
+      "tree_tuple": "(((0,), (1,), ()), ((0, 1), (), ()), ((0,), (), ()))",
+      "cone_densities_sv0": {
+        "dim": 2,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/1"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "e71d7bc82d39ed3feb260b5f5c837e11",
+      "pid": 4617,
+      "space": "L0+D0",
+      "l0_pid": 4617,
+      "d0_pid": 1490,
+      "width": 3,
+      "op_count": 2,
+      "minimal_sublanguage": "GuardFlowD0",
+      "engine_class": "GuardFlowD0",
+      "growth_law": "Constant",
+      "multiplicity_l0": 3,
+      "multiplicity_d0": 1,
+      "total_multiplicity": 4,
+      "tree_str": "x0 [if x1>0] -> x2; (x1,x2) [if x0>0] -> 0",
+      "tree_tuple": "(((0,), (1,), (2,)), ((1, 2), (0,), ()))",
+      "cone_densities_sv0": {
+        "dim": 3,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/1"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "3c3b137154eb9cfec75bcb0e8d34a9d6",
+      "pid": 3303,
+      "space": "L0+D0",
+      "l0_pid": 3303,
+      "d0_pid": 833,
+      "width": 3,
+      "op_count": 2,
+      "minimal_sublanguage": "GuardFlowD0",
+      "engine_class": "GuardFlowD0",
+      "growth_law": "Constant",
+      "multiplicity_l0": 1,
+      "multiplicity_d0": 2,
+      "total_multiplicity": 3,
+      "tree_str": "x0 [if x1>0] -> x2; x1 [if x2>0] -> 0",
+      "tree_tuple": "(((0,), (1,), (2,)), ((1,), (2,), ()))",
+      "cone_densities_sv0": {
+        "dim": 3,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/1"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "ab3b6e4dc6c083657d60ec2a89f4b922",
+      "pid": 3699,
+      "space": "L0+D0",
+      "l0_pid": 3699,
+      "d0_pid": 932,
+      "width": 3,
+      "op_count": 2,
+      "minimal_sublanguage": "GuardFlowD0",
+      "engine_class": "GuardFlowD0",
+      "growth_law": "Constant",
+      "multiplicity_l0": 1,
+      "multiplicity_d0": 2,
+      "total_multiplicity": 3,
+      "tree_str": "x0 [if x1>0] -> x2; x2 -> x1",
+      "tree_tuple": "(((0,), (1,), (2,)), ((2,), (), (1,)))",
+      "cone_densities_sv0": {
+        "dim": 3,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/1"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "93e66c50bcf9f944f2835cc33e40731e",
+      "pid": 5029,
+      "space": "L0+D0",
+      "l0_pid": 5029,
+      "d0_pid": 1264,
+      "width": 3,
+      "op_count": 2,
+      "minimal_sublanguage": "GuardFlowD0",
+      "engine_class": "GuardFlowD0",
+      "growth_law": "Constant",
+      "multiplicity_l0": 1,
+      "multiplicity_d0": 2,
+      "total_multiplicity": 3,
+      "tree_str": "x0 -> x1; x2 [if x1>0] -> x0",
+      "tree_tuple": "(((0,), (), (1,)), ((2,), (1,), (0,)))",
+      "cone_densities_sv0": {
+        "dim": 3,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/1"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "34906597ef3a83798f4bf7e64433a245",
+      "pid": 5747,
+      "space": "L0+D0",
+      "l0_pid": 5747,
+      "d0_pid": 1443,
+      "width": 3,
+      "op_count": 2,
+      "minimal_sublanguage": "GuardFlowD0",
+      "engine_class": "GuardFlowD0",
+      "growth_law": "Affine",
+      "multiplicity_l0": 1,
+      "multiplicity_d0": 2,
+      "total_multiplicity": 3,
+      "tree_str": "x0 [if x1>0,x2>0] -> 0; x0 -> x1,x2",
+      "tree_tuple": "(((0,), (1, 2), ()), ((0,), (), (1, 2)))",
+      "cone_densities_sv0": {
+        "dim": 3,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/1"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "6494c683492bed7fc7dc35fe5f1c94c1",
+      "pid": 21831,
+      "space": "L0",
+      "l0_pid": 21831,
+      "d0_pid": null,
+      "width": 4,
+      "op_count": 2,
+      "minimal_sublanguage": "GuardFlowD0",
+      "engine_class": "GuardFlowD0",
+      "growth_law": "Affine",
+      "multiplicity_l0": 3,
+      "multiplicity_d0": 0,
+      "total_multiplicity": 3,
+      "tree_str": "x0 [if x1>0] -> x2,x3; (x1,x2) [if x0>0,x3>0] -> 0",
+      "tree_tuple": "(((0,), (1,), (2, 3)), ((1, 2), (0, 3), ()))",
+      "cone_densities_sv0": {
+        "dim": 4,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/1"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "0a4c7d0b22ea9c228083130a2b785a1b",
+      "pid": 18969,
+      "space": "L0+D0",
+      "l0_pid": 18969,
+      "d0_pid": 4751,
+      "width": 4,
+      "op_count": 2,
+      "minimal_sublanguage": "GuardFlowD0",
+      "engine_class": "GuardFlowD0",
+      "growth_law": "Polynomial(2)",
+      "multiplicity_l0": 1,
+      "multiplicity_d0": 1,
+      "total_multiplicity": 2,
+      "tree_str": "x0 [if x1>0] -> x2,x3; x2 [if x3>0] -> x1",
+      "tree_tuple": "(((0,), (1,), (2, 3)), ((2,), (3,), (1,)))",
+      "cone_densities_sv0": {
+        "dim": 4,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/1"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "eddc2f50601818fc8eba572d0921ac57",
+      "pid": 2,
+      "space": "L0",
+      "l0_pid": 2,
+      "d0_pid": null,
+      "width": 2,
+      "op_count": 1,
+      "minimal_sublanguage": "FlatL0",
+      "engine_class": "NonrenewableL0",
+      "growth_law": "BoundedFinite",
+      "multiplicity_l0": 1,
+      "multiplicity_d0": 0,
+      "total_multiplicity": 1,
+      "tree_str": "(x0,x1) -> 0",
+      "tree_tuple": "(((0, 1), (), ()),)",
+      "cone_densities_sv0": {
+        "dim": 2,
+        "total_density": "1/1",
+        "never_stop_density": "1/2",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/2"
+          ],
+          [
+            "LinearMatrix",
+            "1/2"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "b511a82f200c7aadac10cc91b913a677",
+      "pid": 1424,
+      "space": "L0",
+      "l0_pid": 1424,
+      "d0_pid": null,
+      "width": 2,
+      "op_count": 2,
+      "minimal_sublanguage": "FlatL0",
+      "engine_class": "FiniteSupplyL0",
+      "growth_law": "BoundedFinite",
+      "multiplicity_l0": 1,
+      "multiplicity_d0": 0,
+      "total_multiplicity": 1,
+      "tree_str": "(x0,x1) -> 0; x0 -> x1",
+      "tree_tuple": "(((0, 1), (), ()), ((0,), (), (1,)))",
+      "cone_densities_sv0": {
+        "dim": 2,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/2"
+          ],
+          [
+            "LinearMatrix",
+            "1/2"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "2cf43e00f1b846547e96a3222abea773",
+      "pid": 1771,
+      "space": "L0",
+      "l0_pid": 1771,
+      "d0_pid": null,
+      "width": 3,
+      "op_count": 2,
+      "minimal_sublanguage": "FlatL0",
+      "engine_class": "ResourceLoopDeltaClosed",
+      "growth_law": "Unknown",
+      "multiplicity_l0": 1,
+      "multiplicity_d0": 0,
+      "total_multiplicity": 1,
+      "tree_str": "x0 -> x1; (x1,x2) -> x0",
+      "tree_tuple": "(((0,), (), (1,)), ((1, 2), (), (0,)))",
+      "cone_densities_sv0": {
+        "dim": 3,
+        "total_density": "1/1",
+        "never_stop_density": "0/1",
+        "leaf_densities": [
+          [
+            "TransientMatrix",
+            "1/6"
+          ],
+          [
+            "LinearMatrix",
+            "5/6"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "26a8e42bc18ef0eff5f339e231d2254e",
+      "pid": 4693,
+      "space": "L0",
+      "l0_pid": 4693,
+      "d0_pid": null,
+      "width": 3,
+      "op_count": 2,
+      "minimal_sublanguage": "FlatL0",
+      "engine_class": "SynchronizedPairL0",
+      "growth_law": "Unknown",
+      "multiplicity_l0": 1,
+      "multiplicity_d0": 0,
+      "total_multiplicity": 1,
+      "tree_str": "x0 -> x1,x2; (x1,x2) -> x0",
+      "tree_tuple": "(((0,), (), (1, 2)), ((1, 2), (), (0,)))",
+      "cone_densities_sv0": {
+        "dim": 3,
+        "total_density": "1/1",
+        "never_stop_density": "1/1",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/2"
+          ],
+          [
+            "LinearMatrix",
+            "1/2"
+          ]
+        ]
+      }
+    },
+    {
+      "quotient_hash": "2f91cc80db8aeabe62a902017ffa24f5",
+      "pid": 40633,
+      "space": "L0",
+      "l0_pid": 40633,
+      "d0_pid": null,
+      "width": 3,
+      "op_count": 3,
+      "minimal_sublanguage": "FlatL0",
+      "engine_class": "ResourceLoopAutonomousD0",
+      "growth_law": "Unknown",
+      "multiplicity_l0": 1,
+      "multiplicity_d0": 0,
+      "total_multiplicity": 1,
+      "tree_str": "x0 -> x1; x1 -> x0; (x0,x2) -> 0",
+      "tree_tuple": "(((0,), (), (1,)), ((1,), (), (0,)), ((0, 2), (), ()))",
+      "cone_densities_sv0": {
+        "dim": 3,
+        "total_density": "1/1",
+        "never_stop_density": "5/6",
+        "leaf_densities": [
+          [
+            "LinearMatrix",
+            "1/6"
+          ],
+          [
+            "LinearMatrix",
+            "5/6"
+          ]
+        ]
+      }
+    }
+  ],
+  "frontier_census": {
+    "scan_range": [
+      1,
+      10000000
+    ],
+    "used_avx2": true,
+    "multithread_elapsed_ms": 203.15,
+    "multithread_pids_per_sec": 49225292.3,
+    "singlethread_elapsed_ms": 1591.55,
+    "total_frontier_pids": 56966,
+    "exact_general_l0_count": 368,
+    "unique_general_l0_quotient_hashes": 368,
+    "class_counts_singlethread": {
+      "NonrenewableL0": 4321408,
+      "FiniteSupplyL0": 3268272,
+      "GuardFlowD0": 1415251,
+      "ResourceLoopDeltaClosed": 661218,
+      "PureD0Unguarded": 241833,
+      "ResourceLoopAutonomousD0": 35052,
+      "PostPass1PrefixL0": 23456,
+      "SynchronizedPairL0": 21849,
+      "GradedKerFaceL0": 9285,
+      "ConeClosedL0": 1995,
+      "GeneralL0": 368,
+      "OuterD0QuotientL0": 13
+    },
+    "class_counts_multithread": {
+      "NonrenewableL0": 4321408,
+      "FiniteSupplyL0": 3268272,
+      "GuardFlowD0": 1415251,
+      "ResourceLoopDeltaClosed": 661218,
+      "PureD0Unguarded": 241833,
+      "ResourceLoopAutonomousD0": 35052,
+      "PostPass1PrefixL0": 23456,
+      "SynchronizedPairL0": 21849,
+      "GradedKerFaceL0": 9285,
+      "ConeClosedL0": 2003,
+      "GeneralL0": 360,
+      "OuterD0QuotientL0": 13
+    },
+    "thread_parity_audit": {
+      "general_l0_singlethread": 368,
+      "general_l0_multithread": 360,
+      "cone_closed_singlethread": 1995,
+      "cone_closed_multithread": 2003,
+      "delta_pids": 8,
+      "note": "Single-PID exact census agrees 100% with threads=1 (368 GeneralL0 / 1,995 ConeClosedL0); default multi-threaded sweep reports 360 / 2,003 (8-PID shift) while collecting the identical 56,966 frontier_pids and identical smallest GeneralL0 specimens."
+    },
+    "divisibility_verification_1223239": {
+      "predicate": "(a + c) | (b - c)  [for b >= c > 0; halt step = 2 + (b - c)/(a + c)]",
+      "grid_checked": 576,
+      "exact_matches": 576,
+      "accuracy": 1.0
+    }
+  },
+  "minimal_general_l0": [
+    {
+      "pid": 1223239,
+      "width": 3,
+      "op_count": 3,
+      "quotient_hash": "06009181f10778292d36c152736ebea8",
+      "tree_str": "x0 -> x1,x2; x2 -> x0; (x0,x1) -> x2",
+      "tree_tuple": "(((0,), (), (1, 2)), ((2,), (), (0,)), ((0, 1), (), (2,)))",
+      "components": [
+        {
+          "vars": [
+            0,
+            1,
+            2
+          ],
+          "engine_class": "GeneralL0",
+          "growth_law": "Unknown",
+          "lyapunov_grading": [
+            1,
+            0,
+            1
+          ]
+        }
+      ],
+      "immortal_never_vars": [],
+      "finite_mortal_vars": [],
+      "conditional_stop_vars": [
+        0,
+        1,
+        2
+      ],
+      "cone_densities": null,
+      "probes": [
+        {
+          "initial": [
+            2,
+            2,
+            2
+          ],
+          "trajectory_0_to_8": [
+            [
+              2,
+              2,
+              2
+            ],
+            [
+              0,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              0
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "found",
+              "step": 1
+            },
+            "1": {
+              "kind": "found",
+              "step": 1
+            },
+            "2": {
+              "kind": "found",
+              "step": 2
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            2,
+            3
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              2,
+              3
+            ],
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              3,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              3,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              3,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              3,
+              0,
+              1
+            ]
+          ],
+          "prove_never": {
+            "0": "OctagonInvariant",
+            "1": null,
+            "2": "OctagonInvariant"
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "never",
+              "step": null
+            },
+            "1": {
+              "kind": "found",
+              "step": 1
+            },
+            "2": {
+              "kind": "never",
+              "step": null
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            3,
+            2
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              3,
+              2
+            ],
+            [
+              0,
+              1,
+              3
+            ],
+            [
+              2,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              2,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              2,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              2,
+              0,
+              1
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "found",
+              "step": 1
+            },
+            "1": {
+              "kind": "found",
+              "step": 2
+            },
+            "2": {
+              "kind": "never",
+              "step": null
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            11,
+            3
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              11,
+              3
+            ],
+            [
+              0,
+              8,
+              4
+            ],
+            [
+              0,
+              4,
+              4
+            ],
+            [
+              0,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              0
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "found",
+              "step": 1
+            },
+            "1": {
+              "kind": "found",
+              "step": 3
+            },
+            "2": {
+              "kind": "found",
+              "step": 4
+            }
+          }
+        }
+      ],
+      "observations": "Minimal unguarded 3-var Euclidean-division machine: T(a,b,c)=((c-b)+,(b-c)+,a+min(b,c)) conserving x0+x2=a+c. For b>=c>0, runs q=floor((b-c)/(a+c)) subtractions of s=a+c from x1 then locks into period-2 involution (s-r,0,r)<->(r,0,s-r). Variable x2 hits 0 iff (a+c)|(b-c) \u2014 a non-semilinear divisibility predicate resisting Support, Farkas, Mod-m, GuardLock, Octagon (on b>c), Grading, and finite ConeUnroll."
+    },
+    {
+      "pid": 1246567,
+      "width": 4,
+      "op_count": 3,
+      "quotient_hash": "8ff21b883b42e5daf3915d8753ba3b0d",
+      "tree_str": "x0 -> x1,x2; x2 -> x0; (x0,x1) -> x2,x3",
+      "tree_tuple": "(((0,), (), (1, 2)), ((2,), (), (0,)), ((0, 1), (), (2, 3)))",
+      "components": [
+        {
+          "vars": [
+            0,
+            1,
+            2
+          ],
+          "engine_class": "GeneralL0",
+          "growth_law": "Unknown",
+          "lyapunov_grading": [
+            1,
+            0,
+            1
+          ]
+        },
+        {
+          "vars": [
+            3
+          ],
+          "engine_class": "GeneralL0",
+          "growth_law": "Unknown",
+          "lyapunov_grading": null
+        }
+      ],
+      "immortal_never_vars": [
+        3
+      ],
+      "finite_mortal_vars": [],
+      "conditional_stop_vars": [
+        0,
+        1,
+        2
+      ],
+      "cone_densities": null,
+      "probes": [
+        {
+          "initial": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "trajectory_0_to_8": [
+            [
+              2,
+              2,
+              2,
+              2
+            ],
+            [
+              0,
+              0,
+              4,
+              6
+            ],
+            [
+              4,
+              0,
+              0,
+              6
+            ],
+            [
+              0,
+              0,
+              4,
+              10
+            ],
+            [
+              4,
+              0,
+              0,
+              10
+            ],
+            [
+              0,
+              0,
+              4,
+              14
+            ],
+            [
+              4,
+              0,
+              0,
+              14
+            ],
+            [
+              0,
+              0,
+              4,
+              18
+            ],
+            [
+              4,
+              0,
+              0,
+              18
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null,
+            "3": "NoReachableConsumer"
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "found",
+              "step": 1
+            },
+            "1": {
+              "kind": "found",
+              "step": 1
+            },
+            "2": {
+              "kind": "found",
+              "step": 2
+            },
+            "3": {
+              "kind": "never",
+              "step": null
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              2,
+              3,
+              4
+            ],
+            [
+              1,
+              0,
+              3,
+              7
+            ],
+            [
+              3,
+              0,
+              1,
+              8
+            ],
+            [
+              1,
+              0,
+              3,
+              11
+            ],
+            [
+              3,
+              0,
+              1,
+              12
+            ],
+            [
+              1,
+              0,
+              3,
+              15
+            ],
+            [
+              3,
+              0,
+              1,
+              16
+            ],
+            [
+              1,
+              0,
+              3,
+              19
+            ],
+            [
+              3,
+              0,
+              1,
+              20
+            ]
+          ],
+          "prove_never": {
+            "0": "OctagonInvariant",
+            "1": null,
+            "2": "OctagonInvariant",
+            "3": "NoReachableConsumer"
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "never",
+              "step": null
+            },
+            "1": {
+              "kind": "found",
+              "step": 1
+            },
+            "2": {
+              "kind": "never",
+              "step": null
+            },
+            "3": {
+              "kind": "never",
+              "step": null
+            }
+          }
+        }
+      ],
+      "observations": "4-var extension of PID 1223239 attaching WriteOnlySink x3 to (x0,x1)->(x2,x3); x3 is immortal and integrates cumulative min(x0,x1) flux around the identical Euclidean core."
+    },
+    {
+      "pid": 1502851,
+      "width": 3,
+      "op_count": 3,
+      "quotient_hash": "4feffb203e1c3d358277c1f90ade33b2",
+      "tree_str": "x0 -> x1,x2; x1 -> x0; (x0,x2) -> x1",
+      "tree_tuple": "(((0,), (), (1, 2)), ((1,), (), (0,)), ((0, 2), (), (1,)))",
+      "components": [
+        {
+          "vars": [
+            0,
+            1,
+            2
+          ],
+          "engine_class": "GeneralL0",
+          "growth_law": "Unknown",
+          "lyapunov_grading": [
+            1,
+            1,
+            0
+          ]
+        }
+      ],
+      "immortal_never_vars": [],
+      "finite_mortal_vars": [],
+      "conditional_stop_vars": [
+        0,
+        1,
+        2
+      ],
+      "cone_densities": null,
+      "probes": [
+        {
+          "initial": [
+            2,
+            2,
+            2
+          ],
+          "trajectory_0_to_8": [
+            [
+              2,
+              2,
+              2
+            ],
+            [
+              0,
+              4,
+              0
+            ],
+            [
+              4,
+              0,
+              0
+            ],
+            [
+              0,
+              4,
+              0
+            ],
+            [
+              4,
+              0,
+              0
+            ],
+            [
+              0,
+              4,
+              0
+            ],
+            [
+              4,
+              0,
+              0
+            ],
+            [
+              0,
+              4,
+              0
+            ],
+            [
+              4,
+              0,
+              0
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "found",
+              "step": 1
+            },
+            "1": {
+              "kind": "found",
+              "step": 2
+            },
+            "2": {
+              "kind": "found",
+              "step": 1
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            2,
+            3
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              2,
+              3
+            ],
+            [
+              0,
+              3,
+              1
+            ],
+            [
+              2,
+              1,
+              0
+            ],
+            [
+              1,
+              2,
+              0
+            ],
+            [
+              2,
+              1,
+              0
+            ],
+            [
+              1,
+              2,
+              0
+            ],
+            [
+              2,
+              1,
+              0
+            ],
+            [
+              1,
+              2,
+              0
+            ],
+            [
+              2,
+              1,
+              0
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "found",
+              "step": 1
+            },
+            "1": {
+              "kind": "never",
+              "step": null
+            },
+            "2": {
+              "kind": "found",
+              "step": 2
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            3,
+            2
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              3,
+              2
+            ],
+            [
+              1,
+              3,
+              0
+            ],
+            [
+              3,
+              1,
+              0
+            ],
+            [
+              1,
+              3,
+              0
+            ],
+            [
+              3,
+              1,
+              0
+            ],
+            [
+              1,
+              3,
+              0
+            ],
+            [
+              3,
+              1,
+              0
+            ],
+            [
+              1,
+              3,
+              0
+            ],
+            [
+              3,
+              1,
+              0
+            ]
+          ],
+          "prove_never": {
+            "0": "OctagonInvariant",
+            "1": "OctagonInvariant",
+            "2": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "never",
+              "step": null
+            },
+            "1": {
+              "kind": "never",
+              "step": null
+            },
+            "2": {
+              "kind": "found",
+              "step": 1
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            11,
+            3
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              11,
+              3
+            ],
+            [
+              8,
+              4,
+              0
+            ],
+            [
+              4,
+              8,
+              0
+            ],
+            [
+              8,
+              4,
+              0
+            ],
+            [
+              4,
+              8,
+              0
+            ],
+            [
+              8,
+              4,
+              0
+            ],
+            [
+              4,
+              8,
+              0
+            ],
+            [
+              8,
+              4,
+              0
+            ],
+            [
+              4,
+              8,
+              0
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "never",
+              "step": null
+            },
+            "1": {
+              "kind": "never",
+              "step": null
+            },
+            "2": {
+              "kind": "found",
+              "step": 1
+            }
+          }
+        }
+      ],
+      "observations": "Exact x1<->x2 isomorph of PID 1223239: T(a,b,c)=((b-c)+,a+min(b,c),(c-b)+) conserving x0+x1=a+b. On [1,2,3], x1 cycles 2->3->1->2->1... (never 0) yet prove_never returns None."
+    },
+    {
+      "pid": 1526179,
+      "width": 4,
+      "op_count": 3,
+      "quotient_hash": "95facecb24410190a70ad4d4f51441f3",
+      "tree_str": "x0 -> x1,x2; x1 -> x0; (x0,x2) -> x1,x3",
+      "tree_tuple": "(((0,), (), (1, 2)), ((1,), (), (0,)), ((0, 2), (), (1, 3)))",
+      "components": [
+        {
+          "vars": [
+            0,
+            1,
+            2
+          ],
+          "engine_class": "GeneralL0",
+          "growth_law": "Unknown",
+          "lyapunov_grading": [
+            1,
+            1,
+            0
+          ]
+        },
+        {
+          "vars": [
+            3
+          ],
+          "engine_class": "GeneralL0",
+          "growth_law": "Unknown",
+          "lyapunov_grading": null
+        }
+      ],
+      "immortal_never_vars": [
+        3
+      ],
+      "finite_mortal_vars": [],
+      "conditional_stop_vars": [
+        0,
+        1,
+        2
+      ],
+      "cone_densities": null,
+      "probes": [
+        {
+          "initial": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "trajectory_0_to_8": [
+            [
+              2,
+              2,
+              2,
+              2
+            ],
+            [
+              0,
+              4,
+              0,
+              6
+            ],
+            [
+              4,
+              0,
+              0,
+              6
+            ],
+            [
+              0,
+              4,
+              0,
+              10
+            ],
+            [
+              4,
+              0,
+              0,
+              10
+            ],
+            [
+              0,
+              4,
+              0,
+              14
+            ],
+            [
+              4,
+              0,
+              0,
+              14
+            ],
+            [
+              0,
+              4,
+              0,
+              18
+            ],
+            [
+              4,
+              0,
+              0,
+              18
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null,
+            "3": "NoReachableConsumer"
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "found",
+              "step": 1
+            },
+            "1": {
+              "kind": "found",
+              "step": 2
+            },
+            "2": {
+              "kind": "found",
+              "step": 1
+            },
+            "3": {
+              "kind": "never",
+              "step": null
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              2,
+              3,
+              4
+            ],
+            [
+              0,
+              3,
+              1,
+              7
+            ],
+            [
+              2,
+              1,
+              0,
+              8
+            ],
+            [
+              1,
+              2,
+              0,
+              10
+            ],
+            [
+              2,
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              2,
+              0,
+              13
+            ],
+            [
+              2,
+              1,
+              0,
+              14
+            ],
+            [
+              1,
+              2,
+              0,
+              16
+            ],
+            [
+              2,
+              1,
+              0,
+              17
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null,
+            "3": "NoReachableConsumer"
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "found",
+              "step": 1
+            },
+            "1": {
+              "kind": "never",
+              "step": null
+            },
+            "2": {
+              "kind": "found",
+              "step": 2
+            },
+            "3": {
+              "kind": "never",
+              "step": null
+            }
+          }
+        }
+      ],
+      "observations": "4-var WriteOnlySink extension of PID 1502851 (x1<->x2 isomorph of PID 1246567); x3 is immortal while {x0,x1,x2} performs Euclidean remainder reduction."
+    },
+    {
+      "pid": 1741759,
+      "width": 4,
+      "op_count": 3,
+      "quotient_hash": "0073e595889fe1d46cee4bddad6106a9",
+      "tree_str": "x0 -> x1; (x1,x2) -> x0,x3; x3 -> x0,x2",
+      "tree_tuple": "(((0,), (), (1,)), ((1, 2), (), (0, 3)), ((3,), (), (0, 2)))",
+      "components": [
+        {
+          "vars": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "engine_class": "GeneralL0",
+          "growth_law": "Unknown",
+          "lyapunov_grading": [
+            0,
+            0,
+            1,
+            1
+          ]
+        }
+      ],
+      "immortal_never_vars": [
+        2
+      ],
+      "finite_mortal_vars": [
+        3
+      ],
+      "conditional_stop_vars": [
+        0,
+        1
+      ],
+      "cone_densities": null,
+      "probes": [
+        {
+          "initial": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "trajectory_0_to_8": [
+            [
+              2,
+              2,
+              2,
+              2
+            ],
+            [
+              6,
+              2,
+              4,
+              0
+            ],
+            [
+              8,
+              4,
+              4,
+              0
+            ],
+            [
+              8,
+              8,
+              4,
+              0
+            ],
+            [
+              8,
+              12,
+              4,
+              0
+            ],
+            [
+              8,
+              16,
+              4,
+              0
+            ],
+            [
+              8,
+              20,
+              4,
+              0
+            ],
+            [
+              8,
+              24,
+              4,
+              0
+            ],
+            [
+              8,
+              28,
+              4,
+              0
+            ]
+          ],
+          "prove_never": {
+            "0": "OctagonInvariant",
+            "1": "OctagonInvariant",
+            "2": "OctagonInvariant",
+            "3": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "never",
+              "step": null
+            },
+            "1": {
+              "kind": "never",
+              "step": null
+            },
+            "2": {
+              "kind": "never",
+              "step": null
+            },
+            "3": {
+              "kind": "found",
+              "step": 1
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              2,
+              3,
+              4
+            ],
+            [
+              10,
+              0,
+              7,
+              0
+            ],
+            [
+              14,
+              3,
+              7,
+              0
+            ],
+            [
+              14,
+              10,
+              7,
+              0
+            ],
+            [
+              14,
+              17,
+              7,
+              0
+            ],
+            [
+              14,
+              24,
+              7,
+              0
+            ],
+            [
+              14,
+              31,
+              7,
+              0
+            ],
+            [
+              14,
+              38,
+              7,
+              0
+            ],
+            [
+              14,
+              45,
+              7,
+              0
+            ]
+          ],
+          "prove_never": {
+            "0": "OctagonInvariant",
+            "1": null,
+            "2": "OctagonInvariant",
+            "3": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "never",
+              "step": null
+            },
+            "1": {
+              "kind": "found",
+              "step": 1
+            },
+            "2": {
+              "kind": "never",
+              "step": null
+            },
+            "3": {
+              "kind": "found",
+              "step": 1
+            }
+          }
+        }
+      ],
+      "observations": "Minimal unguarded 4-var exponential-to-linear phase-transition machine: x3 drains at t=1 and x2 locks to c'=c+d; for x0+x1<c' it doubles x0 -> 2(x0+x1) until saturating at x0=2c'=2(c+d), then switches to affine growth x1 += c' = c+d."
+    },
+    {
+      "pid": 1908943,
+      "width": 4,
+      "op_count": 3,
+      "quotient_hash": "f708d0f26812874ff2ddb6829045e6df",
+      "tree_str": "x0 -> x1; (x1,x2) -> x0,x3; x3 [if x1>0] -> x2",
+      "tree_tuple": "(((0,), (), (1,)), ((1, 2), (), (0, 3)), ((3,), (1,), (2,)))",
+      "components": [
+        {
+          "vars": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "engine_class": "GeneralL0",
+          "growth_law": "Unknown",
+          "lyapunov_grading": [
+            1,
+            1,
+            1,
+            1
+          ]
+        }
+      ],
+      "immortal_never_vars": [],
+      "finite_mortal_vars": [],
+      "conditional_stop_vars": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "cone_densities": null,
+      "probes": [
+        {
+          "initial": [
+            2,
+            2,
+            2,
+            2
+          ],
+          "trajectory_0_to_8": [
+            [
+              2,
+              2,
+              2,
+              2
+            ],
+            [
+              2,
+              2,
+              4,
+              0
+            ],
+            [
+              4,
+              0,
+              0,
+              4
+            ],
+            [
+              0,
+              4,
+              4,
+              0
+            ],
+            [
+              4,
+              0,
+              0,
+              4
+            ],
+            [
+              0,
+              4,
+              4,
+              0
+            ],
+            [
+              4,
+              0,
+              0,
+              4
+            ],
+            [
+              0,
+              4,
+              4,
+              0
+            ],
+            [
+              4,
+              0,
+              0,
+              4
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null,
+            "3": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "found",
+              "step": 3
+            },
+            "1": {
+              "kind": "found",
+              "step": 2
+            },
+            "2": {
+              "kind": "found",
+              "step": 2
+            },
+            "3": {
+              "kind": "found",
+              "step": 1
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              2,
+              3,
+              4
+            ],
+            [
+              3,
+              0,
+              0,
+              7
+            ],
+            [
+              0,
+              3,
+              7,
+              0
+            ],
+            [
+              3,
+              0,
+              4,
+              3
+            ],
+            [
+              3,
+              0,
+              1,
+              6
+            ],
+            [
+              1,
+              2,
+              7,
+              0
+            ],
+            [
+              3,
+              0,
+              4,
+              3
+            ],
+            [
+              3,
+              0,
+              1,
+              6
+            ],
+            [
+              1,
+              2,
+              7,
+              0
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null,
+            "3": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "found",
+              "step": 2
+            },
+            "1": {
+              "kind": "found",
+              "step": 1
+            },
+            "2": {
+              "kind": "found",
+              "step": 1
+            },
+            "3": {
+              "kind": "found",
+              "step": 2
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            11,
+            3,
+            2
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              11,
+              3,
+              2
+            ],
+            [
+              3,
+              9,
+              5,
+              0
+            ],
+            [
+              5,
+              7,
+              5,
+              0
+            ],
+            [
+              5,
+              7,
+              5,
+              0
+            ],
+            [
+              5,
+              7,
+              5,
+              0
+            ],
+            [
+              5,
+              7,
+              5,
+              0
+            ],
+            [
+              5,
+              7,
+              5,
+              0
+            ],
+            [
+              5,
+              7,
+              5,
+              0
+            ],
+            [
+              5,
+              7,
+              5,
+              0
+            ]
+          ],
+          "prove_never": {
+            "0": "OctagonInvariant",
+            "1": "OctagonInvariant",
+            "2": "OctagonInvariant",
+            "3": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "never",
+              "step": null
+            },
+            "1": {
+              "kind": "never",
+              "step": null
+            },
+            "2": {
+              "kind": "never",
+              "step": null
+            },
+            "3": {
+              "kind": "found",
+              "step": 1
+            }
+          }
+        },
+        {
+          "initial": [
+            1,
+            2,
+            100,
+            3
+          ],
+          "trajectory_0_to_8": [
+            [
+              1,
+              2,
+              100,
+              3
+            ],
+            [
+              3,
+              0,
+              97,
+              6
+            ],
+            [
+              3,
+              0,
+              94,
+              9
+            ],
+            [
+              3,
+              0,
+              91,
+              12
+            ],
+            [
+              3,
+              0,
+              88,
+              15
+            ],
+            [
+              3,
+              0,
+              85,
+              18
+            ],
+            [
+              3,
+              0,
+              82,
+              21
+            ],
+            [
+              3,
+              0,
+              79,
+              24
+            ],
+            [
+              3,
+              0,
+              76,
+              27
+            ]
+          ],
+          "prove_never": {
+            "0": null,
+            "1": null,
+            "2": null,
+            "3": null
+          },
+          "first_zero_200": {
+            "0": {
+              "kind": "never",
+              "step": null
+            },
+            "1": {
+              "kind": "found",
+              "step": 1
+            },
+            "2": {
+              "kind": "never",
+              "step": null
+            },
+            "3": {
+              "kind": "found",
+              "step": 34
+            }
+          }
+        }
+      ],
+      "observations": "Minimal guarded GeneralL0 (4-var, conserving x0+x1+x2+x3): exhibits fixed points ([1,11,3,2]->[5,7,5,0]), period-2 cycles ([2,2,2,2]), and unbounded Euclidean-ratio limit cycles (period 3 on [1,2,3,4], period 35 on [1,2,100,3], period 335 on [1,2,1000,3])."
+    }
+  ],
+  "simplicity_bias": {
+    "scan_range": [
+      1,
+      10000
+    ],
+    "elapsed_sec": 0.284,
+    "unique_quotient_hashes": 9100,
+    "unique_ir_hashes": 10000,
+    "distinct_semantic_ratio": 0.91,
+    "elias_gamma_normalization_z": 0.99989141,
+    "ols_neg_log2_m_elias_vs_elias_len": {
+      "slope": 1.001704,
+      "intercept": -0.061392,
+      "pearson_r": 0.997391,
+      "r_squared": 0.99479
+    },
+    "ols_neg_log2_m_elias_vs_bit_len": {
+      "slope": 2.003409,
+      "intercept": -1.063096,
+      "pearson_r": 0.997391,
+      "r_squared": 0.99479
+    },
+    "ols_neg_log2_p_unif_vs_bit_len": {
+      "slope": 0.028921,
+      "intercept": 12.894996,
+      "pearson_r": 0.136167,
+      "r_squared": 0.018541
+    },
+    "bins": [
+      {
+        "bit_len": 1,
+        "n_clusters": 1,
+        "total_pids": 2,
+        "max_cluster_size": 2,
+        "mean_cluster_size": 2.0,
+        "min_neg_log2_p_unif": 12.2877,
+        "mean_neg_log2_p_unif": 12.2877,
+        "min_neg_log2_m_elias": 0.9998,
+        "mean_neg_log2_m_elias": 0.9998
+      },
+      {
+        "bit_len": 2,
+        "n_clusters": 2,
+        "total_pids": 5,
+        "max_cluster_size": 4,
+        "mean_cluster_size": 2.5,
+        "min_neg_log2_p_unif": 11.2877,
+        "mean_neg_log2_p_unif": 12.2877,
+        "min_neg_log2_m_elias": 2.9998,
+        "mean_neg_log2_m_elias": 2.9998
+      },
+      {
+        "bit_len": 3,
+        "n_clusters": 4,
+        "total_pids": 15,
+        "max_cluster_size": 7,
+        "mean_cluster_size": 3.75,
+        "min_neg_log2_p_unif": 10.4804,
+        "mean_neg_log2_p_unif": 11.9396,
+        "min_neg_log2_m_elias": 4.9994,
+        "mean_neg_log2_m_elias": 4.9997
+      },
+      {
+        "bit_len": 4,
+        "n_clusters": 8,
+        "total_pids": 60,
+        "max_cluster_size": 23,
+        "mean_cluster_size": 7.5,
+        "min_neg_log2_p_unif": 8.7642,
+        "mean_neg_log2_p_unif": 11.4607,
+        "min_neg_log2_m_elias": 6.9979,
+        "mean_neg_log2_m_elias": 6.9995
+      },
+      {
+        "bit_len": 5,
+        "n_clusters": 16,
+        "total_pids": 46,
+        "max_cluster_size": 11,
+        "mean_cluster_size": 2.875,
+        "min_neg_log2_p_unif": 9.8283,
+        "mean_neg_log2_p_unif": 12.3287,
+        "min_neg_log2_m_elias": 8.997,
+        "mean_neg_log2_m_elias": 8.9993
+      },
+      {
+        "bit_len": 6,
+        "n_clusters": 32,
+        "total_pids": 44,
+        "max_cluster_size": 6,
+        "mean_cluster_size": 1.375,
+        "min_neg_log2_p_unif": 10.7027,
+        "mean_neg_log2_p_unif": 13.0507,
+        "min_neg_log2_m_elias": 10.9991,
+        "mean_neg_log2_m_elias": 10.9998
+      },
+      {
+        "bit_len": 7,
+        "n_clusters": 64,
+        "total_pids": 69,
+        "max_cluster_size": 2,
+        "mean_cluster_size": 1.0781,
+        "min_neg_log2_p_unif": 12.2877,
+        "mean_neg_log2_p_unif": 13.2096,
+        "min_neg_log2_m_elias": 12.9984,
+        "mean_neg_log2_m_elias": 12.9998
+      },
+      {
+        "bit_len": 8,
+        "n_clusters": 128,
+        "total_pids": 134,
+        "max_cluster_size": 2,
+        "mean_cluster_size": 1.0469,
+        "min_neg_log2_p_unif": 12.2877,
+        "mean_neg_log2_p_unif": 13.2408,
+        "min_neg_log2_m_elias": 14.9984,
+        "mean_neg_log2_m_elias": 14.9998
+      },
+      {
+        "bit_len": 9,
+        "n_clusters": 236,
+        "total_pids": 457,
+        "max_cluster_size": 55,
+        "mean_cluster_size": 1.9364,
+        "min_neg_log2_p_unif": 7.5064,
+        "mean_neg_log2_p_unif": 13.1257,
+        "min_neg_log2_m_elias": 14.639,
+        "mean_neg_log2_m_elias": 16.9255
+      },
+      {
+        "bit_len": 10,
+        "n_clusters": 477,
+        "total_pids": 514,
+        "max_cluster_size": 13,
+        "mean_cluster_size": 1.0776,
+        "min_neg_log2_p_unif": 9.5873,
+        "mean_neg_log2_p_unif": 13.2502,
+        "min_neg_log2_m_elias": 16.4149,
+        "mean_neg_log2_m_elias": 18.9794
+      },
+      {
+        "bit_len": 11,
+        "n_clusters": 892,
+        "total_pids": 1039,
+        "max_cluster_size": 26,
+        "mean_cluster_size": 1.1648,
+        "min_neg_log2_p_unif": 8.5873,
+        "mean_neg_log2_p_unif": 13.2352,
+        "min_neg_log2_m_elias": 17.6779,
+        "mean_neg_log2_m_elias": 20.9672
+      },
+      {
+        "bit_len": 12,
+        "n_clusters": 1859,
+        "total_pids": 2052,
+        "max_cluster_size": 26,
+        "mean_cluster_size": 1.1038,
+        "min_neg_log2_p_unif": 8.5873,
+        "mean_neg_log2_p_unif": 13.2496,
+        "min_neg_log2_m_elias": 19.1172,
+        "mean_neg_log2_m_elias": 22.9729
+      },
+      {
+        "bit_len": 13,
+        "n_clusters": 3724,
+        "total_pids": 3882,
+        "max_cluster_size": 16,
+        "mean_cluster_size": 1.0424,
+        "min_neg_log2_p_unif": 9.2877,
+        "mean_neg_log2_p_unif": 13.2669,
+        "min_neg_log2_m_elias": 21.508,
+        "mean_neg_log2_m_elias": 24.9813
+      },
+      {
+        "bit_len": 14,
+        "n_clusters": 1657,
+        "total_pids": 1681,
+        "max_cluster_size": 8,
+        "mean_cluster_size": 1.0145,
+        "min_neg_log2_p_unif": 10.2877,
+        "mean_neg_log2_p_unif": 13.2792,
+        "min_neg_log2_m_elias": 23.9998,
+        "mean_neg_log2_m_elias": 26.9913
+      }
+    ],
+    "top_clusters": [
+      {
+        "min_pid": 409,
+        "bit_len": 9,
+        "cluster_size": 55,
+        "neg_log2_p_unif": 7.5064,
+        "neg_log2_m_elias": 14.6656,
+        "width": 5,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1,x2; (x0,x3) [if x4>0] -> 0"
+      },
+      {
+        "min_pid": 373,
+        "bit_len": 9,
+        "cluster_size": 49,
+        "neg_log2_p_unif": 7.673,
+        "neg_log2_m_elias": 15.1153,
+        "width": 4,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1,x2; (x0,x3) -> 0"
+      },
+      {
+        "min_pid": 445,
+        "bit_len": 9,
+        "cluster_size": 35,
+        "neg_log2_p_unif": 8.1584,
+        "neg_log2_m_elias": 15.6097,
+        "width": 6,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1,x2; (x0,x3) [if x4>0,x5>0] -> 0"
+      },
+      {
+        "min_pid": 403,
+        "bit_len": 9,
+        "cluster_size": 28,
+        "neg_log2_p_unif": 8.4804,
+        "neg_log2_m_elias": 14.639,
+        "width": 4,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1; (x0,x2) [if x3>0] -> 0"
+      },
+      {
+        "min_pid": 1737,
+        "bit_len": 11,
+        "cluster_size": 26,
+        "neg_log2_p_unif": 8.5873,
+        "neg_log2_m_elias": 18.2087,
+        "width": 5,
+        "minimal_sublanguage": "GuardFlowD0",
+        "tree_str": "x0 [if x1>0] -> x2; (x0,x1) [if x3>0,x4>0] -> 0"
+      },
+      {
+        "min_pid": 2365,
+        "bit_len": 12,
+        "cluster_size": 26,
+        "neg_log2_p_unif": 8.5873,
+        "neg_log2_m_elias": 19.1172,
+        "width": 5,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1; x0 [if x2>0,x3>0] -> 0; x4 -> 0"
+      },
+      {
+        "min_pid": 439,
+        "bit_len": 9,
+        "cluster_size": 25,
+        "neg_log2_p_unif": 8.6439,
+        "neg_log2_m_elias": 15.2136,
+        "width": 5,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1; (x0,x2) [if x3>0,x4>0] -> 0"
+      },
+      {
+        "min_pid": 1701,
+        "bit_len": 11,
+        "cluster_size": 25,
+        "neg_log2_p_unif": 8.6439,
+        "neg_log2_m_elias": 18.3029,
+        "width": 4,
+        "minimal_sublanguage": "GuardFlowD0",
+        "tree_str": "x0 [if x1>0] -> x2; (x0,x1) [if x3>0] -> 0"
+      },
+      {
+        "min_pid": 2067,
+        "bit_len": 12,
+        "cluster_size": 24,
+        "neg_log2_p_unif": 8.7027,
+        "neg_log2_m_elias": 19.8002,
+        "width": 6,
+        "minimal_sublanguage": "GuardFlowD0",
+        "tree_str": "x0 [if x1>0] -> x2,x3; (x0,x1) [if x4>0,x5>0] -> 0"
+      },
+      {
+        "min_pid": 13,
+        "bit_len": 4,
+        "cluster_size": 23,
+        "neg_log2_p_unif": 8.7642,
+        "neg_log2_m_elias": 6.9979,
+        "width": 3,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1,x2"
+      },
+      {
+        "min_pid": 2031,
+        "bit_len": 11,
+        "cluster_size": 23,
+        "neg_log2_p_unif": 8.7642,
+        "neg_log2_m_elias": 19.5652,
+        "width": 5,
+        "minimal_sublanguage": "GuardFlowD0",
+        "tree_str": "x0 [if x1>0] -> x2,x3; (x0,x1) [if x4>0] -> 0"
+      },
+      {
+        "min_pid": 3463,
+        "bit_len": 12,
+        "cluster_size": 18,
+        "neg_log2_p_unif": 9.1178,
+        "neg_log2_m_elias": 19.8913,
+        "width": 6,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1; (x0,x1) [if x2>0,x3>0] -> x4; x5 -> 0"
+      },
+      {
+        "min_pid": 367,
+        "bit_len": 9,
+        "cluster_size": 17,
+        "neg_log2_p_unif": 9.2002,
+        "neg_log2_m_elias": 15.1357,
+        "width": 3,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1; (x0,x2) -> 0"
+      },
+      {
+        "min_pid": 2311,
+        "bit_len": 12,
+        "cluster_size": 17,
+        "neg_log2_p_unif": 9.2002,
+        "neg_log2_m_elias": 19.3133,
+        "width": 4,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1; (x0,x2) -> 0; x3 -> 0"
+      },
+      {
+        "min_pid": 4261,
+        "bit_len": 13,
+        "cluster_size": 16,
+        "neg_log2_p_unif": 9.2877,
+        "neg_log2_m_elias": 21.7904,
+        "width": 5,
+        "minimal_sublanguage": "PureD0",
+        "tree_str": "x0 -> x1,x2; (x0,x3) -> 0; x4 -> 0"
+      }
+    ]
+  },
+  "omega_bounds": {
+    "scan_range": [
+      1,
+      3000
+    ],
+    "horizon": 10000,
+    "canonical_symmetric_sv0": {
+      "total_queries": 3000,
+      "static_inspect": {
+        "finite_mortal": 566,
+        "immortal_never": 14,
+        "conditional": 2420
+      },
+      "verified_counts": {
+        "halted": 2908,
+        "never_static_immortal": 14,
+        "never_prove_certified": 78,
+        "never_solver_uncertified": 0,
+        "undecided_up_to_horizon": 0
+      },
+      "uniform_halt_ratio": 0.969333,
+      "uniform_never_ratio": 0.030667,
+      "certified_completeness_ratio": 1.0,
+      "prove_never_axioms": {
+        "RecurrentGuardLock": 74,
+        "OctagonInvariant": 4
+      },
+      "halt_step_histogram": {
+        "1": 2850,
+        "2": 58
+      },
+      "max_halt_step": 2,
+      "max_halt_step_pid": 775,
+      "elias_gamma_omega": {
+        "lower_bound": 0.99960363,
+        "upper_bound": 0.9999783,
+        "interval_width": 0.00037467,
+        "certified_never_mass": 2.17e-05,
+        "undecided_mass": 0.0,
+        "truncation_tail_gt_3000": 0.00037467
+      }
+    },
+    "asymmetric_tiebreak_sv0": {
+      "total_queries": 3000,
+      "static_inspect": {
+        "finite_mortal": 566,
+        "immortal_never": 14,
+        "conditional": 2420
+      },
+      "verified_counts": {
+        "halted": 1679,
+        "never_static_immortal": 14,
+        "never_prove_certified": 1307,
+        "never_solver_uncertified": 0,
+        "undecided_up_to_horizon": 0
+      },
+      "uniform_halt_ratio": 0.559667,
+      "uniform_never_ratio": 0.440333,
+      "certified_completeness_ratio": 1.0,
+      "prove_never_axioms": {
+        "FarkasDual": 1215,
+        "RecurrentGuardLock": 88,
+        "OctagonInvariant": 4
+      },
+      "halt_step_histogram": {
+        "1": 1609,
+        "2": 70
+      },
+      "max_halt_step": 2,
+      "max_halt_step_pid": 775,
+      "elias_gamma_omega": {
+        "lower_bound": 0.75060642,
+        "upper_bound": 0.75098109,
+        "interval_width": 0.00037467,
+        "certified_never_mass": 0.24901891,
+        "undecided_mass": 0.0,
+        "truncation_tail_gt_3000": 0.00037467
+      }
+    },
+    "all_vars_symmetric": {
+      "total_queries": 17830,
+      "static_inspect": {
+        "finite_mortal": 1137,
+        "immortal_never": 9954,
+        "conditional": 6739
+      },
+      "verified_counts": {
+        "halted": 6758,
+        "never_static_immortal": 9954,
+        "never_prove_certified": 1118,
+        "never_solver_uncertified": 0,
+        "undecided_up_to_horizon": 0
+      },
+      "uniform_halt_ratio": 0.379024,
+      "uniform_never_ratio": 0.620976,
+      "certified_completeness_ratio": 1.0,
+      "prove_never_axioms": {
+        "RecurrentGuardLock": 1114,
+        "OctagonInvariant": 4
+      },
+      "halt_step_histogram": {
+        "1": 6700,
+        "2": 58
+      },
+      "max_halt_step": 2,
+      "max_halt_step_pid": 775
+    },
+    "elapsed_sec": 0.323
+  }
+}
