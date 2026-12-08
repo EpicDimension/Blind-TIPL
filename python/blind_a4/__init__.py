@@ -22,7 +22,10 @@ __all__ = [
     "Pool",
     "SequenceAtlas",
     "StopResult",
+    "SuccinctStore",
     "batch_apply",
+    "behavioral_hash",
+    "build_succinct_store",
     "census",
     "cone_densities",
     "decode",
@@ -57,7 +60,10 @@ if _core_mod is not None:
     Limits = _core_mod.Limits
     Pool = _core_mod.Pool
     StopResult = _core_mod.StopResult
+    SuccinctStore = _core_mod.SuccinctStore
     batch_apply = _core_mod.batch_apply
+    behavioral_hash = _core_mod.behavioral_hash
+    build_succinct_store = _core_mod.build_succinct_store
     census = _core_mod.census
     cone_densities = _core_mod.cone_densities
     decode = _core_mod.decode
@@ -92,6 +98,7 @@ else:
         synthesize_signed_matrix,
         translate,
     )
+    from ._succinct import SuccinctStore, behavioral_hash, build_succinct_store
     from ._v130 import cone_densities, prove_never, simd_census_l0, synthesize_sequence
 
 from .search import SequenceAtlas, search_sequence  # noqa: E402

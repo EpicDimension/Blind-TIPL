@@ -18,6 +18,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use crate::search_cmd::{io_result_to_json, orbit_result_to_json, parse_io_pairs, parse_nat_list};
+use crate::store_cmd::lookup_succinct_query;
 use crate::{format_nodes, hex16, parse_matrix_tokens, synth_nat_core, synth_signed_core};
 
 const DEFAULT_MAX_DIGITS: usize = 256;
@@ -271,6 +272,24 @@ fn tools_schema() -> Value {
                 },
                 "required": ["sequence"]
             }
+        },
+        {
+            "name": "lookup_succinct_store",
+            "description": "Open an immutable BLNDSUCC v1 snapshot via zero-copy mmap (< 1 ms) and look up a cluster in O(1) by 128-bit hex hash, PID behavioral hash, or cluster index.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path to a .blndsucc snapshot file" },
+                    "hash": { "type": "string", "description": "32-character hex 128-bit quotient/behavioral hash" },
+                    "pid": { "type": "string", "description": "Optional decimal PID to hash behaviorally and look up" },
+                    "cid": { "type": "integer", "minimum": 0, "description": "Optional 0-based cluster index" },
+                    "l0": { "type": "boolean" },
+                    "d0": { "type": "boolean" },
+                    "depth": { "type": "integer", "minimum": 0 },
+                    "deltas": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["path"]
+            }
         }
     ])
 }
@@ -292,6 +311,7 @@ fn handle_tool_call(state: &mut McpState, req_id: Value, params: &Value) -> Valu
         "blind_synth_matrix" => handle_synth_matrix(&args),
         "blind_prove_never" => handle_prove_never(state, &args),
         "blind_synthesize_sequence" => handle_synthesize_sequence(&args),
+        "lookup_succinct_store" => handle_lookup_succinct_store(&args),
         _ => return rpc_err(req_id, -32602, format!("unknown tool: {name}")),
     };
     match res {
@@ -744,4 +764,20 @@ fn handle_synthesize_sequence(args: &Value) -> Result<Value, String> {
         return Ok(json!({ "synthesized": false, "program": Value::Null }));
     };
     Ok(json!({ "synthesized": true, "program": res }))
+}
+
+fn handle_lookup_succinct_store(args: &Value) -> Result<Value, String> {
+    let path_str = args
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or("missing required string field 'path'")?;
+    let hash = args.get("hash").and_then(Value::as_str);
+    let pid = match args.get("pid") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    };
+    let cid = args.get("cid").and_then(Value::as_u64).map(|v| v as usize);
+    let lim = parse_limits(args)?;
+    lookup_succinct_query(std::path::Path::new(path_str), hash, pid.as_deref(), cid, &lim)
 }

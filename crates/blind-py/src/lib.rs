@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 
 mod inspect_py;
 mod pool;
+mod succinct_py;
 mod synth;
 
 pyo3::create_exception!(_core, BlindError, PyValueError);
@@ -602,6 +603,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<pool::Pool>()?;
     m.getattr("Pool")?.setattr("_eval_u64_fn", m.py().None())?;
     m.add_class::<pool::AnalyzedProgram>()?;
+    m.add_class::<succinct_py::SuccinctStore>()?;
     m.add_function(wrap_pyfunction!(decode, m)?)?;
     m.add_function(wrap_pyfunction!(encode, m)?)?;
     m.add_function(wrap_pyfunction!(translate, m)?)?;
@@ -616,5 +618,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(inspect_py::synthesize_sequence, m)?)?;
     m.add_function(wrap_pyfunction!(inspect_py::cone_densities, m)?)?;
     m.add_function(wrap_pyfunction!(inspect_py::simd_census_l0, m)?)?;
+    m.add_function(wrap_pyfunction!(succinct_py::build_succinct_store, m)?)?;
+    m.add_function(wrap_pyfunction!(succinct_py::behavioral_hash, m)?)?;
     Ok(())
 }

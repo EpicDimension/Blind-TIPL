@@ -1,3 +1,4 @@
+pub mod behavioral_index;
 pub mod codec_bin;
 pub mod entries;
 pub mod fast_io;
@@ -27,6 +28,12 @@ use crate::fast_io::{
 };
 pub(crate) use crate::schema::encode_limits;
 
+pub use crate::behavioral_index::{
+    behavioral_hash_ir, behavioral_hash_program, behavioral_hash_with_pool,
+    build_succinct_store_from_range, canonical_probes, engine_class_to_tag, engine_tag_name,
+    parse_hash16_hex, SuccinctBuildStats, SuccinctIndexMode, FNV1A_128_OFFSET, FNV1A_128_PRIME,
+    PROBE5_PRIMES,
+};
 pub use crate::entries::{DeltaSaveStats, SLOT_FIRST_ZERO, SLOT_LEAF_OR_GUARD, SLOT_SUPPORT_ORBIT};
 pub use crate::mmap_index::{
     encode_pid_key, MmapEntryRef, MmapIndex, MmapRecord, StratifiedMmapIndex,
