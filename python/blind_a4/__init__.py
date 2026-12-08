@@ -6,7 +6,7 @@ import os
 
 from ._bridge import DEFAULT_MAX_INSTRUCTIONS, FORMAT_ID, Call
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
 __all__ = [
     "__version__",
@@ -24,13 +24,17 @@ __all__ = [
     "StopResult",
     "batch_apply",
     "census",
+    "cone_densities",
     "decode",
     "encode",
     "leaf_matrix",
     "leaf_matrix_info",
+    "prove_never",
     "search_sequence",
+    "simd_census_l0",
     "synthesize_leaf_matrix",
     "synthesize_matrix",
+    "synthesize_sequence",
     "synthesize_signed_matrix",
     "translate",
 ]
@@ -55,12 +59,16 @@ if _core_mod is not None:
     StopResult = _core_mod.StopResult
     batch_apply = _core_mod.batch_apply
     census = _core_mod.census
+    cone_densities = _core_mod.cone_densities
     decode = _core_mod.decode
     encode = _core_mod.encode
     leaf_matrix_info = _core_mod.leaf_matrix_info
     leaf_matrix = _core_mod.leaf_matrix_info
+    prove_never = _core_mod.prove_never
+    simd_census_l0 = _core_mod.simd_census_l0
     synthesize_leaf_matrix = _core_mod.synthesize_leaf_matrix
     synthesize_matrix = _core_mod.synthesize_matrix
+    synthesize_sequence = _core_mod.synthesize_sequence
     synthesize_signed_matrix = _core_mod.synthesize_signed_matrix
     translate = _core_mod.translate
 else:
@@ -84,5 +92,6 @@ else:
         synthesize_signed_matrix,
         translate,
     )
+    from ._v130 import cone_densities, prove_never, simd_census_l0, synthesize_sequence
 
 from .search import SequenceAtlas, search_sequence  # noqa: E402

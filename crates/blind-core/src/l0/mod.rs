@@ -21,6 +21,7 @@ pub mod returns;
 mod returns_loops;
 pub mod scc_dag;
 pub mod seq_synth;
+pub mod simd_census;
 pub mod tropical_octagon;
 
 pub use bounds::{
@@ -67,6 +68,7 @@ pub use seq_synth::{
     infer_minimal_cfinite_recurrence, synthesize_program_for_sequence, SeqSynthMethod,
     SynthesizedSequenceProgram,
 };
+pub use simd_census::{run_l0_simd_census, SimdCensusSummary};
 pub use tropical_octagon::{
     find_inductive_dominant_deltas, step_pass_octagon, try_prove_never_octagon,
     verify_octagon_never_cert, DominantDelta, OctagonBound, OctagonDbm, OctagonNeverCert,

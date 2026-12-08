@@ -13,9 +13,10 @@ use blind_core::d0::{
     shortest_matrix_word, synthesize_leaf_matrix, synthesize_matrix, synthesize_signed_matrix,
     MatrixSynthesis, NatMatrix,
 };
+use blind_core::l0::run_l0_simd_census;
 use blind_core::{CensusReport, Pool, PoolConfig, StopResult};
 use blind_ir::{lower_tree, prune_dead_at_cut, CompactOp};
-use blind_store::DiskStore;
+use blind_store::{DiskStore, QuotientMode, SequenceAtlas, SuccinctQuotientBuilder};
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -55,6 +56,8 @@ enum Commands {
     Mcp(mcp::McpArgs),
     /// Emit and independently verify a Never / Growth proof certificate (JSON or Lean 4)
     Prove(prove_cmd::ProveArgs),
+    /// Sweep a PID range and build an immutable Elias-Fano + MPHF `BLNDSUCC` snapshot
+    SweepSuccinct(SweepSuccinctArgs),
 }
 
 #[derive(Args)]
@@ -130,8 +133,27 @@ struct CensusArgs {
     threads: Option<usize>,
     #[arg(long)]
     quotient: bool,
+    /// Use q-tail-factored + AVX2 SIMD fast-path for flat L0 sweeps
+    #[arg(long)]
+    simd: bool,
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args)]
+struct SweepSuccinctArgs {
+    #[arg(long, default_value = "1")]
+    start: String,
+    #[arg(long, default_value_t = 10_000)]
+    count: u64,
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long)]
+    l0: bool,
+    #[arg(long)]
+    d0: bool,
+    #[arg(long)]
+    behavioral: Option<usize>,
 }
 
 #[derive(Args)]
@@ -261,6 +283,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..Limits::default()
             };
             lim.validate()?;
+            if a.simd && lim == Limits::l0() && !a.quotient {
+                if let Ok(start_u64) = a.start.parse::<u64>() {
+                    let s = run_l0_simd_census(start_u64, a.count, a.threads, false);
+                    if a.json {
+                        println!("{}", serde_json::to_string_pretty(&s)?);
+                    } else {
+                        println!(
+                            "SIMD L0 Census (avx2={}): start={}, count={}, elapsed={:.2} ms ({:.0} PIDs/s)\n",
+                            s.used_avx2, s.start, s.count, s.elapsed_ms, s.pids_per_sec
+                        );
+                        println!("| Engine Class | Count | Share |");
+                        println!("|---|---:|---:|");
+                        for (cls, cnt) in &s.class_counts {
+                            let pct = if s.count > 0 {
+                                (*cnt as f64) * 100.0 / (s.count as f64)
+                            } else {
+                                0.0
+                            };
+                            println!("| {cls} | {cnt} | {pct:.2}% |");
+                        }
+                    }
+                    return Ok(());
+                }
+            }
             let report = run_census_with_options(
                 &Nat::from_decimal_str(&a.start)?,
                 a.count,
@@ -281,6 +327,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::SearchSeq(a) => search_cmd::run_search_seq(a)?,
         Commands::Mcp(a) => mcp::run_mcp(a)?,
         Commands::Prove(a) => prove_cmd::run_prove_cmd(a)?,
+        Commands::SweepSuccinct(a) => {
+            let lim = if a.d0 {
+                Limits::d0()
+            } else if a.l0 {
+                Limits::l0()
+            } else {
+                Limits::default()
+            };
+            let mode = match a.behavioral {
+                Some(k) if k > 0 => QuotientMode::Behavioral {
+                    observable_ports: k,
+                },
+                _ => QuotientMode::Syntactic,
+            };
+            let mut pool = Pool::new(PoolConfig::default());
+            let mut atlas = SequenceAtlas::new_with_mode(lim, mode);
+            let start = Nat::from_decimal_str(&a.start)?;
+            let indexed = atlas.index_range(&mut pool, &start, a.count);
+            let clusters = atlas.cluster_count();
+            let bytes =
+                SuccinctQuotientBuilder::from_sequence_atlas(&atlas).build_to_file(&a.out)?;
+            println!(
+                "SuccinctQuotientStore written to {}: indexed={} PIDs -> {} clusters ({} bytes, {:.1} B/cluster)",
+                a.out.display(),
+                indexed,
+                clusters,
+                bytes,
+                if clusters > 0 { bytes as f64 / clusters as f64 } else { 0.0 }
+            );
+        }
     }
     Ok(())
 }

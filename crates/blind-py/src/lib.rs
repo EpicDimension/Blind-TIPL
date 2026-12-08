@@ -612,5 +612,9 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(synth::synthesize_leaf_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(synth::leaf_matrix_info, m)?)?;
     m.add_function(wrap_pyfunction!(synth::leaf_matrix, m)?)?;
+    m.add_function(wrap_pyfunction!(inspect_py::prove_never, m)?)?;
+    m.add_function(wrap_pyfunction!(inspect_py::synthesize_sequence, m)?)?;
+    m.add_function(wrap_pyfunction!(inspect_py::cone_densities, m)?)?;
+    m.add_function(wrap_pyfunction!(inspect_py::simd_census_l0, m)?)?;
     Ok(())
 }

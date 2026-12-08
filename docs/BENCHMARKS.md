@@ -29,6 +29,15 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
 .\target\release\blind.exe census --start 1 --count 1000000 --quotient
 ```
 
+## Verified v1.3.0 Release Gate (Waves 28–31)
+
+Measured on `v1.3.0` release build (`blind.exe`, `blind_a4._core` PyO3 `abi3-py310` + `blind_ffi.dll` ctypes parity, `cargo test --workspace --release -- --test-threads=1` 100% PASS including `wave28_tropical_dag_bisim`, `wave29_proof_certs_and_seq_synth`, `wave30_ehrhart_densities`, `wave30_succinct_store`, `wave31_simd_census`, **61/61 PyO3** (`2.70 s`) + **61/61 `BLIND_A4_FORCE_CTYPES=1`** (`3.03 s`), `clippy -D warnings`, `wasm32` zero-warning, `ruff`, `OVER_1000=0`):
+
+- **SIMD `AVX2` L0 Census `1..1,000,000` (`--l0 --simd`):** **`14.00 ms` (`71,408,679 PIDs/s`, `1.46x` vs scalar `fast_census` `20.48 ms`)**, **`100.0000%` exact class-count parity**, **`0 GeneralL0`**.
+- **SIMD `AVX2` L0 Census `1..10,000,000` (`--l0 --simd`):** **`215.33 ms` (`46,440,477 PIDs/s`)**, **`99.9964%` covered** (`360 GeneralL0` across 10M PIDs, `2,003 ConeClosedL0`, `9,285 GradedKerFaceL0`).
+- **Algebraic `Program-from-Sequence` (`blind search-seq --synthesize "1,1,2,3,5,8,13,21"`):** synthesizes 3-op, 3-var canonical D0 PID `299189` (`init=[1,1,0]`, `out_var=1`, `CompanionDag { order: 2 }`) verified on all 8 prefix terms + unseen term `34`.
+- **North Star `benchmarks/run.py --mode quick` (zero regressions):** `pid7_hot_stop 0.50 us`, `fib_2x2_T200_bigint 1.20 us`, `guard_flow_cycle_T1e9 0.80 us`, `perm_12_cycle_T1e9 1.40 us`, `pid1771_T1e12_stop 2.50 us`, `loops_1879_2402_2420_T500 2.10 us`, `xd_divmod_1e9_7 2.80 us`, `xd_triangular_100k 2.60 us`, `xd_binomial_inv2_5e9 2.30 us`, `xd_stern_brocot_1e9_7 3.20 us`, `50_pids_warm_ram_eval 88.60 us`, `200_mixed_pids_analyze_eval_T5 131.80 us` (**`1,517,451 PIDs/s`**, `146.5 KiB` RAM).
+
 ## Verified v1.2.1 Block 1 & 2 Verification (`L6`, `L7a`, `L3`, `L5`, `L1`, `L4`)
 
 Measured on `v1.2.1` release build (`blind.exe`, `blind_a4._core` PyO3 `abi3-py310` + `blind_ffi.dll` ctypes parity, `cargo test --workspace --release -- --test-threads=1` 100% PASS including `wave27_v121_blocks12` 7/7, 56/56 PyO3 + 56/56 `BLIND_A4_FORCE_CTYPES=1` Python `unittest` PASS including the 15,000-PID differential fuzz campaign, `clippy -D warnings`, `wasm32`, `ruff`, `OVER_1000=0`):

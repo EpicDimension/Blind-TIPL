@@ -6,6 +6,10 @@
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
 use blind_core::census::{classify_region_engine, run_census_with_options};
+use blind_core::l0::synthesize_program_for_sequence;
+use blind_core::proof_cert::{
+    export_lean4_theorem, prove_never_certificate, verify_proof_certificate,
+};
 use blind_core::{Pool, PoolConfig, StopResult};
 use blind_store::{DiskStore, SequenceAtlas};
 use clap::Args;
@@ -238,6 +242,35 @@ fn tools_schema() -> Value {
                 },
                 "required": ["matrix"]
             }
+        },
+        {
+            "name": "blind_prove_never",
+            "description": "Emit and independently verify a formal StopResult::Never certificate (Farkas, Mod-m, GuardLock, Octagon) with optional Lean 4 export.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pid": { "type": "string" },
+                    "input": { "type": "array", "items": { "type": "string" } },
+                    "stop_variable": { "type": "integer", "minimum": 0 },
+                    "l0": { "type": "boolean" },
+                    "d0": { "type": "boolean" },
+                    "lean4": { "type": "boolean", "default": false }
+                },
+                "required": ["pid", "input", "stop_variable"]
+            }
+        },
+        {
+            "name": "blind_synthesize_sequence",
+            "description": "Algebraically synthesize and verify a compact Blind D0 PID reproducing an observed integer sequence.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sequence": { "type": "array", "items": { "type": "string" } },
+                    "max_order": { "type": "integer", "minimum": 1, "maximum": 5, "default": 5 },
+                    "max_ops": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["sequence"]
+            }
         }
     ])
 }
@@ -257,6 +290,8 @@ fn handle_tool_call(state: &mut McpState, req_id: Value, params: &Value) -> Valu
         "blind_search_sequence" => handle_search_sequence(state, &args),
         "blind_census" => handle_census(&args),
         "blind_synth_matrix" => handle_synth_matrix(&args),
+        "blind_prove_never" => handle_prove_never(state, &args),
+        "blind_synthesize_sequence" => handle_synthesize_sequence(&args),
         _ => return rpc_err(req_id, -32602, format!("unknown tool: {name}")),
     };
     match res {
@@ -632,4 +667,81 @@ fn handle_synth_matrix(args: &Value) -> Result<Value, String> {
         "signed": signed,
         "proved": proved,
     }))
+}
+
+fn handle_prove_never(state: &mut McpState, args: &Value) -> Result<Value, String> {
+    let pid_str = args
+        .get("pid")
+        .and_then(Value::as_str)
+        .ok_or("missing required string field 'pid'")?;
+    let pid = Nat::from_decimal_str(pid_str).map_err(|e| format!("invalid pid: {e}"))?;
+    let sv = args
+        .get("stop_variable")
+        .and_then(Value::as_u64)
+        .ok_or("missing required integer field 'stop_variable'")? as usize;
+    let arr = args
+        .get("input")
+        .and_then(Value::as_array)
+        .ok_or("missing required array field 'input'")?;
+    let mut init = Vec::with_capacity(arr.len());
+    for item in arr {
+        let tok = item
+            .as_str()
+            .ok_or("input elements must be decimal strings")?;
+        init.push(Nat::from_decimal_str(tok).map_err(|e| format!("invalid input: {e}"))?);
+    }
+    let lim = parse_limits(args)?;
+    let ir = state
+        .pool
+        .analyze(&pid, &lim, None)
+        .map_err(|e| e.to_string())?;
+    let ops = ir
+        .flat_ops()
+        .ok_or("prove_never requires a flat L0/D0 region")?;
+    if init.len() > ir.width {
+        return Err(format!(
+            "input length {} exceeds width {}",
+            init.len(),
+            ir.width
+        ));
+    }
+    init.resize(ir.width, Nat::ZERO);
+    let Some(cert) = prove_never_certificate(ops, ir.width, &init, sv, Some(&pid)) else {
+        return Ok(json!({ "proven": false, "certificate": Value::Null }));
+    };
+    verify_proof_certificate(ops, ir.width, &init, &cert).map_err(|e| e.to_string())?;
+    let want_lean = args.get("lean4").and_then(Value::as_bool).unwrap_or(false);
+    let lean4 = want_lean.then(|| export_lean4_theorem(ops, ir.width, &init, &cert));
+    Ok(json!({
+        "proven": true,
+        "certificate": cert,
+        "lean4": lean4,
+    }))
+}
+
+fn handle_synthesize_sequence(args: &Value) -> Result<Value, String> {
+    let arr = args
+        .get("sequence")
+        .and_then(Value::as_array)
+        .ok_or("missing required array field 'sequence'")?;
+    let mut seq = Vec::with_capacity(arr.len());
+    for item in arr {
+        let tok = item
+            .as_str()
+            .ok_or("sequence elements must be decimal strings")?;
+        seq.push(Nat::from_decimal_str(tok).map_err(|e| format!("invalid term: {e}"))?);
+    }
+    let max_order = args
+        .get("max_order")
+        .and_then(Value::as_u64)
+        .unwrap_or(5)
+        .clamp(1, 5) as usize;
+    let max_ops = args
+        .get("max_ops")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let Some(res) = synthesize_program_for_sequence(&seq, max_order, max_ops) else {
+        return Ok(json!({ "synthesized": false, "program": Value::Null }));
+    };
+    Ok(json!({ "synthesized": true, "program": res }))
 }

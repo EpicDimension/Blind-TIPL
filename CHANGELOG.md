@@ -3,6 +3,23 @@
 All notable changes to **Blind-A4** are documented in this file.
 Measured gate numbers and head-to-head comparisons are maintained in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
+## [1.3.0] — Waves 28–31: Tropical Octagons, DAG Synthesis, Behavioral Bisimulation, Formal Proof Certificates + Lean 4, `Program-from-Sequence`, Exact Ehrhart Densities, `SuccinctQuotientStore` & SIMD `AVX2` Census
+
+- **Wave 28 — Core Math, Block 3b DAG Synthesis & Behavioral Bisimulation (`ba619c1`):**
+  - Added exact zero-float `i128` octagon/DBM domain (`l0/tropical_octagon.rs`) with Miné integer strong closure, exact $\min(x_a, x_b)$ delta splitting, inductive `OctagonNeverCert` verification (wired into `pool/stop_fast.rs`), and inductive dominant-delta detection.
+  - Added Block 3b Pippenger shared-subset DAG matrix synthesis & local rewrite saturation (`d0/synth_dag.rs`) with strict `NatMatrix::from_d0_ops == target` self-verification.
+  - Added exact fraction-free Hankel/Krylov behavioral bisimulation hashing (`d0/bisim.rs`) invariant under hidden auxiliary registers and wired `QuotientMode::Behavioral` into `SequenceAtlas` (`blind-store/src/seq_search.rs`).
+- **Wave 29 — Independent Proof Verifier, Lean 4 Export & `Program-from-Sequence` (`d8bf4d6`):**
+  - Added unified `ProofCertificate`, standalone micro-verifier (`verify_proof_certificate`), self-contained Lean 4 theorem exporter (`proof_cert.rs`), and `blind prove` CLI (`prove_cmd.rs`).
+  - Added exact algebraic multi-step sequence synthesis (`l0/seq_synth.rs`, `blind search-seq --synthesize`) compiling minimal C-finite companion matrices, periodic cycles, and Pascal/unipotent polynomial systems directly to verified Blind D0 PIDs.
+- **Wave 30 — Exact Parametric Ehrhart Densities & Block 3a `SuccinctQuotientStore` (`e1c7a99`):**
+  - Added exact zero-float rational simplicial halfspace clipping ($d \le 5$), exact Ehrhart lattice-point polynomial interpolation ($d \le 4$), and `compute_cone_densities` (`l0/ehrhart.rs`).
+  - Added immutable zero-copy `BLNDSUCC` v1 snapshot format (`blind-store/src/succinct_store.rs`) combining `EliasFanoVec`, 2-level CHD `CompactMphf`, `ReadOnlyMmap`, and FNV-1a integrity verification (`SCHEMA_VERSION = 5` untouched).
+- **Wave 31 — `q`-Tail-Factored + `AVX2` SIMD L0 Census & Full `v1.3.0` Interface Parity:**
+  - Added `q`-tail-factored (18-in-6) + 4-lane `AVX2` SIMD L0 census & frontier sweeper (`l0/simd_census.rs`, `blind census --l0 --simd`, `blind sweep-succinct`) with 100.0000% exact parity against `classify_region_engine`.
+  - Exposed `prove_never`, `synthesize_sequence`, `cone_densities`, and `simd_census_l0` across C ABI (`blind-ffi`), PyO3 (`blind-py`), Python (`ctypes` + PyO3 parity), and stdio MCP (`blind_prove_never`, `blind_synthesize_sequence`).
+  - Documented in [`docs/adr/0014-v130-tropical-bisim-proof-certs-ehrhart-succinct-and-simd.md`](docs/adr/0014-v130-tropical-bisim-proof-certs-ehrhart-succinct-and-simd.md).
+
 ## [1.2.1] — Exact Matrix Semigroup Growth, Hybrid-WCC Path Peeling, `CVASS` Never Prover, `EFMDD`, Rational Spectrum & Order-5 C-Finite Positivity
 
 - **L6 — Exact Zero-Float Matrix Semigroup Growth (`d0/semigroup_growth.rs`)**: Implemented the exact `O(m W^3)` Mandel–Simon / Weber–Seidl (EDA/IDA) / Jungers–Protasov–Blondel trichotomy (`Zero` / `Bounded` / `Polynomial(d)` / `Exponential`), wired into `PersistentGuardFlow` (`d0/mortality.rs`, enabling self-verified `PolyJumpSummary` leaps for polynomial-growth `GuardFlowD0` phases violating `sum <= 1`) and `Pool::inspect` (`inspect.rs`).

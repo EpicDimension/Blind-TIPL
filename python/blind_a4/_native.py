@@ -238,6 +238,18 @@ class NativeLib:
         lib.blind_pool_inspect_program_json.argtypes = [c_void_p, c_u64, c_i64]
         lib.blind_pool_inspect_program_json.restype = c_void_p
 
+        lib.blind_prove_never_json.argtypes = [c_char_p, c_char_p, c_u64, c_char_p, c_u8]
+        lib.blind_prove_never_json.restype = c_void_p
+
+        lib.blind_synthesize_sequence_json.argtypes = [c_char_p, c_u32, c_i64]
+        lib.blind_synthesize_sequence_json.restype = c_void_p
+
+        lib.blind_cone_densities_json.argtypes = [c_char_p, c_i64, c_char_p]
+        lib.blind_cone_densities_json.restype = c_void_p
+
+        lib.blind_simd_census_l0_json.argtypes = [c_u64, c_u64, c_u32, c_u8]
+        lib.blind_simd_census_l0_json.restype = c_void_p
+
     def take_cstr(self, ptr: int) -> str:
         if not ptr:
             raise RuntimeError("native FFI returned null pointer")

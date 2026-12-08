@@ -97,3 +97,176 @@ pub unsafe extern "C" fn blind_pool_inspect_program_json(
     }))
     .unwrap_or_else(|_| err_json("internal panic in blind_pool_inspect_program_json"))
 }
+
+/// Emit and verify a formal `StopResult::Never` certificate (optionally with Lean 4 source).
+///
+/// # Safety
+/// `pid_dec`, `input_json`, and optional `limits_json` must be valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn blind_prove_never_json(
+    pid_dec: *const c_char,
+    input_json: *const c_char,
+    stop_variable: u64,
+    limits_json: *const c_char,
+    want_lean4: u8,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let pid_str = match read_cstr(pid_dec) {
+            Ok(s) => s,
+            Err(e) => return err_json(&e),
+        };
+        let pid = match Nat::from_decimal_str(pid_str) {
+            Ok(n) if !n.is_zero() => n,
+            Ok(_) => return err_json("pid must be >= 1"),
+            Err(e) => return err_json(format!("invalid pid: {e}")),
+        };
+        let inp_str = match read_cstr(input_json) {
+            Ok(s) => s,
+            Err(e) => return err_json(&e),
+        };
+        let raw_in: Vec<String> = match serde_json::from_str(inp_str) {
+            Ok(v) => v,
+            Err(e) => return err_json(format!("invalid input_json: {e}")),
+        };
+        let mut init = Vec::with_capacity(raw_in.len());
+        for s in &raw_in {
+            match Nat::from_decimal_str(s) {
+                Ok(n) => init.push(n),
+                Err(e) => return err_json(format!("invalid input value: {e}")),
+            }
+        }
+        let lim = match parse_limits(limits_json) {
+            Ok(l) => l,
+            Err(e) => return err_json(&e),
+        };
+        let nodes = match blind_codec::decode(&pid, &lim, None) {
+            Ok(n) => n,
+            Err(e) => return err_json(e),
+        };
+        let ir = match blind_ir::lower_tree(&nodes) {
+            Ok(r) => r,
+            Err(e) => return err_json(e),
+        };
+        let Some(ops) = ir.flat_ops() else {
+            return err_json("prove_never requires a flat L0/D0 program");
+        };
+        if init.len() > ir.width {
+            return err_json("input length exceeds program width");
+        }
+        init.resize(ir.width, Nat::ZERO);
+        let sv = stop_variable as usize;
+        if let Some(cert) =
+            blind_core::prove_never_certificate(ops, ir.width, &init, sv, Some(&pid))
+        {
+            let lean4 = (want_lean4 != 0)
+                .then(|| blind_core::export_lean4_theorem(ops, ir.width, &init, &cert));
+            let val = serde_json::json!({
+                "ok": true,
+                "proven": true,
+                "certificate": cert,
+                "lean4": lean4,
+            });
+            to_c_string(val.to_string())
+        } else {
+            to_c_string("{\"ok\":true,\"proven\":false,\"certificate\":null,\"lean4\":null}".into())
+        }
+    }))
+    .unwrap_or_else(|_| err_json("internal panic in blind_prove_never_json"))
+}
+
+/// Algebraically synthesize a verified Blind D0 PID reproducing a decimal integer sequence.
+///
+/// # Safety
+/// `seq_json` must be a valid NUL-terminated JSON array of decimal strings.
+#[no_mangle]
+pub unsafe extern "C" fn blind_synthesize_sequence_json(
+    seq_json: *const c_char,
+    max_order: u32,
+    max_ops: i64,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let s = match read_cstr(seq_json) {
+            Ok(v) => v,
+            Err(e) => return err_json(&e),
+        };
+        let toks: Vec<String> = match serde_json::from_str(s) {
+            Ok(v) => v,
+            Err(e) => return err_json(format!("invalid seq_json: {e}")),
+        };
+        let mut seq = Vec::with_capacity(toks.len());
+        for t in &toks {
+            match Nat::from_decimal_str(t) {
+                Ok(n) => seq.push(n),
+                Err(e) => return err_json(format!("invalid sequence term: {e}")),
+            }
+        }
+        let mo = (max_ops >= 0).then_some(max_ops as usize);
+        let prog = blind_core::l0::synthesize_program_for_sequence(&seq, max_order as usize, mo);
+        let val = serde_json::json!({ "ok": true, "program": prog });
+        to_c_string(val.to_string())
+    }))
+    .unwrap_or_else(|_| err_json("internal panic in blind_synthesize_sequence_json"))
+}
+
+/// Compute exact rational asymptotic cone densities (`ConeDensityReport`) for a flat L0 PID.
+///
+/// # Safety
+/// `pid_dec` and optional `limits_json` must be valid NUL-terminated UTF-8 C strings.
+#[no_mangle]
+pub unsafe extern "C" fn blind_cone_densities_json(
+    pid_dec: *const c_char,
+    stop_variable: i64,
+    limits_json: *const c_char,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let pid_str = match read_cstr(pid_dec) {
+            Ok(s) => s,
+            Err(e) => return err_json(&e),
+        };
+        let pid = match Nat::from_decimal_str(pid_str) {
+            Ok(n) if !n.is_zero() => n,
+            Ok(_) => return err_json("pid must be >= 1"),
+            Err(e) => return err_json(format!("invalid pid: {e}")),
+        };
+        let lim = match parse_limits(limits_json) {
+            Ok(l) => l,
+            Err(e) => return err_json(&e),
+        };
+        let nodes = match blind_codec::decode(&pid, &lim, None) {
+            Ok(n) => n,
+            Err(e) => return err_json(e),
+        };
+        let ir = match blind_ir::lower_tree(&nodes) {
+            Ok(r) => r,
+            Err(e) => return err_json(e),
+        };
+        let Some(ops) = ir.flat_ops() else {
+            return to_c_string("{\"ok\":true,\"report\":null}".into());
+        };
+        let sv = (stop_variable >= 0).then_some(stop_variable as usize);
+        let rep = blind_core::l0::compute_cone_densities(ops, ir.width, sv);
+        let val = serde_json::json!({ "ok": true, "report": rep });
+        to_c_string(val.to_string())
+    }))
+    .unwrap_or_else(|_| err_json("internal panic in blind_cone_densities_json"))
+}
+
+/// Run the `q`-factored + AVX2 SIMD L0 census over `[start, start + count)`.
+///
+/// # Safety
+/// Caller must free the returned C string with `blind_free_cstr`.
+#[no_mangle]
+pub unsafe extern "C" fn blind_simd_census_l0_json(
+    start: u64,
+    count: u64,
+    threads: u32,
+    collect_frontier: u8,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let th = (threads > 0).then_some(threads as usize);
+        let summary = blind_core::l0::run_l0_simd_census(start, count, th, collect_frontier != 0);
+        let val = serde_json::json!({ "ok": true, "summary": summary });
+        to_c_string(val.to_string())
+    }))
+    .unwrap_or_else(|_| err_json("internal panic in blind_simd_census_l0_json"))
+}

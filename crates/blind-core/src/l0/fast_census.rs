@@ -5,19 +5,19 @@
 use crate::census::EngineClass;
 use blind_codec::alphabet::ORDINARY_SHAPES;
 
-const MAX_STACK_OPS: usize = 32;
+pub(super) const MAX_STACK_OPS: usize = 32;
 const MAX_STACK_VARS: usize = 64;
 
 #[derive(Clone, Copy, Default)]
-struct StackOp {
-    src_mask: u64,
-    guard_mask: u64,
-    dst_mask: u64,
-    s0: u8,
-    s1: u8,
-    nsrc: u8,
-    nguard: u8,
-    ndst: u8,
+pub(super) struct StackOp {
+    pub(super) src_mask: u64,
+    pub(super) guard_mask: u64,
+    pub(super) dst_mask: u64,
+    pub(super) s0: u8,
+    pub(super) s1: u8,
+    pub(super) nsrc: u8,
+    pub(super) nguard: u8,
+    pub(super) ndst: u8,
 }
 
 #[inline]
@@ -117,7 +117,7 @@ impl RoleState {
 }
 
 #[inline]
-fn decode_roles_stack(
+pub(super) fn decode_roles_stack(
     cursor: &mut u64,
     shape: (u8, u8, u8),
     total: u32,
@@ -475,8 +475,18 @@ pub fn try_classify_l0_u64_fast(
         }
     }
 
-    let width = total as usize;
-    if n_ops == 0 || width == 0 {
+    classify_decoded_l0_stack(&ops[..n_ops], total as usize, has_deltas, has_guards)
+}
+
+/// Fast zero-heap classifier on an already-decoded slice of `StackOp`s (`width <= 64`).
+#[inline]
+pub(super) fn classify_decoded_l0_stack(
+    ops: &[StackOp],
+    width: usize,
+    has_deltas: bool,
+    has_guards: bool,
+) -> Option<EngineClass> {
+    if ops.is_empty() || width == 0 {
         return Some(EngineClass::TrivialNoOp);
     }
     if !has_deltas {
@@ -484,7 +494,7 @@ pub fn try_classify_l0_u64_fast(
     }
 
     let mut pruned = [StackOp::default(); MAX_STACK_OPS];
-    let plen = prune_dead_at_cut_stack(&ops[..n_ops], width, &mut pruned);
+    let plen = prune_dead_at_cut_stack(ops, width, &mut pruned);
     let pops = &pruned[..plen];
     let (mut delta_op_mask, mut any_guard, mut target_mask, mut delta_src_mask) =
         (0u32, false, 0u64, 0u64);

@@ -103,6 +103,13 @@ See [`docs/adr/0013-v121-semigroup-growth-edge-dd-cvass-tarjan-and-cfinite.md`](
 - **L1 (`l0/rational_spectrum.rs`, `d0/power.rs`)**: Division-free Berkowitz characteristic polynomial + cyclotomic torsion extraction lifting unit-root-torsion `M` to unipotent `M^p` for $O(W^3)$ powering up to $T = 2^{512}$.
 - **L4 (`l0/cfinite_positivity.rs`)**: Exact zero-float order `d <= 5` C-finite positivity & first-zero solver via primitive dyadic Sturm chains and Vieta/Rouché subdominant modulus bounds up to $T = 2^{96}$.
 
-### Deferred Future Backlog (Post-`v1.2.1`)
-- Block 3 infrastructure: `SuccinctQuotientStore` (Elias–Fano / minimal perfect hashing for multi-million-PID read-only snapshots) + `Pippenger`/`egglog` matrix synthesis optimization.
+### Waves 28–31 (`v1.3.0`, Completed) — Tropical Octagons, DAG Synthesis, Behavioral Bisimulation, Proof Certificates + Lean 4, `Program-from-Sequence`, Exact Ehrhart Densities, `SuccinctQuotientStore` & SIMD `AVX2` Census
+See [`docs/adr/0014-v130-tropical-bisim-proof-certs-ehrhart-succinct-and-simd.md`](docs/adr/0014-v130-tropical-bisim-proof-certs-ehrhart-succinct-and-simd.md) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md):
+- **Wave 28 (Completed):** Tropical/octagon `i128` domain (`l0/tropical_octagon.rs`), Block 3b Pippenger/DAG synthesis (`d0/synth_dag.rs`), and exact Hankel behavioral bisimulation quotient (`d0/bisim.rs`, `SequenceAtlas` `QuotientMode::Behavioral`).
+- **Wave 29 (Completed):** Independent proof micro-verifier + Lean 4 theorem export (`proof_cert.rs`, `blind prove`) and algebraic multi-step `Program-from-Sequence` synthesis (`l0/seq_synth.rs`, `blind search-seq --synthesize`).
+- **Wave 30 (Completed):** Exact rational simplicial volume & Ehrhart lattice-point density counting (`l0/ehrhart.rs`, $W \le 5$) and Block 3a immutable `SuccinctQuotientStore` (`EliasFanoVec` + 2-level CHD `CompactMphf` over `ReadOnlyMmap`).
+- **Wave 31 (Completed):** `q`-tail-factored + 4-lane `AVX2` SIMD L0 census (`l0/simd_census.rs`, `blind census --l0 --simd`, `blind sweep-succinct`), MCP `blind_prove_never`/`blind_synthesize_sequence`, and full PyO3 + `ctypes` parity.
+
+### Deferred Future Backlog (Post-`v1.3.0`)
+- Optional isolated GPU compute crate (`crates/blind-gpu`, `wgpu`) for $2^{32}+$ exhaustive hardware sweeps.
 - Residual deep 64-bit coupled hierarchy and nonlinear multi-delta L0 frontier cases.
