@@ -595,6 +595,17 @@ fn find_modular_never_cert(
     }
 }
 
+#[inline]
+fn support_mask(st: &[Nat]) -> u32 {
+    let mut mask = 0u32;
+    for (v, val) in st.iter().enumerate() {
+        if !val.is_zero() {
+            mask |= 1u32 << v;
+        }
+    }
+    mask
+}
+
 /// Attempt to construct a mathematically sound, independently verified `NeverCertificate`
 /// proving that `x[stop_var] > 0` for all future passes `t >= 0` from `initial`.
 #[must_use]
@@ -623,16 +634,22 @@ pub fn try_prove_never_cvass_mod(
         return Some(NeverCertificate::ModularInvariant { modulus: m });
     }
 
-    // Recurrent guard-lock probe (`LoAT` style): advance up to 3 exact literal passes;
-    // if `stop_var` remains positive and the reached state enters a guard-locked support
-    // where no consumer of `stop_var` is reachable (or Farkas closes it), certify `Never`!
+    // Recurrent guard-lock probe (`LoAT` style): advance up to 16 exact literal passes;
+    // stop early if `stop_var` hits 0 or the active support bitmask repeats.
     if ops.len() <= 24 && width <= 32 {
         let mut st = initial.to_vec();
-        for step in 1..=3 {
+        let mut seen_masks = [0u32; 17];
+        seen_masks[0] = support_mask(&st);
+        for step in 1..=16 {
             step_ops_nat(ops, &mut st);
             if st[stop_var].is_zero() {
                 return None;
             }
+            let mask = support_mask(&st);
+            if seen_masks[..step].contains(&mask) {
+                break;
+            }
+            seen_masks[step] = mask;
             let r2 = reachable_ops_from_state(ops, width, &st);
             if !r2
                 .iter()
@@ -640,9 +657,11 @@ pub fn try_prove_never_cvass_mod(
             {
                 return Some(NeverCertificate::RecurrentGuardLock { prefix_steps: step });
             }
-            if let Some(y) = find_farkas_never_cert(&r2, width, &st, stop_var) {
-                if verify_farkas_cert(&y, &r2, &st, stop_var) {
-                    return Some(NeverCertificate::FarkasDual(y));
+            if step <= 3 {
+                if let Some(y) = find_farkas_never_cert(&r2, width, &st, stop_var) {
+                    if verify_farkas_cert(&y, &r2, &st, stop_var) {
+                        return Some(NeverCertificate::FarkasDual(y));
+                    }
                 }
             }
         }

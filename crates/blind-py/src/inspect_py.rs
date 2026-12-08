@@ -1,8 +1,23 @@
 use blind_core::ProgramCertificate;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyList};
-use serde_json::Value;
+use pyo3::types::{PyAny, PyDict};
+use std::sync::OnceLock;
+
+static JSON_LOADS: OnceLock<Py<PyAny>> = OnceLock::new();
+
+fn json_loads_fn(py: Python<'_>) -> PyResult<&Py<PyAny>> {
+    if let Some(f) = JSON_LOADS.get() {
+        return Ok(f);
+    }
+    let f = py.import("json")?.getattr("loads")?.unbind();
+    let _ = JSON_LOADS.set(f);
+    Ok(JSON_LOADS.get().unwrap())
+}
+
+fn parse_json_exact(py: Python<'_>, json_str: &str) -> PyResult<Py<PyAny>> {
+    Ok(json_loads_fn(py)?.bind(py).call1((json_str,))?.unbind())
+}
 
 pub(crate) fn extract_quotient_budget(val: Option<&Bound<'_, PyAny>>) -> PyResult<Option<usize>> {
     match val.filter(|v| !v.is_none()) {
@@ -22,50 +37,11 @@ pub(crate) fn extract_quotient_budget(val: Option<&Bound<'_, PyAny>>) -> PyResul
     }
 }
 
-fn json_to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
-    Ok(match v {
-        Value::Null => py.None(),
-        Value::Bool(b) => (*b).into_pyobject(py)?.to_owned().into_any().unbind(),
-        Value::Number(n) => {
-            if let Some(u) = n.as_u64() {
-                u.into_pyobject(py)?.into_any().unbind()
-            } else if let Some(i) = n.as_i64() {
-                i.into_pyobject(py)?.into_any().unbind()
-            } else {
-                n.as_f64()
-                    .unwrap_or(0.0)
-                    .into_pyobject(py)?
-                    .into_any()
-                    .unbind()
-            }
-        }
-        Value::String(s) => s.as_str().into_pyobject(py)?.into_any().unbind(),
-        Value::Array(arr) => {
-            let list = PyList::empty(py);
-            for item in arr {
-                list.append(json_to_py(py, item)?)?;
-            }
-            list.into_any().unbind()
-        }
-        Value::Object(map) => {
-            let dict = PyDict::new(py);
-            for (k, val) in map {
-                dict.set_item(k, json_to_py(py, val)?)?;
-            }
-            dict.into_any().unbind()
-        }
-    })
-}
-
 pub(crate) fn cert_to_py_dict(py: Python<'_>, cert: &ProgramCertificate) -> PyResult<Py<PyDict>> {
-    let val = serde_json::to_value(cert)
+    let s = serde_json::to_string(cert)
         .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
-    let obj = json_to_py(py, &val)?;
+    let obj = parse_json_exact(py, &s)?;
     Ok(obj.downcast_bound::<PyDict>(py)?.clone().unbind())
-}
-
-pub(crate) fn value_to_py(py: Python<'_>, val: &Value) -> PyResult<Py<PyAny>> {
-    json_to_py(py, val)
 }
 
 #[pyfunction]
@@ -110,8 +86,12 @@ pub(crate) fn prove_never(
         return Ok(py.None());
     };
     let lean_src = lean4.then(|| blind_core::export_lean4_theorem(ops, ir.width, &init, &cert));
-    let out = serde_json::json!({ "certificate": cert, "lean4": lean_src });
-    json_to_py(py, &out)
+    let cert_json = serde_json::to_string(&cert)
+        .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
+    let out = PyDict::new(py);
+    out.set_item("certificate", parse_json_exact(py, &cert_json)?)?;
+    out.set_item("lean4", lean_src)?;
+    Ok(out.into_any().unbind())
 }
 
 #[pyfunction]
@@ -134,7 +114,11 @@ pub(crate) fn synthesize_sequence(
         blind_core::l0::synthesize_program_for_sequence(&seq, max_order, max_ops)
     });
     match res {
-        Some(prog) => value_to_py(py, &serde_json::json!(prog)),
+        Some(prog) => {
+            let s = serde_json::to_string(&prog)
+                .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
+            parse_json_exact(py, &s)
+        }
         None => Ok(py.None()),
     }
 }
@@ -160,7 +144,11 @@ pub(crate) fn cone_densities(
     let res =
         py.allow_threads(|| blind_core::l0::compute_cone_densities(ops, ir.width, stop_variable));
     match res {
-        Some(rep) => value_to_py(py, &serde_json::json!(rep)),
+        Some(rep) => {
+            let s = serde_json::to_string(&rep)
+                .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
+            parse_json_exact(py, &s)
+        }
         None => Ok(py.None()),
     }
 }
@@ -177,5 +165,7 @@ pub(crate) fn simd_census_l0(
     let summary = py.allow_threads(|| {
         blind_core::l0::run_l0_simd_census(start, count, threads, collect_frontier)
     });
-    value_to_py(py, &serde_json::json!(summary))
+    let s = serde_json::to_string(&summary)
+        .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
+    parse_json_exact(py, &s)
 }
