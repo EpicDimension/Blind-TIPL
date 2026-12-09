@@ -182,21 +182,22 @@ pub unsafe extern "C" fn blind_prove_never_json(
             Ok(r) => r,
             Err(e) => return err_json(e),
         };
-        let Some(ops) = ir.flat_ops() else {
-            return err_json("prove_never requires a flat L0/D0 program");
-        };
         if init.len() > ir.width {
             return err_json("input length exceeds program width");
         }
         init.resize(ir.width, Nat::ZERO);
         let sv = stop_variable as usize;
         if let Some(cert) =
-            blind_core::prove_never_certificate(ops, ir.width, &init, sv, Some(&pid))
+            blind_core::proof_cert::prove_never_region_certificate(&ir, &init, sv, Some(&pid))
         {
             let lean4 = (export_flags & 1 != 0)
-                .then(|| blind_core::export_lean4_theorem(ops, ir.width, &init, &cert));
-            let smt2 = (export_flags & 2 != 0)
-                .then(|| blind_core::export_smt2_theorem(ops, ir.width, &init, &cert));
+                .then(|| blind_core::proof_cert::export_lean4_region_theorem(&ir, &init, &cert));
+            let smt2 = if export_flags & 2 != 0 {
+                ir.flat_ops()
+                    .map(|ops| blind_core::export_smt2_theorem(ops, ir.width, &init, &cert))
+            } else {
+                None
+            };
             let resp = ProveNeverResp {
                 ok: true,
                 proven: true,

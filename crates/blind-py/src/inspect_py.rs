@@ -70,11 +70,6 @@ pub(crate) fn prove_never(
     }
     let nodes = blind_codec::decode(&pid_nat, &lim, None).map_err(crate::codec_err_to_py)?;
     let ir = blind_ir::lower_tree(&nodes).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let Some(ops) = ir.flat_ops() else {
-        return Err(PyValueError::new_err(
-            "prove_never requires a flat L0/D0 program",
-        ));
-    };
     if init.len() > ir.width {
         return Err(PyValueError::new_err(
             "initial length exceeds program width",
@@ -82,12 +77,18 @@ pub(crate) fn prove_never(
     }
     init.resize(ir.width, blind_bigint::Nat::ZERO);
     let Some(cert) =
-        blind_core::prove_never_certificate(ops, ir.width, &init, stop_variable, Some(&pid_nat))
+        blind_core::proof_cert::prove_never_region_certificate(&ir, &init, stop_variable, Some(&pid_nat))
     else {
         return Ok(py.None());
     };
-    let lean_src = lean4.then(|| blind_core::export_lean4_theorem(ops, ir.width, &init, &cert));
-    let smt2_src = smt2.then(|| blind_core::export_smt2_theorem(ops, ir.width, &init, &cert));
+    let lean_src =
+        lean4.then(|| blind_core::proof_cert::export_lean4_region_theorem(&ir, &init, &cert));
+    let smt2_src = if smt2 {
+        ir.flat_ops()
+            .map(|ops| blind_core::export_smt2_theorem(ops, ir.width, &init, &cert))
+    } else {
+        None
+    };
     let cert_json = serde_json::to_string(&cert)
         .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
     let out = PyDict::new(py);
