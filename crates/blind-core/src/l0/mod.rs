@@ -11,6 +11,8 @@ pub mod euclidean_never;
 pub mod fast_census;
 pub mod geometric_accel;
 pub mod grading;
+pub mod modular_epoch;
+pub mod modular_epoch_export;
 pub mod pair;
 pub mod parametric_util;
 pub mod pass_polyhedron;
@@ -69,6 +71,12 @@ pub use grading::{
     compile_grading_plan, find_maximal_rational_grading, try_eval_graded, verify_grading,
     GradingLayer, GradingPlan, KerFaceKind,
 };
+pub use modular_epoch::{
+    try_eval_modular_epoch, try_prove_never_modular_epoch, verify_modular_epoch_cert, EpochMode,
+    ModularEpochCert, MAX_EPOCH_BOUNCE, MAX_EPOCH_MODES, MAX_EPOCH_OPS, MAX_EPOCH_PREFIX,
+    MAX_EPOCH_WIDTH,
+};
+pub use modular_epoch_export::{emit_lean4_modular_epoch_body, emit_smt2_modular_epoch_module};
 pub use pair::try_eval_synchronized_pair;
 pub use pass_polyhedron::{
     try_prove_never_pass_linear, verify_pass_linear_cert, BranchFarkasWitness, PassLinearIneq,
