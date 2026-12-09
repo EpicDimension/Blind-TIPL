@@ -13,6 +13,8 @@ pub mod geometric_accel;
 pub mod grading;
 pub mod pair;
 pub mod parametric_util;
+pub mod pass_polyhedron;
+pub mod pass_polyhedron_export;
 pub mod periodic_block;
 pub mod periodic_orbit;
 pub mod periodic_stride;
@@ -68,6 +70,11 @@ pub use grading::{
     GradingLayer, GradingPlan, KerFaceKind,
 };
 pub use pair::try_eval_synchronized_pair;
+pub use pass_polyhedron::{
+    try_prove_never_pass_linear, verify_pass_linear_cert, BranchFarkasWitness, PassLinearIneq,
+    PassLinearInvariantCert,
+};
+pub use pass_polyhedron_export::{emit_lean4_pass_linear_body, emit_smt2_pass_linear_spec};
 pub use periodic_block::{
     analyze_core_outer_quotient, compile_periodic_block_plan, is_outer_d0_quotient_covered,
     try_eval_periodic_block, try_eval_quotient_components, CoreOuterQuotient, PeriodicBlockPlan,
