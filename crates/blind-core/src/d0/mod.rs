@@ -6,6 +6,7 @@ pub mod guard_flow;
 pub mod leaf_algebra;
 pub mod leaf_matrix;
 pub mod leaf_synth;
+pub mod leaf_synth_opt;
 pub mod matrix;
 pub mod mortality;
 pub mod power;
@@ -33,6 +34,7 @@ pub use leaf_matrix::{
     compile_leaf_matrix, format_leaf_matrix, parse_leaf_matrix, synthesize_leaf_matrix, LeafMatrix,
     LeafMatrixHash, LeafNode,
 };
+pub use leaf_synth_opt::verify_leaf_candidate_exact;
 pub use matrix::{MatrixHash, NatMatrix};
 pub use mortality::{
     analyze_d0_mortality, eval_dormant_d0_persistent, eval_dormant_d0_persistent_precomputed,
@@ -51,7 +53,8 @@ pub use semigroup_growth::{
 };
 pub use support::{MaskKey, SupportGraph, SupportHash, SupportMatrix, SupportNode};
 pub use synth_dag::{
-    dag_improvement_ratio_bps, optimize_d0_ops_local, synthesize_matrix_dag, verify_d0_realization,
+    build_scalar_chain_ops, dag_improvement_ratio_bps, optimize_d0_ops_local,
+    synthesize_matrix_dag, verify_d0_realization,
 };
 pub use synth_search::{
     canonical_search_leaf, canonical_search_matrix, canonical_search_signed,

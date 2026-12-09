@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 from typing import Iterable
 
@@ -88,3 +89,37 @@ def simd_census_l0(
     nat = get_native()
     ptr = nat.lib.blind_simd_census_l0_json(st, cnt, th, 1 if collect_frontier else 0)
     return nat.take_json(ptr)["summary"]
+
+
+def hunt_frontier_batch(
+    start: int,
+    count: int,
+    *,
+    probe_inputs: Iterable[Iterable[int]] | None = None,
+    max_steps: int = 5000,
+    threads: int = 0,
+) -> dict:
+    st = _check_int(start, "start", 1)
+    cnt = _check_int(count, "count", 0)
+    ms = _check_int(max_steps, "max_steps", 0)
+    th = _check_int(threads, "threads", 0)
+    if th > (1 << 32) - 1:
+        raise ValueError("threads must fit in u32")
+    if probe_inputs is None:
+        probes_bytes = b"null"
+    else:
+        parsed = [[_check_int(v, "probe value", 0) for v in row] for row in probe_inputs]
+        probes_bytes = json.dumps(parsed).encode("utf-8")
+    nat = get_native()
+    fn = nat.lib.blind_hunt_frontier_batch_json
+    if fn.argtypes is None:
+        fn.argtypes = [
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+            ctypes.c_char_p,
+            ctypes.c_uint64,
+            ctypes.c_uint32,
+        ]
+        fn.restype = ctypes.c_void_p
+    ptr = fn(st, cnt, probes_bytes, ms, th)
+    return nat.take_json(ptr)["report"]
