@@ -130,7 +130,7 @@ fn trace_concrete_passes(
                 if !push_req_ineq(&mut req_ineqs, &mut req_pos_mask, core_sym[gi], true, k) { return None; }
             }
             if dead { continue; }
-            let amt = if !op.is_delta() {
+            let amt = if !op.is_delta() || op.sources[0] == op.sources[1] {
                 let s0 = ci[op.sources[0] as usize]?;
                 core::mem::replace(&mut core_sym[s0], LinExpr::ZERO)
             } else {
@@ -412,7 +412,7 @@ fn try_build_nat_stride_matrix(
 }
 
 fn eval_stride_nat_matrix(
-    ctx: &mut EvalStepper<'_>, mat: &NatMatrix, stride: usize, sv_pos: bool,
+    ctx: &mut EvalStepper<'_>, mat: &NatMatrix, stride: usize, period: usize, sv_pos: bool,
 ) -> Result<Option<EvalResult>, EvalError> {
     if ctx.rem.is_zero() { return Ok(Some(ctx.finish(sv_pos))); }
     if stride == 1 {
@@ -422,6 +422,11 @@ fn eval_stride_nat_matrix(
     }
     let (mut stop_at, mut never_zero) = (None, sv_pos || ctx.sv.is_none());
     if let Some(sv) = ctx.sv.filter(|_| !sv_pos) {
+        // When `period == 2`, `mat = M_even` is valid only on even states (`x in cone`), NOT on
+        // the odd state `st1 = stepPass(x)`; refuse to run `SupportGraph(M_even)` on `st1`.
+        if period != 1 {
+            return Ok(None);
+        }
         let mut sg = SupportGraph::new(SupportMatrix::from_nat_matrix(mat));
         let fz_e = sg.first_zero(&MaskKey::from_state(&ctx.state), sv);
         let mut st1 = ctx.state.clone();
@@ -475,7 +480,7 @@ fn try_eval_single_component_regime(
     if ctx.rem.is_zero() { return Ok(Some(ctx.finish(false))); }
     if !hit.reg.cone.matches_nat(&core_vec(&hit.core_vars, &ctx.state)) { return Ok(None); }
     let sv_pos = stop_variable.is_some_and(|sv| sv_positive_on_cone(&hit.reg.cone, &hit.core_vars, sv, &ctx.state, hit.reg.l1_opt.as_ref()));
-    eval_stride_nat_matrix(&mut ctx, &mat, stride, sv_pos)
+    eval_stride_nat_matrix(&mut ctx, &mat, stride, hit.reg.period, sv_pos)
 }
 
 /// Evaluate a flat `GeneralL0` program in `O(log t)` via Axiom 11 (`PositiveRegimeLock`).

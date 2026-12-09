@@ -1,8 +1,9 @@
 use blind_bigint::{BitBudget, Nat};
 use blind_codec::{decode, Limits};
 use blind_core::l0::{
-    eval_l0_collaborative, try_prove_never_periodic_orbit, try_prove_never_positive_regime,
-    PeriodicOrbitCert, PositiveRegimeCert,
+    eval_l0_collaborative, try_eval_positive_regime, try_prove_never_periodic_orbit,
+    try_prove_never_positive_regime, verify_pass_modular_cert, PeriodicOrbitCert,
+    PositiveRegimeCert,
 };
 use blind_core::literal::{eval_region_literal, step_ops_nat};
 use blind_core::proof_cert::{
@@ -363,4 +364,29 @@ fn axiom12_pass_modular_invariant_canonical_tipl_and_lean4() {
             "tampered ({m}, {r}, {zm:#b}) must fail"
         );
     }
+
+    // 5) Critic regressions: (a) self-delta `s0 == s1` halts at t=1 and MUST NOT verify PassMod!
+    let self_delta = vec![op(&[0, 0], &[], &[])];
+    let init_sd = nats(&[1]);
+    assert!(!verify_pass_modular_cert(&self_delta, 1, &init_sd, 0, 2, 1, 0));
+    assert!(prove_never_certificate(&self_delta, 1, &init_sd, 0, None).is_none());
+    let forged_sd = ProofCertificate {
+        pid: None, width: 1, stop_var: 0, initial: vec!["1".into()], ops_count: 1,
+        axiom: ProofAxiom::PassModularInvariant { modulus: 2, residue: 1, support_zero_mask: 0 },
+    };
+    assert_eq!(verify_proof_certificate(&self_delta, 1, &init_sd, &forged_sd), Err(ProofError::InvalidPassModularInvariant));
+
+    // (b) Period-2 PositiveRegimeLock MUST NOT apply M_even SupportGraph to odd state `st1`!
+    let p2_ops = vec![
+        op(&[0], &[], &[1, 2]), op(&[2, 3], &[], &[0]), op(&[1], &[], &[0, 3]),
+        op(&[4], &[5], &[]), op(&[6], &[5], &[4]), op(&[0], &[7], &[1, 4]),
+        op(&[1], &[], &[0]), op(&[5], &[2], &[1]), op(&[7], &[], &[5]), op(&[1], &[], &[7]),
+    ];
+    let p2_init = nats(&[3, 0, 2, 2, 1, 1, 1, 0]);
+    let bgt = BitBudget::default();
+    let pr = try_eval_positive_regime(&p2_ops, 8, &p2_init, &Nat::from_u64(100), Some(4), &bgt).unwrap();
+    assert!(pr.is_none() || pr.as_ref().is_some_and(|r| r.first_zero == StopResult::Found(Nat::from_u64(3))));
+    let col = eval_l0_collaborative(&p2_ops, 8, &p2_init, &Nat::from_u64(100), Some(4), &bgt, true).unwrap();
+    assert!(col.terminated && col.first_zero == StopResult::Found(Nat::from_u64(3)));
+    assert!(prove_never_certificate(&p2_ops, 8, &p2_init, 4, None).is_none());
 }

@@ -732,7 +732,7 @@ fn enumerate_pass_leaves_rec(
         if op.nguard > 0 && !all_pos {
             enumerate_pass_leaves_rec(ops, i + 1, width, sv, exprs.clone(), out, max_leaves)?;
         }
-        if !op.is_delta() {
+        if !op.is_delta() || op.sources[0] == op.sources[1] {
             let s0 = op.sources[0] as usize;
             if expr_is_zero(&exprs[s0]) { continue; }
             let amt = core::mem::replace(&mut exprs[s0], vec![0i64; width]);
