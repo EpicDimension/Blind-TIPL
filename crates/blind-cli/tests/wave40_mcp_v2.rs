@@ -83,7 +83,7 @@ fn mcp_v2_resources_and_13_tools_contract() {
     assert!(init["result"]["capabilities"]["tools"].is_object());
     assert!(init["result"]["capabilities"]["resources"].is_object());
 
-    // 2. resources/list -> exact 4 URIs
+    // 2. resources/list -> exact 5 URIs
     let rlist = mcp.rpc("resources/list", json!({}));
     let uris: Vec<&str> = rlist["result"]["resources"]
         .as_array()
@@ -98,6 +98,7 @@ fn mcp_v2_resources_and_13_tools_contract() {
             "blind://grammar/xd",
             "blind://catalog/atoms_top15",
             "blind://catalog/open_cryptids",
+            "blind://cryptids/open_pack",
         ]
     );
 
@@ -134,6 +135,15 @@ fn mcp_v2_resources_and_13_tools_contract() {
     for exp in ["1223239", "1741759", "1908943", "3342217", "6686005", "7354737", "7354741", "7900273", "9451340", "10061672"] {
         assert!(cpids.contains(&exp), "missing cryptid PID {exp}");
     }
+
+    let pack_r = mcp.rpc("resources/read", json!({ "uri": "blind://cryptids/open_pack" }));
+    assert_eq!(pack_r["result"]["contents"][0]["mimeType"], "application/json");
+    let pack_j: Value = serde_json::from_str(pack_r["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(pack_j["engine_version"], "1.6.0");
+    assert_eq!(pack_j["reaudit_summary"]["v150_open_survivors"], 98);
+    assert_eq!(pack_j["reaudit_summary"]["v160_closed_survivors"], 96);
+    assert_eq!(pack_j["reaudit_summary"]["v160_remaining_open"], 2);
+    assert_eq!(pack_j["open_challenges"].as_array().unwrap().len(), 6);
 
     let bad_uri = mcp.rpc("resources/read", json!({ "uri": "blind://does/not_exist" }));
     assert_eq!(bad_uri["error"]["code"], -32602);
