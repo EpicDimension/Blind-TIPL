@@ -265,8 +265,10 @@ fn mcp_v2_compile_conjecture_hunt_and_formal_export() {
         json!({ "pid": "7900273", "input": ["2", "1", "3", "7"], "stop": 2, "format": "both" }),
     );
     assert_eq!(exp_hier_both["verified"], true);
-    assert!(exp_hier_both["lean4"].is_string() && exp_hier_both["smt2"].is_null());
-    assert!(exp_hier_both["smt2_note"].as_str().unwrap().contains("flat L0/D0"));
+    assert!(exp_hier_both["lean4"].is_string());
+    let smt_hier = exp_hier_both["smt2"].as_str().expect("hier smt2");
+    assert!(smt_hier.contains("(set-logic LIA)") && smt_hier.contains("(check-sat)"));
+    assert!(exp_hier_both["smt2_note"].is_null());
 
     // Halting witness returns verified=false cleanly
     let exp_halt = mcp.call_tool(

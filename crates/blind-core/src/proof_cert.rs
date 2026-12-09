@@ -420,3 +420,8 @@ pub fn export_lean4_region_theorem(
 ) -> String {
     crate::lean4_export::export_lean4_region_theorem(region, initial, cert)
 }
+
+pub use crate::lean4_export::{
+    export_lean4_parametric_theorem, export_lean4_split_bundle, Lean4SplitBundle,
+};
+pub use crate::smt2_export::export_smt2_region_theorem;
