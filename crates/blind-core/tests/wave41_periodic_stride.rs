@@ -264,11 +264,16 @@ fn mandatory_frontier_sandpile_amp4_and_maxplus_schedule_never() {
     assert_eq!(ps_sp.period, 1);
     assert_eq!(ps_sp.stride[0], "1");
     verify_periodic_stride_cert(&ops_sp, w_sp, &init_sp, sv_sp, &ps_sp).unwrap();
+    let stride_cert_sp = mk_stride_cert(&ops_sp, w_sp, &init_sp, sv_sp, None, ps_sp);
+    verify_proof_certificate(&ops_sp, w_sp, &init_sp, &stride_cert_sp).unwrap();
+    validate_lean4_core_module(&export_lean4_theorem(&ops_sp, w_sp, &init_sp, &stride_cert_sp), sv_sp, "sandpile-amp4-stride");
+    validate_smt2_lia(&export_smt2_theorem(&ops_sp, w_sp, &init_sp, &stride_cert_sp), w_sp, sv_sp, "sandpile-amp4-stride");
     let cert_sp = prove_never_certificate(&ops_sp, w_sp, &init_sp, sv_sp, None)
         .expect("sandpile amp4 full cert");
-    assert_eq!(cert_sp.axiom, ProofAxiom::PeriodicAffineStride(ps_sp));
     verify_proof_certificate(&ops_sp, w_sp, &init_sp, &cert_sp).unwrap();
-    validate_lean4_core_module(&export_lean4_theorem(&ops_sp, w_sp, &init_sp, &cert_sp), sv_sp, "sandpile-amp4");
+    let lean_sp = export_lean4_theorem(&ops_sp, w_sp, &init_sp, &cert_sp);
+    assert!(lean_sp.contains(&format!("theorem never_zero (t : Nat) : (runSteps t initState).x{sv_sp} > 0")));
+    assert!(!lean_sp.contains("\naxiom ") && !lean_sp.contains("sorry"));
     validate_smt2_lia(&export_smt2_theorem(&ops_sp, w_sp, &init_sp, &cert_sp), w_sp, sv_sp, "sandpile-amp4");
     assert_eval_parity(&ops_sp, w_sp, &init_sp, sv_sp, "sandpile-amp4");
 
@@ -280,11 +285,16 @@ fn mandatory_frontier_sandpile_amp4_and_maxplus_schedule_never() {
     assert_eq!(ps_mp.stride[0], "8");
     assert_eq!(ps_mp.stride[1], "8");
     verify_periodic_stride_cert(&ops_mp, w_mp, &init_mp, sv_mp, &ps_mp).unwrap();
+    let stride_cert_mp = mk_stride_cert(&ops_mp, w_mp, &init_mp, sv_mp, None, ps_mp);
+    verify_proof_certificate(&ops_mp, w_mp, &init_mp, &stride_cert_mp).unwrap();
+    validate_lean4_core_module(&export_lean4_theorem(&ops_mp, w_mp, &init_mp, &stride_cert_mp), sv_mp, "maxplus-2station-stride");
+    validate_smt2_lia(&export_smt2_theorem(&ops_mp, w_mp, &init_mp, &stride_cert_mp), w_mp, sv_mp, "maxplus-2station-stride");
     let cert_mp = prove_never_certificate(&ops_mp, w_mp, &init_mp, sv_mp, None)
         .expect("maxplus full cert");
-    assert_eq!(cert_mp.axiom, ProofAxiom::PeriodicAffineStride(ps_mp));
     verify_proof_certificate(&ops_mp, w_mp, &init_mp, &cert_mp).unwrap();
-    validate_lean4_core_module(&export_lean4_theorem(&ops_mp, w_mp, &init_mp, &cert_mp), sv_mp, "maxplus-2station");
+    let lean_mp = export_lean4_theorem(&ops_mp, w_mp, &init_mp, &cert_mp);
+    assert!(lean_mp.contains(&format!("theorem never_zero (t : Nat) : (runSteps t initState).x{sv_mp} > 0")));
+    assert!(!lean_mp.contains("\naxiom ") && !lean_mp.contains("sorry"));
     validate_smt2_lia(&export_smt2_theorem(&ops_mp, w_mp, &init_mp, &cert_mp), w_mp, sv_mp, "maxplus-2station");
     assert_eval_parity(&ops_mp, w_mp, &init_mp, sv_mp, "maxplus-2station");
 

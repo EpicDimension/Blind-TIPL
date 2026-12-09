@@ -42,6 +42,9 @@ use crate::l0::periodic_stride::{
 use crate::l0::positive_regime::{
     try_prove_never_positive_regime, verify_positive_regime_cert, PositiveRegimeCert,
 };
+use crate::l0::pass_polyhedron::{
+    try_prove_never_pass_linear, verify_pass_linear_cert, PassLinearInvariantCert,
+};
 use crate::l0::tropical_octagon::{
     try_prove_never_octagon, verify_octagon_never_cert, OctagonNeverCert,
 };
@@ -62,6 +65,7 @@ pub enum ProofError {
     InvalidPositiveRegimeCertificate,
     InvalidPassModularInvariant,
     InvalidPeriodicStrideCertificate,
+    InvalidPassLinearCertificate,
     InvalidGrowthWitness,
     ConsumerReachable,
 }
@@ -92,6 +96,7 @@ pub enum ProofAxiom {
         support_zero_mask: u64,
     },
     PeriodicAffineStride(PeriodicAffineStrideCert),
+    PassLinearInvariant(PassLinearInvariantCert),
     SemigroupGrowthWitness { growth: String },
 }
 
@@ -197,8 +202,10 @@ pub fn prove_never_certificate(
         ProofAxiom::EuclideanDivisibility(euc)
     } else if let Some(geo) = try_prove_never_geometric(ops, width, initial, stop_var) {
         ProofAxiom::GeometricSaturation(geo)
+    } else if let Some(ps) = try_prove_never_periodic_stride(ops, width, initial, stop_var) {
+        ProofAxiom::PeriodicAffineStride(ps)
     } else {
-        ProofAxiom::PeriodicAffineStride(try_prove_never_periodic_stride(
+        ProofAxiom::PassLinearInvariant(try_prove_never_pass_linear(
             ops, width, initial, stop_var,
         )?)
     };
@@ -382,6 +389,9 @@ pub fn verify_proof_certificate(
         }
         ProofAxiom::PeriodicAffineStride(ps) => {
             verify_periodic_stride_cert(ops, width, initial, sv, ps)
+        }
+        ProofAxiom::PassLinearInvariant(pl) => {
+            verify_pass_linear_cert(ops, width, initial, sv, pl)
         }
         ProofAxiom::SemigroupGrowthWitness { .. } => unreachable!(),
     }

@@ -43,6 +43,12 @@ pub fn export_lean4_theorem(ops: &[CompactOp], width: usize, initial: &[Nat], ce
             support_zero_mask,
         } => ctx.emit_pass_modular(&mut s, *modulus, *residue, *support_zero_mask),
         ProofAxiom::PeriodicAffineStride(ps) => axioms_ext::emit_periodic_stride(&ctx, &mut s, ps),
+        ProofAxiom::PassLinearInvariant(pl) => {
+            let body = crate::l0::pass_polyhedron_export::emit_lean4_pass_linear_body(
+                ops, width, initial, cert.stop_var, pl,
+            );
+            s.push_str(&body);
+        }
         ProofAxiom::SemigroupGrowthWitness { growth } => {
             let _ = writeln!(s, "-- Exact Mandel-Simon / Weber-Seidl semigroup growth law.\ndef growthLaw : String := \"{growth}\"\ntheorem growth_law_eq : growthLaw = \"{growth}\" := rfl");
         }

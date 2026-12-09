@@ -59,6 +59,9 @@ pub fn export_smt2_theorem(
             build_pass_modular_spec(width, sv, *modulus, *residue, *support_zero_mask)
         }
         ProofAxiom::PeriodicAffineStride(ps) => build_periodic_stride_spec(width, ps),
+        ProofAxiom::PassLinearInvariant(pl) => {
+            crate::l0::pass_polyhedron_export::build_pass_linear_smt2_spec(pl)
+        }
         ProofAxiom::SemigroupGrowthWitness { growth } => {
             return emit_growth_smt2(ops, width, pid, growth);
         }

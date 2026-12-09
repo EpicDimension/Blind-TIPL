@@ -82,9 +82,16 @@ fn wave37_opt01_octagon_i128_2p96_and_2p130_exact_certs_and_lean4() {
         assert!(lean.contains("def octInv"));
     }
 
-    // Above OctagonDbm i128/8 cap (2^130): must cleanly return None without panicking, and
-    // must not steal Axiom 9 GeometricSaturation on PID 1741759 at 2^130!
-    assert!(prove_never_certificate(ops, ir.width, &[p130.clone(), p130.clone(), p130.clone()], 0, Some(&pid)).is_none());
+    // Above OctagonDbm i128/8 cap (2^130): Octagon must cleanly return None without panicking,
+    // while arbitrary-precision Axiom 16 PassLinearInvariant now certifies PID 2761 at 2^130!
+    // Must also not steal Axiom 9 GeometricSaturation on PID 1741759 at 2^130.
+    let p130_init = vec![p130.clone(), p130.clone(), p130.clone()];
+    assert!(blind_core::l0::try_prove_never_octagon(ops, ir.width, &p130_init, 0).is_none());
+    let p130_cert = prove_never_certificate(ops, ir.width, &p130_init, 0, Some(&pid))
+        .expect("PID 2761 at 2^130 should now be certified by BigInt PassLinearInvariant");
+    assert!(matches!(p130_cert.axiom, ProofAxiom::PassLinearInvariant(_)));
+    verify_proof_certificate(ops, ir.width, &p130_init, &p130_cert).unwrap();
+    assert_clean_lean4(&export_lean4_theorem(ops, ir.width, &p130_init, &p130_cert), 0);
     let g_pid = Nat::from_u64(1_741_759);
     let g_ir = lower_tree(&decode(&g_pid, &lim, None).unwrap()).unwrap();
     let g_ops = g_ir.flat_ops().unwrap();

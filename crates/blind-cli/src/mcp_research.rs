@@ -359,6 +359,7 @@ fn axiom_name(axiom: &ProofAxiom) -> &'static str {
         ProofAxiom::PositiveRegimeLock(_) => "PositiveRegimeLock",
         ProofAxiom::PassModularInvariant { .. } => "PassModularInvariant",
         ProofAxiom::PeriodicAffineStride(_) => "PeriodicAffineStride",
+        ProofAxiom::PassLinearInvariant(_) => "PassLinearInvariant",
         ProofAxiom::SemigroupGrowthWitness { .. } => "SemigroupGrowthWitness",
     }
 }
