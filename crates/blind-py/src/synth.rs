@@ -193,15 +193,48 @@ pub(crate) fn synthesize_signed_matrix(
     Ok(d.unbind())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeafCompileMode {
+    Auto,
+    EdgeDdV2,
+    LeafMatrixV1,
+}
+
+fn resynth_leaf_fast(
+    lm: &LeafMatrix,
+    ops: &[CompactOp],
+    width: usize,
+) -> PyResult<MatrixSynthesis> {
+    if lm.nodes.len() > 32 {
+        if let Some(ed) = compile_edge_dd(ops, width, None) {
+            if let Ok(syn) = resynthesize_edge_dd(&ed, None) {
+                return Ok(syn);
+            }
+        }
+    }
+    core_synth_leaf(lm, None).map_err(eval_err_to_py)
+}
+
 #[pyfunction]
-#[pyo3(signature = (pid, limits=None, resynth=false, synthesize=false))]
+#[pyo3(signature = (pid, limits=None, resynth=false, synthesize=false, mode="auto"))]
 pub(crate) fn leaf_matrix_info(
     py: Python<'_>,
     pid: &Bound<'_, PyAny>,
     limits: Option<&Bound<'_, PyAny>>,
     resynth: bool,
     synthesize: bool,
+    mode: &str,
 ) -> PyResult<Py<PyDict>> {
+    let compile_mode = match mode {
+        "auto" => LeafCompileMode::Auto,
+        "edge_dd_v2" => LeafCompileMode::EdgeDdV2,
+        "leaf_matrix_v1" => LeafCompileMode::LeafMatrixV1,
+        _ => {
+            return Err(PyValueError::new_err(
+                "mode must be 'auto', 'edge_dd_v2', or 'leaf_matrix_v1'",
+            ))
+        }
+    };
     let pid_nat = py_to_nat(pid, true, "pid must be >= 1")?;
     if pid_nat.is_zero() {
         return Err(PyValueError::new_err("pid must be >= 1"));
@@ -237,12 +270,41 @@ pub(crate) fn leaf_matrix_info(
             raw_ops
         };
         let rel_vars = count_relevant_guard_vars(ops, ir.width);
-        if rel_vars <= 8 {
-            let lm = compile_leaf_matrix(ops, ir.width, 8).ok_or_else(|| {
+        if compile_mode == LeafCompileMode::EdgeDdV2 {
+            if rel_vars <= MAX_FFI_EDGE_DD_REL_VARS {
+                if let Some(ed) = compile_edge_dd(ops, ir.width, None) {
+                    let syn = if do_resynth {
+                        Some(resynthesize_edge_dd(&ed, None).map_err(eval_err_to_py)?)
+                    } else {
+                        None
+                    };
+                    return Ok((
+                        CompiledLeafOrEdgeDd::EdgeV2 {
+                            ed,
+                            relevant_vars: rel_vars,
+                            op_count: ops.len(),
+                        },
+                        syn,
+                    ));
+                }
+            }
+            return Err(PyValueError::new_err(
+                "failed to compile EdgeDd (too many guard variables or nodes)",
+            ));
+        }
+        if compile_mode == LeafCompileMode::LeafMatrixV1
+            || (compile_mode == LeafCompileMode::Auto && rel_vars <= 8)
+        {
+            let cap = if compile_mode == LeafCompileMode::LeafMatrixV1 {
+                MAX_FFI_LEAF_REL_VARS
+            } else {
+                8
+            };
+            let lm = compile_leaf_matrix(ops, ir.width, cap).ok_or_else(|| {
                 PyValueError::new_err("failed to compile LeafMatrix (too many guard variables)")
             })?;
             let syn = if do_resynth {
-                Some(core_synth_leaf(&lm, None).map_err(eval_err_to_py)?)
+                Some(resynth_leaf_fast(&lm, ops, ir.width)?)
             } else {
                 None
             };
@@ -267,7 +329,7 @@ pub(crate) fn leaf_matrix_info(
             if rel_vars <= MAX_FFI_LEAF_REL_VARS {
                 if let Some(lm) = compile_leaf_matrix(ops, ir.width, MAX_FFI_LEAF_REL_VARS) {
                     let syn = if do_resynth {
-                        Some(core_synth_leaf(&lm, None).map_err(eval_err_to_py)?)
+                        Some(resynth_leaf_fast(&lm, ops, ir.width)?)
                     } else {
                         None
                     };
@@ -316,15 +378,16 @@ pub(crate) fn leaf_matrix_info(
 }
 
 #[pyfunction]
-#[pyo3(signature = (pid, limits=None, resynth=false, synthesize=false))]
+#[pyo3(signature = (pid, limits=None, resynth=false, synthesize=false, mode="auto"))]
 pub(crate) fn leaf_matrix(
     py: Python<'_>,
     pid: &Bound<'_, PyAny>,
     limits: Option<&Bound<'_, PyAny>>,
     resynth: bool,
     synthesize: bool,
+    mode: &str,
 ) -> PyResult<Py<PyDict>> {
-    leaf_matrix_info(py, pid, limits, resynth, synthesize)
+    leaf_matrix_info(py, pid, limits, resynth, synthesize, mode)
 }
 
 #[pyfunction]
