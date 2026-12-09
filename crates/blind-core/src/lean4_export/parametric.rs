@@ -79,7 +79,7 @@ fn emit_linear_step_branch(
     if gp == 0 { let _ = writeln!(s, "{ind}unfold stepOp{idx} at h{idx}"); }
     let finish = |s: &mut String, pad: &str, br: OpBranch, nx: &[Vec<SignedInt>], ni: usize| {
         let eqs = op_branch_eq_prop(op, width, &prev, &next, &all_v, br);
-        let _ = writeln!(s, "{pad}have h{idx}_eq : {eqs} := by rw [← h{idx}]; dsimp only; {}\n{pad}clear h{idx}", and_tac(width, "rfl", "rfl"));
+        let _ = writeln!(s, "{pad}have h{idx}_eq : {eqs} := by rw [← h{idx}]; (try dsimp only); {}\n{pad}clear h{idx}", and_tac(width, "rfl", "rfl"));
         emit_linear_step_branch(s, ops, width, idx + 1, 0, nx, pred, n_ineqs, ni);
     };
     if gp < guards.len() {
@@ -145,9 +145,9 @@ fn build_farkas_parametric(ctx: &LeanCtx<'_>, y: &[i64]) -> (String, String) {
         ctx.emit_per_op_inv(&mut proof, "supportInv", "", zcl.len(), "supportInv");
     }
     let (hs_arg, leaf) = if needs_sup {
-        (" (hs : supportInv st)", "simp only [dotY, supportInv] at *; omega")
+        (" (hs : supportInv st)", "simp only [dotY, supportInv] at *; (try dsimp only); omega")
     } else {
-        ("", "simp only [dotY] at *; omega")
+        ("", "simp only [dotY] at *; (try dsimp only); omega")
     };
     for (i, op) in ctx.ops.iter().enumerate() {
         let _ = writeln!(proof, "theorem stepOp{i}_farkas (st : State){hs_arg} : dotY (stepOp{i} st) >= dotY st := by\n  unfold stepOp{i}");

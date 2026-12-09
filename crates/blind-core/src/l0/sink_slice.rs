@@ -165,7 +165,7 @@ pub fn emit_lean4_sink_projected_body(
         if conds.is_empty() {
             let _ = writeln!(s, "theorem proj_stepOp{i} (st : State) : projState (stepOp{i} st) = {rhs} := rfl\n");
         } else {
-            let _ = writeln!(s, "theorem proj_stepOp{i} (st : State) : projState (stepOp{i} st) = {rhs} := by\n  unfold stepOp{i}{usub} projState\n  dsimp only");
+            let _ = writeln!(s, "theorem proj_stepOp{i} (st : State) : projState (stepOp{i} st) = {rhs} := by\n  unfold stepOp{i}{usub} projState\n  try dsimp only");
             emit_proj_op_cases(&mut s, &conds, 0, &mut Vec::new(), 2);
             let _ = writeln!(s);
         }
