@@ -33,6 +33,7 @@ __all__ = [
     "hunt_frontier_batch",
     "leaf_matrix",
     "leaf_matrix_info",
+    "lower_petri_net",
     "prove_never",
     "search_sequence",
     "simd_census_l0",
@@ -72,6 +73,7 @@ if _core_mod is not None:
     hunt_frontier_batch = _core_mod.hunt_frontier_batch
     leaf_matrix_info = _core_mod.leaf_matrix_info
     leaf_matrix = _core_mod.leaf_matrix_info
+    lower_petri_net = _core_mod.lower_petri_net
     prove_never = _core_mod.prove_never
     simd_census_l0 = _core_mod.simd_census_l0
     synthesize_leaf_matrix = _core_mod.synthesize_leaf_matrix
@@ -104,6 +106,7 @@ else:
     from ._v130 import (
         cone_densities,
         hunt_frontier_batch,
+        lower_petri_net,
         prove_never,
         simd_census_l0,
         synthesize_sequence,

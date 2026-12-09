@@ -59,6 +59,12 @@ pub fn export_lean4_theorem(ops: &[CompactOp], width: usize, initial: &[Nat], ce
             );
             s.push_str(&body);
         }
+        ProofAxiom::SinkProjected { kept_vars, inner } => {
+            let body = crate::l0::sink_slice::emit_lean4_sink_projected_body(
+                ops, width, initial, cert.stop_var, kept_vars, inner,
+            );
+            s.push_str(&body);
+        }
         ProofAxiom::SemigroupGrowthWitness { growth } => {
             let _ = writeln!(s, "-- Exact Mandel-Simon / Weber-Seidl semigroup growth law.\ndef growthLaw : String := \"{growth}\"\ntheorem growth_law_eq : growthLaw = \"{growth}\" := rfl");
         }

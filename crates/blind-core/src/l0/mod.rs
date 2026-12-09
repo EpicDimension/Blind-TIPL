@@ -21,6 +21,7 @@ pub mod pass_polyhedron_export;
 pub mod periodic_block;
 pub mod periodic_orbit;
 pub mod periodic_stride;
+pub mod petri_lowering;
 pub mod phase;
 pub mod plan;
 pub mod poly_roots;
@@ -35,6 +36,7 @@ pub mod seq_synth;
 pub mod seq_synth_hier;
 pub mod seq_synth_quasi;
 pub mod simd_census;
+pub mod sink_slice;
 pub mod tropical_octagon;
 
 pub use bounds::{
@@ -103,6 +105,7 @@ pub use periodic_stride::{
     DeltaBranch, PeriodicAffineStrideCert, StrideOpChoice, MAX_STRIDE_OPS, MAX_STRIDE_PERIOD,
     MAX_STRIDE_PREFIX, MAX_STRIDE_WIDTH,
 };
+pub use petri_lowering::{lower_petri_net_to_tipl, LoweredPetri, PetriTransition};
 pub use phase::eval_l0_collaborative;
 pub use plan::{DeltaPlan, DormantPlan, L0Plan, L0PlanExt, L0PlanKind, PostPass1};
 pub use positive_fir::{try_shortcut_reservoir_step, PositiveFirClock};
@@ -133,6 +136,11 @@ pub use seq_synth_quasi::{
     try_synthesize_quasi_polynomial_pascal,
 };
 pub use simd_census::{run_l0_simd_census, SimdCensusSummary};
+pub use sink_slice::{
+    backward_dep_cone, emit_lean4_sink_projected_body, emit_smt2_sink_projected_module,
+    try_prove_never_sink_sliced, validate_and_project_sink_slice, verify_sink_slice_cert,
+    ProjectedProgram,
+};
 pub use tropical_octagon::{
     find_inductive_dominant_deltas, step_pass_octagon, try_prove_never_octagon,
     verify_octagon_never_cert, DominantDelta, OctagonBound, OctagonDbm, OctagonNeverCert,
