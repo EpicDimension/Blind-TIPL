@@ -374,10 +374,10 @@ impl ZeroPairs {
     pub(crate) fn is_disjoint(self, a: usize, b: usize) -> bool { let bm = Self::bit(a, b); bm != 0 && (self.0 & bm) != 0 }
     #[inline]
     pub(crate) fn after_op(self, srcs: &[u32], targets: &[u32], guarded: bool, dis: bool) -> Self {
-        if guarded || dis { return self; }
+        if dis { return self; }
         let mut m = self.0;
         for &t in targets { let ti = t as usize; if ti < MAX_TRACK_W { for o in 0..MAX_TRACK_W { m &= !Self::bit(ti, o); } } }
-        if srcs.len() == 2 { m |= Self::bit(srcs[0] as usize, srcs[1] as usize); }
+        if !guarded && srcs.len() == 2 { m |= Self::bit(srcs[0] as usize, srcs[1] as usize); }
         Self(m)
     }
 }

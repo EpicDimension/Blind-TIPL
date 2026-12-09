@@ -306,7 +306,8 @@ impl SpecState {
         if w < n {
             return None;
         }
-        let gv = matches!(spec, MatrixSpec::Signed { data, .. } if data.iter().any(SignedInt::is_negative))
+        let gv = ops.iter().any(|op| op.is_delta() || op.nguard > 0)
+            || matches!(spec, MatrixSpec::Signed { data, .. } if data.iter().any(SignedInt::is_negative))
             || matches!(spec, MatrixSpec::Leaf(lm) if matches!(lm.nodes[lm.root], LeafNode::Branch { .. }));
         let (mut roles_arr, mut roles_vec, mut loss, mut gains, mut nd) = ([0u8; 16], Vec::new(), false, 0usize, true);
         let roles: &mut [u8] = if w <= 16 { &mut roles_arr[..w] } else { roles_vec.resize(w, 0); &mut roles_vec };

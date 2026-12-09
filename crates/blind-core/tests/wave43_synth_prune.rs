@@ -180,6 +180,7 @@ fn signed_matrices_exact_parity_and_cyclic_diff_speedup() {
         ("signed_laplacian_3x3", 3, &[2, -1, 0, -1, 2, -1, 0, -1, 2]),
         ("signed_stencil_3x3", 3, &[1, -1, 1, -1, 2, -1, 1, -1, 1]),
         ("signed_hadamard_3x3", 3, &[1, 1, 1, 1, -1, 1, 1, 1, -1]),
+        ("signed_nonneg_id_2x2", 2, &[1, 0, 0, 1]),
     ];
 
     for &(name, n, data) in signed_cases {

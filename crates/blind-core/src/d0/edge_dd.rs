@@ -769,7 +769,7 @@ fn try_decompile_edge_dd_chain(ed: &EdgeDd) -> Option<Vec<CompactOp>> {
         {
             let diff = hi.op.ops.len() - lo.op.ops.len();
             if hi.op.ops[diff..] == lo.op.ops[..]
-                && !hi.op.ops[..diff.saturating_sub(1)]
+                && !hi.op.ops[..diff]
                     .iter()
                     .any(|o| op_writes_var(o, g))
             {
@@ -797,7 +797,7 @@ fn try_decompile_edge_dd_chain(ed: &EdgeDd) -> Option<Vec<CompactOp>> {
                 {
                     let diff = hi2.op.ops.len() - lo2.op.ops.len();
                     if hi2.op.ops[diff..] == lo2.op.ops[..]
-                        && !hi2.op.ops[..diff.saturating_sub(1)]
+                        && !hi2.op.ops[..diff]
                             .iter()
                             .any(|o| op_writes_var(o, g) || op_writes_var(o, g2))
                     {

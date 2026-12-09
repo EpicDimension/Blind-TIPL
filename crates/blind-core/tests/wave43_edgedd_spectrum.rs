@@ -373,3 +373,36 @@ fn wave43_scc_berkowitz_and_cyclotomic_power_rows_14_16_20_24() {
     let m17 = mat_from_u64(17, &d17);
     assert!(analyze_rational_spectrum(&m17).is_none());
 }
+
+#[test]
+fn edge_dd_resynth_guard_role_disjointness_regression() {
+    for expr in [
+        "edgedd(width=2, root=([]@1)) { 1:v0?([1->(0)]@0):([]@0) }",
+        "edgedd(width=3, root=([]@1)) { 1:v0?([2->(1),0->(1)]@0):([]@0) }",
+    ] {
+        let ed = blind_core::d0::edge_dd::parse_edge_dd(expr).expect("valid edgedd");
+        let syn = blind_core::d0::edge_dd::resynthesize_edge_dd(&ed, None)
+            .expect("must fall back cleanly to DAG without overlapping guard/role op");
+        let lim = Limits::d0();
+        let nodes = decode(&syn.pid, &lim, None).expect("synthesized PID must decode validly");
+        let ir = lower_tree(&nodes).unwrap();
+        let ops = ir.flat_ops().unwrap();
+        for mask in 0u64..(1u64 << ed.width) {
+            let st_ed: Vec<Nat> = (0..ed.width)
+                .map(|v| if (mask >> v) & 1 != 0 { Nat::from_u64((v + 2) as u64) } else { Nat::ZERO })
+                .collect();
+            let st_ed_out = ed.apply_state(&st_ed, &BitBudget::default()).unwrap();
+            let mut st_syn = vec![Nat::ZERO; ir.width.max(syn.width)];
+            for (orig_i, val) in st_ed.iter().enumerate() {
+                st_syn[syn.indexmap[orig_i] as usize] = val.clone();
+            }
+            blind_core::literal::step_ops_nat(ops, &mut st_syn);
+            let got_prin: Vec<Nat> = syn
+                .indexmap
+                .iter()
+                .map(|&idx| st_syn[idx as usize].clone())
+                .collect();
+            assert_eq!(got_prin, st_ed_out, "I/O mismatch for {expr} on mask {mask}");
+        }
+    }
+}
