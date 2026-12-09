@@ -20,13 +20,21 @@ use serde::Serialize;
 
 use crate::d0::classify_guarded_d0_ops_growth;
 use crate::l0::cvass_never::{
-    reachable_ops_from_state, try_prove_never_cvass_mod, verify_farkas_cert, NeverCertificate,
+    reachable_ops_from_state, try_prove_never_cvass_mod, verify_farkas_cert,
+    verify_pass_modular_cert, NeverCertificate,
 };
 use crate::l0::euclidean_never::{
     try_prove_never_euclidean, verify_euclidean_never_cert, EuclideanNeverCert,
 };
 use crate::l0::geometric_accel::{
     try_prove_never_geometric, verify_geometric_never_cert, GeometricNeverCert,
+};
+use crate::l0::periodic_orbit::{
+    orbit_has_linear_ray, try_prove_never_periodic_orbit, verify_periodic_orbit_cert,
+    PeriodicOrbitCert,
+};
+use crate::l0::positive_regime::{
+    try_prove_never_positive_regime, verify_positive_regime_cert, PositiveRegimeCert,
 };
 use crate::l0::tropical_octagon::{
     try_prove_never_octagon, verify_octagon_never_cert, OctagonNeverCert,
@@ -44,6 +52,9 @@ pub enum ProofError {
     InvalidOctagonInvariant,
     InvalidEuclideanCertificate,
     InvalidGeometricCertificate,
+    InvalidPeriodicOrbitCertificate,
+    InvalidPositiveRegimeCertificate,
+    InvalidPassModularInvariant,
     InvalidGrowthWitness,
     ConsumerReachable,
 }
@@ -66,6 +77,13 @@ pub enum ProofAxiom {
     OctagonInvariant(OctagonNeverCert),
     EuclideanDivisibility(EuclideanNeverCert),
     GeometricSaturation(GeometricNeverCert),
+    PeriodicOrbit(PeriodicOrbitCert),
+    PositiveRegimeLock(PositiveRegimeCert),
+    PassModularInvariant {
+        modulus: u64,
+        residue: u64,
+        support_zero_mask: u64,
+    },
     SemigroupGrowthWitness { growth: String },
 }
 
@@ -119,13 +137,43 @@ pub fn prove_never_certificate(
             NeverCertificate::RecurrentGuardLock { prefix_steps } => {
                 ProofAxiom::RecurrentGuardLock { prefix_steps }
             }
+            NeverCertificate::PassModularInvariant {
+                modulus,
+                residue,
+                support_zero_mask,
+            } => ProofAxiom::PassModularInvariant {
+                modulus,
+                residue,
+                support_zero_mask,
+            },
         }
-    } else if let Some(oct) = try_prove_never_octagon(ops, width, initial, stop_var) {
-        ProofAxiom::OctagonInvariant(oct)
-    } else if let Some(euc) = try_prove_never_euclidean(ops, width, initial, stop_var) {
-        ProofAxiom::EuclideanDivisibility(euc)
     } else {
-        ProofAxiom::GeometricSaturation(try_prove_never_geometric(ops, width, initial, stop_var)?)
+        let orb = try_prove_never_periodic_orbit(ops, width, initial, stop_var);
+        if let Some(ref po) = orb {
+            if po.period >= 4 && !orbit_has_linear_ray(ops, initial, po) {
+                ProofAxiom::PeriodicOrbit(po.clone())
+            } else if let Some(oct) = try_prove_never_octagon(ops, width, initial, stop_var) {
+                ProofAxiom::OctagonInvariant(oct)
+            } else if let Some(euc) = try_prove_never_euclidean(ops, width, initial, stop_var) {
+                ProofAxiom::EuclideanDivisibility(euc)
+            } else if let Some(reg) = try_prove_never_positive_regime(ops, width, initial, stop_var) {
+                ProofAxiom::PositiveRegimeLock(reg)
+            } else if let Some(geo) = try_prove_never_geometric(ops, width, initial, stop_var) {
+                ProofAxiom::GeometricSaturation(geo)
+            } else {
+                ProofAxiom::PeriodicOrbit(po.clone())
+            }
+        } else if let Some(oct) = try_prove_never_octagon(ops, width, initial, stop_var) {
+            ProofAxiom::OctagonInvariant(oct)
+        } else if let Some(reg) = try_prove_never_positive_regime(ops, width, initial, stop_var) {
+            ProofAxiom::PositiveRegimeLock(reg)
+        } else if let Some(euc) = try_prove_never_euclidean(ops, width, initial, stop_var) {
+            ProofAxiom::EuclideanDivisibility(euc)
+        } else {
+            ProofAxiom::GeometricSaturation(try_prove_never_geometric(
+                ops, width, initial, stop_var,
+            )?)
+        }
     };
 
     let cert = ProofCertificate {
@@ -282,6 +330,36 @@ pub fn verify_proof_certificate(
         ProofAxiom::GeometricSaturation(geo) => {
             if geo.stop_var != sv || !verify_geometric_never_cert(ops, width, initial, geo) {
                 return Err(ProofError::InvalidGeometricCertificate);
+            }
+            Ok(())
+        }
+        ProofAxiom::PeriodicOrbit(po) => {
+            if po.stop_var != sv || !verify_periodic_orbit_cert(ops, width, initial, po) {
+                return Err(ProofError::InvalidPeriodicOrbitCertificate);
+            }
+            Ok(())
+        }
+        ProofAxiom::PositiveRegimeLock(reg) => {
+            if reg.stop_var != sv || !verify_positive_regime_cert(ops, width, initial, reg) {
+                return Err(ProofError::InvalidPositiveRegimeCertificate);
+            }
+            Ok(())
+        }
+        ProofAxiom::PassModularInvariant {
+            modulus,
+            residue,
+            support_zero_mask,
+        } => {
+            if !verify_pass_modular_cert(
+                ops,
+                width,
+                initial,
+                sv,
+                *modulus,
+                *residue,
+                *support_zero_mask,
+            ) {
+                return Err(ProofError::InvalidPassModularInvariant);
             }
             Ok(())
         }
