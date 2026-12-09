@@ -276,9 +276,9 @@ fn wave37_opt12_pascal_order_template_cache_and_exact_dispatch() {
     let (_, m_trib) = check_gen(&[0, 0, 1, 1, 2, 4, 7, 13, 24, 44], &[81, 149]);
     assert_eq!(m_trib, SeqSynthMethod::CompanionDag { order: 3 });
 
-    // 4. Non-C-finite stretch sequences still return None.
+    // 4. Non-C-finite / non-linear-P-recursive stretch sequences still return None.
     assert!(synthesize_program_for_sequence(&nats(&[1, 1, 2, 5, 14, 42, 132, 429]), 5, None).is_none());
-    assert!(synthesize_program_for_sequence(&nats(&[1, 1, 2, 6, 24, 120, 720, 5040]), 5, None).is_none());
+    assert!(synthesize_program_for_sequence(&nats(&[2, 3, 5, 7, 11, 13, 17, 19]), 5, None).is_none());
 
     // 5. BigInt quadratic `n^2 + 2^80` verifies bit-for-bit via cached Pascal template.
     let base = pow2(80);

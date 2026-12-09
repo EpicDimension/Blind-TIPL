@@ -14,11 +14,14 @@
 //! discovered the witness and relies exclusively on `blind-bigint` + literal `CompactOp` semantics.
 
 use blind_bigint::{Nat, SignedInt};
-use blind_ir::CompactOp;
+use blind_ir::{CompactOp, RegionIr};
 use core::fmt;
 use serde::Serialize;
 
 use crate::d0::classify_guarded_d0_ops_growth;
+pub use crate::hierarchy::hier_prove::{
+    prove_never_region_certificate, verify_proof_region_certificate,
+};
 use crate::l0::cvass_never::{
     reachable_ops_from_state, try_prove_never_cvass_mod, verify_farkas_cert,
     verify_pass_modular_cert, NeverCertificate,
@@ -378,4 +381,15 @@ pub fn export_lean4_theorem(
     cert: &ProofCertificate,
 ) -> String {
     crate::lean4_export::export_lean4_theorem(ops, width, initial, cert)
+}
+
+/// Export a self-contained, zero-`axiom`, zero-`sorry`, zero-Mathlib Lean 4 core proof module
+/// for ANY `RegionIr` (flat L0/D0 or hierarchical `depth >= 1` `CALL` region).
+#[must_use]
+pub fn export_lean4_region_theorem(
+    region: &RegionIr,
+    initial: &[Nat],
+    cert: &ProofCertificate,
+) -> String {
+    crate::lean4_export::export_lean4_region_theorem(region, initial, cert)
 }

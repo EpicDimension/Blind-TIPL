@@ -17,6 +17,9 @@ use crate::l0::tropical_octagon::{step_pass_octagon, OctagonDbm, OctagonNeverCer
 use crate::literal::{exec_op_nat, step_ops_nat};
 use crate::proof_cert::{ProofAxiom, ProofCertificate};
 
+pub mod hier;
+pub use hier::export_lean4_region_theorem;
+
 /// Export a self-contained, zero-`axiom`, zero-`sorry`, zero-Mathlib Lean 4 core proof module.
 #[must_use]
 pub fn export_lean4_theorem(ops: &[CompactOp], width: usize, initial: &[Nat], cert: &ProofCertificate) -> String {
