@@ -19,6 +19,7 @@ struct ProveNeverResp<'a> {
     proven: bool,
     certificate: &'a blind_core::ProofCertificate,
     lean4: Option<String>,
+    smt2: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -131,7 +132,8 @@ pub unsafe extern "C" fn blind_pool_inspect_program_json(
     .unwrap_or_else(|_| err_json("internal panic in blind_pool_inspect_program_json"))
 }
 
-/// Emit and verify a formal `StopResult::Never` certificate (optionally with Lean 4 source).
+/// Emit and verify a formal `StopResult::Never` certificate (optionally with Lean 4 and/or SMT-LIB2 source).
+/// `export_flags`: bit 0 (`0x01`) exports Lean 4, bit 1 (`0x02`) exports SMT-LIB2 (`(set-logic LIA)`).
 ///
 /// # Safety
 /// `pid_dec`, `input_json`, and optional `limits_json` must be valid NUL-terminated UTF-8 C strings.
@@ -141,7 +143,7 @@ pub unsafe extern "C" fn blind_prove_never_json(
     input_json: *const c_char,
     stop_variable: u64,
     limits_json: *const c_char,
-    want_lean4: u8,
+    export_flags: u8,
 ) -> *mut c_char {
     catch_unwind(AssertUnwindSafe(|| {
         let pid_str = match read_cstr(pid_dec) {
@@ -191,17 +193,23 @@ pub unsafe extern "C" fn blind_prove_never_json(
         if let Some(cert) =
             blind_core::prove_never_certificate(ops, ir.width, &init, sv, Some(&pid))
         {
-            let lean4 = (want_lean4 != 0)
+            let lean4 = (export_flags & 1 != 0)
                 .then(|| blind_core::export_lean4_theorem(ops, ir.width, &init, &cert));
+            let smt2 = (export_flags & 2 != 0)
+                .then(|| blind_core::export_smt2_theorem(ops, ir.width, &init, &cert));
             let resp = ProveNeverResp {
                 ok: true,
                 proven: true,
                 certificate: &cert,
                 lean4,
+                smt2,
             };
             serialize_c_json(&resp)
         } else {
-            to_c_string("{\"ok\":true,\"proven\":false,\"certificate\":null,\"lean4\":null}".into())
+            to_c_string(
+                "{\"ok\":true,\"proven\":false,\"certificate\":null,\"lean4\":null,\"smt2\":null}"
+                    .into(),
+            )
         }
     }))
     .unwrap_or_else(|_| err_json("internal panic in blind_prove_never_json"))

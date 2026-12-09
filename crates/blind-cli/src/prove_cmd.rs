@@ -4,6 +4,7 @@ use blind_core::proof_cert::{
     export_lean4_theorem, prove_growth_certificate, prove_never_certificate,
     verify_proof_certificate,
 };
+use blind_core::smt2_export::export_smt2_theorem;
 use blind_core::{Pool, PoolConfig};
 use clap::Args;
 use std::path::PathBuf;
@@ -35,6 +36,20 @@ pub(crate) struct ProveArgs {
     /// Export a self-contained Lean 4 theorem module to this path (or `-` for stdout)
     #[arg(long)]
     pub(crate) lean4: Option<PathBuf>,
+    /// Export a self-contained SMT-LIB2 (`(set-logic LIA)`) proof module to this path (or `-` for stdout)
+    #[arg(long)]
+    pub(crate) smt2: Option<PathBuf>,
+}
+
+fn write_export(path: &PathBuf, content: String, label: &str) -> Result<(), String> {
+    if path.as_os_str() == "-" {
+        println!("{content}");
+    } else {
+        std::fs::write(path, content)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+        println!("Wrote verified {label} certificate to {}", path.display());
+    }
+    Ok(())
 }
 
 pub(crate) fn run_prove_cmd(args: ProveArgs) -> Result<(), String> {
@@ -60,18 +75,18 @@ pub(crate) fn run_prove_cmd(args: ProveArgs) -> Result<(), String> {
         })?;
         verify_proof_certificate(ops, ir.width, &[], &cert)
             .map_err(|e| format!("self-verification failed: {e}"))?;
-        if let Some(lean_path) = args.lean4 {
+        let mut exported = false;
+        if let Some(lean_path) = &args.lean4 {
             let lean_src = export_lean4_theorem(ops, ir.width, &[], &cert);
-            if lean_path.as_os_str() == "-" {
-                println!("{lean_src}");
-            } else {
-                std::fs::write(&lean_path, lean_src)
-                    .map_err(|e| format!("failed to write {}: {e}", lean_path.display()))?;
-                println!(
-                    "Wrote verified Lean 4 certificate to {}",
-                    lean_path.display()
-                );
-            }
+            write_export(lean_path, lean_src, "Lean 4")?;
+            exported = true;
+        }
+        if let Some(smt2_path) = &args.smt2 {
+            let smt2_src = export_smt2_theorem(ops, ir.width, &[], &cert);
+            write_export(smt2_path, smt2_src, "SMT-LIB2")?;
+            exported = true;
+        }
+        if exported {
             return Ok(());
         }
         if args.json {
@@ -115,18 +130,18 @@ pub(crate) fn run_prove_cmd(args: ProveArgs) -> Result<(), String> {
     verify_proof_certificate(ops, ir.width, &init, &cert)
         .map_err(|e| format!("independent verification failed: {e}"))?;
 
-    if let Some(lean_path) = args.lean4 {
+    let mut exported = false;
+    if let Some(lean_path) = &args.lean4 {
         let lean_src = export_lean4_theorem(ops, ir.width, &init, &cert);
-        if lean_path.as_os_str() == "-" {
-            println!("{lean_src}");
-        } else {
-            std::fs::write(&lean_path, lean_src)
-                .map_err(|e| format!("failed to write {}: {e}", lean_path.display()))?;
-            println!(
-                "Wrote verified Lean 4 certificate to {}",
-                lean_path.display()
-            );
-        }
+        write_export(lean_path, lean_src, "Lean 4")?;
+        exported = true;
+    }
+    if let Some(smt2_path) = &args.smt2 {
+        let smt2_src = export_smt2_theorem(ops, ir.width, &init, &cert);
+        write_export(smt2_path, smt2_src, "SMT-LIB2")?;
+        exported = true;
+    }
+    if exported {
         return Ok(());
     }
 

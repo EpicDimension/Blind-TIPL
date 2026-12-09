@@ -45,7 +45,7 @@ pub(crate) fn cert_to_py_dict(py: Python<'_>, cert: &ProgramCertificate) -> PyRe
 }
 
 #[pyfunction]
-#[pyo3(signature = (pid, initial, stop_variable, *, limits=None, lean4=false))]
+#[pyo3(signature = (pid, initial, stop_variable, *, limits=None, lean4=false, smt2=false))]
 pub(crate) fn prove_never(
     py: Python<'_>,
     pid: &Bound<'_, PyAny>,
@@ -53,6 +53,7 @@ pub(crate) fn prove_never(
     stop_variable: usize,
     limits: Option<&Bound<'_, PyAny>>,
     lean4: bool,
+    smt2: bool,
 ) -> PyResult<Py<PyAny>> {
     let pid_nat = crate::py_to_nat(pid, true, "pid must be >= 1")?;
     if pid_nat.is_zero() {
@@ -86,11 +87,13 @@ pub(crate) fn prove_never(
         return Ok(py.None());
     };
     let lean_src = lean4.then(|| blind_core::export_lean4_theorem(ops, ir.width, &init, &cert));
+    let smt2_src = smt2.then(|| blind_core::export_smt2_theorem(ops, ir.width, &init, &cert));
     let cert_json = serde_json::to_string(&cert)
         .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
     let out = PyDict::new(py);
     out.set_item("certificate", parse_json_exact(py, &cert_json)?)?;
     out.set_item("lean4", lean_src)?;
+    out.set_item("smt2", smt2_src)?;
     Ok(out.into_any().unbind())
 }
 
