@@ -13,6 +13,8 @@ use core::fmt::Write;
 
 use crate::l0::euclidean_never::{EuclideanNeverCert, EuclideanTerminalKind};
 use crate::l0::geometric_accel::{GeometricNeverCert, SaturatedTerminalCert};
+use crate::l0::periodic_orbit::PeriodicOrbitCert;
+use crate::l0::positive_regime::PositiveRegimeCert;
 use crate::l0::tropical_octagon::OctagonNeverCert;
 use crate::literal::step_ops_nat;
 use crate::proof_cert::{ProofAxiom, ProofCertificate};
@@ -50,6 +52,11 @@ pub fn export_smt2_theorem(
         ProofAxiom::OctagonInvariant(oct) => build_octagon_spec(oct),
         ProofAxiom::EuclideanDivisibility(euc) => build_euclidean_spec(ops, width, initial, sv, euc),
         ProofAxiom::GeometricSaturation(geo) => build_geometric_spec(ops, width, initial, sv, geo),
+        ProofAxiom::PeriodicOrbit(per) => build_periodic_orbit_spec(ops, width, initial, per),
+        ProofAxiom::PositiveRegimeLock(reg) => build_positive_regime_spec(ops, width, initial, sv, reg),
+        ProofAxiom::PassModularInvariant { modulus, residue, support_zero_mask } => {
+            build_pass_modular_spec(width, sv, *modulus, *residue, *support_zero_mask)
+        }
         ProofAxiom::SemigroupGrowthWitness { growth } => {
             return emit_growth_smt2(ops, width, pid, growth);
         }
@@ -483,5 +490,41 @@ fn build_geometric_spec(ops: &[CompactOp], width: usize, initial: &[Nat], sv: us
                 prefix_steps: sat_steps + pre, stride: 1, inv_body: fmt_and(&cl), extra_defs: Vec::new(),
             }
         }
+    }
+}
+
+fn build_periodic_orbit_spec(ops: &[CompactOp], width: usize, initial: &[Nat], per: &PeriodicOrbitCert) -> SmtInvariantSpec {
+    let anchor = step_seq(ops, initial, per.prefix_steps).pop().unwrap();
+    let cyc = step_seq(ops, &anchor, per.period);
+    let disj: Vec<String> = cyc.iter().take(per.period).map(|st| {
+        let eqs: Vec<String> = (0..width).map(|v| format!("(= x{v} {})", st[v].to_decimal_string())).collect();
+        fmt_and(&eqs)
+    }).collect();
+    SmtInvariantSpec {
+        axiom_label: format!("PeriodicOrbit(prefix={}, period={})", per.prefix_steps, per.period),
+        prefix_steps: per.prefix_steps, stride: 1, inv_body: fmt_or(&disj), extra_defs: Vec::new(),
+    }
+}
+
+fn build_positive_regime_spec(ops: &[CompactOp], width: usize, initial: &[Nat], sv: usize, reg: &PositiveRegimeCert) -> SmtInvariantSpec {
+    let comp = analyze_component(ops, width, sv, &reg.core_vars);
+    let mut cl = ro_clauses(initial, &comp.ro_guards);
+    cl.extend(cone_clauses(&reg.core_vars, reg.zero_mask, reg.pos_mask, &reg.ineqs));
+    if !reg.core_vars.contains(&sv) { cl.push(format!("(> x{sv} 0)")); }
+    SmtInvariantSpec {
+        axiom_label: format!("PositiveRegimeLock(transient={}, period={})", reg.transient_steps, reg.period),
+        prefix_steps: reg.transient_steps as usize, stride: (reg.period as usize).max(1),
+        inv_body: fmt_and(&cl), extra_defs: Vec::new(),
+    }
+}
+
+fn build_pass_modular_spec(width: usize, sv: usize, modulus: u64, residue: u64, zero_mask: u64) -> SmtInvariantSpec {
+    let mut cl = vec![format!("(= (mod x{sv} {modulus}) {residue})")];
+    for v in 0..width.min(64) {
+        if ((zero_mask >> v) & 1) != 0 { cl.push(format!("(= x{v} 0)")); }
+    }
+    SmtInvariantSpec {
+        axiom_label: format!("PassModularInvariant(mod={modulus}, rem={residue})"),
+        prefix_steps: 0, stride: 1, inv_body: fmt_and(&cl), extra_defs: Vec::new(),
     }
 }
