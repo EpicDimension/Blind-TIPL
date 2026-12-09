@@ -14,6 +14,7 @@ use core::fmt::Write;
 use crate::l0::euclidean_never::{EuclideanNeverCert, EuclideanTerminalKind};
 use crate::l0::geometric_accel::{GeometricNeverCert, SaturatedTerminalCert};
 use crate::l0::periodic_orbit::PeriodicOrbitCert;
+use crate::l0::periodic_stride::PeriodicAffineStrideCert;
 use crate::l0::positive_regime::PositiveRegimeCert;
 use crate::l0::tropical_octagon::OctagonNeverCert;
 use crate::literal::step_ops_nat;
@@ -57,6 +58,7 @@ pub fn export_smt2_theorem(
         ProofAxiom::PassModularInvariant { modulus, residue, support_zero_mask } => {
             build_pass_modular_spec(width, sv, *modulus, *residue, *support_zero_mask)
         }
+        ProofAxiom::PeriodicAffineStride(ps) => build_periodic_stride_spec(width, ps),
         ProofAxiom::SemigroupGrowthWitness { growth } => {
             return emit_growth_smt2(ops, width, pid, growth);
         }
@@ -526,5 +528,39 @@ fn build_pass_modular_spec(width: usize, sv: usize, modulus: u64, residue: u64, 
     SmtInvariantSpec {
         axiom_label: format!("PassModularInvariant(mod={modulus}, rem={residue})"),
         prefix_steps: 0, stride: 1, inv_body: fmt_and(&cl), extra_defs: Vec::new(),
+    }
+}
+
+fn build_periodic_stride_spec(width: usize, ps: &PeriodicAffineStrideCert) -> SmtInvariantSpec {
+    let s0: Vec<Nat> = ps.base_state.iter().map(|s| Nat::from_decimal_str(s).unwrap_or(Nat::ZERO)).collect();
+    let d: Vec<Nat> = ps.stride.iter().map(|s| Nat::from_decimal_str(s).unwrap_or(Nat::ZERO)).collect();
+    let pv = (0..width).find(|&v| !d.get(v).is_none_or(Nat::is_zero)).unwrap_or(0);
+    let (dp, bp) = (&d[pv], s0[pv].to_decimal_string());
+    let dp_str = dp.to_decimal_string();
+    let step_diff = format!("(- x{pv} {bp})");
+    let mut cl = vec![format!("(>= x{pv} {bp})")];
+    if *dp > Nat::ONE {
+        cl.push(format!("(= (mod {step_diff} {dp_str}) 0)"));
+    }
+    for v in 0..width {
+        if v == pv { continue; }
+        let bv = s0[v].to_decimal_string();
+        if d[v].is_zero() {
+            cl.push(format!("(= x{v} {bv})"));
+        } else if d[v] == *dp {
+            cl.push(format!("(= (- x{v} {bv}) {step_diff})"));
+        } else {
+            let dv_str = d[v].to_decimal_string();
+            let lhs = if *dp == Nat::ONE { format!("(- x{v} {bv})") } else { format!("(* {dp_str} (- x{v} {bv}))") };
+            let rhs = if d[v] == Nat::ONE { step_diff.clone() } else { format!("(* {dv_str} {step_diff})") };
+            cl.push(format!("(= {lhs} {rhs})"));
+        }
+    }
+    SmtInvariantSpec {
+        axiom_label: format!("PeriodicAffineStride(prefix={}, period={})", ps.prefix_steps, ps.period),
+        prefix_steps: ps.prefix_steps,
+        stride: ps.period.max(1),
+        inv_body: fmt_and(&cl),
+        extra_defs: Vec::new(),
     }
 }
