@@ -7,6 +7,7 @@ pub mod cone_unroll;
 pub mod cvass_never;
 pub mod dynamic;
 pub mod ehrhart;
+pub mod ehrhart_decomp;
 pub mod euclidean_never;
 pub mod fast_census;
 pub mod geometric_accel;
@@ -55,6 +56,10 @@ pub use ehrhart::{
     compute_cone_densities, count_lattice_points_in_box, ehrhart_polynomial_lattice_cone,
     eval_ehrhart_poly, polytope_unit_cube_volume_exact, ConeDensityReport, ExactRatio,
     LinearHalfspace, Rat,
+};
+pub use ehrhart_decomp::{
+    order_polytope_linear_extensions, polytope_volume_and_witness_decomp,
+    rational_witness_to_nat, MAX_DECOMP_DIM,
 };
 pub use euclidean_never::{
     is_euclidean_component_closed, try_eval_euclidean, try_prove_never_euclidean,
