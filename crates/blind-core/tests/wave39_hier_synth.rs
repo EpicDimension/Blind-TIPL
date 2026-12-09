@@ -70,18 +70,11 @@ fn assert_clean_hier_lean4(src: &str) {
         src.contains("def runCall_0"),
         "expected structural recursion helper runCall_0:\n{src}"
     );
-    assert!(
-        src.contains("def stepCall_0"),
-        "expected stepCall_0:\n{src}"
-    );
-    assert!(
-        src.contains("def stepPass"),
-        "expected stepPass:\n{src}"
-    );
-    assert!(
-        src.contains("theorem never_zero (t : Nat)"),
-        "expected main theorem never_zero:\n{src}"
-    );
+    assert!(src.contains("  | 0, "), "missing indented match arm:\n{src}");
+    assert!(src.contains("  if st.x"), "missing indented stepCall_0 body:\n{src}");
+    assert!(src.contains("  induction "), "missing indented induction tactic:\n{src}");
+    assert!(src.contains("def stepCall_0") && src.contains("def stepPass"));
+    assert!(src.contains("theorem never_zero (t : Nat)"));
 }
 
 #[test]
@@ -179,6 +172,9 @@ fn hier_prove_never_pid_7900273_and_rejection() {
     let lean = export_lean4_region_theorem(&ir, &init, &cert);
     assert_clean_hier_lean4(&lean);
     assert!(lean.contains("theorem anchor_cycle"));
+    assert!(lean.contains("\n  by_cases h : t < prefixSteps\n"));
+    assert!(lean.contains("\n    rw [ht, runSteps_add, anchor_eq]\n"));
+    assert!(lean.contains("\n      | zero => assumption\n"));
 
     // Confirm Pool agrees: sv=2 is Never, sv=0 halts!
     let mut pool = Pool::default();
@@ -259,7 +255,7 @@ fn hier_prove_never_no_reachable_consumer_and_guard_lock_and_oscillator() {
     verify_proof_region_certificate(&ir_nrc, &init_nrc, &cert_nrc).unwrap();
     let lean_nrc = export_lean4_region_theorem(&ir_nrc, &init_nrc, &cert_nrc);
     assert_clean_hier_lean4(&lean_nrc);
-    assert!(lean_nrc.contains("supportInv_runCall_"));
+    assert!(lean_nrc.contains("supportInv_runCall_") && lean_nrc.contains("\n  unfold stepOp_"));
 
     // 2. RecurrentGuardLock on a GROWING (non-periodic!) depth=1 CALL program:
     //    CALL (timer=x0) { x1 -> x2, x3; x3 -> x1 }   -- adds x0*x1 to x2, drains x0 to 0!
@@ -301,7 +297,8 @@ fn hier_prove_never_no_reachable_consumer_and_guard_lock_and_oscillator() {
     let lean_lock = export_lean4_region_theorem(&ir_lock, &init_lock, &cert_lock);
     assert_clean_hier_lean4(&lean_lock);
     assert!(lean_lock.contains("def lockStep : Nat := 1"));
-    assert!(lean_lock.contains("lockInv_stepCall_0"));
+    assert!(lean_lock.contains("lockInv_stepCall_0") && lean_lock.contains("\n  unfold stepCall_0\n"));
+    assert!(lean_lock.contains("\n  by_cases h : t < lockStep\n") && lean_lock.contains("\n    rw [ht, runSteps_add]\n"));
 
     // 3. Genuine period-2 depth=1 CALL oscillator:
     //    CALL (timer=x0, counter=x1) { x2 -> x3 }; x1 -> x0; x3 -> x2? Wait: make a period-2 swap!
