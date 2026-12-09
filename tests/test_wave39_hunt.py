@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import os
 import unittest
 
 import blind_a4 as ba
-from blind_a4 import _v130
+from blind_a4 import _bridge, _v130
 
 _NON_TIMING_KEYS = (
     "start",
@@ -86,13 +85,13 @@ class Wave39CompactSimdTests(unittest.TestCase):
                     self.assertEqual(tuple(out_s[imap[k]] for k in range(w)), out_o, f"{name} mask={mask}")
 
     def test_opt09_scalar_1x1_chains(self) -> None:
-        if os.environ.get("BLIND_A4_FORCE_CTYPES") == "1":
-            # ctypes bridge routes synthesize_matrix to blind_synth_matrix_json (not modified in Track B)
-            return
         d0 = ba.Limits(max_deltas=0)
         with ba.Pool() as pool:
             for k, lim_ops in ((65535, 28), (12509, 24), (4095, 24)):
                 syn = ba.synthesize_matrix([[k]])
+                syn_ct = _bridge.synthesize_matrix([[k]])
+                self.assertEqual(syn["pid"], syn_ct["pid"], f"PyO3 vs ctypes PID mismatch for [[{k}]]")
+                self.assertEqual(syn["ops"], syn_ct["ops"], f"PyO3 vs ctypes ops mismatch for [[{k}]]")
                 self.assertLessEqual(len(syn["ops"]), lim_ops, f"[[{k}]]: {len(syn['ops'])} > {lim_ops}")
                 prog = pool.analyze(syn["pid"], limits=d0)
                 st = [0] * syn["width"]
