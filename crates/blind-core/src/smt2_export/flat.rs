@@ -59,6 +59,11 @@ pub fn export_smt2_theorem(
         ProofAxiom::PassLinearInvariant(pl) => {
             crate::l0::pass_polyhedron_export::build_pass_linear_smt2_spec(pl)
         }
+        ProofAxiom::ModularEpochReturn(me) => {
+            return crate::l0::modular_epoch_export::emit_smt2_modular_epoch_module(
+                ops, width, initial, sv, pid, me,
+            );
+        }
         ProofAxiom::SemigroupGrowthWitness { growth } => {
             return emit_growth_smt2(ops, width, pid, growth);
         }

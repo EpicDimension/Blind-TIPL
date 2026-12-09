@@ -362,6 +362,7 @@ fn axiom_name(axiom: &ProofAxiom) -> &'static str {
         ProofAxiom::PassModularInvariant { .. } => "PassModularInvariant",
         ProofAxiom::PeriodicAffineStride(_) => "PeriodicAffineStride",
         ProofAxiom::PassLinearInvariant(_) => "PassLinearInvariant",
+        ProofAxiom::ModularEpochReturn(_) => "ModularEpochReturn",
         ProofAxiom::SemigroupGrowthWitness { .. } => "SemigroupGrowthWitness",
     }
 }

@@ -29,8 +29,7 @@ const DETECT_BIT_HEADROOM: u64 = 512;
 const VERIFY_BIT_HEADROOM: u64 = 16_384;
 const MAX_EPOCH_JUMPS: usize = 100_000;
 
-/// Placeholder `ProofError` variant until `proof_cert.rs` adds `InvalidModularEpochCertificate`.
-const INVALID_EPOCH_ERR: ProofError = ProofError::InvalidPeriodicStrideCertificate;
+const INVALID_EPOCH_ERR: ProofError = ProofError::InvalidModularEpochCertificate;
 
 /// One symbolic mode `rho` in a verified `ModularEpochReturn` automaton.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

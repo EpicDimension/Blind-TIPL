@@ -53,6 +53,12 @@ pub fn export_lean4_theorem(ops: &[CompactOp], width: usize, initial: &[Nat], ce
             );
             s.push_str(&body);
         }
+        ProofAxiom::ModularEpochReturn(me) => {
+            let body = crate::l0::modular_epoch_export::emit_lean4_modular_epoch_body(
+                ops, width, initial, cert.stop_var, me,
+            );
+            s.push_str(&body);
+        }
         ProofAxiom::SemigroupGrowthWitness { growth } => {
             let _ = writeln!(s, "-- Exact Mandel-Simon / Weber-Seidl semigroup growth law.\ndef growthLaw : String := \"{growth}\"\ntheorem growth_law_eq : growthLaw = \"{growth}\" := rfl");
         }

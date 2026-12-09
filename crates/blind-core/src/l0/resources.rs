@@ -62,6 +62,11 @@ fn eval_general_fallback(
         )? {
             return Ok(res);
         }
+        if let Some(res) = crate::l0::modular_epoch::try_eval_modular_epoch(
+            ops, width, initial, steps, stop_variable, budget,
+        )? {
+            return Ok(res);
+        }
     }
     if enable_dynamic {
         crate::l0::dynamic::eval_l0_dynamic(ops, width, initial, steps, stop_variable, budget)

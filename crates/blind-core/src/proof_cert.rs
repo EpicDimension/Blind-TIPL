@@ -42,6 +42,9 @@ use crate::l0::periodic_stride::{
 use crate::l0::positive_regime::{
     try_prove_never_positive_regime, verify_positive_regime_cert, PositiveRegimeCert,
 };
+use crate::l0::modular_epoch::{
+    try_prove_never_modular_epoch, verify_modular_epoch_cert, ModularEpochCert,
+};
 use crate::l0::pass_polyhedron::{
     try_prove_never_pass_linear, verify_pass_linear_cert, PassLinearInvariantCert,
 };
@@ -66,6 +69,7 @@ pub enum ProofError {
     InvalidPassModularInvariant,
     InvalidPeriodicStrideCertificate,
     InvalidPassLinearCertificate,
+    InvalidModularEpochCertificate,
     InvalidGrowthWitness,
     ConsumerReachable,
 }
@@ -97,6 +101,7 @@ pub enum ProofAxiom {
     },
     PeriodicAffineStride(PeriodicAffineStrideCert),
     PassLinearInvariant(PassLinearInvariantCert),
+    ModularEpochReturn(ModularEpochCert),
     SemigroupGrowthWitness { growth: String },
 }
 
@@ -204,8 +209,10 @@ pub fn prove_never_certificate(
         ProofAxiom::GeometricSaturation(geo)
     } else if let Some(ps) = try_prove_never_periodic_stride(ops, width, initial, stop_var) {
         ProofAxiom::PeriodicAffineStride(ps)
+    } else if let Some(pl) = try_prove_never_pass_linear(ops, width, initial, stop_var) {
+        ProofAxiom::PassLinearInvariant(pl)
     } else {
-        ProofAxiom::PassLinearInvariant(try_prove_never_pass_linear(
+        ProofAxiom::ModularEpochReturn(try_prove_never_modular_epoch(
             ops, width, initial, stop_var,
         )?)
     };
@@ -392,6 +399,9 @@ pub fn verify_proof_certificate(
         }
         ProofAxiom::PassLinearInvariant(pl) => {
             verify_pass_linear_cert(ops, width, initial, sv, pl)
+        }
+        ProofAxiom::ModularEpochReturn(me) => {
+            verify_modular_epoch_cert(ops, width, initial, sv, me)
         }
         ProofAxiom::SemigroupGrowthWitness { .. } => unreachable!(),
     }
