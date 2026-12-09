@@ -370,12 +370,18 @@ def synthesize_signed_matrix(matrix, canonical: bool = False) -> dict:
 
 
 def leaf_matrix(
-    pid: int, limits: Limits | None = None, resynth: bool = False, synthesize: bool = False
+    pid: int,
+    limits: Limits | None = None,
+    resynth: bool = False,
+    synthesize: bool = False,
+    mode: str = "auto",
 ) -> dict:
     pid_i = _check_int(pid, "pid", 1)
     if limits is not None and not isinstance(limits, Limits):
         raise TypeError("limits must be Limits or None")
-
+    mode_bits = {"auto": 0, "edge_dd_v2": 2, "leaf_matrix_v1": 4}.get(mode)
+    if mode_bits is None:
+        raise ValueError("mode must be 'auto', 'edge_dd_v2', or 'leaf_matrix_v1'")
     lim_ptr = None
     if limits is not None:
         lim_c = BlindLimitsC(
@@ -385,15 +391,10 @@ def leaf_matrix(
             -1 if limits.max_children is None else limits.max_children,
         )
         lim_ptr = ctypes.byref(lim_c)
-
     nat = get_native()
     out_ptr = ctypes.c_void_p(0)
-    rc = nat.lib.blind_leaf_matrix_json(
-        str(pid_i).encode("ascii"),
-        lim_ptr,
-        1 if (resynth or synthesize) else 0,
-        ctypes.byref(out_ptr),
-    )
+    flags = (1 if (resynth or synthesize) else 0) | mode_bits
+    rc = nat.lib.blind_leaf_matrix_json(str(pid_i).encode("ascii"), lim_ptr, flags, ctypes.byref(out_ptr))
     d = _take_out_json(nat, rc, out_ptr)
     if "synthesis" in d:
         d["synthesis"]["pid"] = int(d["synthesis"]["pid"])
@@ -401,9 +402,9 @@ def leaf_matrix(
 
 
 def leaf_matrix_info(
-    pid: int, limits: Limits | None = None, resynth: bool = False, synthesize: bool = False
+    pid: int, limits: Limits | None = None, resynth: bool = False, synthesize: bool = False, mode: str = "auto"
 ) -> dict:
-    return leaf_matrix(pid, limits=limits, resynth=resynth, synthesize=synthesize)
+    return leaf_matrix(pid, limits=limits, resynth=resynth, synthesize=synthesize, mode=mode)
 
 
 def synthesize_leaf_matrix(expr: str) -> dict:
