@@ -136,3 +136,53 @@ def hunt_frontier_batch(
         fn.restype = ctypes.c_void_p
     ptr = fn(st, cnt, probes_bytes, ms, th)
     return nat.take_json(ptr)["report"]
+
+
+def _parse_arc_list(arcs: object) -> list[list[object]]:
+    if isinstance(arcs, dict):
+        return [[str(k), _check_int(v, "arc weight", 0)] for k, v in arcs.items()]
+    out: list[list[object]] = []
+    for pair in arcs:  # type: ignore[union-attr]
+        items = list(pair)
+        if len(items) != 2:
+            raise ValueError("arc entry must be (place, weight)")
+        out.append([str(items[0]), _check_int(items[1], "arc weight", 0)])
+    return out
+
+
+def lower_petri_net(places: object, transitions: object) -> dict:
+    if isinstance(places, dict):
+        p_payload = [[str(k), str(_check_int(v, "place marking", 0))] for k, v in places.items()]
+    else:
+        p_payload = []
+        for pair in places:  # type: ignore[union-attr]
+            items = list(pair)
+            if len(items) != 2:
+                raise ValueError("place entry must be (name, marking)")
+            p_payload.append([str(items[0]), str(_check_int(items[1], "place marking", 0))])
+
+    t_payload: list[dict] = []
+    for idx, tr in enumerate(transitions):  # type: ignore[arg-type]
+        if isinstance(tr, dict):
+            name = f"T{idx}" if tr.get("name") is None else str(tr["name"])
+            ins = _parse_arc_list(tr.get("inputs", ()))
+            outs = _parse_arc_list(tr.get("outputs", ()))
+        else:
+            items = list(tr)
+            if len(items) != 3:
+                raise ValueError("transition must be (name, inputs, outputs) or dict")
+            name = str(items[0])
+            ins = _parse_arc_list(items[1])
+            outs = _parse_arc_list(items[2])
+        t_payload.append({"name": name, "inputs": ins, "outputs": outs})
+
+    nat = get_native()
+    fn = nat.lib.blind_lower_petri_net_json
+    if fn.argtypes is None:
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        fn.restype = ctypes.c_void_p
+    ptr = fn(
+        json.dumps(p_payload).encode("utf-8"),
+        json.dumps(t_payload).encode("utf-8"),
+    )
+    return nat.take_json(ptr)["lowered"]
