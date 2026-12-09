@@ -15,6 +15,7 @@ pub mod pair;
 pub mod parametric_util;
 pub mod periodic_block;
 pub mod periodic_orbit;
+pub mod periodic_stride;
 pub mod phase;
 pub mod plan;
 pub mod poly_roots;
@@ -75,6 +76,11 @@ pub use periodic_block::{
 pub use periodic_orbit::{
     try_prove_never_periodic_orbit, verify_periodic_orbit_cert, PeriodicOrbitCert,
     MAX_PERIODIC_PERIOD, MAX_PERIODIC_PREFIX,
+};
+pub use periodic_stride::{
+    try_eval_periodic_stride, try_prove_never_periodic_stride, verify_periodic_stride_cert,
+    DeltaBranch, PeriodicAffineStrideCert, StrideOpChoice, MAX_STRIDE_OPS, MAX_STRIDE_PERIOD,
+    MAX_STRIDE_PREFIX, MAX_STRIDE_WIDTH,
 };
 pub use phase::eval_l0_collaborative;
 pub use plan::{DeltaPlan, DormantPlan, L0Plan, L0PlanExt, L0PlanKind, PostPass1};

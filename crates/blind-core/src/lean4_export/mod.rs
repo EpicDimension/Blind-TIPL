@@ -17,6 +17,7 @@ use crate::l0::tropical_octagon::{step_pass_octagon, OctagonDbm, OctagonNeverCer
 use crate::literal::{exec_op_nat, step_ops_nat};
 use crate::proof_cert::{ProofAxiom, ProofCertificate};
 
+pub mod axioms_ext;
 pub mod hier;
 pub use hier::export_lean4_region_theorem;
 
@@ -41,6 +42,7 @@ pub fn export_lean4_theorem(ops: &[CompactOp], width: usize, initial: &[Nat], ce
             residue,
             support_zero_mask,
         } => ctx.emit_pass_modular(&mut s, *modulus, *residue, *support_zero_mask),
+        ProofAxiom::PeriodicAffineStride(ps) => axioms_ext::emit_periodic_stride(&ctx, &mut s, ps),
         ProofAxiom::SemigroupGrowthWitness { growth } => {
             let _ = writeln!(s, "-- Exact Mandel-Simon / Weber-Seidl semigroup growth law.\ndef growthLaw : String := \"{growth}\"\ntheorem growth_law_eq : growthLaw = \"{growth}\" := rfl");
         }
@@ -50,12 +52,12 @@ pub fn export_lean4_theorem(ops: &[CompactOp], width: usize, initial: &[Nat], ce
 }
 
 #[derive(Clone, Copy)]
-struct LeanCtx<'a> { ops: &'a [CompactOp], width: usize, initial: &'a [Nat], sv: usize }
+pub(super) struct LeanCtx<'a> { pub(super) ops: &'a [CompactOp], pub(super) width: usize, pub(super) initial: &'a [Nat], pub(super) sv: usize }
 #[derive(Clone, Copy, Debug)]
 enum OpBranch { Unchanged, FireOne(usize), FireDelta(usize, usize) }
 struct CompInfo { in_comp_op: Vec<bool>, in_comp_var: Vec<bool>, ro_guards: Vec<usize>, never_src_mask: u8 }
 
-fn dedup_guards(op: &CompactOp) -> Vec<usize> {
+pub(super) fn dedup_guards(op: &CompactOp) -> Vec<usize> {
     let mut out = Vec::new();
     for &g in op.guard_slice() { if !out.contains(&(g as usize)) { out.push(g as usize); } }
     out
@@ -168,7 +170,7 @@ impl LeanCtx<'_> {
         let _ = writeln!(s, "theorem checkPrefixPos_sound (k : Nat) (st : State) (h : checkPrefixPos k st = true)\n    (t : Nat) (ht : t < k) : (runSteps t st).x{sv} > 0 := by\n  induction k generalizing st t with\n  | zero => omega\n  | succ m ih =>\n    simp only [checkPrefixPos] at h\n    split at h\n    · cases t with\n      | zero => assumption\n      | succ t' => exact ih (stepPass st) h t' (by omega)\n    · cases h\n");
     }
 
-    fn emit_prefix_pos(&self, s: &mut String, p_expr: &str) {
+    pub(super) fn emit_prefix_pos(&self, s: &mut String, p_expr: &str) {
         self.emit_prefix_pos_defs(s);
         let _ = writeln!(s, "theorem prefix_pos (t : Nat) (ht : t < {p_expr}) : (runSteps t initState).x{} > 0 :=\n  checkPrefixPos_sound {p_expr} initState (by decide) t ht\n", self.sv);
     }
