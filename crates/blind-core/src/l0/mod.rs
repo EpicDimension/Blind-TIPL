@@ -33,6 +33,7 @@ mod returns_loops;
 pub mod scc_dag;
 pub mod seq_synth;
 pub mod seq_synth_hier;
+pub mod seq_synth_quasi;
 pub mod simd_census;
 pub mod tropical_octagon;
 
@@ -122,7 +123,15 @@ pub use seq_synth::{
     infer_minimal_cfinite_recurrence, synthesize_program_for_sequence, SeqSynthMethod,
     SynthesizedSequenceProgram,
 };
-pub use seq_synth_hier::{infer_linear_multiplicative_recurrence, try_synthesize_prec_call_loop};
+pub use seq_synth_hier::{
+    infer_linear_multiplicative_recurrence, infer_rational_p_recurrence, infer_stern_diatomic,
+    try_synthesize_prec_call_loop, try_synthesize_prec_rational_call,
+    try_synthesize_stern_diatomic_call,
+};
+pub use seq_synth_quasi::{
+    build_quasi_pascal_matrix, infer_quasi_polynomial_diffs,
+    try_synthesize_quasi_polynomial_pascal,
+};
 pub use simd_census::{run_l0_simd_census, SimdCensusSummary};
 pub use tropical_octagon::{
     find_inductive_dominant_deltas, step_pass_octagon, try_prove_never_octagon,
