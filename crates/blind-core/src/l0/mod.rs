@@ -37,6 +37,7 @@ pub mod seq_synth_hier;
 pub mod seq_synth_quasi;
 pub mod simd_census;
 pub mod sink_slice;
+pub mod skolem_signed;
 pub mod tropical_octagon;
 
 pub use bounds::{
