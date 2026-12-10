@@ -336,7 +336,14 @@ struct CachedPascalTemplate {
     out_enc: usize,
 }
 
-static PASCAL_TEMPLATES: [OnceLock<Option<CachedPascalTemplate>>; 4] = [
+/// Maximum polynomial degree synthesized via exact Pascal forward-difference TIPL construction.
+pub const MAX_PASCAL_DEGREE: usize = 8;
+
+static PASCAL_TEMPLATES: [OnceLock<Option<CachedPascalTemplate>>; MAX_PASCAL_DEGREE] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
     OnceLock::new(),
     OnceLock::new(),
     OnceLock::new(),
@@ -423,9 +430,36 @@ fn verify_cached_pascal(
     })
 }
 
-/// Try exact non-negative forward finite-difference Pascal/unipotent synthesis (`deg 1..=4`).
-/// Captures ALL polynomials with non-negative forward differences: `n`, `n^2`, `n^3`, `triangular(n)`,
-/// `a*n^2 + b*n + c` (`a, b, c >= 0`), etc.!
+/// Build an exact `(shift + deg + 1) x (shift + deg + 1)` non-negative shift+Pascal matrix:
+/// - rows `0..shift` shift `seq[0] <- seq[1] <- ... <- seq[shift]`,
+/// - rows `shift..=shift+deg` apply the upper-bidiagonal Pascal forward-difference matrix `U_{deg+1}`.
+fn build_shifted_pascal_matrix(shift: usize, deg: usize) -> NatMatrix {
+    let dim = shift + deg + 1;
+    let mut data = vec![Nat::ZERO; dim * dim];
+    for i in 0..shift {
+        data[i * dim + (i + 1)] = Nat::ONE;
+    }
+    for k in 0..=deg {
+        let r = shift + k;
+        data[r * dim + r] = Nat::ONE;
+        if k < deg {
+            data[r * dim + (r + 1)] = Nat::ONE;
+        }
+    }
+    NatMatrix::from_dense(dim, dim, data)
+}
+
+/// Try exact Pascal forward-difference polynomial synthesis (`deg 1..=8`, zero floats).
+///
+/// Computes exact `SignedInt` forward differences up to degree 8 (requiring `seq.len() >= deg + 3`
+/// so at least two consecutive `(deg + 1)`-th differences vanish identically).
+/// - When all initial differences `Delta^0 seq[0], ..., Delta^deg seq[0]` are non-negative (true
+///   for EVERY Ehrhart polynomial of a lattice polytope by Stanley's non-negativity theorem, plus
+///   `n^d`, `C(n+d, d)`, Birkhoff `B_4` / `M_4`, etc.), compiles via the cached `U_{deg+1}` Pascal
+///   D0 template!
+/// - When low-order initial differences dip negative near `n = 0` but become all non-negative at a
+///   small shift `1 <= shift <= 4` (with `seq.len() >= shift + deg + 3`), compiles an exact
+///   non-negative shift-register + Pascal D0 matrix.
 fn try_synthesize_polynomial_pascal(
     seq: &[Nat],
     max_ops: Option<usize>,
@@ -433,43 +467,46 @@ fn try_synthesize_polynomial_pascal(
     if seq.len() < 4 {
         return None;
     }
-    let mut init_diffs: Vec<Nat> = Vec::with_capacity(5);
-    init_diffs.push(seq[0].clone());
-    let mut prev: Vec<Nat> = Vec::with_capacity(seq.len() - 1);
-    for w in seq.windows(2) {
-        prev.push(w[1].sub_checked(&w[0])?);
-    }
-    init_diffs.push(prev[0].clone());
+    let mut rows: Vec<Vec<SignedInt>> = Vec::with_capacity(MAX_PASCAL_DEGREE + 1);
+    rows.push(seq.iter().map(SignedInt::from_nat).collect());
 
-    for deg in 1..=4usize {
+    for deg in 1..=MAX_PASCAL_DEGREE {
         if seq.len() < deg + 3 {
             break;
         }
-        let mut next: Vec<Nat> = Vec::with_capacity(prev.len() - 1);
-        let mut all_zero = true;
+        let prev = rows.last().unwrap();
+        let mut cur: Vec<SignedInt> = Vec::with_capacity(prev.len() - 1);
         for w in prev.windows(2) {
-            let d = w[1].sub_checked(&w[0])?;
-            if !d.is_zero() {
-                all_zero = false;
-            }
-            next.push(d);
+            cur.push(w[1].sub_ref(&w[0]));
         }
-        if all_zero {
-            let dim = deg + 1;
+        rows.push(cur);
+
+        // Check whether `Delta^{deg+1} == 0` identically across all `seq.len() - deg - 1 >= 2` terms.
+        let top = rows.last().unwrap();
+        let all_zero = top.windows(2).all(|w| w[0] == w[1]);
+        if !all_zero {
+            continue;
+        }
+        // Leading forward difference `Delta^deg` is constant; if non-positive, it cannot stay
+        // non-negative as a degree-`deg` polynomial (or has strictly smaller degree already handled).
+        if !top[0].is_positive() {
+            return None;
+        }
+
+        // Case 1: Zero-shift direct Pascal `U_{deg+1}` (all `Delta^k seq[0] >= 0`).
+        let dim = deg + 1;
+        if rows.iter().all(|r| !r[0].is_negative()) {
+            let init_diffs: Vec<Nat> = rows
+                .iter()
+                .map(|r| r[0].to_nat().unwrap_or(Nat::ZERO))
+                .collect();
             if let Some(tpl) = get_pascal_template(deg) {
                 if max_ops.is_none_or(|cap| tpl.ops_count <= cap) {
                     if let Some(res) = verify_cached_pascal(tpl, &init_diffs[..dim], seq, deg) {
                         return Some(res);
                     }
                 } else {
-                    let mut data = vec![Nat::ZERO; dim * dim];
-                    for i in 0..dim {
-                        data[i * dim + i] = Nat::ONE;
-                        if i + 1 < dim {
-                            data[i * dim + (i + 1)] = Nat::ONE;
-                        }
-                    }
-                    let mat = NatMatrix::from_dense(dim, dim, data);
+                    let mat = build_shifted_pascal_matrix(0, deg);
                     if let Some(res) = compile_and_verify_matrix(
                         &mat,
                         &init_diffs[..dim],
@@ -483,9 +520,35 @@ fn try_synthesize_polynomial_pascal(
                     }
                 }
             }
+            return None;
         }
-        init_diffs.push(next[0].clone());
-        prev = next;
+
+        // Case 2: Signed initial differences at `n = 0` that stabilize to all non-negative at
+        // a small prefix shift `1 <= shift <= 4` (with strictly overdetermined tail).
+        for shift in 1..=4usize {
+            if seq.len() < shift + deg + 3 {
+                break;
+            }
+            if rows.iter().all(|r| r.len() > shift && !r[shift].is_negative()) {
+                let mut init_p: Vec<Nat> = seq[..shift].to_vec();
+                for r in &rows {
+                    init_p.push(r[shift].to_nat().unwrap_or(Nat::ZERO));
+                }
+                let mat = build_shifted_pascal_matrix(shift, deg);
+                if let Some(res) = compile_and_verify_matrix(
+                    &mat,
+                    &init_p,
+                    0,
+                    seq,
+                    SeqSynthMethod::PolynomialPascalDag { degree: deg },
+                    None,
+                    max_ops,
+                ) {
+                    return Some(res);
+                }
+            }
+        }
+        return None;
     }
     None
 }
