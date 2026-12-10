@@ -14,6 +14,7 @@ use smallvec::SmallVec;
 use std::sync::OnceLock;
 
 mod inspect_py;
+mod its;
 mod pool;
 mod succinct_py;
 mod synth;
@@ -619,6 +620,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(inspect_py::cone_densities, m)?)?;
     m.add_function(wrap_pyfunction!(inspect_py::simd_census_l0, m)?)?;
     m.add_function(wrap_pyfunction!(inspect_py::lower_petri_net, m)?)?;
+    m.add_function(wrap_pyfunction!(its::verify_its, m)?)?;
     m.add_function(wrap_pyfunction!(synth::hunt_frontier_batch, m)?)?;
     m.add_function(wrap_pyfunction!(succinct_py::build_succinct_store, m)?)?;
     m.add_function(wrap_pyfunction!(succinct_py::behavioral_hash, m)?)?;

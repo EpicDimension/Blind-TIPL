@@ -42,6 +42,7 @@ __all__ = [
     "synthesize_sequence",
     "synthesize_signed_matrix",
     "translate",
+    "verify_its",
 ]
 
 
@@ -81,6 +82,7 @@ if _core_mod is not None:
     synthesize_sequence = _core_mod.synthesize_sequence
     synthesize_signed_matrix = _core_mod.synthesize_signed_matrix
     translate = _core_mod.translate
+    verify_its = _core_mod.verify_its
 else:
     from ._bridge import (
         AnalyzedProgram,
@@ -110,6 +112,7 @@ else:
         prove_never,
         simd_census_l0,
         synthesize_sequence,
+        verify_its,
     )
 
 from .search import SequenceAtlas, search_sequence  # noqa: E402

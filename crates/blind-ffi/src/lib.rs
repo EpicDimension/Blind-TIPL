@@ -14,6 +14,8 @@ pub mod fast;
 pub use fast::*;
 pub mod inspect_ffi;
 pub use inspect_ffi::*;
+pub mod its;
+pub use its::*;
 pub mod succinct_ffi;
 pub use succinct_ffi::*;
 pub mod synth;
