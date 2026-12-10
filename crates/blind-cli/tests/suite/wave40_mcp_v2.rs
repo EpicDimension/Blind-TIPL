@@ -148,7 +148,7 @@ fn mcp_v2_resources_and_13_tools_contract() {
     let bad_uri = mcp.rpc("resources/read", json!({ "uri": "blind://does/not_exist" }));
     assert_eq!(bad_uri["error"]["code"], -32602);
 
-    // 4. tools/list -> all 18 exact tool names
+    // 4. tools/list -> all 22 exact tool names
     let tlist = mcp.rpc("tools/list", json!({}));
     let names: Vec<&str> = tlist["result"]["tools"]
         .as_array()
@@ -156,7 +156,7 @@ fn mcp_v2_resources_and_13_tools_contract() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(names.len(), 18);
+    assert_eq!(names.len(), 22);
     for exp in [
         "blind_evaluate", "blind_first_zero", "blind_inspect", "blind_search_sequence",
         "blind_census", "blind_synth_matrix", "blind_prove_never", "blind_synthesize_sequence",
@@ -164,6 +164,8 @@ fn mcp_v2_resources_and_13_tools_contract() {
         "blind_hunt_frontier", "blind_export_formal", "blind_verify_its",
         "blind_verify_qdq_int8", "blind_decide_skolem",
         "blind_synthesize_mcm_shl", "blind_synthesize_gf2_xor",
+        "blind_build_universal_l0", "blind_ehrhart_hrep",
+        "blind_census_depth1", "blind_fuse_relays",
     ] {
         assert!(names.contains(&exp), "missing MCP tool {exp}");
     }

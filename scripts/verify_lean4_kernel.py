@@ -1,10 +1,10 @@
-"""Live real-kernel Lean 4 verifier across ALL Blind proof families (45 certificates).
+"""Live real-kernel Lean 4 verifier across ALL Blind proof families (61 certificates).
 
 Discovers `lean` (PATH and `C:\\Users\\bvidd\\.elan\\bin\\lean.exe`), generates Lean 4
-certificates spanning every flat, hierarchical, parametric, Comparator-split, Petri,
-NondetIts, and BB(6) holdout family, audits ZERO `axiom`/`sorry`/`admit`/Mathlib, runs
-the real Lean 4 kernel in a temporary directory, prints a summary table, and exits 0 iff
-100% PASS (`>= 30/30`).
+certificates spanning every flat, hierarchical, compositional ITS, parametric, Comparator-split,
+Petri, NondetIts, BlindUniversal, BlindCircuit, BlindQdq, and BB bridge family, audits ZERO
+`axiom`/`sorry`/`admit`/Mathlib, runs the real Lean 4 kernel in a temporary directory, prints a
+summary table, and exits 0 iff 100% PASS (`>= 60/60`).
 """
 
 from __future__ import annotations
@@ -22,13 +22,16 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = Path(__file__).resolve().parent
 PYTHON_DIR = REPO_ROOT / "python"
-if str(PYTHON_DIR) not in sys.path:
-    sys.path.insert(0, str(PYTHON_DIR))
+for _p in (str(PYTHON_DIR), str(SCRIPTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import blind_tipl as ba  # noqa: E402
 from blind_tipl import Call, Limits, prove_never  # noqa: E402
 from blind_tipl.bb_bridge import BB_MINI_SUITE, prove_tm_holdout_nonhalt  # noqa: E402
+from lean4_corpus_v180 import build_v180_cases  # noqa: E402
 
 L0 = Limits(max_depth=0)
 FORBIDDEN_TOKENS = (
@@ -324,7 +327,7 @@ def _build_its_cases() -> list[LeanCertCase]:
 
 
 def build_certificate_corpus(*, quick: bool = False) -> list[LeanCertCase]:
-    """Generate 45 Lean 4 formal certificates spanning every proof family in Blind."""
+    """Generate 61 Lean 4 formal certificates spanning every proof family in Blind v1.8.0."""
     cases: list[LeanCertCase] = []
 
     # 1. Flat FarkasDual (2)
@@ -679,6 +682,9 @@ def build_certificate_corpus(*, quick: bool = False) -> list[LeanCertCase]:
             raise RuntimeError(f"bb_bridge failed to prove {key}: {cert['status']}")
         cases.append(LeanCertCase(name=f"bb48_{key}", family=fam, lean_src=cert["lean4"], quick=is_q))
 
+    # 19-23. Wave 49-52 v1.8.0 Exporters (BlindUniversal, HierarchicalItsSummary, BlindCircuit, BlindQdq, bb_bridge v2)
+    cases.extend(build_v180_cases(LeanCertCase, _prove_flat_case, _encode_and_prove))
+
     if quick:
         return [c for c in cases if c.quick]
     return cases
@@ -795,7 +801,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     passed = sum(1 for r in results if r.passed)
-    min_required = 1 if args.quick else 30
+    min_required = 1 if args.quick else 60
     if passed == len(results) and passed >= min_required:
         return 0
     return 1

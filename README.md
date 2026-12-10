@@ -2,13 +2,20 @@
 
 > **The Integer Programming Language (TIPL) — Speed, with Memory as the final word.**
 
-Blind (`v1.7.2`) is a high-performance `MIT OR Apache-2.0` Rust + Python (`blind-tipl`) engine for compiling, analyzing, accelerating, proving, synthesizing, and caching programs encoded under the immutable `pid-tree-v1` bijection and the `.xd` textual language.
+Blind (`v1.8.0`) is a high-performance `MIT OR Apache-2.0` Rust + Python (`blind-tipl`) engine for compiling, analyzing, accelerating, proving, synthesizing, and caching programs encoded under the immutable `pid-tree-v1` bijection and the `.xd` textual language.
 
 Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter-machine tree operating on $\mathbb{N}^W$. Blind executes those programs at astronomical horizons ($T = 10^{12}$ and beyond) without losing exactness, certifies non-termination with standalone zero-`axiom` Lean 4 proofs and pure-`LIA` SMT-LIB2 (`z3`) verification scripts, bounds RAM via content-addressed structural interning, and persists durable mathematical facts to SQLite WAL v5 and zero-copy `BLNDSUCC` mmap snapshots.
 
 ---
 
-## Highlights in `v1.7.1` / `v1.7.0`
+## Highlights in `v1.8.0`
+
+- **Constructive Guardless `L0` Universality & Fast-Path L0 Architecture (Wave 49):** Added `build_universal_l0` (53-state, 7-register Universal FRACTRAN Minsky compiler to one fixed guardless `L0` PID with zero-`axiom` Lean 4.36.0 `BlindUniversal` soundness proofs), sound $O(\text{ops})$ `MonotoneSubTuring` vs `ZeroTestCapable` classification, `fuse_relays` internal IR reduction, `QuotientCache`, and 4-stage `MacroStep` screening.
+- **Compositional `depth >= 1` Hierarchical Verification (`CALL -> blind-its`, Wave 50):** Added `ProofAxiom::HierarchicalItsSummary` (`DeadCall`, `SingleStepCall`, `AffineDrainCall`, `DivModCall`) with live Lean 4.36.0 + pure-`LIA` SMT-LIB2 proofs and deterministic `census_depth1_frontier`.
+- **`blind-circuit` v2 & `blind-ehrhart` Exact H-Rep Engine (Wave 51):** Upgraded `synthesize_gf2_xor` to `u128` (`cols <= 128`, Whirlpool `64x64`, Tellegen transposition, XZL lookahead, exact Kraft `max_depth`, and `BlindCircuit` Lean 4.36.0 equivalence proofs for both `GF(2)` XOR and MCM/SHL); added standalone `crates/blind-ehrhart` (`ehrhart_hrep`: exact zero-float Barvinok H-rep Ehrhart polynomials/quasi-polynomials, Normaliz `.in` parser, Birkhoff `B_4` in `< 50 ms`, Magic Squares `M_3`, and Ehrhart-Macdonald reciprocity).
+- **Zero-Axiom `BlindQdq` Lean 4.36.0, Hankel `F_p` `seq_synth` deg `<= 10`, `blind_discover`, `bb_bridge` v2 & 22 MCP Tools (Wave 52):** Added `verify_qdq_int8(..., lean4=True)` (`BlindQdq` IBP + BaB Lean 4.36.0 proofs), Hankel `F_p` fast screening + deg `<= 10` `seq_synth`, universal auto-detecting `blind_discover` across 7 formats, `bb_bridge.infer_inductive_tape_rules`, **22 MCP tools + 5 resources**, and **61/61 live Lean 4.36.0 kernel-verified theorems** with 100% PyO3 == `BLIND_FORCE_CTYPES=1` parity.
+
+### Previous `v1.7.x` Highlights
 
 - **Build & Tooling Infrastructure (`v1.7.1`):** Extracted `blind-its` and `blind-circuit` into independent workspace crates (`blind_core::{its, circuit}` re-exports preserved), consolidated 59 integration test executables into 3 unified `tests/suite.rs` link targets, added `[profile.fast-test]` (`opt-level=1`, `sccache`-friendly), and tuned `scripts/verify_lean4_kernel.py` parallel workers (`min(12, cpu_count)`).
 
@@ -28,13 +35,14 @@ Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter
   [6] blind-py & blind-ffi    ── GIL-free PyO3 `_core` (`memoryview`/NumPy batches, `SuccinctStore`, `hunt_frontier_batch`, BigInt),
                                  panic-safe C ABI (`cdylib`) fallback (`BLIND_FORCE_CTYPES=1`)
   [5] blind-cli               ── `decode`, `translate`, `eval`, `inspect`, `prove` (`--lean4`/`--smt2`), `search-seq`, `store`,
-                                 `mcp` (18 tools + 5 resources), lazy `DiskWindow` `repl`, parallel/SIMD `census`, `synth-matrix`, `leaf-matrix`, `ui`
+                                 `mcp` (22 tools + 5 resources), lazy `DiskWindow` `repl`, parallel/SIMD `census`, `synth-matrix`, `leaf-matrix`, `ui`
   [4] blind-store             ── Versioned SQLite WAL v5 (`pid_index`, `reverse_pids`, `d0_entries`, `hier_entries`, `DiskWindow`),
                                  `SequenceAtlas`, zero-copy mmap `BLNDSUCC` `SuccinctStore` + 128-bit `behavioral_hash`
-  [3] blind-core              ── L0 phase/bounds/cone-unroll/Axioms 8–16/SinkProjected/octagons/Ehrhart 2.0/AVX2 SIMD/signed Skolem LRS,
-                                 zero-`axiom` Lean 4.36.0 (flat + `depth>=1` + Comparator split) & pure-`LIA` SMT-LIB2, `seq_synth` (deg<=8),
-                                 `its/` (`NondetIts`), `circuit/` (MCM/SHL + GF(2) XOR), `d0/` (`EdgeDd` v3 `rel<=256`, signed `INT8 QDQ`),
-                                 Hierarchy alpha-quotient/WCC-split/k-idempotent/L2+ replay/date-only `STOP`, `Pool::inspect`
+  [3] blind-core + satellites ── L0 universal/relay-fusion/Axioms 8–16/SinkProjected/Ehrhart 2.0/AVX2 SIMD/signed Skolem LRS,
+                                 `blind-ehrhart` (Barvinok H-rep/Normaliz `.in`), `blind-its` (`NondetIts`), `blind-circuit` v2 (`cols<=128`),
+                                 zero-`axiom` Lean 4.36.0 (`61/61`: `BlindCert`, `BlindIts`, `BlindUniversal`, `BlindCircuit`, `BlindQdq`),
+                                 `seq_synth` (Hankel `F_p` deg `<= 10`), `d0/` (`EdgeDd` v3 `rel<=256`, signed `INT8 QDQ`),
+                                 Hierarchy compositional `CALL -> blind-its` (`HierarchicalItsSummary`) + `Pool::inspect`
   [2] blind-ir                ── Canonical `RegionIr` + `IrHash`, rank-4 coexistence pruning, dead-at-cut, reservoir closure
   [1] blind-codec + bigint    ── Immutable `pid-tree-v1` bijection + `SmallNat` (`u64` inline -> `BigUint`) + `BitBudget`
 ```

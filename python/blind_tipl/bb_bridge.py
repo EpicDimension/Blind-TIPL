@@ -822,6 +822,137 @@ BB_MINI_SUITE: dict[str, dict[str, Any]] = {
     },
 }
 
+def _trace_from_tm(tm: TuringMachine, max_steps: int) -> tuple[list[dict[str, int]], str]:
+    """Extract a concrete macro-epoch tape-counter trace from a `TuringMachine`."""
+    det = detect_tm_cycle(tm, max_steps=max_steps)
+    if isinstance(det, Halted):
+        return [], "halted"
+    tape: dict[int, int] = {}
+    state, head, ones, min_pos, max_pos = 0, 0, 0, 0, 0
+    is_cyc = isinstance(det, PeriodicCycle | TranslatedCycler)
+    start_s, period = (det.start_step, det.period) if is_cyc else (0, 0)
+    target_steps = min(max_steps, start_s + max(period * 6, 64)) if period > 0 else max_steps
+    epoch_trace: list[dict[str, int]] = []
+    ext_trace: list[dict[str, int]] = []
+    for step in range(target_steps + 1):
+        if period > 0 and step >= start_s and (step - start_s) % period == 0:
+            epoch_trace.append(
+                {"ones": ones, "span": max_pos - min_pos + 1, "epoch": (step - start_s) // period + 1}
+            )
+        if step == target_steps:
+            break
+        sym = tape.get(head, 0)
+        tr = tm.table[state][sym]
+        if tr.next_state is None:
+            return [], "halted"
+        if tr.write != sym:
+            ones += (1 if tr.write == 1 else 0) - (1 if sym == 1 else 0)
+            if tr.write == 0:
+                tape.pop(head, None)
+            else:
+                tape[head] = tr.write
+        head += tr.move
+        state = tr.next_state
+        if head < min_pos or head > max_pos:
+            min_pos, max_pos = min(min_pos, head), max(max_pos, head)
+            ext_trace.append({"left_ext": -min_pos, "right_ext": max_pos, "ones": ones})
+    return (epoch_trace if len(epoch_trace) >= 3 else ext_trace[-8:]), det.status
+
+
+def infer_inductive_tape_rules(
+    tm_or_trace: str | TuringMachine | Sequence[Any] | Mapping[str, Any],
+    *,
+    max_steps: int = 2_000,
+    smt2: bool = True,
+    lean4: bool = True,
+) -> dict[str, Any]:
+    """Automatically infer inductive counter-macro ITS rules from a TM or concrete trace
+    and certify non-halting via `blind_tipl.verify_its(..., smt2=..., lean4=...)`.
+    """
+    unsafe_override: Sequence[Mapping[str, Any]] | None = None
+    source_kind, tm_spec = "trace", None
+    if isinstance(tm_or_trace, str | TuringMachine):
+        tm = parse_bb_tm(tm_or_trace) if isinstance(tm_or_trace, str) else tm_or_trace
+        tm_spec = tm.spec
+        raw_trace, source_kind = _trace_from_tm(tm, max_steps)
+        if source_kind == "halted":
+            return {
+                "source_kind": "halted", "tm": tm_spec, "inferred_rules": [],
+                "proven_nonhalt": False, "status": "halted",
+                "its_spec": None, "certificate": None, "smt2": None, "lean4": None,
+            }
+    elif isinstance(tm_or_trace, Mapping):
+        if "tm" in tm_or_trace and "trace" not in tm_or_trace:
+            return infer_inductive_tape_rules(
+                str(tm_or_trace["tm"]), max_steps=max_steps, smt2=smt2, lean4=lean4
+            )
+        raw_trace = list(tm_or_trace.get("trace", ()))
+        unsafe_override = tm_or_trace.get("unsafe_query")
+        tm_spec = tm_or_trace.get("tm")
+    elif isinstance(tm_or_trace, Sequence):
+        raw_trace = list(tm_or_trace)
+    else:
+        raise TypeError("tm_or_trace must be a TM string, TuringMachine, trace sequence, or mapping")
+
+    if len(raw_trace) < 2:
+        raise ValueError("need at least 2 trace snapshots to infer inductive counter-macro rules")
+    if isinstance(raw_trace[0], Mapping):
+        var_names = [str(k) for k in raw_trace[0].keys()]
+        rows = [[int(snap[k]) for k in var_names] for snap in raw_trace]
+    else:
+        var_names = [f"c{i}" for i in range(len(raw_trace[0]))]
+        rows = [[int(v) for v in snap] for snap in raw_trace]
+    if not var_names:
+        raise ValueError("trace snapshots must have at least one counter variable")
+
+    delta_mins: dict[tuple[int, ...], list[int]] = {}
+    for prev, nxt in zip(rows, rows[1:]):
+        if len(nxt) != len(var_names):
+            raise ValueError("all trace snapshots must have identical counter arity")
+        delta = tuple(b - a for a, b in zip(prev, nxt))
+        delta_mins[delta] = (
+            list(prev) if delta not in delta_mins else [min(lo, cur) for lo, cur in zip(delta_mins[delta], prev)]
+        )
+
+    inferred_rules = [
+        {
+            "name": f"inferred_macro_{idx}",
+            "guard_ge": {v: max(0, lo) for v, lo in zip(var_names, mins)},
+            "delta": {v: d for v, d in zip(var_names, delta)},
+        }
+        for idx, (delta, mins) in enumerate(delta_mins.items())
+    ]
+    init_map = {v: val for v, val in zip(var_names, rows[0])}
+    if unsafe_override is not None:
+        unsafe_query = list(unsafe_override)
+    else:
+        deltas_list = list(delta_mins.keys())
+        pos_idx = next(
+            (i for i in range(len(var_names)) if rows[0][i] >= 1 and all(d[i] >= 0 for d in deltas_list)),
+            None,
+        )
+        if pos_idx is not None:
+            unsafe_query = [{"ineqs": [({var_names[pos_idx]: 1}, 0)]}]
+        elif len(var_names) >= 2 and deltas_list[0][0] != 0:
+            a0, b0 = deltas_list[0][1], -deltas_list[0][0]
+            inv0 = a0 * rows[0][0] + b0 * rows[0][1]
+            if all(a0 * d[0] + b0 * d[1] == 0 for d in deltas_list):
+                unsafe_query = [{"ineqs": [({var_names[0]: a0, var_names[1]: b0}, inv0 - 1)]}]
+            else:
+                unsafe_query = [{"ineqs": [({var_names[0]: 1}, -1)]}]
+        else:
+            unsafe_query = [{"ineqs": [({var_names[0]: 1}, -1)]}]
+
+    its_spec = compile_accelerated_rules_to_its(inferred_rules, init_map, unsafe_query, vars=var_names)
+    rep = ba.verify_its(its_spec, smt2=smt2, lean4=lean4)
+    return {
+        "source_kind": source_kind, "tm": tm_spec, "vars": var_names, "init": init_map,
+        "trace_len": len(rows), "inferred_rules": inferred_rules, "its_spec": its_spec,
+        "status": rep["status"], "proven_nonhalt": rep["status"] == "safe",
+        "certificate": rep["certificate"], "smt2": rep["smt2"], "lean4": rep["lean4"],
+    }
+
+
 __all__ = [
     "BB_MINI_SUITE",
     "Halted",
@@ -833,6 +964,7 @@ __all__ = [
     "TuringMachine",
     "compile_accelerated_rules_to_its",
     "detect_tm_cycle",
+    "infer_inductive_tape_rules",
     "parse_bb_tm",
     "prove_tm_holdout_nonhalt",
     "simulate_tm",

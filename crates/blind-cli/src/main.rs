@@ -3,6 +3,7 @@ mod mcp;
 mod mcp_research;
 mod mcp_resources;
 mod mcp_v170;
+mod mcp_v180;
 mod prove_cmd;
 mod repl;
 mod search_cmd;

@@ -378,6 +378,7 @@ fn axiom_name(axiom: &ProofAxiom) -> &'static str {
         ProofAxiom::PassLinearInvariant(_) => "PassLinearInvariant",
         ProofAxiom::ModularEpochReturn(_) => "ModularEpochReturn",
         ProofAxiom::SinkProjected { .. } => "SinkProjected",
+        ProofAxiom::HierarchicalItsSummary(_) => "HierarchicalItsSummary",
         ProofAxiom::SemigroupGrowthWitness { .. } => "SemigroupGrowthWitness",
     }
 }

@@ -3,6 +3,24 @@
 All notable changes to **Blind-A4** are documented in this file.
 Measured gate numbers and head-to-head comparisons are maintained in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
+## [1.8.0] - 2026-12-10
+
+Waves 49–52: Constructive Guardless `L0` Universality, Fast-Path `RelayFusion` & `MonotoneSubTuring`, Compositional `depth >= 1` `CALL -> blind-its` Proofs, `blind-circuit` v2 (`u128` `cols <= 128` + `BlindCircuit` Lean 4.36.0), `blind-ehrhart` Exact H-Rep Barvinok Engine, `BlindQdq` Lean 4.36.0, Hankel `F_p` `seq_synth` deg `<= 10`, Universal `blind_discover`, `bb_bridge` v2, 22 MCP Tools & `61/61` Live Lean 4.36.0 Kernel Verification.
+
+- **Wave 49 — Constructive Guardless `L0` Universality & Fast-Path L0 Architecture:**
+  - Added `blind_core::l0::universal_l0` (`build_universal_l0`, `compile_minsky_to_l0`, `export_lean4_jzdec_soundness`) compiling a 53-state, 7-register Universal FRACTRAN Minsky machine into a single guardless `L0` PID with zero-`axiom` Lean 4.36.0 (`namespace BlindUniversal`) soundness proofs.
+  - Added `blind_core::l0::{relay_fusion, macro_step}` and `blind_core::pool::quotient_cache`: sound $O(\text{ops})$ `MonotoneSubTuring` vs `ZeroTestCapable` classification, `fuse_relays` internal IR reduction + conserved ping-pong pair detection, `QuotientCache`, and 4-stage `MacroStep` screening.
+- **Wave 50 — Compositional `depth >= 1` Hierarchical Verification (`CALL -> blind-its`):**
+  - Added `blind_core::hierarchy::compositional_prove` (`ProofAxiom::HierarchicalItsSummary` with `DeadCall`, `SingleStepCall`, `AffineDrainCall`, and `DivModCall` exact summaries), live Lean 4.36.0 + pure-`LIA` SMT-LIB2 proof export, and deterministic `census_depth1_frontier`.
+- **Wave 51 — `blind-circuit` v2 (`cols <= 128`) & `crates/blind-ehrhart` Exact H-Rep Engine:**
+  - Upgraded `blind-circuit` (`synthesize_gf2_xor_v2`, `Gf2SynthOptions`, `u128` `cols <= 128` supporting Whirlpool `64x64`, Tellegen transposition duality, XZL 4-dual lookahead, exact Kraft `max_depth`, and `BlindCircuit` Lean 4.36.0 equivalence proofs for both `GF(2)` XOR and MCM/SHL).
+  - Added standalone workspace crate `crates/blind-ehrhart` (`compute_ehrhart_hrep`, `parse_normaliz`, `birkhoff_polytope`, `magic_square_polytope`, `eval_ehrhart_at`) with zero-float HNF lattice projection, symmetry-orbit Barvinok decomposition (`B_4` in `< 50 ms`), and Ehrhart-Macdonald reciprocity verification.
+- **Wave 52 — `BlindQdq` Lean 4.36.0, Hankel `F_p` `seq_synth` deg `<= 10`, Full-Stack `v1.8.0` Parity, `blind_discover` & 22 MCP Tools:**
+  - Added zero-`axiom` Lean 4.36.0 exporter for signed `INT8 QDQ` networks (`blind_core::d0::qdq_lean4::export_qdq_lean4`, `namespace BlindQdq`) covering both IBP and mixed-sign cancellation BaB proofs, plus Hankel `F_p` fast screening (`l0/seq_hankel.rs`) and `seq_synth` degree `<= 10`.
+  - Exposed `build_universal_l0`, `fuse_relays`, `census_depth1_frontier`, `ehrhart_hrep`, upgraded `synthesize_gf2_xor` (`cols <= 128`, `max_depth`, `num_trials`, `lean4`), `synthesize_mcm_shl(..., lean4)`, and `verify_qdq_int8(..., lean4)` across PyO3 (`blind-py`), C ABI (`blind-ffi`), and Python (`blind_tipl`) with 100% PyO3 == `BLIND_FORCE_CTYPES=1` parity.
+  - Added universal auto-detecting entry point `blind_tipl.blind_discover` (7 formats: Normaliz `.in`, integer sequence, `bbchallenge` TM, `NondetIts`, `QdqInt8`, Petri net, PID), `blind_tipl.bb_bridge.infer_inductive_tape_rules`, **22 MCP tools + 5 resources** (`blind_build_universal_l0`, `blind_ehrhart_hrep`, `blind_census_depth1`, `blind_fuse_relays` + `lean4` options), and expanded `scripts/verify_lean4_kernel.py` to **61/61 live Lean 4.36.0 kernel-verified theorems**.
+  - **Version Bump:** Bumped workspace crates (`Cargo.toml`), `pyproject.toml`, `blind_tipl.__version__`, and MCP server version to **`1.8.0`**.
+
 ## [1.7.2] - 2026-12-10
 
 Naming Cleanup & Packaging Standardization (non-wave maintenance; from `v1.8.0` onward changelog entries will use `Blind` / `blind-tipl` exclusively):

@@ -6,7 +6,7 @@ import os
 
 from ._bridge import DEFAULT_MAX_INSTRUCTIONS, FORMAT_ID, Call
 
-__version__ = "1.7.2"
+__version__ = "1.8.0"
 
 __all__ = [
     "__version__",
@@ -26,12 +26,17 @@ __all__ = [
     "batch_apply",
     "bb_bridge",
     "behavioral_hash",
+    "blind_discover",
     "build_succinct_store",
+    "build_universal_l0",
     "census",
+    "census_depth1_frontier",
     "cone_densities",
     "decide_skolem_lrs",
     "decode",
+    "ehrhart_hrep",
     "encode",
+    "fuse_relays",
     "hunt_frontier_batch",
     "leaf_matrix",
     "leaf_matrix_info",
@@ -72,11 +77,15 @@ if _core_mod is not None:
     batch_apply = _core_mod.batch_apply
     behavioral_hash = _core_mod.behavioral_hash
     build_succinct_store = _core_mod.build_succinct_store
+    build_universal_l0 = _core_mod.build_universal_l0
     census = _core_mod.census
+    census_depth1_frontier = _core_mod.census_depth1_frontier
     cone_densities = _core_mod.cone_densities
     decide_skolem_lrs = _core_mod.decide_skolem_lrs
     decode = _core_mod.decode
+    ehrhart_hrep = _core_mod.ehrhart_hrep
     encode = _core_mod.encode
+    fuse_relays = _core_mod.fuse_relays
     hunt_frontier_batch = _core_mod.hunt_frontier_batch
     leaf_matrix_info = _core_mod.leaf_matrix_info
     leaf_matrix = _core_mod.leaf_matrix_info
@@ -121,12 +130,19 @@ else:
         lower_petri_net,
         prove_never,
         simd_census_l0,
-        synthesize_gf2_xor,
-        synthesize_mcm_shl,
         synthesize_sequence,
         verify_its,
+    )
+    from ._v180 import (
+        build_universal_l0,
+        census_depth1_frontier,
+        ehrhart_hrep,
+        fuse_relays,
+        synthesize_gf2_xor,
+        synthesize_mcm_shl,
         verify_qdq_int8,
     )
 
 from . import bb_bridge  # noqa: E402
+from .discover import blind_discover  # noqa: E402
 from .search import SequenceAtlas, search_sequence  # noqa: E402
