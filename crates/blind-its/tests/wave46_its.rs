@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use blind_core::its::{
+use blind_its::{
     export_its_lean4, export_its_smt2, verify_its, verify_its_cert, ItsCert, ItsConjunction,
     ItsLinExpr, ItsLinIneq, ItsModGuard, ItsRule, ItsSafetyQuery, ItsVerdict, NondetIts,
 };

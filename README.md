@@ -2,13 +2,15 @@
 
 > **The Integer Programming Language (TIPL) — Speed, with Memory as the final word.**
 
-Blind-A4 (`v1.7.0`) is a high-performance `MIT OR Apache-2.0` Rust + Python engine for compiling, analyzing, accelerating, proving, synthesizing, and caching programs encoded under the immutable `pid-tree-v1` bijection and the `.xd` textual language.
+Blind-A4 (`v1.7.1`) is a high-performance `MIT OR Apache-2.0` Rust + Python engine for compiling, analyzing, accelerating, proving, synthesizing, and caching programs encoded under the immutable `pid-tree-v1` bijection and the `.xd` textual language.
 
 Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter-machine tree operating on $\mathbb{N}^W$. Blind-A4 executes those programs at astronomical horizons ($T = 10^{12}$ and beyond) without losing exactness, certifies non-termination with standalone zero-`axiom` Lean 4 proofs and pure-`LIA` SMT-LIB2 (`z3`) verification scripts, bounds RAM via content-addressed structural interning, and persists durable mathematical facts to SQLite WAL v5 and zero-copy `BLNDSUCC` mmap snapshots.
 
 ---
 
-## Highlights in `v1.7.0`
+## Highlights in `v1.7.1` / `v1.7.0`
+
+- **Build & Tooling Infrastructure (`v1.7.1`):** Extracted `blind-its` and `blind-circuit` into independent workspace crates (`blind_core::{its, circuit}` re-exports preserved), consolidated 59 integration test executables into 3 unified `tests/suite.rs` link targets, added `[profile.fast-test]` (`opt-level=1`, `sccache`-friendly), and tuned `scripts/verify_lean4_kernel.py` parallel workers (`min(12, cpu_count)`).
 
 - **20M-PID L0 Complete Closure (`2 -> 0` Open Survivors) & Real Lean 4.36.0 Kernel (`45/45`):** Backward Sink-Slicing (`SinkProjected`) closed the final 2 surviving 24-bit L0 cryptids (`PID 12,315,829` & `13,015,669`), achieving **100% (`20M -> 0`)** closure across all 20,000,000 scanned L0 PIDs, while all Axioms 1–16 + `SinkProjected` + parametric Lean 4 proofs pass live **`lean 4.36.0` kernel checking (`45/45`)** with zero `axiom`/zero `sorry`. Also unlocked 12D Ehrhart 2.0 (`0.58–1.97 ms`), `lower_petri_net`, and phased `SawtoothCycle` SMT2 (`9,700 ms -> 4.55 ms`).
 - **`NondetIts`, Signed `INT8 QDQ` Neural Verifier & Certified Signed Skolem LRS (Waves 46–47):** Added exact `NondetIts` safety/termination verification (`verify_its`, closing 5/5 ARI/CHC gaps with live Z3 + Lean 4.36.0), `EdgeDd` v3 (`Mask256`, `rel <= 256` guards), zero-float signed `INT8 QDQ` multi-layer neural network verification (`verify_qdq_int8`, pure `QF_LIA` SMT2), and certified zero-float signed Skolem & positivity decision procedure for orders `<= 5` (`decide_skolem_lrs`).

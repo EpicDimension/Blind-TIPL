@@ -3,6 +3,15 @@
 All notable changes to **Blind-A4** are documented in this file.
 Measured gate numbers and head-to-head comparisons are maintained in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
+## [1.7.1] - 2026-12-10
+
+Build & Verification Infrastructure Release (non-wave maintenance preparing for `v1.8.0`):
+
+- **Independent Workspace Satellite Crates (`blind-its` & `blind-circuit`):** Extracted `NondetIts` (`crates/blind-its`) and non-destructive circuit SLP synthesizers (`crates/blind-circuit`) out of monolithic `blind-core` with 100% backwards-compatible `pub use` re-exports in `blind_core::{its, circuit}` (`~6,500` LOC decoupled; isolated crate builds finish in seconds without recompiling `blind-core`/`blind-store`).
+- **Unified Integration Test Binaries (`61 -> 5` Link Targets):** Consolidated 49 `blind-core`, 8 `blind-store`, and 2 `blind-cli` integration test files into 3 single-binary suites (`tests/suite.rs`), eliminating ~56 redundant ThinLTO link invocations on Windows.
+- **Fast-Iteration Build Profile (`[profile.fast-test]`):** Added `opt-level = 1`, `debug = 0`, `lto = false`, `codegen-units = 16`, `incremental = false` for rapid `sccache`-cached multi-worktree development.
+- **High-Parallelism Lean 4 Kernel Script (`scripts/verify_lean4_kernel.py`):** Default `--jobs` raised to `min(12, cpu_count)` with explicit wall-clock + cumulative kernel reporting.
+
 ## [1.7.0] - 2026-12-10
 
 Waves 45–48: 12D Ehrhart 2.0, `EdgeDd` v3 (`rel<=256`), Backward Sink-Slicing (`20M -> 0` Open L0 Survivors), Real Lean 4.36.0 `45/45` Kernel Verification, `NondetIts` (5/5 ARI/CHC Gaps Closed), Signed `INT8 QDQ` Verifier, Certified Signed Skolem LRS, Non-Destructive MCM/SHL & `GF(2)` XOR Circuit Synthesis, `seq_synth` deg `<= 8` + `BB(6)` Bridge & 18 MCP Tools.

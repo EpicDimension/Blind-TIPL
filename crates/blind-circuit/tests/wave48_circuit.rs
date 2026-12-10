@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use blind_core::circuit::{
+use blind_circuit::{
     synthesize_gf2_xor, synthesize_mcm_shl, verify_gf2_circuit, verify_mcm_circuit, Gf2XorOp,
     McmOp,
 };

@@ -731,10 +731,14 @@ def verify_case_in_lean4(lean_bin: Path, tmp_dir: Path, case: LeanCertCase) -> L
     )
 
 
+def _default_jobs() -> int:
+    return min(12, max(4, os.cpu_count() or 8))
+
+
 def run_verification(
     *,
     quick: bool = False,
-    jobs: int = 4,
+    jobs: int | None = None,
     verbose: bool = True,
 ) -> tuple[list[LeanVerifyResult], str]:
     """Run real-kernel Lean 4 verification across the Blind-A4 certificate corpus."""
@@ -747,14 +751,17 @@ def run_verification(
     lean_version = (ver_proc.stdout or ver_proc.stderr).strip().splitlines()[0]
 
     cases = build_certificate_corpus(quick=quick)
+    eff_jobs = _default_jobs() if jobs is None else jobs
+    wall_t0 = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="blind_a4_lean4_") as td:
         tmp_dir = Path(td)
-        max_workers = max(1, min(jobs, len(cases)))
+        max_workers = max(1, min(eff_jobs, len(cases)))
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             results = list(pool.map(lambda c: verify_case_in_lean4(lean_bin, tmp_dir, c), cases))
+    wall_s = time.perf_counter() - wall_t0
 
     if verbose:
-        print(f"Lean 4 kernel: {lean_version} ({lean_bin})")
+        print(f"Lean 4 kernel: {lean_version} ({lean_bin}) | workers={max_workers}")
         print(f"{'Certificate':<36} {'Family':<34} {'Lines':>6} {'Time(ms)':>9}  Status")
         print("-" * 98)
         for r in results:
@@ -763,14 +770,22 @@ def run_verification(
         passed = sum(1 for r in results if r.passed)
         total_ms = sum(r.elapsed_ms for r in results)
         print("-" * 98)
-        print(f"Summary: {passed}/{len(results)} PASS (cumulative kernel time {total_ms:.1f} ms)")
+        print(
+            f"Summary: {passed}/{len(results)} PASS "
+            f"(wall {wall_s:.2f}s, cumulative kernel time {total_ms:.1f} ms)"
+        )
     return results, lean_version
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify Blind-A4 Lean 4 certificates in real Lean 4 kernel.")
     parser.add_argument("--quick", action="store_true", help="Run representative fast subset (~12 certs).")
-    parser.add_argument("--jobs", type=int, default=4, help="Parallel Lean 4 worker count (default: 4).")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Parallel Lean 4 worker count (default: min(12, cpu_count)).",
+    )
     args = parser.parse_args(argv)
 
     try:

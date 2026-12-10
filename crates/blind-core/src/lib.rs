@@ -1,9 +1,9 @@
 pub mod census;
-pub mod circuit;
+pub use blind_circuit as circuit;
 pub mod d0;
 pub mod hierarchy;
 pub mod inspect;
-pub mod its;
+pub use blind_its as its;
 pub mod l0;
 pub mod lean4_export;
 pub mod literal;
