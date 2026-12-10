@@ -6,6 +6,7 @@ members = [
     "crates/blind-ir",
     "crates/blind-its",
     "crates/blind-circuit",
+    "crates/blind-ehrhart",
     "crates/blind-core",
     "crates/blind-store",
     "crates/blind-ffi",
