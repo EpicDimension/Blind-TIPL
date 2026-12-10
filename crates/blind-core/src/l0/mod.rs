@@ -34,6 +34,7 @@ pub mod resources;
 pub mod returns;
 mod returns_loops;
 pub mod scc_dag;
+pub mod seq_hankel;
 pub mod seq_synth;
 pub mod seq_synth_hier;
 pub mod seq_synth_quasi;
@@ -133,6 +134,10 @@ pub use resources::{eval_l0_component, eval_pure_d0};
 pub use returns::try_eval_finite_returns;
 pub use scc_dag::{
     build_directed_scc_dag, try_eval_scc_dag, try_eval_triangular_core_outer, DirectedSccDag,
+};
+pub use seq_hankel::{
+    hankel_fast_screen, hankel_fast_screen_mod_p, hankel_fast_screen_nat, HankelScreen,
+    HANKEL_MOD_P,
 };
 pub use seq_synth::{
     infer_minimal_cfinite_recurrence, synthesize_program_for_sequence, SeqSynthMethod,

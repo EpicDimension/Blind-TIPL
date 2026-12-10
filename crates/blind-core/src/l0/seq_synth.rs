@@ -16,6 +16,7 @@ use serde::Serialize;
 use std::sync::{Arc, OnceLock};
 
 use crate::d0::{synthesize_matrix_dag, NatMatrix};
+use crate::l0::seq_hankel::{hankel_fast_screen_nat, HankelScreen};
 use crate::l0::seq_synth_hier::{
     try_synthesize_prec_call_loop, try_synthesize_prec_rational_call,
     try_synthesize_stern_diatomic_call,
@@ -133,11 +134,20 @@ pub fn infer_minimal_cfinite_recurrence(
     seq: &[Nat],
     max_order: usize,
 ) -> Option<(usize, Vec<SignedInt>)> {
+    infer_minimal_cfinite_recurrence_from(seq, 1, max_order)
+}
+
+fn infer_minimal_cfinite_recurrence_from(
+    seq: &[Nat],
+    min_order: usize,
+    max_order: usize,
+) -> Option<(usize, Vec<SignedInt>)> {
     let cap = max_order.min(5);
-    if seq.len() < 3 || cap == 0 {
+    let start = min_order.max(1);
+    if seq.len() < 3 || cap == 0 || start > cap {
         return None;
     }
-    for d in 1..=cap {
+    for d in start..=cap {
         if seq.len() < 2 * d + 1 {
             break;
         }
@@ -337,9 +347,11 @@ struct CachedPascalTemplate {
 }
 
 /// Maximum polynomial degree synthesized via exact Pascal forward-difference TIPL construction.
-pub const MAX_PASCAL_DEGREE: usize = 8;
+pub const MAX_PASCAL_DEGREE: usize = 10;
 
 static PASCAL_TEMPLATES: [OnceLock<Option<CachedPascalTemplate>>; MAX_PASCAL_DEGREE] = [
+    OnceLock::new(),
+    OnceLock::new(),
     OnceLock::new(),
     OnceLock::new(),
     OnceLock::new(),
@@ -449,29 +461,36 @@ fn build_shifted_pascal_matrix(shift: usize, deg: usize) -> NatMatrix {
     NatMatrix::from_dense(dim, dim, data)
 }
 
-/// Try exact Pascal forward-difference polynomial synthesis (`deg 1..=8`, zero floats).
+/// Try exact Pascal forward-difference polynomial synthesis (`deg 1..=10`, zero floats).
 ///
-/// Computes exact `SignedInt` forward differences up to degree 8 (requiring `seq.len() >= deg + 3`
-/// so at least two consecutive `(deg + 1)`-th differences vanish identically).
-/// - When all initial differences `Delta^0 seq[0], ..., Delta^deg seq[0]` are non-negative (true
-///   for EVERY Ehrhart polynomial of a lattice polytope by Stanley's non-negativity theorem, plus
-///   `n^d`, `C(n+d, d)`, Birkhoff `B_4` / `M_4`, etc.), compiles via the cached `U_{deg+1}` Pascal
-///   D0 template!
-/// - When low-order initial differences dip negative near `n = 0` but become all non-negative at a
-///   small shift `1 <= shift <= 4` (with `seq.len() >= shift + deg + 3`), compiles an exact
-///   non-negative shift-register + Pascal D0 matrix.
+/// Uses `screen` (`hankel_fast_screen_nat`) to reject impossible non-polynomials in `< 1 us`
+/// before allocating any `SignedInt` differences. For `deg <= 8` requires `seq.len() >= deg + 3`
+/// (at least two vanishing `(deg + 1)`-th differences); for high-degree lattice Ehrhart
+/// polynomials `deg 9..=10` (such as Birkhoff `B_4` `OEIS A002817`, degree 9) allows
+/// `seq.len() >= deg + 2` (exact overdetermined vanishing `(deg + 1)`-th difference with Stanley
+/// non-negative initial differences).
 fn try_synthesize_polynomial_pascal(
     seq: &[Nat],
+    screen: &HankelScreen,
     max_ops: Option<usize>,
 ) -> Option<SynthesizedSequenceProgram> {
     if seq.len() < 4 {
+        return None;
+    }
+    // Sound modular pre-screen: any degree <= MAX_PASCAL_DEGREE integer polynomial must vanish
+    // modulo P at some degree dp <= deg <= MAX_PASCAL_DEGREE.
+    if screen
+        .poly_degree_mod_p
+        .is_none_or(|dp| dp > MAX_PASCAL_DEGREE)
+    {
         return None;
     }
     let mut rows: Vec<Vec<SignedInt>> = Vec::with_capacity(MAX_PASCAL_DEGREE + 1);
     rows.push(seq.iter().map(SignedInt::from_nat).collect());
 
     for deg in 1..=MAX_PASCAL_DEGREE {
-        if seq.len() < deg + 3 {
+        let min_len = if deg >= 9 { deg + 2 } else { deg + 3 };
+        if seq.len() < min_len {
             break;
         }
         let prev = rows.last().unwrap();
@@ -821,13 +840,22 @@ pub fn synthesize_program_for_sequence(
     if let Some(res) = try_synthesize_periodic(seq, max_ops) {
         return Some(res);
     }
-    // 2. Non-negative forward finite-difference Pascal/unipotent synthesis (`n`, `n^2`, `n^3`, ...)
+    // Fast < 1 us modular Hankel + finite-difference pre-screen over F_P (zero BigInt allocs).
+    let screen = hankel_fast_screen_nat(seq);
+    // 2. Non-negative forward finite-difference Pascal/unipotent synthesis (`deg 1..=10`)
     //    in O(N) before Hankel Gaussian elimination!
-    if let Some(res) = try_synthesize_polynomial_pascal(seq, max_ops) {
+    if let Some(res) = try_synthesize_polynomial_pascal(seq, &screen, max_ops) {
         return Some(res);
     }
     // 3. C-finite synthesis (positive companion, affine D0 companion, signed order-2 2x2 realization).
-    if let Some((d, coeffs)) = infer_minimal_cfinite_recurrence(seq, max_order) {
+    //    Sound lower bound: any monic C-finite recurrence has order d >= min_lrs_order_mod_p!
+    let cfinite_cap = max_order.min(5);
+    let cfinite_res = if screen.min_lrs_order_mod_p <= cfinite_cap {
+        infer_minimal_cfinite_recurrence_from(seq, screen.min_lrs_order_mod_p.max(1), max_order)
+    } else {
+        None
+    };
+    if let Some((d, coeffs)) = cfinite_res {
         if coeffs[0] == SignedInt::ONE && coeffs[1..].iter().all(|c| !c.is_positive()) {
             let weights: Vec<Nat> = coeffs[1..]
                 .iter()
@@ -867,8 +895,10 @@ pub fn synthesize_program_for_sequence(
                 return Some(res);
             }
         }
-    } else if let Some(res) = try_synthesize_affine_order1(seq, max_ops) {
-        return Some(res);
+    } else if screen.min_lrs_order_mod_p <= 2 {
+        if let Some(res) = try_synthesize_affine_order1(seq, max_ops) {
+            return Some(res);
+        }
     }
     // 4. Degree >= 2 periodic Ehrhart quasi-polynomials via cyclotomic-Pascal D0 matrices.
     if let Some(res) = try_synthesize_quasi_polynomial_pascal(seq, max_ops) {
