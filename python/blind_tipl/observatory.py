@@ -1,4 +1,4 @@
-"""Blind-A4 TIPL Observatory: loopback-only interactive web server (stdlib + blind_a4)."""
+"""Blind TIPL Observatory: loopback-only interactive web server (stdlib + blind_tipl)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import blind_a4 as ba
-from blind_a4 import BudgetError, Limits, Pool, SequenceAtlas
-from blind_a4.observatory_api import (
+import blind_tipl as ba
+from blind_tipl import BudgetError, Limits, Pool, SequenceAtlas
+from blind_tipl.observatory_api import (
     ObservatoryV2,
     build_graph as _build_graph,
     fmt_growth as _fmt_growth,
@@ -418,10 +418,10 @@ def create_server(port: int = 8765, host: str = "127.0.0.1", *, frontier_path: P
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Blind-A4 TIPL Observatory (loopback-only web app)")
+    ap = argparse.ArgumentParser(description="Blind TIPL Observatory (loopback-only web app)")
     ap.add_argument("--port", type=int, default=8765, help="Loopback TCP port (default: 8765)")
     server, state = create_server(port=ap.parse_args(argv).port, host="127.0.0.1")
-    print(f"Blind-A4 TIPL Observatory listening on http://127.0.0.1:{server.server_address[1]} (Ctrl+C to stop)")
+    print(f"Blind TIPL Observatory listening on http://127.0.0.1:{server.server_address[1]} (Ctrl+C to stop)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -1,6 +1,6 @@
 //! Hierarchical (`depth >= 1`) non-termination proof discovery & independent micro-verification.
 //!
-//! Lifts `Blind-A4`'s formal `ProofCertificate` engine to arbitrary nested `CALL` regions
+//! Lifts `Blind`'s formal `ProofCertificate` engine to arbitrary nested `CALL` regions
 //! (`RegionIr` with `has_calls == true`), supporting 3 sound, zero-float, independently verified
 //! proof strategies:
 //! 1. `NoReachableConsumer`: exact recursive monotone support closure across `FlatBlock` ops

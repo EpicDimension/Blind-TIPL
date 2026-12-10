@@ -146,7 +146,7 @@ pub(crate) fn parse_hex16(s: &str) -> PyResult<[u8; 16]> {
     Ok(out)
 }
 
-#[pyclass(frozen, eq, hash, module = "blind_a4._core")]
+#[pyclass(frozen, eq, hash, module = "blind_tipl._core")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Limits {
     pub(crate) inner: RustLimits,
@@ -253,7 +253,7 @@ pub(crate) fn resolve_limits(
     Ok(Limits::new(max_depth, max_deltas, max_variables, max_children)?.inner)
 }
 
-#[pyclass(frozen, eq, hash, module = "blind_a4._core")]
+#[pyclass(frozen, eq, hash, module = "blind_tipl._core")]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StopResult {
     pub(crate) kind_code: u8,
@@ -327,7 +327,7 @@ impl StopResult {
     }
 }
 
-#[pyclass(frozen, module = "blind_a4._core")]
+#[pyclass(frozen, module = "blind_tipl._core")]
 pub struct EvalResult {
     pub(crate) values: Vec<Nat>,
     pub(crate) steps: Nat,
@@ -434,7 +434,7 @@ fn call_class(py: Python<'_>) -> PyResult<&Py<PyAny>> {
     if let Some(cls) = CALL_CLS.get() {
         return Ok(cls);
     }
-    let cls = py.import("blind_a4")?.getattr("Call")?.unbind();
+    let cls = py.import("blind_tipl")?.getattr("Call")?.unbind();
     let _ = CALL_CLS.set(cls);
     Ok(CALL_CLS.get().unwrap())
 }

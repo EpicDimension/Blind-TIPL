@@ -1,4 +1,4 @@
-"""CLI entrypoint for `.xd` scripts and programs (`python -m blind_a4.compiler`)."""
+"""CLI entrypoint for `.xd` scripts and programs (`python -m blind_tipl.compiler`)."""
 
 from __future__ import annotations
 
@@ -113,7 +113,7 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     is_script = bool(argv) and argv[0] not in {"tree", "program", "expr", "-h", "--help"}
     if is_script:
-        parser = argparse.ArgumentParser(prog="blind_a4.compiler")
+        parser = argparse.ArgumentParser(prog="blind_tipl.compiler")
         parser.add_argument("file")
         parser.add_argument("--no-optimize", dest="optimize", action="store_false")
         parser.add_argument("--unbounded", action="store_true")
@@ -125,7 +125,7 @@ def main(argv=None) -> int:
             parser.exit(2, f"{parser.prog}: {exc}\n")
         return 0
 
-    parser = argparse.ArgumentParser(prog="blind_a4.compiler")
+    parser = argparse.ArgumentParser(prog="blind_tipl.compiler")
     kinds = parser.add_subparsers(dest="kind", required=True)
     tree = kinds.add_parser("tree").add_subparsers(dest="action", required=True)
     for action in ("compile", "format"):

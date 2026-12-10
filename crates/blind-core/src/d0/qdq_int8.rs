@@ -887,7 +887,7 @@ fn fmt_smt_term(coeff: i64, var: &str) -> String {
 #[must_use]
 pub fn export_qdq_smt2(net: &QdqNetwork, unsafe_prop: &QdqUnsafeProperty) -> String {
     let mut s = String::from(
-        "; Blind-A4 Wave 47 Exact Zero-Float Signed INT8 QDQ Verification Query\n(set-logic QF_LIA)\n",
+        "; Blind Wave 47 Exact Zero-Float Signed INT8 QDQ Verification Query\n(set-logic QF_LIA)\n",
     );
     let mut prev_vars = Vec::with_capacity(net.input_bounds.len());
     for (i, &(lo, hi)) in net.input_bounds.iter().enumerate() {

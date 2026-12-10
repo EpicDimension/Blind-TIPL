@@ -9,8 +9,8 @@ import sys
 import unittest
 from pathlib import Path
 
-import blind_a4 as ba
-from blind_a4 import _v130, bb_bridge
+import blind_tipl as ba
+from blind_tipl import _v130, bb_bridge
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -141,7 +141,7 @@ MIDORI_4X4 = [
 
 class TestWave48CircuitBindings(unittest.TestCase):
     def test_exports_and_bb_bridge(self) -> None:
-        self.assertEqual(ba.__version__, "1.7.1")
+        self.assertEqual(ba.__version__, "1.7.2")
         self.assertIs(ba.bb_bridge, bb_bridge)
         self.assertIn("synthesize_mcm_shl", ba.__all__)
         self.assertIn("synthesize_gf2_xor", ba.__all__)
@@ -149,7 +149,7 @@ class TestWave48CircuitBindings(unittest.TestCase):
         self.assertTrue(hasattr(bb_bridge, "parse_bb_tm"))
 
     def test_synthesize_mcm_shl_benchmarks_edge_cases_and_parity(self) -> None:
-        check_parity = os.environ.get("BLIND_A4_FORCE_CTYPES") != "1"
+        check_parity = os.environ.get("BLIND_FORCE_CTYPES") != "1"
         expected_keys = {"targets", "ops", "output_map", "op_count", "proved_optimal", "verified"}
 
         cases = [
@@ -192,7 +192,7 @@ class TestWave48CircuitBindings(unittest.TestCase):
             ba.synthesize_mcm_shl([True])
 
     def test_synthesize_gf2_xor_benchmarks_and_parity(self) -> None:
-        check_parity = os.environ.get("BLIND_A4_FORCE_CTYPES") != "1"
+        check_parity = os.environ.get("BLIND_FORCE_CTYPES") != "1"
         expected_keys = {"rows", "cols", "ops", "outputs", "op_count", "proved_optimal", "verified"}
 
         # 1. SKINNY 4x4 (exact optimal = 3)
@@ -280,11 +280,11 @@ class TestWave48CircuitBindings(unittest.TestCase):
                     "params": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {},
-                        "clientInfo": {"name": "w48-test", "version": "1.7.1"},
+                        "clientInfo": {"name": "w48-test", "version": "1.7.2"},
                     },
                 },
             )
-            self.assertEqual(init["result"]["serverInfo"]["version"], "1.7.1")
+            self.assertEqual(init["result"]["serverInfo"]["version"], "1.7.2")
 
             listed = _send_rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
             names = {t["name"] for t in listed["result"]["tools"]}

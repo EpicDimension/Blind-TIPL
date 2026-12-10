@@ -1,4 +1,4 @@
-"""Live real-kernel Lean 4 verifier across ALL Blind-A4 proof families (45 certificates).
+"""Live real-kernel Lean 4 verifier across ALL Blind proof families (45 certificates).
 
 Discovers `lean` (PATH and `C:\\Users\\bvidd\\.elan\\bin\\lean.exe`), generates Lean 4
 certificates spanning every flat, hierarchical, parametric, Comparator-split, Petri,
@@ -26,9 +26,9 @@ PYTHON_DIR = REPO_ROOT / "python"
 if str(PYTHON_DIR) not in sys.path:
     sys.path.insert(0, str(PYTHON_DIR))
 
-import blind_a4 as ba  # noqa: E402
-from blind_a4 import Call, Limits, prove_never  # noqa: E402
-from blind_a4.bb_bridge import BB_MINI_SUITE, prove_tm_holdout_nonhalt  # noqa: E402
+import blind_tipl as ba  # noqa: E402
+from blind_tipl import Call, Limits, prove_never  # noqa: E402
+from blind_tipl.bb_bridge import BB_MINI_SUITE, prove_tm_holdout_nonhalt  # noqa: E402
 
 L0 = Limits(max_depth=0)
 FORBIDDEN_TOKENS = (
@@ -324,7 +324,7 @@ def _build_its_cases() -> list[LeanCertCase]:
 
 
 def build_certificate_corpus(*, quick: bool = False) -> list[LeanCertCase]:
-    """Generate 45 Lean 4 formal certificates spanning every proof family in Blind-A4."""
+    """Generate 45 Lean 4 formal certificates spanning every proof family in Blind."""
     cases: list[LeanCertCase] = []
 
     # 1. Flat FarkasDual (2)
@@ -741,7 +741,7 @@ def run_verification(
     jobs: int | None = None,
     verbose: bool = True,
 ) -> tuple[list[LeanVerifyResult], str]:
-    """Run real-kernel Lean 4 verification across the Blind-A4 certificate corpus."""
+    """Run real-kernel Lean 4 verification across the Blind certificate corpus."""
     lean_bin = find_lean_executable()
     if lean_bin is None:
         raise FileNotFoundError(
@@ -753,7 +753,7 @@ def run_verification(
     cases = build_certificate_corpus(quick=quick)
     eff_jobs = _default_jobs() if jobs is None else jobs
     wall_t0 = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="blind_a4_lean4_") as td:
+    with tempfile.TemporaryDirectory(prefix="blind_lean4_") as td:
         tmp_dir = Path(td)
         max_workers = max(1, min(eff_jobs, len(cases)))
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -778,7 +778,7 @@ def run_verification(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify Blind-A4 Lean 4 certificates in real Lean 4 kernel.")
+    parser = argparse.ArgumentParser(description="Verify Blind Lean 4 certificates in real Lean 4 kernel.")
     parser.add_argument("--quick", action="store_true", help="Run representative fast subset (~12 certs).")
     parser.add_argument(
         "--jobs",

@@ -1,4 +1,4 @@
-"""Ctypes fallback backend and compatibility shims for Blind-A4."""
+"""Ctypes fallback backend and compatibility shims for Blind."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _UNPACK_U32 = struct.Struct("<I").unpack_from
 
 
 class BlindError(ValueError):
-    """Base error raised by Blind-A4 native engine operations."""
+    """Base error raised by Blind native engine operations."""
 
 
 class BudgetError(BlindError):

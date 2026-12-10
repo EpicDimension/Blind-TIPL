@@ -1,4 +1,4 @@
-//! Independently verifiable proof certificates and self-contained Lean 4 export for `Blind-A4`.
+//! Independently verifiable proof certificates and self-contained Lean 4 export for `Blind`.
 //!
 //! Unifies exact non-termination (`StopResult::Never`) and growth witnesses from:
 //! - `NoReachableConsumer` (monotone Boolean support closure)

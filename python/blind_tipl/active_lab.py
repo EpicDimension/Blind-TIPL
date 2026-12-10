@@ -1,4 +1,4 @@
-"""Compositional Atom Synthesis & Exact Solomonoff Active Scientist for Blind-A4 v1.3.0.
+"""Compositional Atom Synthesis & Exact Solomonoff Active Scientist for Blind v1.3.0.
 
 All Solomonoff weights, posteriors, and optimal experiment design Gini-entropy split
 scores use exact `fractions.Fraction` / integer arithmetic (zero floats).
@@ -195,7 +195,7 @@ def compose_call_nested(
     timer_var: int, body_tree: Sequence[object], *,
     guard_var: int | None = None, counter_var: int | None = None,
 ) -> tuple:
-    """Wrap `body_tree` inside a valid Blind-A4 `Call`, shifting blocked control collisions."""
+    """Wrap `body_tree` inside a valid Blind `Call`, shifting blocked control collisions."""
     t_var = _check_int(timer_var, "timer_var")
     g_var = None if guard_var is None else _check_int(guard_var, "guard_var")
     c_var = None if counter_var is None else _check_int(counter_var, "counter_var")
@@ -542,7 +542,7 @@ class ActiveScientist:
         self, seq: Sequence[int], *, max_order: int = 5, max_ops: int | None = None,
         var_index: int = 0, predict_terms: int = 5,
     ) -> dict[str, object] | None:
-        """Synthesize a verified Blind-A4 machine generating `seq` (algebraic + active atlas fallback)."""
+        """Synthesize a verified Blind machine generating `seq` (algebraic + active atlas fallback)."""
         terms = tuple(_check_int(v, "sequence term") for v in seq)
         if not terms:
             raise ValueError("seq must be non-empty")

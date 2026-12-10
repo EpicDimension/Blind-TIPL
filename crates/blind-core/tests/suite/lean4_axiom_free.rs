@@ -42,10 +42,10 @@ fn validate_lean4_core_module(src: &str, sv: usize, require_never_zero: bool, la
             "[{label}] forbidden Lean token `{forbidden}` found in:\n{src}"
         );
     }
-    assert_eq!(src.matches("namespace BlindA4Cert").count(), 1, "[{label}] namespace count");
-    assert_eq!(src.matches("end BlindA4Cert").count(), 1, "[{label}] end count");
+    assert_eq!(src.matches("namespace BlindCert").count(), 1, "[{label}] namespace count");
+    assert_eq!(src.matches("end BlindCert").count(), 1, "[{label}] end count");
     assert!(
-        src.find("namespace BlindA4Cert").unwrap() < src.find("end BlindA4Cert").unwrap(),
+        src.find("namespace BlindCert").unwrap() < src.find("end BlindCert").unwrap(),
         "[{label}] misordered namespace/end"
     );
     for required in [

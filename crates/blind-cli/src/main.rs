@@ -27,7 +27,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     name = "blind",
-    about = "Blind-A4: The Integer Programming Language (TIPL)"
+    about = "Blind: The Integer Programming Language (TIPL)"
 )]
 struct Cli {
     #[command(subcommand)]

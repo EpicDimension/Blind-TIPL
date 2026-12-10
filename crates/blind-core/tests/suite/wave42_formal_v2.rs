@@ -164,8 +164,8 @@ fn assert_valid_split_bundle(bundle: &Lean4SplitBundle, expect_param: bool, labe
     assert!(bundle.has_non_vacuity_witness, "[{label}] expected non-vacuity witness");
     assert_clean_lean4(&bundle.spec_lean, &format!("{label}-spec"));
     assert_clean_lean4(&bundle.proof_lean, &format!("{label}-proof"));
-    assert!(bundle.spec_lean.contains("namespace BlindA4Spec"));
-    assert!(bundle.spec_lean.contains("end BlindA4Spec"));
+    assert!(bundle.spec_lean.contains("namespace BlindSpec"));
+    assert!(bundle.spec_lean.contains("end BlindSpec"));
     assert!(bundle.spec_lean.contains("def TargetProp : Prop :="));
     // Spec must contain ZERO proof tactics!
     for tactic in ["theorem ", ":= by", "omega", "decide", "induction ", "split "] {
@@ -175,10 +175,10 @@ fn assert_valid_split_bundle(bundle: &Lean4SplitBundle, expect_param: bool, labe
             bundle.spec_lean
         );
     }
-    assert!(bundle.proof_lean.contains("namespace BlindA4Proof"));
-    assert!(bundle.proof_lean.contains("open BlindA4Spec"));
+    assert!(bundle.proof_lean.contains("namespace BlindProof"));
+    assert!(bundle.proof_lean.contains("open BlindSpec"));
     assert!(bundle.proof_lean.contains("theorem target_holds : TargetProp :="));
-    assert!(bundle.proof_lean.contains("end BlindA4Proof"));
+    assert!(bundle.proof_lean.contains("end BlindProof"));
     if expect_param {
         assert!(bundle.spec_lean.contains("def Precondition (s : State) : Prop :="));
         assert!(bundle.proof_lean.contains("theorem init_satisfies_precondition"));

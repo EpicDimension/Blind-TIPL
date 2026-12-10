@@ -3,6 +3,14 @@
 All notable changes to **Blind-A4** are documented in this file.
 Measured gate numbers and head-to-head comparisons are maintained in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
+## [1.7.2] - 2026-12-10
+
+Naming Cleanup & Packaging Standardization (non-wave maintenance; from `v1.8.0` onward changelog entries will use `Blind` / `blind-tipl` exclusively):
+
+- **Project & Library Naming:** Standardized project name to **Blind** across CLI, MCP (`serverInfo.name = "blind"`), docs, CI, and comments; renamed the Python PyPI package to **`blind-tipl`** (`pyproject.toml`, wheel `dist/blind_tipl-*.whl`) and Python import module to **`blind_tipl`** (`python/blind_tipl/`, native extension `blind_tipl._core`).
+- **Short Environment Variables:** Renamed `BLIND_A4_FORCE_CTYPES` → **`BLIND_FORCE_CTYPES`** and `BLIND_A4_LIB` → **`BLIND_LIB`**.
+- **Lean 4 Proof Namespaces:** Renamed generated Lean 4 namespaces `BlindA4Cert` → **`BlindCert`**, `BlindA4Spec` → **`BlindSpec`**, `BlindA4Proof` → **`BlindProof`**, and `BlindA4Its` → **`BlindIts`** (`45/45` live Lean 4.36.0 kernel verified).
+
 ## [1.7.1] - 2026-12-10
 
 Build & Verification Infrastructure Release (non-wave maintenance preparing for `v1.8.0`):

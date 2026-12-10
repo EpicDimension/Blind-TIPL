@@ -1,7 +1,7 @@
 //! Zero-extra-dependency JSON-RPC 2.0 stdio MCP v2 server (`blind mcp`).
 //!
 //! Maintains a persistent warm `Pool` + optional WAL v5 `DiskStore` across tool calls and serves
-//! bounded, paginated JSON responses for all 18 Blind-A4 MCP tools plus 5 read-only MCP resources.
+//! bounded, paginated JSON responses for all 18 Blind MCP tools plus 5 read-only MCP resources.
 
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
@@ -127,7 +127,7 @@ fn handle_jsonrpc_line(state: &mut McpState, line: &str) -> Option<Value> {
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {}, "resources": {} },
                 "serverInfo": {
-                    "name": "blind-a4",
+                    "name": "blind",
                     "version": env!("CARGO_PKG_VERSION"),
                 }
             }),
@@ -149,7 +149,7 @@ fn tools_schema() -> Value {
     let mut val = json!([
         {
             "name": "blind_evaluate",
-            "description": "Evaluate a Blind-A4 PID on a nonnegative integer input vector for `steps` passes with optional `stop` variable.",
+            "description": "Evaluate a Blind PID on a nonnegative integer input vector for `steps` passes with optional `stop` variable.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -6,7 +6,7 @@ Supports:
 2. Exact zero-float bounded TM simulation (`Halted` / `Running`) and rigorous periodic &
    translated-cycler non-halting certification (`PeriodicCycle` / `TranslatedCycler`).
 3. Direct lowering of accelerated TM tape-counter / bouncer rules (`(a, b) -> (a + 3, b - 2)`,
-   modular residue rules, multi-branch bouncers) into `blind_a4.verify_its(..., smt2=True, lean4=True)`
+   modular residue rules, multi-branch bouncers) into `blind_tipl.verify_its(..., smt2=True, lean4=True)`
    for machine-checked Z3 LIA and Lean 4.36.0 non-halting proofs.
 """
 
@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-import blind_a4 as ba
+import blind_tipl as ba
 
 
 @dataclass(frozen=True)
@@ -540,7 +540,7 @@ def compile_accelerated_rules_to_its(
     *,
     vars: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Lower accelerated TM counter/bouncer rules into a `blind_a4.verify_its` (`NondetIts`) spec."""
+    """Lower accelerated TM counter/bouncer rules into a `blind_tipl.verify_its` (`NondetIts`) spec."""
     var_names = _infer_vars(rules, init, vars)
     var_index = {name: i for i, name in enumerate(var_names)}
     n = len(var_names)

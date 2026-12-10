@@ -11,8 +11,8 @@ from pathlib import Path
 
 import z3
 
-import blind_a4 as ba
-from blind_a4 import _bridge, _v130
+import blind_tipl as ba
+from blind_tipl import _bridge, _v130
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -164,7 +164,7 @@ class TestWave47Bindings(unittest.TestCase):
     def test_edge_dd_v3_k64_k70_auto_k128_and_k8_sacred_invariant(self) -> None:
         d0 = ba.Limits(max_deltas=0)
         b_d0 = _bridge.Limits(max_deltas=0)
-        check_parity = os.environ.get("BLIND_A4_FORCE_CTYPES") != "1"
+        check_parity = os.environ.get("BLIND_FORCE_CTYPES") != "1"
 
         # 1. Sacred invariant: k = 8 in mode="auto" preserves exact LeafMatrix v1 keys & hash
         ops8, _, _ = _build_fanin_ops(8)
@@ -243,7 +243,7 @@ class TestWave47Bindings(unittest.TestCase):
                 self.assertEqual(got_orig, want_orig, f"I/O mismatch for k={k} mode={mode}")
 
     def test_verify_qdq_int8_safe_unsafe_z3_and_parity(self) -> None:
-        check_parity = os.environ.get("BLIND_A4_FORCE_CTYPES") != "1"
+        check_parity = os.environ.get("BLIND_FORCE_CTYPES") != "1"
 
         # Case A: Safe 8-input 16-ReLU multi-layer signed network (`Y_0 <= -1` impossible)
         safe_spec = _build_8in_16relu_qdq_spec([{"coeffs": [1, 0], "rhs": -1}])
@@ -316,7 +316,7 @@ class TestWave47Bindings(unittest.TestCase):
             self.assertEqual(res_unk, _v130.verify_qdq_int8(cancel_spec, max_splits=1, smt2=False))
 
     def test_decide_skolem_lrs_purser_gaps_real_dom_modular_late_zero_and_parity(self) -> None:
-        check_parity = os.environ.get("BLIND_A4_FORCE_CTYPES") != "1"
+        check_parity = os.environ.get("BLIND_FORCE_CTYPES") != "1"
 
         t15 = (3**15) - 1
         t25 = 1 << 25

@@ -5,8 +5,8 @@ from __future__ import annotations
 from fractions import Fraction
 import unittest
 
-import blind_a4 as ba
-from blind_a4 import Limits
+import blind_tipl as ba
+from blind_tipl import Limits
 
 
 def _order_chain_ops(dim: int) -> tuple:

@@ -10,8 +10,8 @@ from pathlib import Path
 
 import z3
 
-import blind_a4 as ba
-from blind_a4.bb_bridge import (
+import blind_tipl as ba
+from blind_tipl.bb_bridge import (
     BB_MINI_SUITE,
     Halted,
     PeriodicCycle,
@@ -213,8 +213,8 @@ class Wave48SeqAndBBBridgeTests(unittest.TestCase):
             split_spec=True,
         )
         self.assertTrue(tipl_cert["proven_nonhalt"])
-        self.assertIn("namespace BlindA4Spec", tipl_cert["lean4_spec"])
-        self.assertIn("namespace BlindA4Proof", tipl_cert["lean4_proof"])
+        self.assertIn("namespace BlindSpec", tipl_cert["lean4_spec"])
+        self.assertIn("namespace BlindProof", tipl_cert["lean4_proof"])
 
     def test_python_seq_synth_deg6_to_8_and_quasi_period3_to_6(self) -> None:
         # Degree-6 polynomial n^6 + 1 via Python binding

@@ -34,8 +34,8 @@ fn validate_lean4_core_module(src: &str, sv: usize, label: &str) {
     for bad in ["axiom ", "\naxiom", "sorry", "admit", "import Mathlib", "native_decide", "unsafe "] {
         assert!(!src.contains(bad), "[{label}] forbidden token `{bad}`:\n{src}");
     }
-    assert_eq!(src.matches("namespace BlindA4Cert").count(), 1, "[{label}] namespace count");
-    assert_eq!(src.matches("end BlindA4Cert").count(), 1, "[{label}] end count");
+    assert_eq!(src.matches("namespace BlindCert").count(), 1, "[{label}] namespace count");
+    assert_eq!(src.matches("end BlindCert").count(), 1, "[{label}] end count");
     let sig = format!("theorem never_zero (t : Nat) : (runSteps t initState).x{sv} > 0");
     assert!(src.contains(&sig), "[{label}] missing `{sig}`:\n{src}");
     let mut stack = Vec::new();

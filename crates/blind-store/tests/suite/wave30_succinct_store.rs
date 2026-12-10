@@ -12,7 +12,7 @@ fn temp_path(tag: &str) -> std::path::PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    std::env::temp_dir().join(format!("blind_a4_w30_{tag}_{nanos}.succ"))
+    std::env::temp_dir().join(format!("blind_w30_{tag}_{nanos}.succ"))
 }
 
 #[test]

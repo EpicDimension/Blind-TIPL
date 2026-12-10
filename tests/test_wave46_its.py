@@ -12,7 +12,7 @@ from pathlib import Path
 
 import z3
 
-import blind_a4
+import blind_tipl
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LEAN_BIN = Path(r"C:\Users\bvidd\.elan\bin\lean.exe")
@@ -293,7 +293,7 @@ class Wave46ItsTests(unittest.TestCase):
         ]
         for label, spec, expected_status, expected_engine in cases:
             with self.subTest(case=label):
-                rep = blind_a4.verify_its(spec, smt2=True, lean4=True)
+                rep = blind_tipl.verify_its(spec, smt2=True, lean4=True)
                 self.assertEqual(rep["status"], expected_status)
                 self.assertIsNotNone(rep["certificate"])
                 if expected_engine is not None:
@@ -305,11 +305,11 @@ class Wave46ItsTests(unittest.TestCase):
                 check_lean4_live(rep["lean4"])
 
                 # JSON string input must produce identical output to dict input.
-                rep_str = blind_a4.verify_its(json.dumps(spec), smt2=True, lean4=True)
+                rep_str = blind_tipl.verify_its(json.dumps(spec), smt2=True, lean4=True)
                 self.assertEqual(rep, rep_str)
 
     def test_adversarial_negative_controls_and_validation(self) -> None:
-        rep_bug = blind_a4.verify_its(buggy_unsafe_spec(), smt2=True, lean4=True)
+        rep_bug = blind_tipl.verify_its(buggy_unsafe_spec(), smt2=True, lean4=True)
         self.assertEqual(rep_bug["status"], "counterexample")
         self.assertIsNone(rep_bug["certificate"])
         self.assertIsNone(rep_bug["smt2"])
@@ -317,15 +317,15 @@ class Wave46ItsTests(unittest.TestCase):
         self.assertEqual(rep_bug["counterexample"]["initial_state"], [0, 0])
         self.assertEqual(rep_bug["counterexample"]["steps"][0]["state"], [1, 3])
 
-        rep_nt = blind_a4.verify_its(nonterm_inc_spec(), smt2=True, lean4=True)
+        rep_nt = blind_tipl.verify_its(nonterm_inc_spec(), smt2=True, lean4=True)
         self.assertNotEqual(rep_nt["status"], "terminating")
         self.assertIsNone(rep_nt["certificate"])
 
         with self.assertRaises(TypeError):
-            blind_a4.verify_its(123)  # type: ignore[arg-type]
+            blind_tipl.verify_its(123)  # type: ignore[arg-type]
 
         with self.assertRaises(ValueError):
-            blind_a4.verify_its({"vars": [], "rules": [], "query": {"kind": "termination"}})
+            blind_tipl.verify_its({"vars": [], "rules": [], "query": {"kind": "termination"}})
 
     def test_pyo3_and_ctypes_exact_parity(self) -> None:
         specs = [
@@ -338,16 +338,16 @@ class Wave46ItsTests(unittest.TestCase):
             nonterm_inc_spec(),
         ]
         probe_code = (
-            "import json, sys, blind_a4\n"
+            "import json, sys, blind_tipl\n"
             "specs = json.loads(sys.stdin.read())\n"
-            "out = [blind_a4.verify_its(s, smt2=True, lean4=True) for s in specs]\n"
+            "out = [blind_tipl.verify_its(s, smt2=True, lean4=True) for s in specs]\n"
             "print(json.dumps(out, sort_keys=True))\n"
         )
         env_base = os.environ.copy()
         env_base["PYTHONPATH"] = str(REPO_ROOT / "python")
 
         env_pyo3 = env_base.copy()
-        env_pyo3.pop("BLIND_A4_FORCE_CTYPES", None)
+        env_pyo3.pop("BLIND_FORCE_CTYPES", None)
         p_pyo3 = subprocess.run(
             [sys.executable, "-c", probe_code],
             input=json.dumps(specs),
@@ -358,7 +358,7 @@ class Wave46ItsTests(unittest.TestCase):
         )
 
         env_ctypes = env_base.copy()
-        env_ctypes["BLIND_A4_FORCE_CTYPES"] = "1"
+        env_ctypes["BLIND_FORCE_CTYPES"] = "1"
         p_ctypes = subprocess.run(
             [sys.executable, "-c", probe_code],
             input=json.dumps(specs),

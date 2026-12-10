@@ -1,4 +1,4 @@
-"""ctypes fallback wrappers for Blind-A4 v1.3.0 (Waves 28-31) exact surfaces."""
+"""ctypes fallback wrappers for Blind v1.3.0 (Waves 28-31) exact surfaces."""
 
 from __future__ import annotations
 

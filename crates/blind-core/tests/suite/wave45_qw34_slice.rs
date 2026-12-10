@@ -27,8 +27,8 @@ fn decode_l0(pid: u64) -> (Vec<CompactOp>, usize) {
 }
 
 fn audit_lean4_zero_axiom(src: &str, sv: usize, label: &str) {
-    assert!(src.contains("namespace BlindA4Cert"), "[{label}] missing namespace");
-    assert!(src.contains("end BlindA4Cert"), "[{label}] missing end namespace");
+    assert!(src.contains("namespace BlindCert"), "[{label}] missing namespace");
+    assert!(src.contains("end BlindCert"), "[{label}] missing end namespace");
     let sig = format!("theorem never_zero (t : Nat) : (runSteps t initState).x{sv} > 0");
     assert!(src.contains(&sig), "[{label}] missing never_zero signature");
     for (lineno, raw) in src.lines().enumerate() {

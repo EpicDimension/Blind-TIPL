@@ -18,7 +18,7 @@ def _library_names() -> tuple[str, ...]:
 
 
 def find_library() -> Path:
-    env_path = os.environ.get("BLIND_A4_LIB")
+    env_path = os.environ.get("BLIND_LIB")
     if env_path:
         p = Path(env_path)
         if p.is_file():
@@ -36,7 +36,7 @@ def find_library() -> Path:
         if c.is_file():
             return c
     raise FileNotFoundError(
-        f"Cannot find {names[0]}. Build with `cargo build --release` or set BLIND_A4_LIB."
+        f"Cannot find {names[0]}. Build with `cargo build --release` or set BLIND_LIB."
     )
 
 

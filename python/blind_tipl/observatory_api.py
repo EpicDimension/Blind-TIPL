@@ -1,4 +1,4 @@
-"""Blind-A4 TIPL Observatory v2 JSON API endpoints (exact zero-float engine logic)."""
+"""Blind TIPL Observatory v2 JSON API endpoints (exact zero-float engine logic)."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ from collections import OrderedDict
 from fractions import Fraction
 from typing import Any
 
-import blind_a4 as ba
-from blind_a4 import BudgetError, Call, Limits
-from blind_a4.active_lab import ActiveScientist, _generate_probe_grid
-from blind_a4.chemistry import (
+import blind_tipl as ba
+from blind_tipl import BudgetError, Call, Limits
+from blind_tipl.active_lab import ActiveScientist, _generate_probe_grid
+from blind_tipl.chemistry import (
     compose_call_loop, compose_feedback, compose_guarded, compose_parallel,
     compose_sequential, compute_behavioral_hash, synthesize_nonlinear,
 )
@@ -418,7 +418,7 @@ class ObservatoryV2:
 
             if fmt == "xd":
                 hdr = (
-                    "# Blind-A4 TIPL Program (.xd)\n"
+                    "# Blind TIPL Program (.xd)\n"
                     f"# PID: {pid}  mode: {mode}  width: {width}  depth: {info.get('depth', 0)}  ops: {info.get('op_count', len(tree))}\n"
                     f"# sublanguage: {info.get('minimal_sublanguage', 'Unknown')}  quotient_hash: {info.get('quotient_hash', '')}\n"
                 )
@@ -436,7 +436,7 @@ class ObservatoryV2:
 
             ax = axiom_name(prove_res["certificate"].get("axiom")) if prove_res is not None else None
             if fmt == "lean4":
-                fname = f"blind_a4_pid_{pid}_{mode}_x{sv}.lean"
+                fname = f"blind_pid_{pid}_{mode}_x{sv}.lean"
                 if prove_res is not None and prove_res.get("lean4"):
                     return {"ok": True, "pid": str(pid), "mode": mode, "format": "lean4", "filename": fname, "content": str(prove_res["lean4"]), "axiom": ax, "verified": True}
                 msg = f"-- No zero-axiom Lean 4 Never-Stop proof available for PID {pid} ({mode}) at initial={init}, stop_variable=x{sv}.\n-- Reason: {prove_err}\n"
@@ -451,13 +451,13 @@ class ObservatoryV2:
                 return {"ok": True, "pid": str(pid), "mode": mode, "format": "smt2", "filename": fname, "content": msg, "axiom": ax, "verified": False}
 
             cert_doc = {
-                "blind_a4_version": ba.__version__, "pid": str(pid), "mode": mode,
+                "blind_version": ba.__version__, "pid": str(pid), "mode": mode,
                 "initial": [str(v) for v in init], "stop_variable": sv,
                 "inspect": info, "prove_never": prove_res["certificate"] if prove_res is not None else None,
             }
             return {
                 "ok": True, "pid": str(pid), "mode": mode, "format": "json",
-                "filename": f"blind_a4_pid_{pid}_{mode}_cert.json",
+                "filename": f"blind_pid_{pid}_{mode}_cert.json",
                 "content": json.dumps(cert_doc, indent=2, sort_keys=True) + "\n",
                 "axiom": ax, "verified": prove_res is not None,
             }

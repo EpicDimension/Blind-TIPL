@@ -1,4 +1,4 @@
-"""Blind-A4 Python API backed by PyO3 (`_core`) with automatic `ctypes` (`_native`) fallback."""
+"""Blind Python API backed by PyO3 (`_core`) with automatic `ctypes` (`_native`) fallback."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 
 from ._bridge import DEFAULT_MAX_INSTRUCTIONS, FORMAT_ID, Call
 
-__version__ = "1.7.1"
+__version__ = "1.7.2"
 
 __all__ = [
     "__version__",
@@ -51,7 +51,7 @@ __all__ = [
 ]
 
 
-_USE_CTYPES = os.environ.get("BLIND_A4_FORCE_CTYPES") == "1"
+_USE_CTYPES = os.environ.get("BLIND_FORCE_CTYPES") == "1"
 _core_mod = None
 if not _USE_CTYPES:
     try:

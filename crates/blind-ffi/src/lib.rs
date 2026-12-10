@@ -888,7 +888,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        path.push(format!("blind_a4_ffi_attach_{stamp}.sqlite"));
+        path.push(format!("blind_ffi_attach_{stamp}.sqlite"));
         let c_path = CString::new(path.to_str().unwrap()).unwrap();
 
         unsafe {

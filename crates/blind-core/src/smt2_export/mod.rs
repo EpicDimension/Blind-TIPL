@@ -1,4 +1,4 @@
-//! Independent, self-contained `SMT-LIB2` (`(set-logic LIA)`) formal proof exporter for `Blind-A4`.
+//! Independent, self-contained `SMT-LIB2` (`(set-logic LIA)`) formal proof exporter for `Blind`.
 //!
 //! Supports BOTH:
 //! - Flat L0/D0 programs (`export_smt2_theorem` in [`flat`]) across all 12+ non-termination axioms

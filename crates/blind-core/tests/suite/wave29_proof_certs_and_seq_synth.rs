@@ -37,10 +37,10 @@ fn wave29_proof_certificates_independent_verifier_and_lean4_export() {
 
     // Export Lean 4 theorem and check essential structure!
     let lean = export_lean4_theorem(&ops_farkas, 3, &init_f, &cert_f);
-    assert!(lean.contains("namespace BlindA4Cert"));
+    assert!(lean.contains("namespace BlindCert"));
     assert!(lean.contains("theorem dot_pos_all"));
     assert!(lean.contains("def farkasY"));
-    assert!(lean.contains("end BlindA4Cert"));
+    assert!(lean.contains("end BlindCert"));
 
     // 2. RecurrentGuardLock certificate: `(1 || )`, `((0, 2) | 1 | 3)` with `x0 = 2 < x2 = 10`!
     let ops_lock = vec![op(&[1], &[], &[]), op(&[0, 2], &[1], &[3])];

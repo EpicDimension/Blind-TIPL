@@ -175,7 +175,7 @@ def _build_matches(
 
 
 class SequenceAtlas:
-    """Exact zero-float quotient sequence atlas backed by `blind_a4.Pool` (PyO3 or ctypes)."""
+    """Exact zero-float quotient sequence atlas backed by `blind_tipl.Pool` (PyO3 or ctypes)."""
 
     def __init__(self, limits: Limits | None = None) -> None:
         self.limits = Limits() if limits is None else limits

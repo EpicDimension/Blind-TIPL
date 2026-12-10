@@ -22,8 +22,8 @@ fn pow2(k: u32) -> Nat {
 }
 
 fn assert_clean_lean4(src: &str, sv: usize) {
-    assert!(src.contains("namespace BlindA4Cert"));
-    assert!(src.contains("end BlindA4Cert"));
+    assert!(src.contains("namespace BlindCert"));
+    assert!(src.contains("end BlindCert"));
     assert!(
         src.contains(&format!(
             "theorem never_zero (t : Nat) : (runSteps t initState).x{sv} > 0"

@@ -36,7 +36,7 @@ fn extract_tool_payload(resp: &Value) -> Value {
 #[test]
 fn mcp_stdio_roundtrip_all_six_tools_and_wal_persistence() {
     let unique = format!(
-        "blind_a4_wave26_mcp_{}_{}.sqlite",
+        "blind_wave26_mcp_{}_{}.sqlite",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -73,7 +73,7 @@ fn mcp_stdio_roundtrip_all_six_tools_and_wal_persistence() {
         }),
     );
     assert_eq!(init["id"], 1);
-    assert_eq!(init["result"]["serverInfo"]["name"], "blind-a4");
+    assert_eq!(init["result"]["serverInfo"]["name"], "blind");
     assert!(init["result"]["capabilities"]["tools"].is_object());
 
     // 2. notifications/initialized (notification: no id -> must NOT produce a response)
