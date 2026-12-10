@@ -624,6 +624,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(its::verify_its, m)?)?;
     m.add_function(wrap_pyfunction!(v170::verify_qdq_int8, m)?)?;
     m.add_function(wrap_pyfunction!(v170::decide_skolem_lrs, m)?)?;
+    m.add_function(wrap_pyfunction!(v170::synthesize_mcm_shl, m)?)?;
+    m.add_function(wrap_pyfunction!(v170::synthesize_gf2_xor, m)?)?;
     m.add_function(wrap_pyfunction!(synth::hunt_frontier_batch, m)?)?;
     m.add_function(wrap_pyfunction!(succinct_py::build_succinct_store, m)?)?;
     m.add_function(wrap_pyfunction!(succinct_py::behavioral_hash, m)?)?;

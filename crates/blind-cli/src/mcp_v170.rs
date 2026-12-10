@@ -1,5 +1,9 @@
-//! Wave 47 MCP tools (`blind_verify_qdq_int8`, `blind_decide_skolem`).
+//! Wave 47–48 MCP tools (`blind_verify_qdq_int8`, `blind_decide_skolem`,
+//! `blind_synthesize_mcm_shl`, `blind_synthesize_gf2_xor`).
 
+use blind_core::circuit::{
+    synthesize_gf2_xor, synthesize_mcm_shl, verify_gf2_circuit, verify_mcm_circuit,
+};
 use blind_core::d0::qdq_int8::{
     export_qdq_smt2, verify_qdq_int8, QdqLayer, QdqLinearClause, QdqNetwork, QdqUnsafeProperty,
     QdqVerdict, INT8_CLAMP_MAX, INT8_CLAMP_MIN,
@@ -48,6 +52,37 @@ pub(crate) fn v170_tools_schema() -> Vec<Value> {
                     "smt2": { "type": "boolean", "default": false }
                 },
                 "required": ["coeffs", "init"]
+            }
+        }),
+        json!({
+            "name": "blind_synthesize_mcm_shl",
+            "description": "Synthesize and independently verify an exact/Hcub Multiple Constant Multiplication (MCM) shift-add/sub Straight-Line Program (0-cost SHL, 1-cost ADD/SUB).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "targets": { "type": "array", "items": { "type": "integer" } },
+                    "max_shift": { "type": "integer", "minimum": 0, "maximum": 61, "default": 12 },
+                    "max_ops": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["targets"]
+            }
+        }),
+        json!({
+            "name": "blind_synthesize_gf2_xor",
+            "description": "Synthesize and independently verify a GF(2) linear-layer XOR Straight-Line Program (exact branch-and-bound + Boyar-Peralta/RNBP, cols <= 64).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "matrix": {
+                        "type": "array",
+                        "items": {
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 0, "maximum": 1 }
+                        }
+                    },
+                    "exact_limit": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["matrix"]
             }
         }),
     ]
@@ -332,4 +367,103 @@ pub(crate) fn handle_decide_skolem(args: &Value) -> Result<Value, String> {
             "smt2": smt2_out,
         }),
     })
+}
+
+pub(crate) fn handle_synthesize_mcm_shl(args: &Value) -> Result<Value, String> {
+    let targets = parse_i64_array(args, "targets")?;
+    let max_shift_u64 = match args.get("max_shift") {
+        None | Some(Value::Null) => 12u64,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| "max_shift must be an integer in 0..=61".to_string())?,
+    };
+    if max_shift_u64 > 61 {
+        return Err(format!("max_shift must be <= 61 (got {max_shift_u64})"));
+    }
+    let max_ops = match args.get("max_ops") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| "max_ops must be a nonnegative integer".to_string())?
+                as usize,
+        ),
+    };
+    let circuit = synthesize_mcm_shl(&targets, max_shift_u64 as u32, max_ops);
+    verify_mcm_circuit(&circuit).map_err(|e| format!("MCM verification failed: {e}"))?;
+    Ok(json!({
+        "targets": circuit.targets,
+        "ops": circuit.ops,
+        "output_map": circuit.output_map,
+        "op_count": circuit.op_count,
+        "proved_optimal": circuit.proved_optimal,
+        "verified": true,
+    }))
+}
+
+pub(crate) fn handle_synthesize_gf2_xor(args: &Value) -> Result<Value, String> {
+    let rows_arr = args
+        .get("matrix")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing required 2D binary array field 'matrix'".to_string())?;
+    let mut matrix: Vec<Vec<u8>> = Vec::with_capacity(rows_arr.len());
+    let mut expected_cols: Option<usize> = None;
+    for (r, rv) in rows_arr.iter().enumerate() {
+        let row_arr = rv
+            .as_array()
+            .ok_or_else(|| format!("matrix[{r}] must be an array of 0/1 integers"))?;
+        let cols = match expected_cols {
+            Some(c) => {
+                if row_arr.len() != c {
+                    return Err(format!(
+                        "matrix row {r} has len {}, expected {c}",
+                        row_arr.len()
+                    ));
+                }
+                c
+            }
+            None => {
+                if row_arr.len() > 64 {
+                    return Err(format!(
+                        "gf2_xor supports at most 64 columns (got {})",
+                        row_arr.len()
+                    ));
+                }
+                expected_cols = Some(row_arr.len());
+                row_arr.len()
+            }
+        };
+        let mut row = Vec::with_capacity(cols);
+        for (c, bv) in row_arr.iter().enumerate() {
+            let bit = bv
+                .as_i64()
+                .ok_or_else(|| format!("matrix[{r}][{c}] must be integer 0 or 1"))?;
+            if bit != 0 && bit != 1 {
+                return Err(format!(
+                    "matrix[{r}][{c}] = {bit} is not in GF(2) ({{0, 1}})"
+                ));
+            }
+            row.push(bit as u8);
+        }
+        matrix.push(row);
+    }
+    let exact_limit = match args.get("exact_limit") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| "exact_limit must be a nonnegative integer".to_string())?
+                as usize,
+        ),
+    };
+    let circuit = synthesize_gf2_xor(&matrix, exact_limit);
+    verify_gf2_circuit(&matrix, &circuit)
+        .map_err(|e| format!("GF(2) verification failed: {e}"))?;
+    Ok(json!({
+        "rows": circuit.rows,
+        "cols": circuit.cols,
+        "ops": circuit.ops,
+        "outputs": circuit.output_map,
+        "op_count": circuit.xor_count,
+        "proved_optimal": circuit.proved_optimal,
+        "verified": true,
+    }))
 }
