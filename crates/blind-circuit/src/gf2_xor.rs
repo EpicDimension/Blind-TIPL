@@ -19,15 +19,15 @@ const EXACT_BB_NODE_BUDGET: usize = 80_000;
 
 /// Deterministic SplitMix64 PRNG (zero floats, zero external deps).
 #[derive(Debug, Clone)]
-struct SplitMix64(u64);
+pub(crate) struct SplitMix64(u64);
 
 impl SplitMix64 {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         Self(seed.wrapping_add(0x9E37_79B9_7F4A_7C15))
     }
 
     #[inline]
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         let mut z = self.0;
         self.0 = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -36,7 +36,7 @@ impl SplitMix64 {
     }
 }
 
-fn parse_matrix(matrix: &[Vec<u8>]) -> (usize, Vec<u64>) {
+pub(crate) fn parse_matrix(matrix: &[Vec<u8>]) -> (usize, Vec<u64>) {
     if matrix.is_empty() {
         return (0, Vec::new());
     }
@@ -58,20 +58,20 @@ fn parse_matrix(matrix: &[Vec<u8>]) -> (usize, Vec<u64>) {
 }
 
 /// Incremental Boyar-Peralta basis state with O(1) `in_p12` lookup and exact bitmask-OR pruning.
-struct BpState {
+pub(crate) struct BpState {
     basis: Vec<u64>,
     in_basis: FxHashSet<u64>,
     non_units: Vec<(u8, u64)>,
     suffix_or: Vec<u64>,
-    max_pc: Vec<[u8; 8]>,
-    p2_vec: Vec<(u64, usize, usize, u64)>,
+    max_pc: Vec<[u8; 16]>,
+    pub(crate) p2_vec: Vec<(u64, usize, usize, u64)>,
     p2_idx: FxHashMap<u64, usize>,
     in_p12: FxHashSet<u64>,
-    ops: Vec<Gf2XorOp>,
+    pub(crate) ops: Vec<Gf2XorOp>,
 }
 
 impl BpState {
-    fn new(cols: usize) -> Self {
+    pub(crate) fn new(cols: usize) -> Self {
         let mut basis = Vec::with_capacity(cols + 128);
         let mut in_basis = FxHashSet::default();
         let mut in_p12 = FxHashSet::default();
@@ -104,7 +104,7 @@ impl BpState {
             in_basis,
             non_units: Vec::with_capacity(128),
             suffix_or: vec![0u64],
-            max_pc: vec![[0, 1, 2, 3, 4, 5, 6, 7]],
+            max_pc: vec![[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]],
             p2_vec,
             p2_idx,
             in_p12,
@@ -119,11 +119,11 @@ impl BpState {
         for i in (0..n).rev() {
             self.suffix_or[i] = self.suffix_or[i + 1] | self.non_units[i].1;
         }
-        self.max_pc.resize(n + 1, [0; 8]);
+        self.max_pc.resize(n + 1, [0; 16]);
         for i in 0..=n {
-            let mut row = [0u8; 8];
+            let mut row = [0u8; 16];
             let mut acc = 0u8;
-            for k in 1..8 {
+            for k in 1..16 {
                 let w = if i + k - 1 < n { self.non_units[i + k - 1].0 } else { 1 };
                 acc = acc.saturating_add(w);
                 row[k] = acc;
@@ -132,7 +132,7 @@ impl BpState {
         }
     }
 
-    fn add_gate(&mut self, a: usize, b: usize) -> (u64, usize) {
+    pub(crate) fn add_gate(&mut self, a: usize, b: usize) -> (u64, usize) {
         let (lhs, rhs) = if a < b { (a, b) } else { (b, a) };
         let mask = self.basis[lhs] ^ self.basis[rhs];
         let dst = self.basis.len();
@@ -171,7 +171,7 @@ impl BpState {
     }
 
     #[inline]
-    fn reachable(&self, x: u64, k: usize) -> bool {
+    pub(crate) fn reachable(&self, x: u64, k: usize) -> bool {
         if x == 0 || (x.count_ones() as usize) <= k {
             return true;
         }
@@ -202,7 +202,7 @@ impl BpState {
             _ => {}
         }
         let n = self.non_units.len();
-        if start >= n || (pc as u8) > self.max_pc[start][k.min(7)] {
+        if start >= n || (pc as u8) > self.max_pc[start][k.min(15)] {
             return false;
         }
 
@@ -229,7 +229,7 @@ impl BpState {
         }
         for i in start..n {
             let (w, u) = self.non_units[i];
-            if (pc as u8) > w.saturating_add(self.max_pc[i + 1][(k - 1).min(7)]) {
+            if (pc as u8) > w.saturating_add(self.max_pc[i + 1][(k - 1).min(15)]) {
                 break;
             }
             if self.reachable_rec(i + 1, x ^ u, k - 1) {
@@ -240,7 +240,7 @@ impl BpState {
     }
 
     #[inline]
-    fn reduces_dist(&self, target: u64, cur_d: usize, v: u64) -> bool {
+    pub(crate) fn reduces_dist(&self, target: u64, cur_d: usize, v: u64) -> bool {
         debug_assert!(cur_d >= 1);
         self.reachable(target ^ v, cur_d - 1)
     }
@@ -275,10 +275,281 @@ impl BpState {
             }
         }
     }
+    /// Finishes incremental-bitmask Boyar-Peralta / RNBP / A1 / A2 from a pre-initialized `BpState`.
+    pub(crate) fn finish_incremental_64(
+        mut self,
+        targets: &[u64],
+        mut dist: Vec<usize>,
+        mut active_mask: u64,
+        mode: u8,
+        seed: u64,
+        best_known: usize,
+    ) -> Option<Vec<Gf2XorOp>> {
+        let m = targets.len();
+        let mut rng = SplitMix64::new(seed);
+        let mut dropped: Vec<(usize, usize)> = Vec::with_capacity(m);
+        let mut unchanged: Vec<(usize, usize)> = Vec::with_capacity(m);
+        let mut recheck_ones: Vec<(usize, usize)> = Vec::with_capacity(256);
+        let mut locked_target: Option<usize> = None;
+
+        while active_mask != 0 {
+            let n_active = active_mask.count_ones() as usize;
+            if self.ops.len() + n_active >= best_known {
+                return None;
+            }
+
+            // 1. Instant completion for `dist == 1` targets (choosing highest cross-target gain).
+            let mut best_d1: Option<(usize, u32)> = None;
+            let mut d1_ties = 0u64;
+            let mut scan = active_mask;
+            while scan != 0 {
+                let i = scan.trailing_zeros() as usize;
+                scan &= scan - 1;
+                if dist[i] == 1 {
+                    let p2_i = self.p2_idx[&targets[i]];
+                    let gain = (self.p2_vec[p2_i].3 & (active_mask & !(1u64 << i))).count_ones();
+                    match best_d1 {
+                        None => {
+                            best_d1 = Some((i, gain));
+                            d1_ties = 1;
+                        }
+                        Some((_, bg)) if gain > bg => {
+                            best_d1 = Some((i, gain));
+                            d1_ties = 1;
+                        }
+                        Some((_, bg)) if gain == bg => {
+                            d1_ties += 1;
+                            if mode != 0 && rng.next_u64().is_multiple_of(d1_ties) {
+                                best_d1 = Some((i, gain));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            let (chosen_v, a, b, chosen_mask, completed_idx) = if let Some((t_idx, _)) = best_d1 {
+                let t = targets[t_idx];
+                let (_, a, b, rmask) = self.p2_vec[self.p2_idx[&t]];
+                (t, a, b, rmask, Some(t_idx))
+            } else {
+                if self.ops.len() + n_active + 1 >= best_known {
+                    return None;
+                }
+                let filter_mask =
+                    select_bp_filter(mode, active_mask, &dist, &mut locked_target, &mut rng);
+                let use_loss = mode != 7;
+                let max_loss_mode = mode == 6;
+                let mut best_delta = 0u32;
+                let mut best_loss = if max_loss_mode { 0u64 } else { u64::MAX };
+                let mut best_entry: Option<(u64, usize, usize, u64)> = None;
+                let mut ties = 0u64;
+
+                for &(v, a, b, rmask) in &self.p2_vec {
+                    if (rmask & filter_mask) == 0 {
+                        continue;
+                    }
+                    let hit = rmask & active_mask;
+                    let delta = hit.count_ones();
+                    if delta < best_delta || delta == 0 {
+                        continue;
+                    }
+                    let sq_loss = if use_loss {
+                        let mut loss = 0u64;
+                        let mut h = hit;
+                        while h != 0 {
+                            let i = h.trailing_zeros() as usize;
+                            h &= h - 1;
+                            loss += (2 * dist[i] - 1) as u64;
+                        }
+                        loss
+                    } else {
+                        0
+                    };
+                    let better = delta > best_delta
+                        || (use_loss
+                            && delta == best_delta
+                            && if max_loss_mode {
+                                sq_loss > best_loss
+                            } else {
+                                sq_loss < best_loss
+                            });
+                    let tied = delta == best_delta && (!use_loss || sq_loss == best_loss);
+                    if better {
+                        best_delta = delta;
+                        best_loss = sq_loss;
+                        best_entry = Some((v, a, b, rmask));
+                        ties = 1;
+                    } else if tied {
+                        ties += 1;
+                        if mode != 0 && rng.next_u64().is_multiple_of(ties) {
+                            best_entry = Some((v, a, b, rmask));
+                        }
+                    }
+                }
+                let (v, a, b, rmask) = match best_entry {
+                    Some(e) => e,
+                    None => {
+                        // Rare fallback if budgeted reachability for k>=4 missed a witness:
+                        // pick the pair maximizing overlap with any active target.
+                        let t_first = targets[active_mask.trailing_zeros() as usize];
+                        let best_fb = self
+                            .p2_vec
+                            .iter()
+                            .copied()
+                            .max_by_key(|&(v, _, _, _)| {
+                                (t_first.count_ones() as i32) - ((t_first ^ v).count_ones() as i32)
+                            })
+                            .expect("p2_vec non-empty while active targets remain");
+                        best_fb
+                    }
+                };
+                (v, a, b, rmask, None)
+            };
+
+            if let Some(t_idx) = completed_idx {
+                active_mask &= !(1u64 << t_idx);
+                dist[t_idx] = 0;
+            }
+            dropped.clear();
+            unchanged.clear();
+            let mut scan = active_mask;
+            while scan != 0 {
+                let i = scan.trailing_zeros() as usize;
+                scan &= scan - 1;
+                if ((chosen_mask >> i) & 1) == 1 {
+                    dropped.push((i, dist[i]));
+                } else {
+                    unchanged.push((i, dist[i]));
+                }
+            }
+
+            for &(i, old_d) in &unchanged {
+                if old_d >= 2 {
+                    self.mark_newly_reachable(targets[i] ^ chosen_v, old_d - 2, 1u64 << i);
+                }
+            }
+
+            recheck_ones.clear();
+            for &(i, old_d) in &dropped {
+                let bit = 1u64 << i;
+                for (c_idx, entry) in self.p2_vec.iter_mut().enumerate() {
+                    if (entry.3 & bit) != 0 {
+                        entry.3 &= !bit;
+                        if entry.0 != chosen_v {
+                            recheck_ones.push((c_idx, i));
+                        }
+                    }
+                }
+                if old_d >= 3 {
+                    self.mark_newly_reachable(targets[i] ^ chosen_v, old_d - 3, bit);
+                }
+            }
+
+            let removed_pos = self.p2_idx.get(&chosen_v).copied();
+            let last_old_idx = self.p2_vec.len() - 1;
+            let (_, new_start) = self.add_gate(a, b);
+            for &(i, _) in &dropped {
+                dist[i] -= 1;
+            }
+
+            for &(orig_idx, i) in &recheck_ones {
+                let c_idx = match removed_pos {
+                    Some(rpos) if orig_idx == last_old_idx => rpos,
+                    _ => orig_idx,
+                };
+                if c_idx < new_start {
+                    let bit = 1u64 << i;
+                    if (self.p2_vec[c_idx].3 & bit) == 0
+                        && self.reduces_dist(targets[i], dist[i], self.p2_vec[c_idx].0)
+                    {
+                        self.p2_vec[c_idx].3 |= bit;
+                    }
+                }
+            }
+
+            for c_idx in new_start..self.p2_vec.len() {
+                let v = self.p2_vec[c_idx].0;
+                let mut rmask = 0u64;
+                let mut s_act = active_mask;
+                while s_act != 0 {
+                    let i = s_act.trailing_zeros() as usize;
+                    s_act &= s_act - 1;
+                    if self.reduces_dist(targets[i], dist[i], v) {
+                        rmask |= 1u64 << i;
+                    }
+                }
+                self.p2_vec[c_idx].3 = rmask;
+            }
+        }
+
+        Some(self.ops)
+    }
+}
+
+/// Selects the target-filter bitmask for Tan & Peyrin (ToSC 2020) A1 / Target-Locked A2 modes.
+fn select_bp_filter(
+    mode: u8,
+    active_mask: u64,
+    dist: &[usize],
+    locked_target: &mut Option<usize>,
+    rng: &mut SplitMix64,
+) -> u64 {
+    if let Some(lt) = *locked_target {
+        if ((active_mask >> lt) & 1) == 0 {
+            *locked_target = None;
+        }
+    }
+    let pick_extreme = |find_max: bool, single: bool, rng: &mut SplitMix64| -> (u64, usize) {
+        let mut ext = if find_max { 0usize } else { usize::MAX };
+        let mut s = active_mask;
+        while s != 0 {
+            let i = s.trailing_zeros() as usize;
+            s &= s - 1;
+            if (find_max && dist[i] > ext) || (!find_max && dist[i] < ext) {
+                ext = dist[i];
+            }
+        }
+        let (mut mask, mut pick, mut cnt) = (0u64, 0usize, 0u64);
+        let mut s2 = active_mask;
+        while s2 != 0 {
+            let i = s2.trailing_zeros() as usize;
+            s2 &= s2 - 1;
+            if dist[i] == ext {
+                mask |= 1u64 << i;
+                cnt += 1;
+                if rng.next_u64().is_multiple_of(cnt) {
+                    pick = i;
+                }
+            }
+        }
+        (if single { 1u64 << pick } else { mask }, pick)
+    };
+    match mode {
+        2 => pick_extreme(false, false, rng).0,
+        3 => {
+            let lt = locked_target.unwrap_or_else(|| {
+                let (_, p) = pick_extreme(false, true, rng);
+                *locked_target = Some(p);
+                p
+            });
+            1u64 << lt
+        }
+        4 => pick_extreme(true, false, rng).0,
+        5 => {
+            let lt = locked_target.unwrap_or_else(|| {
+                let (_, p) = pick_extreme(true, true, rng);
+                *locked_target = Some(p);
+                p
+            });
+            1u64 << lt
+        }
+        _ => active_mask,
+    }
 }
 
 /// Fast incremental-bitmask Boyar-Peralta / RNBP for `targets.len() <= 64`.
-fn run_bp_incremental_64(
+pub(crate) fn run_bp_incremental_64(
     cols: usize,
     targets: &[u64],
     mode: u8,
@@ -286,9 +557,8 @@ fn run_bp_incremental_64(
     best_known: usize,
 ) -> Option<Vec<Gf2XorOp>> {
     debug_assert!(targets.len() <= 64);
-    let m = targets.len();
     let mut state = BpState::new(cols);
-    let mut dist: Vec<usize> = targets
+    let dist: Vec<usize> = targets
         .iter()
         .map(|&t| (t.count_ones() as usize).saturating_sub(1))
         .collect();
@@ -310,178 +580,11 @@ fn run_bp_incremental_64(
         entry.3 = mask;
     }
 
-    let mut rng = SplitMix64::new(seed);
-    let mut dropped: Vec<(usize, usize)> = Vec::with_capacity(m);
-    let mut unchanged: Vec<(usize, usize)> = Vec::with_capacity(m);
-    let mut recheck_ones: Vec<(usize, usize)> = Vec::with_capacity(256);
-
-    while active_mask != 0 {
-        let n_active = active_mask.count_ones() as usize;
-        if state.ops.len() + n_active >= best_known {
-            return None;
-        }
-
-        // 1. Instant completion for `dist == 1` targets (choosing highest cross-target gain).
-        let mut best_d1: Option<(usize, u32)> = None;
-        let mut d1_ties = 0u64;
-        let mut scan = active_mask;
-        while scan != 0 {
-            let i = scan.trailing_zeros() as usize;
-            scan &= scan - 1;
-            if dist[i] == 1 {
-                let p2_i = state.p2_idx[&targets[i]];
-                let gain = (state.p2_vec[p2_i].3 & (active_mask & !(1u64 << i))).count_ones();
-                match best_d1 {
-                    None => {
-                        best_d1 = Some((i, gain));
-                        d1_ties = 1;
-                    }
-                    Some((_, bg)) if gain > bg => {
-                        best_d1 = Some((i, gain));
-                        d1_ties = 1;
-                    }
-                    Some((_, bg)) if gain == bg => {
-                        d1_ties += 1;
-                        if mode != 0 && rng.next_u64().is_multiple_of(d1_ties) {
-                            best_d1 = Some((i, gain));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        let (chosen_v, a, b, chosen_mask, completed_idx) = if let Some((t_idx, _)) = best_d1 {
-            let t = targets[t_idx];
-            let (_, a, b, rmask) = state.p2_vec[state.p2_idx[&t]];
-            (t, a, b, rmask, Some(t_idx))
-        } else {
-            if state.ops.len() + n_active + 1 >= best_known {
-                return None;
-            }
-            let use_loss = mode != 2;
-            let mut best_delta = 0u32;
-            let mut best_loss = u64::MAX;
-            let mut best_entry: Option<(u64, usize, usize, u64)> = None;
-            let mut ties = 0u64;
-
-            for &(v, a, b, rmask) in &state.p2_vec {
-                let hit = rmask & active_mask;
-                let delta = hit.count_ones();
-                if delta < best_delta || delta == 0 {
-                    continue;
-                }
-                let sq_loss = if use_loss {
-                    let mut loss = 0u64;
-                    let mut h = hit;
-                    while h != 0 {
-                        let i = h.trailing_zeros() as usize;
-                        h &= h - 1;
-                        loss += (2 * dist[i] - 1) as u64;
-                    }
-                    loss
-                } else {
-                    0
-                };
-                let better = delta > best_delta || (use_loss && delta == best_delta && sq_loss < best_loss);
-                let tied = delta == best_delta && (!use_loss || sq_loss == best_loss);
-                if better {
-                    best_delta = delta;
-                    best_loss = sq_loss;
-                    best_entry = Some((v, a, b, rmask));
-                    ties = 1;
-                } else if tied {
-                    ties += 1;
-                    if mode != 0 && rng.next_u64().is_multiple_of(ties) {
-                        best_entry = Some((v, a, b, rmask));
-                    }
-                }
-            }
-            let (v, a, b, rmask) = best_entry.expect("at least one pair reduces active target");
-            (v, a, b, rmask, None)
-        };
-
-        if let Some(t_idx) = completed_idx {
-            active_mask &= !(1u64 << t_idx);
-            dist[t_idx] = 0;
-        }
-        dropped.clear();
-        unchanged.clear();
-        let mut scan = active_mask;
-        while scan != 0 {
-            let i = scan.trailing_zeros() as usize;
-            scan &= scan - 1;
-            if ((chosen_mask >> i) & 1) == 1 {
-                dropped.push((i, dist[i]));
-            } else {
-                unchanged.push((i, dist[i]));
-            }
-        }
-
-        for &(i, old_d) in &unchanged {
-            if old_d >= 2 {
-                state.mark_newly_reachable(targets[i] ^ chosen_v, old_d - 2, 1u64 << i);
-            }
-        }
-
-        recheck_ones.clear();
-        for &(i, old_d) in &dropped {
-            let bit = 1u64 << i;
-            for (c_idx, entry) in state.p2_vec.iter_mut().enumerate() {
-                if (entry.3 & bit) != 0 {
-                    entry.3 &= !bit;
-                    if entry.0 != chosen_v {
-                        recheck_ones.push((c_idx, i));
-                    }
-                }
-            }
-            if old_d >= 3 {
-                state.mark_newly_reachable(targets[i] ^ chosen_v, old_d - 3, bit);
-            }
-        }
-
-        let removed_pos = state.p2_idx.get(&chosen_v).copied();
-        let last_old_idx = state.p2_vec.len() - 1;
-        let (_, new_start) = state.add_gate(a, b);
-        for &(i, _) in &dropped {
-            dist[i] -= 1;
-        }
-
-        for &(orig_idx, i) in &recheck_ones {
-            let c_idx = match removed_pos {
-                Some(rpos) if orig_idx == last_old_idx => rpos,
-                _ => orig_idx,
-            };
-            if c_idx < new_start {
-                let bit = 1u64 << i;
-                if (state.p2_vec[c_idx].3 & bit) == 0
-                    && state.reduces_dist(targets[i], dist[i], state.p2_vec[c_idx].0)
-                {
-                    state.p2_vec[c_idx].3 |= bit;
-                }
-            }
-        }
-
-        for c_idx in new_start..state.p2_vec.len() {
-            let v = state.p2_vec[c_idx].0;
-            let mut rmask = 0u64;
-            let mut s_act = active_mask;
-            while s_act != 0 {
-                let i = s_act.trailing_zeros() as usize;
-                s_act &= s_act - 1;
-                if state.reduces_dist(targets[i], dist[i], v) {
-                    rmask |= 1u64 << i;
-                }
-            }
-            state.p2_vec[c_idx].3 = rmask;
-        }
-    }
-
-    Some(state.ops)
+    state.finish_incremental_64(targets, dist, active_mask, mode, seed, best_known)
 }
 
 /// Fallback Boyar-Peralta for rectangular matrices with `> 64` unique non-unit target rows.
-fn run_bp_general(
+pub(crate) fn run_bp_general(
     cols: usize,
     targets: &[u64],
     mode: u8,
@@ -643,7 +746,7 @@ fn absorb_gf2_targets(
 }
 
 /// Tier 1 exact iterative-deepening branch-and-bound for `GF(2)` XOR SLPs.
-fn exact_gf2_idfs(
+pub(crate) fn exact_gf2_idfs(
     basis: &[u64],
     in_basis: &FxHashSet<u64>,
     rem: &[u64],
@@ -749,7 +852,7 @@ fn exact_gf2_idfs(
     None
 }
 
-fn finalize_gf2_circuit(
+pub(crate) fn finalize_gf2_circuit(
     rows: usize,
     cols: usize,
     row_masks: &[u64],
@@ -757,55 +860,50 @@ fn finalize_gf2_circuit(
     proved_optimal: bool,
 ) -> Gf2Circuit {
     let mut mask_to_reg: FxHashMap<u64, usize> = FxHashMap::default();
-    for j in 0..cols {
-        mask_to_reg.insert(1u64 << j, j);
-    }
-    for op in &ops {
-        mask_to_reg.entry(op.mask).or_insert(op.dst);
-    }
-
+    for j in 0..cols { mask_to_reg.insert(1u64 << j, j); }
+    for op in &ops { mask_to_reg.entry(op.mask).or_insert(op.dst); }
     let output_map = row_masks
         .iter()
-        .map(|&m| Gf2Output {
-            target_mask: m,
-            reg: if m == 0 { None } else { Some(mask_to_reg[&m]) },
-        })
+        .map(|&m| Gf2Output { target_mask: m, reg: if m == 0 { None } else { Some(mask_to_reg[&m]) } })
         .collect();
-
     let xor_count = ops.len();
     Gf2Circuit { rows, cols, ops, output_map, xor_count, proved_optimal }
 }
 
 /// Synthesizes a `GF(2)` XOR Straight-Line Program for a binary matrix (`cols <= 64`).
+///
+/// Backwards-compatible v1 entry point enhanced with automatic DAG transposition duality
+/// (`M <-> M^T`), fast Xiang–Zeng–Lin lookahead cancellation, and local rewriting.
 pub fn synthesize_gf2_xor(matrix: &[Vec<u8>], exact_limit: Option<usize>) -> Gf2Circuit {
+    use super::gf2_opt::{
+        local_rewrite_gf2_circuit, transpose_gf2_circuit, transpose_matrix, xzl_synthesize,
+    };
+    use super::gf2_xzl::extract_unique_targets;
+
     let rows = matrix.len();
     let (cols, row_masks) = parse_matrix(matrix);
-
-    let mut target_set: FxHashSet<u64> = FxHashSet::default();
-    let mut targets: Vec<u64> = Vec::new();
-    for &m in &row_masks {
-        if m != 0 && m.count_ones() > 1 && target_set.insert(m) {
-            targets.push(m);
-        }
-    }
-    targets.sort_unstable();
-
+    let targets = extract_unique_targets(&row_masks);
     if targets.is_empty() {
         return finalize_gf2_circuit(rows, cols, &row_masks, Vec::new(), true);
     }
 
     let lb = targets.len();
-    let mut best_ops: Vec<Gf2XorOp> = Vec::new();
+    let mut best_circuit: Option<Gf2Circuit> = None;
     let mut best_count = usize::MAX;
+    let max_wt = targets.iter().map(|t| t.count_ones()).max().unwrap_or(0);
 
-    let num_trials: usize = if cols <= 8 { 24 } else if cols <= 16 { 12 } else { 8 };
+    if rows == cols && (4..=64).contains(&cols) && max_wt > 8 {
+        if let Some(c) = xzl_synthesize(cols, &row_masks, 8, 0x1234_5678_9ABC_DEF0, best_count) {
+            best_count = c.xor_count;
+            best_circuit = Some(c);
+        }
+    }
+
+    let num_trials: usize = if max_wt > 9 { 0 } else if cols <= 8 { 20 } else if cols <= 16 { 8 } else if cols <= 48 { 5 } else { 0 };
     for trial in 0..num_trials {
-        let (mode, seed) = match trial {
-            0 => (0u8, 0x1234_5678_9ABC_DEF0u64),
-            k => (
-                if k % 3 == 2 { 2u8 } else { 1u8 },
-                0xA5A5_5A5A_1357_2468u64.wrapping_add((k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
-            ),
+        let mode = [3u8, 0, 2, 1, 5][trial % 5];
+        let seed = if trial == 0 { 0x1234_5678_9ABC_DEF0u64 } else {
+            0xA5A5_5A5A_1357_2468u64.wrapping_add((trial as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
         };
         let res = if targets.len() <= 64 {
             run_bp_incremental_64(cols, &targets, mode, seed, best_count)
@@ -815,49 +913,79 @@ pub fn synthesize_gf2_xor(matrix: &[Vec<u8>], exact_limit: Option<usize>) -> Gf2
         if let Some(ops) = res {
             if ops.len() < best_count {
                 best_count = ops.len();
-                best_ops = ops;
+                best_circuit = Some(finalize_gf2_circuit(rows, cols, &row_masks, ops, false));
                 if best_count == lb {
-                    return finalize_gf2_circuit(rows, cols, &row_masks, best_ops, true);
+                    let mut c = best_circuit.unwrap();
+                    c.proved_optimal = true;
+                    return c;
                 }
             }
         }
     }
 
+    if rows <= 64 && cols <= 48 && rows > 0 {
+        let tm = transpose_matrix(matrix);
+        let (tc, tmasks) = parse_matrix(&tm);
+        let ttargets = extract_unique_targets(&tmasks);
+        let max_t_wt = ttargets.iter().map(|t| t.count_ones()).max().unwrap_or(0);
+        if !ttargets.is_empty() && ttargets.len() <= 64 && max_t_wt <= 8 {
+            let t_trials: usize = if cols <= 16 { 3 } else { 2 };
+            for trial in 0..t_trials {
+                let mode = if trial == 0 { 3u8 } else { 0u8 };
+                let seed = 0x55AA_33CC_7711_99EEu64.wrapping_add((trial as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                if let Some(ops) = run_bp_incremental_64(tc, &ttargets, mode, seed, best_count) {
+                    let transposed = transpose_gf2_circuit(&finalize_gf2_circuit(cols, tc, &tmasks, ops, false));
+                    if transposed.xor_count < best_count {
+                        best_count = transposed.xor_count;
+                        best_circuit = Some(transposed);
+                    }
+                }
+            }
+        }
+    }
+
+    if best_circuit.is_none() {
+        let wide = super::gf2_wide::synthesize_gf2_wide(
+            matrix,
+            super::gf2_opt::Gf2SynthOptions { num_trials: 4, ..Default::default() },
+        );
+        let c = wide.to_gf2_circuit().expect("cols <= 64 fits in Gf2Circuit");
+        best_count = c.xor_count;
+        best_circuit = Some(c);
+    }
+
     let run_exact = exact_limit.is_some() || (rows <= 8 && cols <= 8 && best_count <= 18);
     let mut proved_optimal = best_count == lb;
-
     if run_exact && !proved_optimal {
-        let cap = exact_limit
-            .map(|lim| lim.min(best_count.saturating_sub(1)))
+        let cap = exact_limit.map(|lim| lim.min(best_count.saturating_sub(1)))
             .unwrap_or_else(|| (lb + 4).min(best_count.saturating_sub(1)));
-
-        let mut init_basis = Vec::with_capacity(cols);
-        let mut init_set = FxHashSet::default();
-        for j in 0..cols {
-            let u = 1u64 << j;
-            init_basis.push(u);
-            init_set.insert(u);
-        }
-
+        let init_basis: Vec<u64> = (0..cols).map(|j| 1u64 << j).collect();
+        let init_set: FxHashSet<u64> = init_basis.iter().copied().collect();
         let mut proved_below = lb;
         for budget in lb..=cap {
             let mut nodes = EXACT_BB_NODE_BUDGET;
             if let Some(sol) = exact_gf2_idfs(&init_basis, &init_set, &targets, &[], budget, &mut nodes) {
                 best_count = sol.len();
-                best_ops = sol;
+                best_circuit = Some(finalize_gf2_circuit(rows, cols, &row_masks, sol, false));
                 proved_optimal = best_count <= proved_below;
                 break;
             }
-            if nodes > 0 {
-                proved_below = budget + 1;
-            } else {
-                break;
-            }
+            if nodes > 0 { proved_below = budget + 1; } else { break; }
         }
-        if best_count <= proved_below {
-            proved_optimal = true;
-        }
+        if best_count <= proved_below { proved_optimal = true; }
     }
 
-    finalize_gf2_circuit(rows, cols, &row_masks, best_ops, proved_optimal)
+    let mut circuit = local_rewrite_gf2_circuit(
+        &best_circuit.expect("GF(2) synthesis must produce a valid circuit"),
+        None,
+    );
+    if rows <= 64 && cols <= 64 && !proved_optimal && circuit.xor_count > 0 {
+        let back = local_rewrite_gf2_circuit(
+            &transpose_gf2_circuit(&local_rewrite_gf2_circuit(&transpose_gf2_circuit(&circuit), None)),
+            None,
+        );
+        if back.xor_count < circuit.xor_count { circuit = back; }
+    }
+    circuit.proved_optimal = proved_optimal || circuit.xor_count == lb;
+    circuit
 }
