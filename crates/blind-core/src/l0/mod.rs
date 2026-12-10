@@ -39,6 +39,7 @@ pub mod simd_census;
 pub mod sink_slice;
 pub mod skolem_signed;
 pub mod tropical_octagon;
+pub mod universal_l0;
 
 pub use bounds::{
     classify_bounds, find_small_potential, first_zero_saturated, try_eval_produced_reservoir,
