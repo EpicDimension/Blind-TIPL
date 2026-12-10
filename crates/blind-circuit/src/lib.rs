@@ -1,17 +1,40 @@
 //! Non-destructive hardware and cryptographic Straight-Line Program (SLP) circuit synthesis.
 //!
-//! Two exact-verified, zero-float synthesizers:
+//! Exact-verified, zero-float synthesizers & formal proof exporters:
 //! - [`mcm_shl`]: Multiple Constant Multiplication (MCM) using free `SHL` (`<< k`) and 1-cost
 //!   signed `ADD`/`SUB` gates.
-//! - [`gf2_xor`]: `GF(2)` linear-layer XOR Straight-Line Program synthesis for cryptographic
-//!   diffusion and MDS matrices (`cols <= 64`).
+//! - [`gf2_xor`]: `GF(2)` linear-layer XOR Straight-Line Program synthesis (`cols <= 64`).
+//! - [`gf2_opt`]: CRYPTO/ToSC `GF(2)` XOR record hunter (Tellegen DAG transposition duality,
+//!   Xiang–Zeng–Lin lookahead cancellation, multi-start parallel RNBP/A1, exact Kraft depth bound,
+//!   and local rewriting + prefix rip-up LNS).
+//! - [`gf2_wide`]: Wide `u128` `GF(2)` synthesis & verification (`cols <= 128`, e.g., Whirlpool
+//!   `64x64` and `128x128`).
+//! - [`lean4_circuit`]: Standalone zero-`axiom`, zero-`sorry`, zero-Mathlib Lean 4.36.0
+//!   circuit equivalence proof exporter (`namespace BlindCircuit`).
 
+mod gf2_depth;
+pub mod gf2_opt;
+pub mod gf2_wide;
 pub mod gf2_xor;
+mod gf2_xzl;
+pub mod lean4_circuit;
 pub mod mcm_shl;
 
 use serde::{Deserialize, Serialize};
 
+pub use gf2_opt::{
+    compact_gf2_circuit, local_rewrite_gf2_circuit, optimize_gf2_circuit, synthesize_gf2_xor_opt,
+    transpose_gf2_circuit, transpose_matrix, Gf2SynthOptions,
+};
+pub use gf2_wide::{
+    compact_gf2_circuit_wide, local_rewrite_gf2_circuit_wide, synthesize_gf2_wide,
+    transpose_gf2_circuit_wide, verify_gf2_circuit_wide, Gf2CircuitWide, Gf2OutputWide,
+    Gf2XorOpWide,
+};
 pub use gf2_xor::synthesize_gf2_xor;
+pub use lean4_circuit::{
+    export_gf2_circuit_lean4, export_gf2_wide_circuit_lean4, export_mcm_circuit_lean4,
+};
 pub use mcm_shl::synthesize_mcm_shl;
 
 /// A single signed shift-add/sub gate:
@@ -90,6 +113,40 @@ pub struct Gf2Circuit {
     pub output_map: Vec<Gf2Output>,
     pub xor_count: usize,
     pub proved_optimal: bool,
+}
+
+impl Gf2Circuit {
+    /// Computes the exact XOR depth (longest path of XOR gates from any input to any output).
+    pub fn max_depth(&self) -> usize {
+        let mut depths = vec![0usize; self.cols + self.ops.len()];
+        for op in &self.ops {
+            depths[op.dst] = 1 + depths[op.lhs].max(depths[op.rhs]);
+        }
+        self.output_map
+            .iter()
+            .filter_map(|o| o.reg.map(|r| depths[r]))
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// Wave 51 `GF(2)` XOR Circuit Record Hunter (`cols <= 128`) with automatic dispatch:
+/// - `cols <= 48`: runs [`synthesize_gf2_xor_opt`] (multi-start parallel RNBP/A1 + XZL +
+///   exact Kraft depth bound + transposition + local rewriting + LNS) and wraps into [`Gf2CircuitWide`].
+/// - `49 <= cols <= 128` (including `Whirlpool 64x64` and `128x128`): automatically dispatches to
+///   [`synthesize_gf2_wide`] (`u128` Paar/R-Paar + `u128` XZL + `u128` transposition + local opt).
+pub fn synthesize_gf2_xor_v2(matrix: &[Vec<u8>], opts: Gf2SynthOptions) -> Gf2CircuitWide {
+    let cols = matrix.first().map_or(0, Vec::len);
+    assert!(
+        cols <= 128,
+        "synthesize_gf2_xor_v2 supports at most 128 columns (got {cols})"
+    );
+    if cols <= 48 {
+        let narrow = synthesize_gf2_xor_opt(matrix, opts);
+        Gf2CircuitWide::from_gf2_circuit(&narrow)
+    } else {
+        synthesize_gf2_wide(matrix, opts)
+    }
 }
 
 /// Exact non-truncating left shift in `i128`.
