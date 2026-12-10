@@ -8,6 +8,7 @@
 
 mod flat;
 mod hier;
+mod hier_its;
 
 pub(crate) use flat::{emit_inductive_smt2_module, SmtInvariantSpec};
 pub use flat::export_smt2_theorem;

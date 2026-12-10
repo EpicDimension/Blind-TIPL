@@ -19,6 +19,7 @@ use core::fmt;
 use serde::Serialize;
 
 use crate::d0::classify_guarded_d0_ops_growth;
+pub use crate::hierarchy::compositional_prove::HierItsSummaryCert;
 pub use crate::hierarchy::hier_prove::{
     prove_never_region_certificate, verify_proof_region_certificate,
 };
@@ -72,6 +73,7 @@ pub enum ProofError {
     InvalidPassLinearCertificate,
     InvalidModularEpochCertificate,
     InvalidSinkSliceCertificate,
+    InvalidHierarchicalItsCertificate,
     InvalidGrowthWitness,
     ConsumerReachable,
 }
@@ -108,6 +110,7 @@ pub enum ProofAxiom {
         kept_vars: Vec<usize>,
         inner: Box<ProofAxiom>,
     },
+    HierarchicalItsSummary(HierItsSummaryCert),
     SemigroupGrowthWitness { growth: String },
 }
 
@@ -412,6 +415,7 @@ pub fn verify_proof_certificate(
         ProofAxiom::SinkProjected { kept_vars, inner } => {
             verify_sink_slice_cert(ops, width, initial, sv, kept_vars, inner)
         }
+        ProofAxiom::HierarchicalItsSummary(_) => Err(ProofError::InvalidHierarchicalItsCertificate),
         ProofAxiom::SemigroupGrowthWitness { .. } => unreachable!(),
     }
 }
