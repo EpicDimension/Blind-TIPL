@@ -22,6 +22,7 @@ use crate::mcp_research::{
     handle_verify_its, research_tools_schema,
 };
 use crate::mcp_resources::{handle_resources_list, handle_resources_read};
+use crate::mcp_v170::{handle_decide_skolem, handle_verify_qdq_int8, v170_tools_schema};
 use crate::search_cmd::{io_result_to_json, orbit_result_to_json, parse_io_pairs, parse_nat_list};
 use crate::store_cmd::lookup_succinct_query;
 use crate::{format_nodes, hex16, parse_matrix_tokens, synth_nat_core, synth_signed_core};
@@ -306,6 +307,7 @@ fn tools_schema() -> Value {
     ]);
     if let Value::Array(ref mut items) = val {
         items.extend(research_tools_schema());
+        items.extend(v170_tools_schema());
     }
     val
 }
@@ -333,6 +335,8 @@ fn handle_tool_call(state: &mut McpState, req_id: Value, params: &Value) -> Valu
         "blind_hunt_frontier" => handle_hunt_frontier(&args),
         "blind_export_formal" => handle_export_formal(state, &args),
         "blind_verify_its" => handle_verify_its(&args),
+        "blind_verify_qdq_int8" => handle_verify_qdq_int8(&args),
+        "blind_decide_skolem" => handle_decide_skolem(&args),
         _ => return rpc_err(req_id, -32602, format!("unknown tool: {name}")),
     };
     match res {
