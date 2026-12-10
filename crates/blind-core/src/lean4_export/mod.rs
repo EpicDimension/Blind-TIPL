@@ -118,7 +118,7 @@ pub(super) fn op_branch_eq_prop(op: &CompactOp, width: usize, prev: &str, next: 
 pub(super) fn and_tac(n: usize, single: &str, elem: &str) -> String {
     match n { 0 => "trivial".into(), 1 => single.into(), k => format!("exact ⟨{}⟩", vec![elem; k].join(", ")) }
 }
-pub(super) fn and_omega(n: usize) -> String { and_tac(n, "first | trivial | omega", "by first | trivial | omega") }
+pub(super) fn and_omega(n: usize) -> String { and_tac(n, "try (first | trivial | omega)", "by try (first | trivial | omega)") }
 pub(super) fn fmt_int_linexpr(st: &str, terms: &[(usize, i64)]) -> String {
     let parts: Vec<String> = terms.iter().filter(|&&(_, c)| c != 0).map(|&(v, c)| match c {
         1 => format!("({st}.x{v} : Int)"), -1 => format!("(-({st}.x{v} : Int))"), k => format!("({k} : Int) * ({st}.x{v} : Int)"),
