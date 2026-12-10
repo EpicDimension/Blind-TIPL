@@ -28,6 +28,7 @@ __all__ = [
     "build_succinct_store",
     "census",
     "cone_densities",
+    "decide_skolem_lrs",
     "decode",
     "encode",
     "hunt_frontier_batch",
@@ -43,6 +44,7 @@ __all__ = [
     "synthesize_signed_matrix",
     "translate",
     "verify_its",
+    "verify_qdq_int8",
 ]
 
 
@@ -69,6 +71,7 @@ if _core_mod is not None:
     build_succinct_store = _core_mod.build_succinct_store
     census = _core_mod.census
     cone_densities = _core_mod.cone_densities
+    decide_skolem_lrs = _core_mod.decide_skolem_lrs
     decode = _core_mod.decode
     encode = _core_mod.encode
     hunt_frontier_batch = _core_mod.hunt_frontier_batch
@@ -83,6 +86,7 @@ if _core_mod is not None:
     synthesize_signed_matrix = _core_mod.synthesize_signed_matrix
     translate = _core_mod.translate
     verify_its = _core_mod.verify_its
+    verify_qdq_int8 = _core_mod.verify_qdq_int8
 else:
     from ._bridge import (
         AnalyzedProgram,
@@ -107,12 +111,14 @@ else:
     from ._succinct import SuccinctStore, behavioral_hash, build_succinct_store
     from ._v130 import (
         cone_densities,
+        decide_skolem_lrs,
         hunt_frontier_batch,
         lower_petri_net,
         prove_never,
         simd_census_l0,
         synthesize_sequence,
         verify_its,
+        verify_qdq_int8,
     )
 
 from .search import SequenceAtlas, search_sequence  # noqa: E402

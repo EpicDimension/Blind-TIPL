@@ -2,6 +2,7 @@ mod inspect_cmd;
 mod mcp;
 mod mcp_research;
 mod mcp_resources;
+mod mcp_v170;
 mod prove_cmd;
 mod repl;
 mod search_cmd;

@@ -304,6 +304,9 @@ class Wave21To26Tests(unittest.TestCase):
                         "blind_conjecture_check",
                         "blind_hunt_frontier",
                         "blind_export_formal",
+                        "blind_verify_its",
+                        "blind_verify_qdq_int8",
+                        "blind_decide_skolem",
                     },
                 )
 

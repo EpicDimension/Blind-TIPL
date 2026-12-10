@@ -379,9 +379,9 @@ def leaf_matrix(
     pid_i = _check_int(pid, "pid", 1)
     if limits is not None and not isinstance(limits, Limits):
         raise TypeError("limits must be Limits or None")
-    mode_bits = {"auto": 0, "edge_dd_v2": 2, "leaf_matrix_v1": 4}.get(mode)
+    mode_bits = {"auto": 0, "edge_dd_v2": 2, "leaf_matrix_v1": 4, "edge_dd_v3": 6}.get(mode)
     if mode_bits is None:
-        raise ValueError("mode must be 'auto', 'edge_dd_v2', or 'leaf_matrix_v1'")
+        raise ValueError("mode must be 'auto', 'edge_dd_v2', 'edge_dd_v3', or 'leaf_matrix_v1'")
     lim_ptr = None
     if limits is not None:
         lim_c = BlindLimitsC(

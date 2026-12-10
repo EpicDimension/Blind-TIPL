@@ -20,6 +20,8 @@ pub mod succinct_ffi;
 pub use succinct_ffi::*;
 pub mod synth;
 pub use synth::*;
+pub mod v170;
+pub use v170::*;
 
 pub struct BlindPool {
     pub(crate) pool: Pool,

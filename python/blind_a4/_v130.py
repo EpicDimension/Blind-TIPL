@@ -208,3 +208,63 @@ def verify_its(
         fn.restype = ctypes.c_void_p
     ptr = fn(raw_bytes, flags)
     return nat.take_json(ptr)["report"]
+
+
+_I64_MIN = -(1 << 63)
+_I64_MAX = (1 << 63) - 1
+
+
+def _check_i64(val: object, name: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise TypeError(f"{name} entries must be integers")
+    if val < _I64_MIN or val > _I64_MAX:
+        raise ValueError(f"{name} entry must fit in i64")
+    return int(val)
+
+
+def verify_qdq_int8(
+    spec: dict | str,
+    *,
+    max_splits: int = 256,
+    smt2: bool = False,
+) -> dict:
+    if isinstance(spec, str):
+        raw_bytes = spec.encode("utf-8")
+    elif isinstance(spec, dict):
+        raw_bytes = json.dumps(spec).encode("utf-8")
+    else:
+        raise TypeError("spec must be a dict or JSON string")
+    ms = _check_int(max_splits, "max_splits", 1)
+    flags = 1 if smt2 else 0
+    nat = get_native()
+    fn = nat.lib.blind_verify_qdq_int8_json
+    if fn.argtypes is None:
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint32]
+        fn.restype = ctypes.c_void_p
+    ptr = fn(raw_bytes, ms, flags)
+    return nat.take_json(ptr)["report"]
+
+
+def decide_skolem_lrs(
+    coeffs: Iterable[int],
+    init: Iterable[int],
+    *,
+    horizon: int | None = None,
+    smt2: bool = False,
+) -> dict:
+    c_list = [_check_i64(v, "coeffs") for v in coeffs]
+    i_list = [_check_i64(v, "init") for v in init]
+    hor = -1 if horizon is None else _check_int(horizon, "horizon", 0)
+    flags = 1 if smt2 else 0
+    nat = get_native()
+    fn = nat.lib.blind_decide_skolem_lrs_json
+    if fn.argtypes is None:
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int64, ctypes.c_uint32]
+        fn.restype = ctypes.c_void_p
+    ptr = fn(
+        json.dumps(c_list).encode("utf-8"),
+        json.dumps(i_list).encode("utf-8"),
+        hor,
+        flags,
+    )
+    return nat.take_json(ptr)["report"]
