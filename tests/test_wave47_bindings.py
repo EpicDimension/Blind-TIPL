@@ -391,7 +391,7 @@ class TestWave47Bindings(unittest.TestCase):
                     "params": {
                         "protocolVersion": "2024-11-05",
                         "capabilities": {},
-                        "clientInfo": {"name": "w47-test", "version": "1.6.0"},
+                        "clientInfo": {"name": "w47-test", "version": "1.7.0"},
                     },
                 },
             )

@@ -6,7 +6,7 @@ import os
 
 from ._bridge import DEFAULT_MAX_INSTRUCTIONS, FORMAT_ID, Call
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 
 __all__ = [
     "__version__",
@@ -24,6 +24,7 @@ __all__ = [
     "StopResult",
     "SuccinctStore",
     "batch_apply",
+    "bb_bridge",
     "behavioral_hash",
     "build_succinct_store",
     "census",
@@ -38,8 +39,10 @@ __all__ = [
     "prove_never",
     "search_sequence",
     "simd_census_l0",
+    "synthesize_gf2_xor",
     "synthesize_leaf_matrix",
     "synthesize_matrix",
+    "synthesize_mcm_shl",
     "synthesize_sequence",
     "synthesize_signed_matrix",
     "translate",
@@ -80,8 +83,10 @@ if _core_mod is not None:
     lower_petri_net = _core_mod.lower_petri_net
     prove_never = _core_mod.prove_never
     simd_census_l0 = _core_mod.simd_census_l0
+    synthesize_gf2_xor = _core_mod.synthesize_gf2_xor
     synthesize_leaf_matrix = _core_mod.synthesize_leaf_matrix
     synthesize_matrix = _core_mod.synthesize_matrix
+    synthesize_mcm_shl = _core_mod.synthesize_mcm_shl
     synthesize_sequence = _core_mod.synthesize_sequence
     synthesize_signed_matrix = _core_mod.synthesize_signed_matrix
     translate = _core_mod.translate
@@ -116,9 +121,12 @@ else:
         lower_petri_net,
         prove_never,
         simd_census_l0,
+        synthesize_gf2_xor,
+        synthesize_mcm_shl,
         synthesize_sequence,
         verify_its,
         verify_qdq_int8,
     )
 
+from . import bb_bridge  # noqa: E402
 from .search import SequenceAtlas, search_sequence  # noqa: E402

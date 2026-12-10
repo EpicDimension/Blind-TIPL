@@ -1,5 +1,9 @@
-//! Wave 47 FFI surface (`blind_verify_qdq_int8_json`, `blind_decide_skolem_lrs_json`).
+//! Wave 47–48 FFI surface (`blind_verify_qdq_int8_json`, `blind_decide_skolem_lrs_json`,
+//! `blind_synthesize_mcm_shl_json`, `blind_synthesize_gf2_xor_json`).
 
+use blind_core::circuit::{
+    synthesize_gf2_xor, synthesize_mcm_shl, verify_gf2_circuit, verify_mcm_circuit,
+};
 use blind_core::d0::qdq_int8::{
     export_qdq_smt2, verify_qdq_int8, QdqLayer, QdqLinearClause, QdqNetwork, QdqUnsafeProperty,
     QdqVerdict, INT8_CLAMP_MAX, INT8_CLAMP_MIN,
@@ -292,4 +296,108 @@ pub unsafe extern "C" fn blind_decide_skolem_lrs_json(
         to_c_string(json!({ "ok": true, "report": out }).to_string())
     }))
     .unwrap_or_else(|_| err_json("internal panic in blind_decide_skolem_lrs_json"))
+}
+
+/// Synthesize and independently verify a Multiple Constant Multiplication (MCM) shift-add/sub SLP circuit.
+///
+/// `max_ops`: `< 0` disables explicit exact-search cap; `>= 0` sets an explicit cap.
+///
+/// # Safety
+/// `targets_json` must be a valid NUL-terminated UTF-8 JSON array of `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn blind_synthesize_mcm_shl_json(
+    targets_json: *const c_char,
+    max_shift: u32,
+    max_ops: i64,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        if max_shift > 61 {
+            return err_json(format!("max_shift must be <= 61 (got {max_shift})"));
+        }
+        let raw = match read_cstr(targets_json) {
+            Ok(s) => s,
+            Err(e) => return err_json(&e),
+        };
+        let targets: Vec<i64> = match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(e) => return err_json(format!("invalid targets JSON: {e}")),
+        };
+        let mops = (max_ops >= 0).then_some(max_ops as usize);
+        let circuit = synthesize_mcm_shl(&targets, max_shift, mops);
+        if let Err(e) = verify_mcm_circuit(&circuit) {
+            return err_json(format!("MCM verification failed: {e}"));
+        }
+        let report = json!({
+            "targets": circuit.targets,
+            "ops": circuit.ops,
+            "output_map": circuit.output_map,
+            "op_count": circuit.op_count,
+            "proved_optimal": circuit.proved_optimal,
+            "verified": true,
+        });
+        to_c_string(json!({ "ok": true, "report": report }).to_string())
+    }))
+    .unwrap_or_else(|_| err_json("internal panic in blind_synthesize_mcm_shl_json"))
+}
+
+/// Synthesize and independently verify a `GF(2)` linear-layer XOR Straight-Line Program (`cols <= 64`).
+///
+/// `exact_limit`: `< 0` uses automatic exact-search threshold; `>= 0` sets an explicit exact-search cap.
+///
+/// # Safety
+/// `matrix_json` must be a valid NUL-terminated UTF-8 JSON 2D array of `{0, 1}` integers.
+#[no_mangle]
+pub unsafe extern "C" fn blind_synthesize_gf2_xor_json(
+    matrix_json: *const c_char,
+    exact_limit: i64,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = match read_cstr(matrix_json) {
+            Ok(s) => s,
+            Err(e) => return err_json(&e),
+        };
+        let raw_mat: Vec<Vec<i64>> = match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(e) => return err_json(format!("invalid matrix JSON: {e}")),
+        };
+        let mut matrix: Vec<Vec<u8>> = Vec::with_capacity(raw_mat.len());
+        let cols = raw_mat.first().map_or(0, Vec::len);
+        if cols > 64 {
+            return err_json(format!("gf2_xor supports at most 64 columns (got {cols})"));
+        }
+        for (r, row) in raw_mat.iter().enumerate() {
+            if row.len() != cols {
+                return err_json(format!(
+                    "matrix row {r} has len {}, expected {cols}",
+                    row.len()
+                ));
+            }
+            let mut out_row = Vec::with_capacity(cols);
+            for (c, &bit) in row.iter().enumerate() {
+                if bit != 0 && bit != 1 {
+                    return err_json(format!(
+                        "matrix[{r}][{c}] = {bit} is not in GF(2) ({{0, 1}})"
+                    ));
+                }
+                out_row.push(bit as u8);
+            }
+            matrix.push(out_row);
+        }
+        let lim = (exact_limit >= 0).then_some(exact_limit as usize);
+        let circuit = synthesize_gf2_xor(&matrix, lim);
+        if let Err(e) = verify_gf2_circuit(&matrix, &circuit) {
+            return err_json(format!("GF(2) verification failed: {e}"));
+        }
+        let report = json!({
+            "rows": circuit.rows,
+            "cols": circuit.cols,
+            "ops": circuit.ops,
+            "outputs": circuit.output_map,
+            "op_count": circuit.xor_count,
+            "proved_optimal": circuit.proved_optimal,
+            "verified": true,
+        });
+        to_c_string(json!({ "ok": true, "report": report }).to_string())
+    }))
+    .unwrap_or_else(|_| err_json("internal panic in blind_synthesize_gf2_xor_json"))
 }

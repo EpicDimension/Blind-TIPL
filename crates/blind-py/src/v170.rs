@@ -1,5 +1,10 @@
-//! Wave 47 PyO3 bindings (`verify_qdq_int8`, `decide_skolem_lrs`).
+//! Wave 47–48 PyO3 bindings (`verify_qdq_int8`, `decide_skolem_lrs`, `synthesize_mcm_shl`, `synthesize_gf2_xor`).
 
+use blind_core::circuit::{
+    synthesize_gf2_xor as core_synthesize_gf2_xor,
+    synthesize_mcm_shl as core_synthesize_mcm_shl,
+    verify_gf2_circuit, verify_mcm_circuit,
+};
 use blind_core::d0::qdq_int8::{
     export_qdq_smt2, verify_qdq_int8 as core_verify_qdq_int8, QdqLayer, QdqLinearClause,
     QdqNetwork, QdqUnsafeProperty, QdqVerdict, INT8_CLAMP_MAX, INT8_CLAMP_MIN,
@@ -375,6 +380,147 @@ pub(crate) fn decide_skolem_lrs(
         .allow_threads(|| run_skolem_report(&c_vec, &i_vec, hor, smt2))
         .map_err(PyValueError::new_err)?;
 
+    let out_json = serde_json::to_string(&report)
+        .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
+    Ok(json_loads_fn(py)?.bind(py).call1((out_json,))?.unbind())
+}
+
+fn extract_opt_usize(obj: Option<&Bound<'_, PyAny>>, name: &str) -> PyResult<Option<usize>> {
+    match obj.filter(|v| !v.is_none()) {
+        Some(v) => {
+            if v.is_instance_of::<PyBool>() {
+                return Err(PyTypeError::new_err(format!("{name} must be an integer or None")));
+            }
+            let n: i64 = v
+                .extract()
+                .map_err(|_| PyTypeError::new_err(format!("{name} must be an integer or None")))?;
+            if n < 0 {
+                return Err(PyValueError::new_err(format!("{name} must be >= 0")));
+            }
+            Ok(Some(n as usize))
+        }
+        None => Ok(None),
+    }
+}
+
+fn extract_gf2_matrix(obj: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<u8>>> {
+    let mut mat: Vec<Vec<u8>> = Vec::new();
+    for (r_idx, row_res) in obj.try_iter()?.enumerate() {
+        let row_obj = row_res?;
+        let mut row: Vec<u8> = Vec::new();
+        for (c_idx, item_res) in row_obj.try_iter()?.enumerate() {
+            let el = item_res?;
+            if el.is_instance_of::<PyBool>() {
+                return Err(PyTypeError::new_err(format!(
+                    "matrix[{r_idx}][{c_idx}] must be integer 0 or 1"
+                )));
+            }
+            let v: i64 = el.extract().map_err(|_| {
+                PyTypeError::new_err(format!("matrix[{r_idx}][{c_idx}] must be integer 0 or 1"))
+            })?;
+            if v != 0 && v != 1 {
+                return Err(PyValueError::new_err(format!(
+                    "matrix[{r_idx}][{c_idx}] = {v} is not in GF(2) ({{0, 1}})"
+                )));
+            }
+            row.push(v as u8);
+        }
+        mat.push(row);
+    }
+    Ok(mat)
+}
+
+fn run_mcm_shl_report(
+    targets: &[i64],
+    max_shift: u32,
+    max_ops: Option<usize>,
+) -> Result<Value, String> {
+    if max_shift > 61 {
+        return Err(format!("max_shift must be <= 61 (got {max_shift})"));
+    }
+    let circuit = core_synthesize_mcm_shl(targets, max_shift, max_ops);
+    verify_mcm_circuit(&circuit).map_err(|e| format!("MCM verification failed: {e}"))?;
+    Ok(json!({
+        "targets": circuit.targets,
+        "ops": circuit.ops,
+        "output_map": circuit.output_map,
+        "op_count": circuit.op_count,
+        "proved_optimal": circuit.proved_optimal,
+        "verified": true,
+    }))
+}
+
+fn run_gf2_xor_report(
+    matrix: &[Vec<u8>],
+    exact_limit: Option<usize>,
+) -> Result<Value, String> {
+    if let Some(first) = matrix.first() {
+        let cols = first.len();
+        if cols > 64 {
+            return Err(format!("gf2_xor supports at most 64 columns (got {cols})"));
+        }
+        for (r, row) in matrix.iter().enumerate() {
+            if row.len() != cols {
+                return Err(format!(
+                    "matrix row {r} has len {}, expected {cols}",
+                    row.len()
+                ));
+            }
+            for (c, &bit) in row.iter().enumerate() {
+                if bit > 1 {
+                    return Err(format!(
+                        "matrix[{r}][{c}] = {bit} is not in GF(2) ({{0, 1}})"
+                    ));
+                }
+            }
+        }
+    }
+    let circuit = core_synthesize_gf2_xor(matrix, exact_limit);
+    verify_gf2_circuit(matrix, &circuit)
+        .map_err(|e| format!("GF(2) verification failed: {e}"))?;
+    Ok(json!({
+        "rows": circuit.rows,
+        "cols": circuit.cols,
+        "ops": circuit.ops,
+        "outputs": circuit.output_map,
+        "op_count": circuit.xor_count,
+        "proved_optimal": circuit.proved_optimal,
+        "verified": true,
+    }))
+}
+
+/// Synthesize and independently verify a Multiple Constant Multiplication (MCM) shift-add/sub SLP circuit.
+#[pyfunction]
+#[pyo3(signature = (targets, *, max_shift=12, max_ops=None))]
+pub(crate) fn synthesize_mcm_shl(
+    py: Python<'_>,
+    targets: &Bound<'_, PyAny>,
+    max_shift: u32,
+    max_ops: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let t_vec = extract_i64_vec(targets, "targets")?;
+    let mops = extract_opt_usize(max_ops, "max_ops")?;
+    let report = py
+        .allow_threads(|| run_mcm_shl_report(&t_vec, max_shift, mops))
+        .map_err(PyValueError::new_err)?;
+    let out_json = serde_json::to_string(&report)
+        .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
+    Ok(json_loads_fn(py)?.bind(py).call1((out_json,))?.unbind())
+}
+
+/// Synthesize and independently verify a GF(2) linear-layer XOR Straight-Line Program (cols <= 64).
+#[pyfunction]
+#[pyo3(signature = (matrix, *, exact_limit=None))]
+pub(crate) fn synthesize_gf2_xor(
+    py: Python<'_>,
+    matrix: &Bound<'_, PyAny>,
+    exact_limit: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let mat = extract_gf2_matrix(matrix)?;
+    let lim = extract_opt_usize(exact_limit, "exact_limit")?;
+    let report = py
+        .allow_threads(|| run_gf2_xor_report(&mat, lim))
+        .map_err(PyValueError::new_err)?;
     let out_json = serde_json::to_string(&report)
         .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
     Ok(json_loads_fn(py)?.bind(py).call1((out_json,))?.unbind())

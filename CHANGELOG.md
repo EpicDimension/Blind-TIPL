@@ -3,6 +3,28 @@
 All notable changes to **Blind-A4** are documented in this file.
 Measured gate numbers and head-to-head comparisons are maintained in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
+## [1.7.0] - 2026-12-10
+
+Waves 45–48: 12D Ehrhart 2.0, `EdgeDd` v3 (`rel<=256`), Backward Sink-Slicing (`20M -> 0` Open L0 Survivors), Real Lean 4.36.0 `45/45` Kernel Verification, `NondetIts` (5/5 ARI/CHC Gaps Closed), Signed `INT8 QDQ` Verifier, Certified Signed Skolem LRS, Non-Destructive MCM/SHL & `GF(2)` XOR Circuit Synthesis, `seq_synth` deg `<= 8` + `BB(6)` Bridge & 18 MCP Tools.
+
+- **Wave 45 — QW1–QW4, Backward Sink-Slicing (`20M -> 0`) & Real Lean 4.36.0 Kernel (`73609d9`, `ac0995a`, `f5f8524`):**
+  - **QW1 (12D Ehrhart 2.0) & QW2 (`EdgeDd` v2 `k <= 8`):** Unlocked 12-dimensional Ehrhart 2.0 cone density evaluation (`0.58–1.97 ms`) and eliminated the `k = 5..8` `LeafMatrix` synthesis cliff (`170 ms -> 9.8 µs` `edge_dd_v2` / `4 ms` auto).
+  - **Backward Sink-Slicing (`20M -> 0`):** Added sink-projected `ModularEpochReturn` / `SinkProjected` reduction closing the final 2 surviving 24-bit L0 cryptids (`PID 12,315,829` & `PID 13,015,669`), reducing open 20,000,000-PID L0 survivors from **`2 -> 0` (`100%` closure)**.
+  - **QW3 (`lower_petri_net`) & QW4 (`SawtoothCycle` SMT2):** Exposed exact Petri-net / SBML lowering (`lower_petri_net`) across Rust, PyO3, FFI, and Python, and added phased `SawtoothCycle` SMT-LIB2 emission slashing Z3 solve time **`9,700 ms -> 4.55 ms`**.
+  - **Real Lean 4.36.0 Verification (`scripts/verify_lean4_kernel.py`):** Fixed all Axioms 1–16, `SinkProjected`, and parametric exporters to pass live `lean 4.36.0` kernel type-checking **`45/45`** with zero `axiom` and zero `sorry`.
+- **Wave 46 — `NondetIts` Relational/Modular Verifier (`a080693`, `3efa5df`):**
+  - Added `crates/blind-core/src/its/` (`NondetIts` exact safety & termination solver with pure-`LIA` SMT-LIB2 and Lean 4.36.0 proof export), closing all **5/5** ARI/CHC benchmark gaps, wired across PyO3, FFI (`ctypes`), Python (`verify_its`), and MCP (`blind_verify_its`).
+- **Wave 47 — `EdgeDd` v3 (`rel <= 256`), Signed `INT8 QDQ` & Certified Signed Skolem LRS (`d6a719e`, `104c9af`, `63bf2ef`):**
+  - Added `EdgeDd` v3 (`Mask256`, `rel <= 256` guards with exact `k = 64..128` auto-dispatch and sacred `k <= 8` v1 hash invariance).
+  - Added zero-float signed `INT8 QDQ` multi-layer neural network verifier (`d0/qdq_int8.rs`; IBP + symbolic linear relaxation + FBBT + branch-and-bound + pure `QF_LIA` SMT2 export; `verify_qdq_int8` / `blind_verify_qdq_int8`).
+  - Added certified zero-float signed Skolem & positivity solver for Linear Recurrence Sequences of orders `<= 5` (`l0/skolem_signed.rs`; independent micro-verifier + optional `QF_LIA` SMT2; `decide_skolem_lrs` / `blind_decide_skolem`).
+- **Wave 48 — Non-Destructive Circuit SLP Synthesizers, `seq_synth` deg `<= 8`, `BB(6)` Bridge & `v1.7.0` Release Gate (`a4a1f38`, `4c9c0fa`):**
+  - Added `crates/blind-core/src/circuit/` with two independently verified, zero-float Straight-Line Program synthesizers:
+    - **MCM/SHL (`synthesize_mcm_shl`):** 0-cost `SHL` + 1-cost signed `ADD`/`SUB` exact branch-and-bound + `Hcub`/CSD synthesizer (`[713, 1245, 2039]` exact optimal `6` ops, `[713, 1435, 2039]` exact optimal `5` ops, `[15]` `1`, `[77]` `3`).
+    - **`GF(2)` XOR (`synthesize_gf2_xor`):** Exact branch-and-bound + incremental bitmask Boyar-Peralta/RNBP (`cols <= 64`: `SKINNY 4x4` exact `3`, `Midori 4x4` exact `6`, Challenge-15 `8x8` circulant `<= 16`, full `32x32` FIPS 197 AES MixColumns `<= 97` XORs vs `152` naive).
+  - Upgraded `seq_synth` to degree `<= 8` / quasi-polynomial period `<= 6`, added `blind_a4.bb_bridge` (`bbchallenge` TM parser, exact simulator & `NondetIts` `BB(6)` holdout bridge), and wired `synthesize_mcm_shl` & `synthesize_gf2_xor` across PyO3, C ABI (`blind-ffi`), Python (`ctypes` 100% parity), and MCP (`blind_synthesize_mcm_shl`, `blind_synthesize_gf2_xor` — **18 MCP tools + 5 resources**).
+  - **Version Bump:** Bumped workspace crates (`Cargo.toml`), `pyproject.toml`, `blind_a4.__version__`, and MCP server version to **`1.7.0`**.
+
 ## [1.6.0] — Waves 41–44: Axioms 13–16 (`98 -> 2` Cryptid Collapse), Hierarchical SMT-LIB2 & Comparator Lean 4, Ehrhart 2.0 & `EdgeDd` v2, Sound Canonical Synthesis, Sub-4 µs Sandpile `10^12` Stabilization & Open Cryptid Challenge Pack
 
 - **Wave 41 — Axioms 13, 14 & 16 + 36-op `OctagonInvariant` (`f280142`, `e0a9d0b`, `bb87be3`):**
