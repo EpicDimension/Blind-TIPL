@@ -12,6 +12,7 @@ pub mod euclidean_never;
 pub mod fast_census;
 pub mod geometric_accel;
 pub mod grading;
+pub mod macro_step;
 pub mod modular_epoch;
 pub mod modular_epoch_export;
 pub mod pair;
@@ -28,6 +29,7 @@ pub mod poly_roots;
 pub mod positive_fir;
 pub mod positive_regime;
 pub mod rational_spectrum;
+pub mod relay_fusion;
 pub mod resources;
 pub mod returns;
 mod returns_loops;
@@ -81,6 +83,10 @@ pub use grading::{
     compile_grading_plan, find_maximal_rational_grading, try_eval_graded, verify_grading,
     GradingLayer, GradingPlan, KerFaceKind,
 };
+pub use macro_step::{
+    detect_macro_step, macro_step_eval, run_funnel_screen, FunnelReport, MacroStepAccel,
+    MacroStepEvalResult, MAX_MACRO_PERIOD,
+};
 pub use modular_epoch::{
     try_eval_modular_epoch, try_prove_never_modular_epoch, verify_modular_epoch_cert, EpochMode,
     ModularEpochCert, MAX_EPOCH_BOUNCE, MAX_EPOCH_MODES, MAX_EPOCH_OPS, MAX_EPOCH_PREFIX,
@@ -118,6 +124,10 @@ pub use positive_regime::{
 pub use rational_spectrum::{
     analyze_rational_spectrum, berkowitz_charpoly, berkowitz_charpoly_nat,
     factor_rational_spectrum, try_eval_cyclotomic_power, RationalSpectrum,
+};
+pub use relay_fusion::{
+    classify_ops_monotonicity, classify_pid_l0_monotonicity, fuse_relays, MonotonicityClass,
+    PingPongPair, RelayElimination, RelayFusionResult,
 };
 pub use resources::{eval_l0_component, eval_pure_d0};
 pub use returns::try_eval_finite_returns;
