@@ -50,3 +50,4 @@ mod wave47_edgedd_qdq;
 mod wave47_skolem;
 mod wave48_seq_deg8;
 mod wave49_universal_l0;
+mod wave52_qdq_hankel;
