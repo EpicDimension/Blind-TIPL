@@ -19,6 +19,7 @@ use crate::proof_cert::{ProofAxiom, ProofCertificate};
 
 pub mod axioms_ext;
 pub mod hier;
+mod hier_its;
 pub mod parametric;
 pub use hier::export_lean4_region_theorem;
 pub use parametric::{
@@ -64,6 +65,9 @@ pub fn export_lean4_theorem(ops: &[CompactOp], width: usize, initial: &[Nat], ce
                 ops, width, initial, cert.stop_var, kept_vars, inner,
             );
             s.push_str(&body);
+        }
+        ProofAxiom::HierarchicalItsSummary(_) => {
+            let _ = writeln!(s, "-- Use export_lean4_region_theorem for hierarchical regions.");
         }
         ProofAxiom::SemigroupGrowthWitness { growth } => {
             let _ = writeln!(s, "-- Exact Mandel-Simon / Weber-Seidl semigroup growth law.\ndef growthLaw : String := \"{growth}\"\ntheorem growth_law_eq : growthLaw = \"{growth}\" := rfl");

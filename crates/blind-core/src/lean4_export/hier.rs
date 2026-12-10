@@ -22,7 +22,7 @@ use crate::l0::periodic_orbit::PeriodicOrbitCert;
 use crate::literal::eval_region_literal;
 use crate::proof_cert::{ProofAxiom, ProofCertificate};
 
-enum CompiledStep {
+pub(super) enum CompiledStep {
     Op {
         id: usize,
         op: CompactOp,
@@ -192,7 +192,7 @@ fn emit_prefix_pos_defs(s: &mut String, sv: usize) {
     let _ = writeln!(s, "    · cases h\n");
 }
 
-fn emit_prefix_pos(s: &mut String, sv: usize, p_expr: &str) {
+pub(super) fn emit_prefix_pos(s: &mut String, sv: usize, p_expr: &str) {
     emit_prefix_pos_defs(s, sv);
     let _ = writeln!(s, "theorem prefix_pos (t : Nat) (ht : t < {p_expr}) : (runSteps t initState).x{sv} > 0 :=");
     let _ = writeln!(s, "  checkPrefixPos_sound {p_expr} initState (by decide) t ht\n");
@@ -477,6 +477,9 @@ pub fn export_lean4_region_theorem(
         }
         ProofAxiom::PeriodicOrbit(po) => {
             emit_hier_periodic_orbit(&mut s, region, initial, sv, po);
+        }
+        ProofAxiom::HierarchicalItsSummary(hier_its) => {
+            super::hier_its::emit_hier_its_lean4(&mut s, region, &root_steps, initial, sv, hier_its);
         }
         _ => {}
     }

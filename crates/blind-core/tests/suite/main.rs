@@ -51,4 +51,5 @@ mod wave47_skolem;
 mod wave48_seq_deg8;
 mod wave49_l0_perf;
 mod wave49_universal_l0;
+mod wave50_hier_comp;
 mod wave52_qdq_hankel;
