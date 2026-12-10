@@ -186,3 +186,25 @@ def lower_petri_net(places: object, transitions: object) -> dict:
         json.dumps(t_payload).encode("utf-8"),
     )
     return nat.take_json(ptr)["lowered"]
+
+
+def verify_its(
+    spec: dict | str,
+    *,
+    smt2: bool = False,
+    lean4: bool = False,
+) -> dict:
+    if isinstance(spec, str):
+        raw_bytes = spec.encode("utf-8")
+    elif isinstance(spec, dict):
+        raw_bytes = json.dumps(spec).encode("utf-8")
+    else:
+        raise TypeError("spec must be a dict or JSON string")
+    flags = (1 if smt2 else 0) | (2 if lean4 else 0)
+    nat = get_native()
+    fn = nat.lib.blind_verify_its_json
+    if fn.argtypes is None:
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_uint32]
+        fn.restype = ctypes.c_void_p
+    ptr = fn(raw_bytes, flags)
+    return nat.take_json(ptr)["report"]

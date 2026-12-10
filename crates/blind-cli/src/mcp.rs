@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 use crate::mcp_research::{
     handle_compile_xd, handle_conjecture_check, handle_export_formal, handle_hunt_frontier,
-    research_tools_schema,
+    handle_verify_its, research_tools_schema,
 };
 use crate::mcp_resources::{handle_resources_list, handle_resources_read};
 use crate::search_cmd::{io_result_to_json, orbit_result_to_json, parse_io_pairs, parse_nat_list};
@@ -332,6 +332,7 @@ fn handle_tool_call(state: &mut McpState, req_id: Value, params: &Value) -> Valu
         "blind_conjecture_check" => handle_conjecture_check(state, &args),
         "blind_hunt_frontier" => handle_hunt_frontier(&args),
         "blind_export_formal" => handle_export_formal(state, &args),
+        "blind_verify_its" => handle_verify_its(&args),
         _ => return rpc_err(req_id, -32602, format!("unknown tool: {name}")),
     };
     match res {
