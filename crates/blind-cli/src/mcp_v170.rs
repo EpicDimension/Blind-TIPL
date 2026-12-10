@@ -2,15 +2,19 @@
 //! `blind_synthesize_mcm_shl`, `blind_synthesize_gf2_xor`).
 
 use blind_core::circuit::{
-    synthesize_gf2_xor, synthesize_mcm_shl, verify_gf2_circuit, verify_mcm_circuit,
+    export_gf2_wide_circuit_lean4, export_mcm_circuit_lean4, synthesize_gf2_xor_v2,
+    synthesize_mcm_shl, verify_gf2_circuit_wide, verify_mcm_circuit, Gf2OutputWide,
+    Gf2SynthOptions, Gf2XorOpWide,
 };
 use blind_core::d0::qdq_int8::{
     export_qdq_smt2, verify_qdq_int8, QdqLayer, QdqLinearClause, QdqNetwork, QdqUnsafeProperty,
     QdqVerdict, INT8_CLAMP_MAX, INT8_CLAMP_MIN,
 };
+use blind_core::d0::qdq_lean4::export_qdq_lean4;
 use blind_core::l0::skolem_signed::{
     decide_skolem_lrs, verify_skolem_verdict, SkolemProofKind, SkolemVerdict,
 };
+use serde::Serialize;
 use serde_json::{json, Value};
 
 pub(crate) fn v170_tools_schema() -> Vec<Value> {
@@ -36,7 +40,8 @@ pub(crate) fn v170_tools_schema() -> Vec<Value> {
                     "clauses": { "type": "array", "items": { "type": "object" } },
                     "spec": { "type": "object", "description": "Optional nested full QDQ specification object" },
                     "max_splits": { "type": "integer", "minimum": 1, "default": 256 },
-                    "smt2": { "type": "boolean", "default": false }
+                    "smt2": { "type": "boolean", "default": false },
+                    "lean4": { "type": "boolean", "default": false }
                 }
             }
         }),
@@ -62,14 +67,15 @@ pub(crate) fn v170_tools_schema() -> Vec<Value> {
                 "properties": {
                     "targets": { "type": "array", "items": { "type": "integer" } },
                     "max_shift": { "type": "integer", "minimum": 0, "maximum": 61, "default": 12 },
-                    "max_ops": { "type": "integer", "minimum": 0 }
+                    "max_ops": { "type": "integer", "minimum": 0 },
+                    "lean4": { "type": "boolean", "default": false }
                 },
                 "required": ["targets"]
             }
         }),
         json!({
             "name": "blind_synthesize_gf2_xor",
-            "description": "Synthesize and independently verify a GF(2) linear-layer XOR Straight-Line Program (exact branch-and-bound + Boyar-Peralta/RNBP, cols <= 64).",
+            "description": "Synthesize and independently verify a GF(2) linear-layer XOR Straight-Line Program (cols <= 128, depth bound, optional Lean 4.36.0 equivalence proof).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -80,7 +86,10 @@ pub(crate) fn v170_tools_schema() -> Vec<Value> {
                             "items": { "type": "integer", "minimum": 0, "maximum": 1 }
                         }
                     },
-                    "exact_limit": { "type": "integer", "minimum": 0 }
+                    "exact_limit": { "type": "integer", "minimum": 0 },
+                    "max_depth": { "type": "integer", "minimum": 0 },
+                    "num_trials": { "type": "integer", "minimum": 1 },
+                    "lean4": { "type": "boolean", "default": false }
                 },
                 "required": ["matrix"]
             }
@@ -148,6 +157,7 @@ fn parse_qdq_layer_val(v: &Value, idx: usize) -> Result<QdqLayer, String> {
 
 pub(crate) fn handle_verify_qdq_int8(args: &Value) -> Result<Value, String> {
     let emit_smt2 = args.get("smt2").and_then(Value::as_bool).unwrap_or(false);
+    let emit_lean4 = args.get("lean4").and_then(Value::as_bool).unwrap_or(false);
     let max_splits = args
         .get("max_splits")
         .and_then(Value::as_u64)
@@ -222,7 +232,7 @@ pub(crate) fn handle_verify_qdq_int8(args: &Value) -> Result<Value, String> {
     }
 
     let verdict = verify_qdq_int8(&net, &unsafe_prop, max_splits);
-    Ok(match verdict {
+    let mut resp = match verdict {
         QdqVerdict::Safe {
             visited_regions,
             proved_by_intervals,
@@ -248,7 +258,17 @@ pub(crate) fn handle_verify_qdq_int8(args: &Value) -> Result<Value, String> {
             "counterexample": Value::Null,
             "smt2": if emit_smt2 { Some(export_qdq_smt2(&net, &unsafe_prop)) } else { None },
         }),
-    })
+    };
+    if emit_lean4 {
+        let lean_val = match export_qdq_lean4(&net, &unsafe_prop, max_splits) {
+            Some(src) => Value::String(src),
+            None => Value::Null,
+        };
+        if let Value::Object(ref mut map) = resp {
+            map.insert("lean4".to_string(), lean_val);
+        }
+    }
+    Ok(resp)
 }
 
 fn parse_i64_array(args: &Value, key: &str) -> Result<Vec<i64>, String> {
@@ -388,19 +408,44 @@ pub(crate) fn handle_synthesize_mcm_shl(args: &Value) -> Result<Value, String> {
                 as usize,
         ),
     };
+    let emit_lean4 = args.get("lean4").and_then(Value::as_bool).unwrap_or(false);
     let circuit = synthesize_mcm_shl(&targets, max_shift_u64 as u32, max_ops);
     verify_mcm_circuit(&circuit).map_err(|e| format!("MCM verification failed: {e}"))?;
-    Ok(json!({
+    let mut resp = json!({
         "targets": circuit.targets,
         "ops": circuit.ops,
         "output_map": circuit.output_map,
         "op_count": circuit.op_count,
         "proved_optimal": circuit.proved_optimal,
         "verified": true,
-    }))
+    });
+    if emit_lean4 {
+        if let Value::Object(ref mut map) = resp {
+            map.insert(
+                "lean4".to_string(),
+                Value::String(export_mcm_circuit_lean4(&circuit)),
+            );
+        }
+    }
+    Ok(resp)
 }
 
-pub(crate) fn handle_synthesize_gf2_xor(args: &Value) -> Result<Value, String> {
+#[derive(Serialize)]
+struct Gf2WideReport<'a> {
+    rows: usize,
+    cols: usize,
+    ops: &'a [Gf2XorOpWide],
+    outputs: &'a [Gf2OutputWide],
+    op_count: usize,
+    proved_optimal: bool,
+    verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lean4: Option<String>,
+}
+
+pub(crate) fn handle_synthesize_gf2_xor_raw(args: &Value) -> Result<String, String> {
     let rows_arr = args
         .get("matrix")
         .and_then(Value::as_array)
@@ -422,9 +467,9 @@ pub(crate) fn handle_synthesize_gf2_xor(args: &Value) -> Result<Value, String> {
                 c
             }
             None => {
-                if row_arr.len() > 64 {
+                if row_arr.len() > 128 {
                     return Err(format!(
-                        "gf2_xor supports at most 64 columns (got {})",
+                        "gf2_xor supports at most 128 columns (got {})",
                         row_arr.len()
                     ));
                 }
@@ -454,16 +499,49 @@ pub(crate) fn handle_synthesize_gf2_xor(args: &Value) -> Result<Value, String> {
                 as usize,
         ),
     };
-    let circuit = synthesize_gf2_xor(&matrix, exact_limit);
-    verify_gf2_circuit(&matrix, &circuit)
+    let max_depth = match args.get("max_depth") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or_else(|| "max_depth must be a nonnegative integer".to_string())?
+                as usize,
+        ),
+    };
+    let num_trials = match args.get("num_trials") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| "num_trials must be >= 1".to_string())? as usize,
+        ),
+    };
+    let emit_lean4 = args.get("lean4").and_then(Value::as_bool).unwrap_or(false);
+    let mut opts = Gf2SynthOptions {
+        exact_limit,
+        max_depth,
+        parallel: false,
+        ..Gf2SynthOptions::default()
+    };
+    if let Some(t) = num_trials {
+        opts.num_trials = t;
+    }
+    let circuit = synthesize_gf2_xor_v2(&matrix, opts);
+    verify_gf2_circuit_wide(&matrix, &circuit)
         .map_err(|e| format!("GF(2) verification failed: {e}"))?;
-    Ok(json!({
-        "rows": circuit.rows,
-        "cols": circuit.cols,
-        "ops": circuit.ops,
-        "outputs": circuit.output_map,
-        "op_count": circuit.xor_count,
-        "proved_optimal": circuit.proved_optimal,
-        "verified": true,
-    }))
+    let report = Gf2WideReport {
+        rows: circuit.rows,
+        cols: circuit.cols,
+        ops: &circuit.ops,
+        outputs: &circuit.output_map,
+        op_count: circuit.xor_count,
+        proved_optimal: circuit.proved_optimal,
+        verified: true,
+        depth: max_depth.map(|_| circuit.max_depth()),
+        lean4: if emit_lean4 {
+            Some(export_gf2_wide_circuit_lean4(&matrix, &circuit))
+        } else {
+            None
+        },
+    };
+    serde_json::to_string(&report).map_err(|e| format!("serialize error: {e}"))
 }

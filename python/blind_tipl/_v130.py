@@ -222,29 +222,6 @@ def _check_i64(val: object, name: str) -> int:
     return int(val)
 
 
-def verify_qdq_int8(
-    spec: dict | str,
-    *,
-    max_splits: int = 256,
-    smt2: bool = False,
-) -> dict:
-    if isinstance(spec, str):
-        raw_bytes = spec.encode("utf-8")
-    elif isinstance(spec, dict):
-        raw_bytes = json.dumps(spec).encode("utf-8")
-    else:
-        raise TypeError("spec must be a dict or JSON string")
-    ms = _check_int(max_splits, "max_splits", 1)
-    flags = 1 if smt2 else 0
-    nat = get_native()
-    fn = nat.lib.blind_verify_qdq_int8_json
-    if fn.argtypes is None:
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint32]
-        fn.restype = ctypes.c_void_p
-    ptr = fn(raw_bytes, ms, flags)
-    return nat.take_json(ptr)["report"]
-
-
 def decide_skolem_lrs(
     coeffs: Iterable[int],
     init: Iterable[int],
@@ -270,46 +247,4 @@ def decide_skolem_lrs(
     return nat.take_json(ptr)["report"]
 
 
-def synthesize_mcm_shl(
-    targets: Iterable[int],
-    *,
-    max_shift: int = 12,
-    max_ops: int | None = None,
-) -> dict:
-    t_list = [_check_i64(v, "targets") for v in targets]
-    ms = _check_int(max_shift, "max_shift", 0)
-    if ms > 61:
-        raise ValueError(f"max_shift must be <= 61 (got {ms})")
-    mops = -1 if max_ops is None else _check_int(max_ops, "max_ops", 0)
-    nat = get_native()
-    fn = nat.lib.blind_synthesize_mcm_shl_json
-    if fn.argtypes is None:
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_int64]
-        fn.restype = ctypes.c_void_p
-    ptr = fn(json.dumps(t_list).encode("utf-8"), ms, mops)
-    return nat.take_json(ptr)["report"]
-
-
-def synthesize_gf2_xor(
-    matrix: Iterable[Iterable[int]],
-    *,
-    exact_limit: int | None = None,
-) -> dict:
-    mat: list[list[int]] = []
-    for r_idx, row in enumerate(matrix):
-        out_row: list[int] = []
-        for c_idx, el in enumerate(row):
-            if isinstance(el, bool) or not isinstance(el, int):
-                raise TypeError(f"matrix[{r_idx}][{c_idx}] must be integer 0 or 1")
-            if el not in (0, 1):
-                raise ValueError(f"matrix[{r_idx}][{c_idx}] = {el} is not in GF(2) ({{0, 1}})")
-            out_row.append(int(el))
-        mat.append(out_row)
-    lim = -1 if exact_limit is None else _check_int(exact_limit, "exact_limit", 0)
-    nat = get_native()
-    fn = nat.lib.blind_synthesize_gf2_xor_json
-    if fn.argtypes is None:
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_int64]
-        fn.restype = ctypes.c_void_p
-    ptr = fn(json.dumps(mat).encode("utf-8"), lim)
-    return nat.take_json(ptr)["report"]
+from ._v180 import synthesize_gf2_xor, synthesize_mcm_shl, verify_qdq_int8  # noqa: E402, F401

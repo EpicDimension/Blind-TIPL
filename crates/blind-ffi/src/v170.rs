@@ -8,6 +8,7 @@ use blind_core::d0::qdq_int8::{
     export_qdq_smt2, verify_qdq_int8, QdqLayer, QdqLinearClause, QdqNetwork, QdqUnsafeProperty,
     QdqVerdict, INT8_CLAMP_MAX, INT8_CLAMP_MIN,
 };
+use blind_core::d0::qdq_lean4::export_qdq_lean4;
 use blind_core::l0::skolem_signed::{
     decide_skolem_lrs, verify_skolem_verdict, SkolemProofKind, SkolemVerdict,
 };
@@ -137,8 +138,9 @@ pub unsafe extern "C" fn blind_verify_qdq_int8_json(
             Err(e) => return err_json(e),
         };
         let emit_smt2 = (flags & 1) != 0;
+        let emit_lean4 = (flags & 2) != 0;
         let verdict = verify_qdq_int8(&net, &unsafe_prop, max_splits as usize);
-        let report = match verdict {
+        let mut report = match verdict {
             QdqVerdict::Safe {
                 visited_regions,
                 proved_by_intervals,
@@ -165,6 +167,15 @@ pub unsafe extern "C" fn blind_verify_qdq_int8_json(
                 "smt2": if emit_smt2 { Some(export_qdq_smt2(&net, &unsafe_prop)) } else { None },
             }),
         };
+        if emit_lean4 {
+            let lean_val = match export_qdq_lean4(&net, &unsafe_prop, max_splits as usize) {
+                Some(src) => Value::String(src),
+                None => Value::Null,
+            };
+            if let Value::Object(ref mut map) = report {
+                map.insert("lean4".to_string(), lean_val);
+            }
+        }
         to_c_string(json!({ "ok": true, "report": report }).to_string())
     }))
     .unwrap_or_else(|_| err_json("internal panic in blind_verify_qdq_int8_json"))

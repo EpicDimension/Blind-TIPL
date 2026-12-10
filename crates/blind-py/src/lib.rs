@@ -19,6 +19,7 @@ mod pool;
 mod succinct_py;
 mod synth;
 mod v170;
+mod v180;
 
 pyo3::create_exception!(_core, BlindError, PyValueError);
 pyo3::create_exception!(_core, BudgetError, BlindError);
@@ -626,6 +627,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(v170::decide_skolem_lrs, m)?)?;
     m.add_function(wrap_pyfunction!(v170::synthesize_mcm_shl, m)?)?;
     m.add_function(wrap_pyfunction!(v170::synthesize_gf2_xor, m)?)?;
+    m.add_function(wrap_pyfunction!(v180::build_universal_l0, m)?)?;
+    m.add_function(wrap_pyfunction!(v180::fuse_relays, m)?)?;
+    m.add_function(wrap_pyfunction!(v180::census_depth1_frontier, m)?)?;
+    m.add_function(wrap_pyfunction!(v180::ehrhart_hrep, m)?)?;
     m.add_function(wrap_pyfunction!(synth::hunt_frontier_batch, m)?)?;
     m.add_function(wrap_pyfunction!(succinct_py::build_succinct_store, m)?)?;
     m.add_function(wrap_pyfunction!(succinct_py::behavioral_hash, m)?)?;

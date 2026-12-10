@@ -22,6 +22,8 @@ pub mod synth;
 pub use synth::*;
 pub mod v170;
 pub use v170::*;
+pub mod v180;
+pub use v180::*;
 
 pub struct BlindPool {
     pub(crate) pool: Pool,

@@ -1,7 +1,7 @@
 //! Zero-extra-dependency JSON-RPC 2.0 stdio MCP v2 server (`blind mcp`).
 //!
 //! Maintains a persistent warm `Pool` + optional WAL v5 `DiskStore` across tool calls and serves
-//! bounded, paginated JSON responses for all 18 Blind MCP tools plus 5 read-only MCP resources.
+//! bounded, paginated JSON responses for all 22 Blind MCP tools plus 5 read-only MCP resources.
 
 use blind_bigint::Nat;
 use blind_codec::{decode, Limits};
@@ -23,8 +23,12 @@ use crate::mcp_research::{
 };
 use crate::mcp_resources::{handle_resources_list, handle_resources_read};
 use crate::mcp_v170::{
-    handle_decide_skolem, handle_synthesize_gf2_xor, handle_synthesize_mcm_shl,
+    handle_decide_skolem, handle_synthesize_gf2_xor_raw, handle_synthesize_mcm_shl,
     handle_verify_qdq_int8, v170_tools_schema,
+};
+use crate::mcp_v180::{
+    handle_build_universal_l0, handle_census_depth1, handle_ehrhart_hrep, handle_fuse_relays,
+    v180_tools_schema,
 };
 use crate::search_cmd::{io_result_to_json, orbit_result_to_json, parse_io_pairs, parse_nat_list};
 use crate::store_cmd::lookup_succinct_query;
@@ -311,6 +315,7 @@ fn tools_schema() -> Value {
     if let Value::Array(ref mut items) = val {
         items.extend(research_tools_schema());
         items.extend(v170_tools_schema());
+        items.extend(v180_tools_schema());
     }
     val
 }
@@ -323,6 +328,24 @@ fn handle_tool_call(state: &mut McpState, req_id: Value, params: &Value) -> Valu
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    if name == "blind_synthesize_gf2_xor" {
+        return match handle_synthesize_gf2_xor_raw(&args) {
+            Ok(text) => rpc_ok(
+                req_id,
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": false
+                }),
+            ),
+            Err(msg) => rpc_ok(
+                req_id,
+                json!({
+                    "content": [{ "type": "text", "text": json!({ "error": msg }).to_string() }],
+                    "isError": true
+                }),
+            ),
+        };
+    }
     let res = match name {
         "blind_evaluate" => handle_evaluate(state, &args),
         "blind_first_zero" => handle_first_zero(state, &args),
@@ -341,7 +364,10 @@ fn handle_tool_call(state: &mut McpState, req_id: Value, params: &Value) -> Valu
         "blind_verify_qdq_int8" => handle_verify_qdq_int8(&args),
         "blind_decide_skolem" => handle_decide_skolem(&args),
         "blind_synthesize_mcm_shl" => handle_synthesize_mcm_shl(&args),
-        "blind_synthesize_gf2_xor" => handle_synthesize_gf2_xor(&args),
+        "blind_build_universal_l0" => handle_build_universal_l0(&args),
+        "blind_ehrhart_hrep" => handle_ehrhart_hrep(&args),
+        "blind_census_depth1" => handle_census_depth1(&args),
+        "blind_fuse_relays" => handle_fuse_relays(&args),
         _ => return rpc_err(req_id, -32602, format!("unknown tool: {name}")),
     };
     match res {

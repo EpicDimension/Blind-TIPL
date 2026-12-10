@@ -1,14 +1,15 @@
 //! Wave 47–48 PyO3 bindings (`verify_qdq_int8`, `decide_skolem_lrs`, `synthesize_mcm_shl`, `synthesize_gf2_xor`).
 
 use blind_core::circuit::{
-    synthesize_gf2_xor as core_synthesize_gf2_xor,
-    synthesize_mcm_shl as core_synthesize_mcm_shl,
-    verify_gf2_circuit, verify_mcm_circuit,
+    export_gf2_wide_circuit_lean4, export_mcm_circuit_lean4, synthesize_gf2_xor_v2,
+    synthesize_mcm_shl as core_synthesize_mcm_shl, verify_gf2_circuit_wide, verify_mcm_circuit,
+    Gf2OutputWide, Gf2SynthOptions, Gf2XorOpWide,
 };
 use blind_core::d0::qdq_int8::{
     export_qdq_smt2, verify_qdq_int8 as core_verify_qdq_int8, QdqLayer, QdqLinearClause,
     QdqNetwork, QdqUnsafeProperty, QdqVerdict, INT8_CLAMP_MAX, INT8_CLAMP_MIN,
 };
+use blind_core::d0::qdq_lean4::export_qdq_lean4;
 use blind_core::l0::skolem_signed::{
     decide_skolem_lrs as core_decide_skolem_lrs, verify_skolem_verdict, SkolemProofKind,
     SkolemVerdict,
@@ -16,6 +17,7 @@ use blind_core::l0::skolem_signed::{
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyDict, PyString};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
@@ -169,13 +171,18 @@ fn parse_qdq_spec(raw: &str) -> Result<(QdqNetwork, QdqUnsafeProperty), String> 
     Ok((net, unsafe_prop))
 }
 
-fn run_qdq_report(raw: &str, max_splits: usize, emit_smt2: bool) -> Result<Value, String> {
+fn run_qdq_report(
+    raw: &str,
+    max_splits: usize,
+    emit_smt2: bool,
+    emit_lean4: bool,
+) -> Result<Value, String> {
     if max_splits == 0 {
         return Err("max_splits must be >= 1".to_string());
     }
     let (net, unsafe_prop) = parse_qdq_spec(raw)?;
     let verdict = core_verify_qdq_int8(&net, &unsafe_prop, max_splits);
-    let resp = match verdict {
+    let mut resp = match verdict {
         QdqVerdict::Safe {
             visited_regions,
             proved_by_intervals,
@@ -202,6 +209,15 @@ fn run_qdq_report(raw: &str, max_splits: usize, emit_smt2: bool) -> Result<Value
             "smt2": if emit_smt2 { Some(export_qdq_smt2(&net, &unsafe_prop)) } else { None },
         }),
     };
+    if emit_lean4 {
+        let lean_val = match export_qdq_lean4(&net, &unsafe_prop, max_splits) {
+            Some(src) => Value::String(src),
+            None => Value::Null,
+        };
+        if let Value::Object(ref mut map) = resp {
+            map.insert("lean4".to_string(), lean_val);
+        }
+    }
     Ok(resp)
 }
 
@@ -321,12 +337,13 @@ fn extract_i64_vec(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<i64>> {
 
 /// Exact zero-float signed INT8 QDQ multi-layer neural network verifier.
 #[pyfunction]
-#[pyo3(signature = (spec, *, max_splits=256, smt2=false))]
+#[pyo3(signature = (spec, *, max_splits=256, smt2=false, lean4=false))]
 pub(crate) fn verify_qdq_int8(
     py: Python<'_>,
     spec: &Bound<'_, PyAny>,
     max_splits: usize,
     smt2: bool,
+    lean4: bool,
 ) -> PyResult<Py<PyAny>> {
     let raw_json: String = if spec.is_instance_of::<PyString>() {
         spec.extract::<String>()?
@@ -340,7 +357,7 @@ pub(crate) fn verify_qdq_int8(
     };
 
     let report = py
-        .allow_threads(|| run_qdq_report(&raw_json, max_splits, smt2))
+        .allow_threads(|| run_qdq_report(&raw_json, max_splits, smt2, lean4))
         .map_err(PyValueError::new_err)?;
 
     let out_json = serde_json::to_string(&report)
@@ -434,30 +451,61 @@ fn run_mcm_shl_report(
     targets: &[i64],
     max_shift: u32,
     max_ops: Option<usize>,
+    emit_lean4: bool,
 ) -> Result<Value, String> {
     if max_shift > 61 {
         return Err(format!("max_shift must be <= 61 (got {max_shift})"));
     }
     let circuit = core_synthesize_mcm_shl(targets, max_shift, max_ops);
     verify_mcm_circuit(&circuit).map_err(|e| format!("MCM verification failed: {e}"))?;
-    Ok(json!({
+    let mut resp = json!({
         "targets": circuit.targets,
         "ops": circuit.ops,
         "output_map": circuit.output_map,
         "op_count": circuit.op_count,
         "proved_optimal": circuit.proved_optimal,
         "verified": true,
-    }))
+    });
+    if emit_lean4 {
+        if let Value::Object(ref mut map) = resp {
+            map.insert(
+                "lean4".to_string(),
+                Value::String(export_mcm_circuit_lean4(&circuit)),
+            );
+        }
+    }
+    Ok(resp)
 }
 
-fn run_gf2_xor_report(
+#[derive(Serialize)]
+struct Gf2WideReport<'a> {
+    rows: usize,
+    cols: usize,
+    ops: &'a [Gf2XorOpWide],
+    outputs: &'a [Gf2OutputWide],
+    op_count: usize,
+    proved_optimal: bool,
+    verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lean4: Option<String>,
+}
+
+fn run_gf2_xor_json(
     matrix: &[Vec<u8>],
     exact_limit: Option<usize>,
-) -> Result<Value, String> {
+    max_depth: Option<usize>,
+    num_trials: Option<usize>,
+    emit_lean4: bool,
+) -> Result<String, String> {
+    if let Some(0) = num_trials {
+        return Err("num_trials must be >= 1".to_string());
+    }
     if let Some(first) = matrix.first() {
         let cols = first.len();
-        if cols > 64 {
-            return Err(format!("gf2_xor supports at most 64 columns (got {cols})"));
+        if cols > 128 {
+            return Err(format!("gf2_xor supports at most 128 columns (got {cols})"));
         }
         for (r, row) in matrix.iter().enumerate() {
             if row.len() != cols {
@@ -475,53 +523,75 @@ fn run_gf2_xor_report(
             }
         }
     }
-    let circuit = core_synthesize_gf2_xor(matrix, exact_limit);
-    verify_gf2_circuit(matrix, &circuit)
+    let mut opts = Gf2SynthOptions {
+        exact_limit,
+        max_depth,
+        parallel: false,
+        ..Gf2SynthOptions::default()
+    };
+    if let Some(trials) = num_trials {
+        opts.num_trials = trials;
+    }
+    let circuit = synthesize_gf2_xor_v2(matrix, opts);
+    verify_gf2_circuit_wide(matrix, &circuit)
         .map_err(|e| format!("GF(2) verification failed: {e}"))?;
-    Ok(json!({
-        "rows": circuit.rows,
-        "cols": circuit.cols,
-        "ops": circuit.ops,
-        "outputs": circuit.output_map,
-        "op_count": circuit.xor_count,
-        "proved_optimal": circuit.proved_optimal,
-        "verified": true,
-    }))
+    let depth = max_depth.map(|_| circuit.max_depth());
+    let lean4 = if emit_lean4 {
+        Some(export_gf2_wide_circuit_lean4(matrix, &circuit))
+    } else {
+        None
+    };
+    let report = Gf2WideReport {
+        rows: circuit.rows,
+        cols: circuit.cols,
+        ops: &circuit.ops,
+        outputs: &circuit.output_map,
+        op_count: circuit.xor_count,
+        proved_optimal: circuit.proved_optimal,
+        verified: true,
+        depth,
+        lean4,
+    };
+    serde_json::to_string(&report).map_err(|e| format!("serialize error: {e}"))
 }
 
 /// Synthesize and independently verify a Multiple Constant Multiplication (MCM) shift-add/sub SLP circuit.
 #[pyfunction]
-#[pyo3(signature = (targets, *, max_shift=12, max_ops=None))]
+#[pyo3(signature = (targets, *, max_shift=12, max_ops=None, lean4=false))]
 pub(crate) fn synthesize_mcm_shl(
     py: Python<'_>,
     targets: &Bound<'_, PyAny>,
     max_shift: u32,
     max_ops: Option<&Bound<'_, PyAny>>,
+    lean4: bool,
 ) -> PyResult<Py<PyAny>> {
     let t_vec = extract_i64_vec(targets, "targets")?;
     let mops = extract_opt_usize(max_ops, "max_ops")?;
     let report = py
-        .allow_threads(|| run_mcm_shl_report(&t_vec, max_shift, mops))
+        .allow_threads(|| run_mcm_shl_report(&t_vec, max_shift, mops, lean4))
         .map_err(PyValueError::new_err)?;
     let out_json = serde_json::to_string(&report)
         .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
     Ok(json_loads_fn(py)?.bind(py).call1((out_json,))?.unbind())
 }
 
-/// Synthesize and independently verify a GF(2) linear-layer XOR Straight-Line Program (cols <= 64).
+/// Synthesize and independently verify a GF(2) linear-layer XOR Straight-Line Program (cols <= 128).
 #[pyfunction]
-#[pyo3(signature = (matrix, *, exact_limit=None))]
+#[pyo3(signature = (matrix, *, exact_limit=None, max_depth=None, num_trials=None, lean4=false))]
 pub(crate) fn synthesize_gf2_xor(
     py: Python<'_>,
     matrix: &Bound<'_, PyAny>,
     exact_limit: Option<&Bound<'_, PyAny>>,
+    max_depth: Option<&Bound<'_, PyAny>>,
+    num_trials: Option<&Bound<'_, PyAny>>,
+    lean4: bool,
 ) -> PyResult<Py<PyAny>> {
     let mat = extract_gf2_matrix(matrix)?;
     let lim = extract_opt_usize(exact_limit, "exact_limit")?;
-    let report = py
-        .allow_threads(|| run_gf2_xor_report(&mat, lim))
+    let mdepth = extract_opt_usize(max_depth, "max_depth")?;
+    let trials = extract_opt_usize(num_trials, "num_trials")?;
+    let out_json = py
+        .allow_threads(|| run_gf2_xor_json(&mat, lim, mdepth, trials, lean4))
         .map_err(PyValueError::new_err)?;
-    let out_json = serde_json::to_string(&report)
-        .map_err(|e| PyRuntimeError::new_err(format!("serialize error: {e}")))?;
     Ok(json_loads_fn(py)?.bind(py).call1((out_json,))?.unbind())
 }
