@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **Blind-A4** are documented in this file.
+All notable changes to **Blind** are documented in this file.
 Measured gate numbers and head-to-head comparisons are maintained in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 ## [1.8.0] - 2026-12-10

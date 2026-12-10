@@ -641,6 +641,7 @@ pub fn export_lean4_jzdec_soundness(
         return Err(format!("internal op count mismatch: expected {m}, indexed {cursor}"));
     }
 
+    let heartbeat_opt = if m > 16 { "set_option maxHeartbeats 0\n\n" } else { "" };
     let mut s = String::with_capacity(8192);
     let _ = writeln!(
         s,
@@ -648,7 +649,7 @@ pub fn export_lean4_jzdec_soundness(
          -- Standalone Lean 4.36.0 core soundness proof (kernel-checked, no external imports)\n\
          -- Compiled L0 PID: {} ({} bits, {} ops, {} vars, 0 guards)\n\
          namespace BlindUniversal\n\n\
-         structure GadgetState where\n\
+         {heartbeat_opt}structure GadgetState where\n\
          \x20 r : Nat\n\
          \x20 q : Nat\n\
          \x20 nqNz : Nat\n\
