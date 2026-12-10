@@ -1,4 +1,5 @@
 pub mod census;
+pub mod circuit;
 pub mod d0;
 pub mod hierarchy;
 pub mod inspect;
