@@ -29,6 +29,187 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/baseline.json
 .\target\release\blind.exe census --start 1 --count 1000000 --quotient
 ```
 
+## RC2 internal benchmarks (rc1.2 to rc1.3)
+
+Windows x64, release builds, PyO3 unless specified. The reference extension
+was built from `d455ffe`. Alternate the order of the two extensions in fresh
+processes. Use `python -B benchmarks/run.py --mode full` for 64 pairs,
+16 on each of logical processors 0, 2, 4 and 6. Keep both versions on the
+same logical processor for each pair.
+Take the median of each case's p50 values per version, then the geometric
+mean of the new/old ratios in each suite. Negative changes mean less time.
+The geometric mean speedup across all 24 cases was **1.091×**. A separate quick run matched all
+24 cases at 1.091×. Single-processor controls below used logical processor 2.
+
+| Suite | Full latency change | Repeated blocks |
+|---|---:|---:|
+| d0_core | −19.97% | −12.40% |
+| l0_deltas | −1.05% | −2.52% |
+| hierarchy_xd | −8.59% | −7.79% |
+| mnemotechnics | −2.37% | — |
+| throughput_corpus | −8.29% | −8.18% |
+
+To check timer sensitivity, measure the same callables in 31 blocks after
+ten warmups, alternating another 16 process pairs. Each block contains 250
+calls for D0 and L0, 100 for hierarchy and 30 for throughput. File operations
+stay in the full run. The only increase among the 24 full case
+medians was the million-step CRT relay, 8.3 to 8.4 µs (+1.20%).
+In repeated blocks it took 8.02 to 7.80 µs. The 200-PID batch fell from
+122.50 to 112.35 µs. The counter-machine script went from 12.375 to
+8.40 µs after bounding the work of short nested delta calls.
+
+As a further control, alternate individual blocks between two fresh
+interpreters, reversing the starting version every block. Use 24 process
+pairs and 20 blocks per pair. Block sizes are 256, 128, 64 and 4 calls for
+D0, L0, hierarchy and throughput respectively. For PyO3 the latency changes
+were −12.28%, −2.95%, −6.49% and −7.68%. With ctypes they were −12.89%, −1.19%, −5.69% and
++0.29%. The small-PID GIL optimization applies to PyO3 only. Individual
+cases vary by timing method. In this interleaved check, triangular took
+4.12% longer, compared with a 13.79% reduction in the full run.
+
+The native 25 µs `pos_fir_h4_T100` test is sensitive to host load. One
+release run exceeded the threshold at 38.67 µs. Seven isolated runs on
+processor 2 measured 21.92 to 22.78 µs. The full serial rerun passed the original
+threshold. With the Python bridge included, the median time changed by
+−0.66% over 16 PyO3 process pairs.
+
+### Retained memory and SQLite
+
+| Pool workload | rc1.2 bytes | rc1.3 bytes | Reduction |
+|---|---:|---:|---:|
+| 200 mixed PIDs | 149,976 | 118,640 | 20.89% |
+| 50 PIDs | 57,148 | 50,736 | 11.22% |
+| Period 4, T = 10⁹ | 21,893 | 8,105 | 62.98% |
+| Period 5, T = 10⁹ | 18,837 | 6,817 | 63.81% |
+| Period 6, T = 10⁹ | 67,893 | 21,845 | 67.82% |
+
+These are pool-accounted bytes. They exclude Python objects and process
+overhead. On this target the inline size of `PortSignature` fell from 128 to
+40 bytes and `RegionIr` from 192 to 104 bytes. The North Star disk payloads
+were unchanged. Each version opened a SQLite v5 database with 10,000 L0
+PIDs from the other, appended 100 PIDs and saved again with zero dirty rows.
+Both directions went from 629,303 to 636,487 payload bytes and passed
+`quick_check` and 200 oracle comparisons on reload. With a 1 MiB pool the
+reported load count rose from 7,499 to 11,127 entries. The separate
+release audit over 100,011 PIDs measured 0.0891 ms p50 and 0.1548 ms p95
+for `load_selected` with a 2 ms p95 limit.
+
+### Shared atlas queries
+
+Run `python -B benchmarks/sequence_batches.py --rounds 21` on rc1.3 with
+`BLIND_FORCE_CTYPES` set to 0 and 1. Compare ten individual queries on
+one atlas with `query_orbit_batch` on the same inputs, seed (1, 1) and
+five ranked results. Timings are median microseconds per prefix. The
+400-PID case includes one index build and teardown per group in both
+arms. The 4,000-PID case uses an existing index.
+
+| Binding | L0 PIDs | Individual | Grouped | Speedup |
+|---|---:|---:|---:|---:|
+| PyO3 | 400 | 777.30 | 279.06 | 2.79× |
+| ctypes | 400 | 1,639.86 | 389.18 | 4.21× |
+| PyO3 | 4,000 | 5,327.82 | 221.12 | 24.09× |
+| ctypes | 4,000 | 12,672.10 | 266.88 | 47.48× |
+
+Rust alone took 5,159.5 versus 966.5 µs per group on the existing
+4,000-PID index. A separate counting allocator reported a peak of
+186,640 versus 7,916 additional live heap bytes during the queries,
+excluding stack, inputs and the prebuilt pool and index. These Rust runs
+checked 1,440 results against scalar calls. In the 400-PID
+all-miss case both used 1,504 bytes. The Python bridge has a small fixed
+cost. With 4,000 PIDs and only misses, the peak traced by `tracemalloc`
+rose from 5,532 to 6,704 bytes with PyO3 and 5,628 to 9,173 bytes with
+ctypes. Unbounded rankings use individual queries.
+
+### Certified periodic powers
+
+Run `python -B benchmarks/periodic_d0.py --rounds 31` for each release.
+Use 12 alternating process pairs and take the median of process medians.
+The period tests vary T around 10⁹ and check all residues against a formula.
+Cold timings include pool creation, analysis and teardown. Synthesis is
+excluded. Hot timings reuse a prepared program. Units are µs per evaluation.
+Ratios use the timings before rounding for display.
+
+| Workload | rc1.2 | rc1.3 | Speedup |
+|---|---:|---:|---:|
+| Period 4, hot | 147.25 | 1.99 | 74.09× |
+| Period 4, cold | 169.40 | 22.30 | 7.60× |
+| Period 5, hot | 138.63 | 1.24 | 112.03× |
+| Period 5, cold | 159.35 | 19.00 | 8.39× |
+| Period 6, hot | 688.54 | 3.53 | 194.98× |
+| Period 6, cold | 727.15 | 40.10 | 18.13× |
+| Shifted Fibonacci, cold, T = 20,000 | 79.83 | 46.71 | 1.71× |
+
+The same harness checks functional and branching controls at widths 12,
+19 and 48. All six improved, with speedups ranging from 1.33× to
+2.55×. The width-48 branching chain went from 49.22 to 35.13 µs.
+A separate differential run compared 3,456 outcomes
+across the three periods, including STOP results, errors, tight budgets,
+large inputs and horizons beyond u64. All matched. See
+[ADR 0019](adr/0019-compact-ports-orbit-batches-and-periods.md) for the
+conditions and fallback paths.
+
+## RC2 internal sequence benchmarks (rc1.1 to rc1.2)
+
+Use the release build with `python -B benchmarks/sequence_batches.py --rounds 41`.
+Set `BLIND_FORCE_CTYPES=1` for the other binding. Each process interleaves the
+variants in seeded random order, checks complete results and discards a warmup.
+These are local Windows x64 measurements. The table gives the median of five PyO3 process medians
+in microseconds per item. The baseline uses separate scalar calls on the
+same rc1.2 build. The last two rows isolate observation and index construction.
+
+| Input | Separate | Grouped | Speedup |
+|---|---:|---:|---:|
+| One Fibonacci prefix | 59.90 | 60.80 | 0.99× |
+| Fibonacci and Lucas | 59.85 | 32.00 | 1.87× |
+| 32 seeds, one recurrence | 60.61 | 5.55 | 10.92× |
+| 32 seeds, four recurrences | 65.72 | 11.55 | 5.69× |
+| 32 seeds, five cyclic recurrences | 65.70 | 35.63 | 1.84× |
+| 16 distinct matrices | 66.38 | 65.72 | 1.01× |
+| 10 seeds above 128 bits | 87.75 | 38.95 | 2.25× |
+| Full local OEIS catalog, 30 entries | 40.41 | 38.26 | 1.06× |
+| Three predictions for each of 29 solved prefixes | 7.66 | 2.63 | 2.91× |
+| Ten L0 queries over 400 PIDs | 2384.24 | 810.52 | 2.94× |
+
+Use the scalar API for a single sequence. On distinct matrices, disabling
+template retention took 64.58 µs per item. Group inputs with related transitions when possible.
+A separate ctypes run (21 rounds) measured 7.26× on one recurrence and 4.49×
+on four. The atlas comparison measures two existing API usage patterns and
+includes pool construction and cleanup. Prediction timings exclude synthesis.
+
+### North Star control
+
+The quick run matched all 24 cases at 1.008× overall. For the release comparison,
+alternate rc1.1 and rc1.2 PyO3 extensions in fresh processes, using
+`python benchmarks/run.py --mode full` for each arm. Across 16 pairs, take
+the median p50 per case, then the geometric mean of the case time ratios
+within each suite. Negative changes indicate lower latency.
+
+| Suite | Time change vs rc1.1 |
+|---|---:|
+| d0_core | −0.66% |
+| l0_deltas | −1.98% |
+| hierarchy_xd | −3.23% |
+| mnemotechnics | −1.40% |
+| throughput_corpus | −11.00% |
+
+All reported RAM and SQLite sizes matched in every pair. This measures the
+existing pool and disk workloads. The new batch's 8 KiB ceiling covers estimated
+template storage only, as specified in [ADR 0018](adr/0018-sequence-batches.md).
+The PyO3 tuple conversion also removes one temporary vector per state.
+
+Individual measurements fluctuate. The largest increase in the full comparison
+was `xd_triangular_100k` (2.60 to 2.65 µs). A follow-up across 16 process
+pairs timed 31 blocks of 100 calls per case in the hierarchy suite. The
+increase did not reproduce (2.501 vs 2.396 µs, rc1.1 followed by rc1.2).
+A separate D0 and L0 control timed 31 blocks of 250 calls after warmup,
+alternating 48 process pairs. PID 7 took 0.356 vs 0.333 µs and quadratic
+induction took 7.468 vs 7.441 µs (rc1.1 followed by rc1.2). No case in that control had a higher
+median. These local results cannot guarantee a speedup for every input or host.
+
+Both bindings reproduced 1,252 scalar descriptors from rc1.1 across four
+limit combinations. Six batch budgets gave 7,512 matching outputs per binding,
+including unsolved prefixes. These counts include repeated inputs.
+
 ## SQLite maintenance comparison
 
 The [v5 snapshot decision](adr/0015-compact-sqlite-snapshots.md) restores single-transaction creation and limits write tracking to cases that can reuse it. These are local Windows measurements. Each of three PyO3 binaries ran the five quick suites in 12 fresh Python processes, with the order rotated and reversed. The harness and inputs stayed fixed. Entries below are medians of the per-run p50s. Each quick run includes one first save and seven incremental saves per case.

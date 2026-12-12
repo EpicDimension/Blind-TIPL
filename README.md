@@ -2,7 +2,7 @@
 
 > **The Integer Programming Language (TIPL) — Speed, with Memory as the final word.**
 
-Blind (`v1.9.1`) is a high-performance `MIT OR Apache-2.0` Rust + Python (`blind-tipl`) engine for compiling, analyzing, accelerating, proving, synthesizing, and caching programs encoded under the immutable `pid-tree-v1` bijection and the `.xd` textual language.
+Blind (`v1.9.2`) is a high-performance `MIT OR Apache-2.0` Rust + Python (`blind-tipl`) engine for compiling, analyzing, accelerating, proving, synthesizing, and caching programs encoded under the immutable `pid-tree-v1` bijection and the `.xd` textual language.
 
 Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter-machine tree operating on $\mathbb{N}^W$. Blind executes those programs at astronomical horizons ($T = 10^{12}$ and beyond) without losing exactness, certifies non-termination with standalone zero-`axiom` Lean 4 proofs and pure-`LIA` SMT-LIB2 (`z3`) verification scripts, bounds RAM via content-addressed structural interning, and persists durable mathematical facts to SQLite WAL v5 and zero-copy `BLNDSUCC` mmap snapshots.
 
@@ -10,6 +10,7 @@ Every positive integer $n \in \mathbb{N}^+$ decodes uniquely to an exact counter
 
 ## Highlights in `v1.9.x`
 
+- **Compact Ports, Grouped Orbit Search, Periodic D0 Powers & Batch Synthesis (`v1.9.2`, [ADR 0018](docs/adr/0018-sequence-batches.md), [ADR 0019](docs/adr/0019-compact-ports-orbit-batches-and-periods.md)):** Shrunk `PortSignature` (`128 -> 40 B`) and `RegionIr` (`192 -> 104 B`) with `-20.9%` pool-accounted RAM (`reads()`/`consumes()`/`writes()`/`write_only()` iterator API), added ordered `SequenceAtlas.query_orbit_batch` (`5.3x–47.5x`, `-95.8%` query heap peak), certified `SparsePeriod` binary D0 powers (`74x–195x` warm at $T \approx 10^9$), ordered `synthesize_sequences` (`10.9x` on related recurrences), atomic `ActiveScientist` mode-preserving registration, and `-22.5%` D0 / `-17.3%` corpus / `-11.5%` `.xd` North Star latency improvements.
 - **Benchmark Rigor & External Sweeper Cleanup (`v1.9.1`):** Fixed a conceptual labeling bug in `benchmarks/challenges/termcomp_ari_real.py` (separating `safety_invariant` from `non_terminating` when another guard variable drains to zero), wired `benchmarks/challenges/chccomp_lia_lin.py` (`_sweep_external_chc_dir`) and `termcomp_ari_real.py` (`_run_external_ari_sweep`) to actually invoke `parse_chc_to_multiloc_spec`/`parse_ari_to_multiloc_spec` + `verify_multiloc_its` on real external `.smt2`/`.ari` directories, and aligned all benchmark/README wording to accurately distinguish internal synthetic regressions from official external competitions.
 - **3-Level Prime PID Sieve & 28-bit Frontier Filter (Wave 53):** Strict $\mathbb{N}^W$-equivalent `StrictNormalForm` (`PID 16,777,232 -> PID 8`), connected-component `PrimeFactorization` with passive sinks and preserved const-guard bifurcations, asymptotic-only `AsymptoticConjugacy`, and fast zero-heap `hunt_prime_frontier` filtering `99.05%` of the 28-bit L0 frontier before hitting `Pool` or the prover.
 - **Multi-Location CFG Engine (`MultiLocIts`) & Hybrid `L1` Verification (Waves 54A–54B):** Added zero-float `verify_multiloc_its` (`PerLocOctagon`, `PerLocFarkasPolyhedron`, `PerLocModular`, `PerLocRanking`, `FinitePathTermination`) with pure-`LIA` SMT-LIB2 + Lean 4.36.0 proofs, `flatten_l1_to_l0` exact 1-token `JZDEC` stuttering flattening (`PID 342,709,206,928,087`), `ProofAxiom::HierarchicalMultiLocIts` (100% `L1` guard arities + mid-pass `x[sv]==0` drops), and multi-location `.ari`/`.smt2` parsers (`multiloc_formats.py`).
@@ -127,6 +128,48 @@ python benchmarks/run.py --mode quick --compare benchmarks/results/latest.json
 ```
 
 In Python, `blind_tipl.simd_census_l0` / `blind_tipl.hunt_frontier_batch` / `blind_tipl.census` run deterministic AVX2 SIMD censuses and multithreaded frontier hunts, `blind_tipl.prove_never` emits verified non-termination certificates alongside zero-`axiom` Lean 4.36.0 (`lean4=True`, `parametric=True`, `split_spec=True`, flat & hierarchical `depth >= 1`) and pure-`LIA` SMT-LIB2 (`smt2=True`, flat & hierarchical `depth >= 1`) proofs, `blind_tipl.verify_its` / `verify_qdq_int8` / `decide_skolem_lrs` / `lower_petri_net` / `bb_bridge` expose exact ITS, signed INT8 QDQ, signed Skolem, Petri-net, and BB(6) verification, `blind_tipl.synthesize_mcm_shl` / `synthesize_gf2_xor` synthesize verified MCM shift-add/sub and `GF(2)` XOR hardware/crypto SLPs, `blind_tipl.SuccinctStore` / `build_succinct_store` / `behavioral_hash` provide `<0.3 ms` mmap behavioral indexing, `blind_tipl.chemistry` exposes 5 sound AST combinators and 7 verified nonlinear synthesis targets (`BidirectionalSynthesizer`), `blind_tipl.SequenceAtlas` / `search_sequence` / `synthesize_sequence` / `cone_densities` provide exact zero-float sequence search, `seq_synth` (deg `<= 8` / quasi period `<= 6`), and 12D Ehrhart 2.0 densities, `Pool.inspect(pid)` / `AnalyzedProgram.inspect()` emit `ProgramCertificate` radiographs, and `Pool.attach_disk` / `load_selected_disk` / `flush_disk` / `prune_disk` manage persistent SQLite v5 WAL sessions across `_core` (PyO3) and `_bridge` (`ctypes`) with 100% parity.
+
+### Related sequences and repeated searches (RC2)
+
+Use `synthesize_sequence` for one prefix. When several prefixes may share a transition,
+`synthesize_sequences` returns the same descriptors in input order, including `None`
+for unsolved rows. The batch shares one `max_order` and `max_ops` setting.
+
+```python
+import blind_tipl as blind
+
+fib, lucas = blind.synthesize_sequences([
+    (1, 1, 2, 3, 5, 8, 13, 21),
+    (2, 1, 3, 4, 7, 11, 18, 29),
+])
+assert fib["pid"] == lucas["pid"]
+assert fib["initial_state"] != lucas["initial_state"]
+
+def search_prefixes(prefixes):
+    with blind.Pool() as pool:
+        atlas = blind.SequenceAtlas(limits=blind.Limits(max_depth=0))
+        atlas.index_range(pool, start=1, count=400)
+        return atlas.query_orbit_batch((1, 1), prefixes, max_results=5)
+```
+
+The Rust batch keeps up to four certified D0 templates for one call. The default
+`max_cache_bytes=8192` is also the ceiling for estimated retained template bytes.
+Use zero to disable reuse for unrelated inputs. The batch materializes its inputs and outputs, so split
+large streams into related groups. Each result carries its own `limits_mode`.
+Use `Limits(max_deltas=0)` for `d0` and `Limits()` for `canonical`.
+
+For repeated searches over the same PID range and language, build one atlas and
+reuse it for `query_orbit`, `query_orbit_batch` or `query_io`. Index each range once
+because indexing adds weight. The atlas holds Python objects and analyzed handles
+outside the pool's RAM accounting. Release it after the queries.
+
+For several prefixes on the same seed and output coordinate, the batch returns
+one result per prefix in order, including duplicates. A positive `max_results`
+limits the ranked matches only. All matching clusters contribute to the exact
+probabilities and predictions. Groups of up to 32 prefixes with caps up to 32
+can share trajectories. Unbounded queries and unsupported weights keep the
+individual path. See [ADR 0018](docs/adr/0018-sequence-batches.md) and
+[ADR 0019](docs/adr/0019-compact-ports-orbit-batches-and-periods.md).
 
 ## Contributing & AI Benchmark Rules
 

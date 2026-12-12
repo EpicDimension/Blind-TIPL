@@ -103,6 +103,14 @@ class NativeLib:
         lib.blind_translate_decimal.argtypes = [c_char_p, c_char_p, c_char_p]
         lib.blind_translate_decimal.restype = c_void_p
 
+        if hasattr(lib, "blind_orbit_new_json"):
+            lib.blind_orbit_new_json.argtypes = [c_char_p]
+            lib.blind_orbit_new_json.restype = c_void_p
+            lib.blind_pool_orbit_push.argtypes = [c_void_p, c_void_p, c_u64_p, c_usize]
+            lib.blind_pool_orbit_push.restype = c_int
+            lib.blind_orbit_finish_json.argtypes = [c_void_p, c_int]
+            lib.blind_orbit_finish_json.restype = c_void_p
+
         lib.blind_pool_analyze.argtypes = [c_void_p, c_char_p, c_char_p, c_i64]
         lib.blind_pool_analyze.restype = c_void_p
 
@@ -243,6 +251,11 @@ class NativeLib:
 
         lib.blind_synthesize_sequence_json.argtypes = [c_char_p, c_u32, c_i64]
         lib.blind_synthesize_sequence_json.restype = c_void_p
+
+        # Earlier 1.9.1 libraries still support the scalar API.
+        if hasattr(lib, "blind_synthesize_sequences_json"):
+            lib.blind_synthesize_sequences_json.argtypes = [c_char_p, c_u32, c_i64, c_usize]
+            lib.blind_synthesize_sequences_json.restype = c_void_p
 
         lib.blind_cone_densities_json.argtypes = [c_char_p, c_i64, c_char_p]
         lib.blind_cone_densities_json.restype = c_void_p
