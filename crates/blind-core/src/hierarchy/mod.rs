@@ -2,9 +2,12 @@ pub mod call_split;
 pub mod clocks;
 pub mod compositional_prove;
 pub mod hier_prove;
+pub mod hoist_eval;
 pub mod inductive;
+pub mod l1_flatten;
 pub mod lift;
 pub mod macro_lower;
+pub mod multiloc_prove;
 pub mod partial_auto;
 pub mod path_expr;
 pub mod siblings;
@@ -19,6 +22,11 @@ pub use compositional_prove::{
 pub use hier_prove::{
     prove_never_region_certificate, region_has_reachable_consumer, region_ops_count,
     region_support_closure, verify_proof_region_certificate,
+};
+pub use l1_flatten::{flatten_l1_to_l0, FlattenedL1};
+pub use multiloc_prove::{
+    lower_l1_to_multiloc_its, try_prove_hier_multiloc, verify_hier_multiloc_cert, HierMultiLocCert,
+    LoweredHierMultiLoc,
 };
 
 use blind_bigint::{BitBudget, Nat};
@@ -60,7 +68,6 @@ pub fn eval_region_with_pool(
         }
     }
     check_state_budget(initial, &budget)?;
-
     if stop_variable.is_some_and(|sv| initial[sv].is_zero()) {
         return Ok(zero_found(initial));
     }
@@ -72,17 +79,11 @@ pub fn eval_region_with_pool(
             terminated: false,
         });
     }
-
-    // Fast path for flat single-component L0 without decomposition overhead when width <= 4
-    // or on short horizons (steps <= 8).
     if region.width <= 4 || steps.to_u64().is_some_and(|t| t <= 8) {
         if let Some(ops) = region.flat_ops() {
             return eval_flat_cached(pool, region, ops, initial, steps, stop_variable);
         }
     }
-    // Fast path for short-horizon (T <= 8) hierarchical evaluation without stop_variable:
-    // skip Union-Find decomposition and multi-pass analyzers; each inner CALL still uses
-    // full D0/L0/inductive acceleration via `step_region_with_pool`.
     if region.has_calls && stop_variable.is_none() {
         if let Some(t) = steps.to_u64().filter(|&t| t <= 8) {
             let mut state = initial.to_vec();
@@ -97,17 +98,18 @@ pub fn eval_region_with_pool(
             });
         }
     }
-
-    let res = if region.flat_ops().is_some_and(|ops| ops.len() <= 2) {
+    let res = if let Some(r) = hoist_eval::run(pool, region, initial, steps, stop_variable)? {
+        Ok(r)
+    } else if region.flat_ops().is_some_and(|ops| ops.len() <= 2) {
         let decomp = decompose_region(region);
         if decomp.parts.len() <= 1 && decomp.write_only_sinks.is_empty() {
             eval_single_component(pool, region, initial, steps, stop_variable)
         } else {
             pool.register_canonical_decomp(&region.ir_hash, &decomp);
-            eval_decomposed(pool, &decomp, initial, steps, stop_variable, &budget)
+            eval_decomposed::<false>(pool, &decomp, initial, steps, stop_variable, &budget)
         }
     } else if let Some(decomp) = pool.get_or_decompose(region) {
-        eval_decomposed(pool, &decomp, initial, steps, stop_variable, &budget)
+        eval_decomposed::<false>(pool, &decomp, initial, steps, stop_variable, &budget)
     } else {
         eval_single_component(pool, region, initial, steps, stop_variable)
     };
@@ -136,7 +138,7 @@ fn build_part_in(part: &blind_ir::ComponentPart, initial: &[Nat]) -> Vec<Nat> {
     sub_in
 }
 
-fn eval_decomposed(
+pub(crate) fn eval_decomposed<const RESIDUAL: bool>(
     pool: &mut Pool,
     decomp: &RegionDecomposition,
     initial: &[Nat],
@@ -148,7 +150,7 @@ fn eval_decomposed(
     let mut stop_result =
         stop_variable.map_or(StopResult::Never, |_| StopResult::UpTo(steps.clone()));
     let mut terminated = false;
-    let mut part_results: Vec<Option<EvalResult>> = vec![None; decomp.parts.len()];
+    let mut part_values: Vec<Vec<Nat>> = vec![Vec::new(); decomp.parts.len()];
     let mut stop_owner: Option<usize> = None;
 
     if let Some(sv) = stop_variable {
@@ -168,7 +170,7 @@ fn eval_decomposed(
                     if actual_steps.is_zero() {
                         return Ok(zero_found(initial));
                     }
-                    part_results[pi] = Some(res);
+                    part_values[pi] = res.values;
                     break;
                 }
             }
@@ -178,21 +180,25 @@ fn eval_decomposed(
     for (pi, part) in decomp.parts.iter().enumerate() {
         if stop_owner != Some(pi) {
             let sub_in = build_part_in(part, initial);
-            part_results[pi] = Some(eval_single_component(
-                pool,
-                &part.region,
-                &sub_in,
-                &actual_steps,
-                None,
-            )?);
+            if RESIDUAL {
+                if let Some(values) = crate::pool::l0_cache::route_sibling(
+                    &part.region,
+                    &sub_in,
+                    &actual_steps,
+                    budget,
+                ) {
+                    part_values[pi] = values?;
+                    continue;
+                }
+            }
+            part_values[pi] =
+                eval_single_component(pool, &part.region, &sub_in, &actual_steps, None)?.values;
         }
     }
 
     let mut out = initial.to_vec();
-    for (pi, part) in decomp.parts.iter().enumerate() {
-        let res = part_results[pi].take().unwrap();
-        for (lv, (val, &pv)) in res
-            .values
+    for (values, part) in part_values.into_iter().zip(&decomp.parts) {
+        for (lv, (val, &pv)) in values
             .into_iter()
             .zip(part.local_to_parent.iter())
             .enumerate()

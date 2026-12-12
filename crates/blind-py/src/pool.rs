@@ -1,4 +1,5 @@
 use blind_bigint::{BitBudget, Nat};
+use blind_core::pool::programs::ProgramRegistry;
 use blind_core::{
     EvalResult as CoreEvalResult, Pool as CorePool, PoolConfig, StopResult as CoreStopResult,
 };
@@ -26,16 +27,21 @@ type CompatEvalJson = (Vec<String>, String, String, Option<String>, bool);
 
 struct PoolInner {
     pool: Option<CorePool>,
-    programs: Vec<Arc<RegionIr>>,
+    programs: ProgramRegistry,
     attached_disk: Option<(PathBuf, DiskStore)>,
     wide_widths: Vec<usize>,
 }
 
 impl PoolInner {
-    fn pool_mut(&mut self) -> PyResult<&mut CorePool> {
-        self.pool
+    fn pool_and_programs(&mut self) -> PyResult<(&mut CorePool, &mut ProgramRegistry)> {
+        let pool = self
+            .pool
             .as_mut()
-            .ok_or_else(|| PyRuntimeError::new_err("Pool is closed"))
+            .ok_or_else(|| PyRuntimeError::new_err("Pool is closed"))?;
+        Ok((pool, &mut self.programs))
+    }
+    fn pool_mut(&mut self) -> PyResult<&mut CorePool> {
+        Ok(self.pool_and_programs()?.0)
     }
     fn pool_ref(&self) -> PyResult<&CorePool> {
         self.pool
@@ -80,7 +86,7 @@ impl Pool {
         Self {
             inner: Arc::new(Mutex::new(PoolInner {
                 pool: Some(CorePool::new(cfg)),
-                programs: Vec::new(),
+                programs: ProgramRegistry::default(),
                 attached_disk: None,
                 wide_widths: Vec::new(),
             })),
@@ -92,7 +98,7 @@ impl Pool {
         self.is_open.store(false, Ordering::Release);
         let mut g = lock_inner(&self.inner);
         g.attached_disk = None;
-        g.programs.clear();
+        g.programs = ProgramRegistry::default();
         g.pool = None;
     }
 
@@ -130,15 +136,13 @@ impl Pool {
         };
         let (ir, program_id) = py.allow_threads(|| -> PyResult<(Arc<RegionIr>, u64)> {
             let mut guard = lock_inner(&self.inner);
-            let ir = guard
-                .pool_mut()?
-                .analyze(&pid_nat, &lim, max_inst)
+            let (pool, programs) = guard.pool_and_programs()?;
+            let (id, ir) = programs
+                .analyze(pool, &pid_nat, &lim, max_inst)
                 .map_err(eval_err_to_py)?;
-            let id = guard.programs.len() as u64;
             if ir.width > 64 && !guard.wide_widths.contains(&ir.width) {
                 guard.wide_widths.push(ir.width);
             }
-            guard.programs.push(Arc::clone(&ir));
             Ok((ir, id))
         })?;
         let (width, depth) = (ir.width, ir.depth);
@@ -406,14 +410,11 @@ impl Pool {
         let steps = Nat::from_decimal_str(steps_dec).map_err(PyValueError::new_err)?;
         let sv = (stop_var >= 0).then_some(stop_var as usize);
         let mut guard = lock_inner(&self.inner);
-        let inner = &mut *guard;
-        let ir = inner
-            .programs
-            .get(program_id as usize)
-            .cloned()
+        let (pool, programs) = guard.pool_and_programs()?;
+        let ir = programs
+            .resolve(pool, program_id)
             .ok_or_else(|| PyValueError::new_err("unknown program_id"))?;
-        let res = inner
-            .pool_mut()?
+        let res = pool
             .evaluate(&ir, &initial, &steps, sv)
             .map_err(eval_err_to_py)?;
         let vals = res.values.iter().map(Nat::to_decimal_string).collect();
@@ -474,6 +475,7 @@ impl AnalyzedProgram {
 
     fn eval_inner(
         &self,
+        py: Python<'_>,
         values: &Bound<'_, PyAny>,
         steps: Option<&Bound<'_, PyAny>>,
         sv: Option<usize>,
@@ -483,10 +485,19 @@ impl AnalyzedProgram {
             |s| py_to_nat(s, false, "steps must be >= 0"),
         )?;
         let initial = extract_nat_row(values, self.ir.width)?;
-        let res = lock_inner(&self.inner)
-            .pool_mut()?
-            .evaluate(&self.ir, &initial, &steps_nat, sv)
-            .map_err(eval_err_to_py)?;
+        let res = if steps_nat.to_u64().is_none_or(|t| t > 1000) {
+            py.allow_threads(|| {
+                lock_inner(&self.inner)
+                    .pool_mut()?
+                    .evaluate(&self.ir, &initial, &steps_nat, sv)
+                    .map_err(eval_err_to_py)
+            })?
+        } else {
+            lock_inner(&self.inner)
+                .pool_mut()?
+                .evaluate(&self.ir, &initial, &steps_nat, sv)
+                .map_err(eval_err_to_py)?
+        };
         self.note_bigint_if_needed(&steps_nat, &res);
         Ok(res)
     }
@@ -544,12 +555,15 @@ impl AnalyzedProgram {
     #[pyo3(signature = (values, steps=None, stop_variable=None))]
     fn evaluate(
         &self,
+        py: Python<'_>,
         values: &Bound<'_, PyAny>,
         steps: Option<&Bound<'_, PyAny>>,
         stop_variable: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<EvalResult> {
         let sv = extract_stop_var(stop_variable, self.ir.width)?;
-        Ok(EvalResult::from_rust(self.eval_inner(values, steps, sv)?))
+        Ok(EvalResult::from_rust(
+            self.eval_inner(py, values, steps, sv)?,
+        ))
     }
 
     #[pyo3(signature = (values, steps=None))]
@@ -559,7 +573,7 @@ impl AnalyzedProgram {
         values: &Bound<'_, PyAny>,
         steps: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyTuple>> {
-        let res = self.eval_inner(values, steps, None)?;
+        let res = self.eval_inner(py, values, steps, None)?;
         eval_result_tuple(py, &res.values)
     }
 
